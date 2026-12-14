@@ -82,6 +82,7 @@ export function createGatewayRooms({
       shape: bot.shape,
       avatarImage: (bot.avatarImage as string | null | undefined) ?? null,
       avatarPetdex: (bot.avatarPetdex as string | null | undefined) ?? null,
+      avatarAnimation: (bot.avatarAnimation as string | null | undefined) ?? null,
       projectId: bot.projectId,
       mainThreadId: bot.mainThreadId,
       model: bot.model,

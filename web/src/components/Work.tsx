@@ -72,7 +72,7 @@ function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: Reac
         selectThread(bot, id);
       }
     }}>
-      <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={32} />
+      <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={32} />
       <span className="min-w-0 flex-1">
         <span className="block break-words text-[14px] leading-5">{title}</span>
         {place

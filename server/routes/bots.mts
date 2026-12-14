@@ -61,6 +61,7 @@ export function createBotRoutes({
   adoptProject,
   releaseAdopted,
   readAvatarImage,
+  readAvatarAnimation,
   sendBotImage,
   botFace,
   botBadgePng,
@@ -109,6 +110,7 @@ export function createBotRoutes({
   adoptProject: (input: any) => Promise<unknown>;
   releaseAdopted: (slug: string) => Promise<unknown>;
   readAvatarImage: (bot: Bot, urlPath: string) => Promise<Buffer>;
+  readAvatarAnimation: (bot: Bot, urlPath: string) => Promise<Buffer>;
   sendBotImage: (res: ServerResponse, image: Promise<Buffer | { png: Buffer; fallback: boolean }>) => Promise<void>;
   botFace: (bot: Bot) => Promise<Buffer | { png: Buffer; fallback: boolean }>;
   botBadgePng: (bot: Bot) => Promise<Buffer | { png: Buffer; fallback: boolean }>;
@@ -328,6 +330,7 @@ export function createBotRoutes({
         material: preview.material,
         avatarDefinition: preview.avatarDefinition,
         avatarImage: preview.avatarImage,
+        avatarAnimation: preview.avatarAnimation,
         instructions: preview.instructions,
       }, async (bot) => {
         await writeInside(bot.workspaceRoot, "memory/MEMORY.md", Buffer.from(preview.memory), { mode: 0o600 });
@@ -405,11 +408,14 @@ export function createBotRoutes({
     return send(res, 200, released, { "cache-control": "no-store" });
   });
 
-  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/avatar\/([a-f0-9]{64})\.png$/, async ({ res, path: p, match }) => {
+  // The still and the animation it was made from: one hashed name, one folder, two content types.
+  router.get(/^\/api\/bots\/([a-z0-9][a-z0-9-]{0,62})\/avatar\/([a-f0-9]{64})\.(png|webp)$/, async ({ res, path: p, match }) => {
+    const webp = match![3] === "webp";
+    const read = webp ? readAvatarAnimation : readAvatarImage;
     const candidates = [await getBot(match![1]), ...await archivedBotIdentities(path.join(appDir, "trash"))].filter((b): b is NonNullable<typeof b> => b?.slug === match![1]);
     for (const bot of candidates) {
       try {
-        return send(res, 200, await readAvatarImage(bot as Parameters<typeof readAvatarImage>[0], p), { "content-type": "image/png", "content-security-policy": "default-src 'none'", "cache-control": "private, max-age=31536000, immutable" });
+        return send(res, 200, await read(bot as Parameters<typeof readAvatarImage>[0], p), { "content-type": webp ? "image/webp" : "image/png", "content-security-policy": "default-src 'none'", "cache-control": "private, max-age=31536000, immutable" });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }

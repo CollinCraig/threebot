@@ -234,7 +234,7 @@ export function AvatarDialog({ bot, onClose }: { bot: Bot; onClose: () => void }
   const legacyRevision = useLegacyValidatorRevision();
   const shared = useMemo(() => sharedObjects(Object.values(bots)), [bots, legacyRevision]);
   const draw = useAvatarDrawing(bot);
-  return <AvatarEditorDialog initial={{ shape: bot.shape, color: bot.color, material: bot.material, avatarImage: bot.avatarImage, avatarPetdex: bot.avatarPetdex, avatarDefinition: bot.avatarDefinition }} onSave={draft => updateBot(bot.slug, draft)} onClose={onClose} shared={shared} draw={draw} />;
+  return <AvatarEditorDialog initial={{ shape: bot.shape, color: bot.color, material: bot.material, avatarImage: bot.avatarImage, avatarPetdex: bot.avatarPetdex, avatarAnimation: bot.avatarAnimation, avatarDefinition: bot.avatarDefinition }} onSave={draft => updateBot(bot.slug, draft)} onClose={onClose} shared={shared} draw={draw} />;
 }
 
 function ProfileAction({ icon, label, detail, onClick, triggerRef }: { icon: React.ReactNode; label: string; detail?: string; onClick: () => void; triggerRef?: React.Ref<HTMLButtonElement> }) {

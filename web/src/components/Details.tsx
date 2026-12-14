@@ -201,7 +201,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
         <div className="details-content scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-6">
           <div className={clsx("details-profile flex flex-col items-center pt-1 pb-4", (tab !== "details" || showRoutines) && "details-profile-mobile-hidden")}>
             <button disabled={archived || threadId !== mainKey} onClick={() => setPicker(true)} title={t("bots.avatar.changeTitle")} className="rounded-full transition-transform enabled:hover:scale-105">
-              <Avatar shape={identity.shape} color={identity.color} material={identity.material} picture={identity.avatarImage} petdex={identity.avatarPetdex} size={88} role={role} />
+              <Avatar shape={identity.shape} color={identity.color} material={identity.material} picture={identity.avatarImage} petdex={identity.avatarPetdex} animation={identity.avatarAnimation} size={88} role={role} />
             </button>
             {editing === "name" ? (
               <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} className="mt-3 w-full bg-transparent text-center text-[18px] font-medium outline-none" />

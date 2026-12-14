@@ -21,6 +21,7 @@ export type RoomBotView = BotIdentity & {
   shape?: string;
   avatarImage?: string | null;
   avatarPetdex?: string | null;
+  avatarAnimation?: string | null;
   /** Used to launch the member's room thread; never sent to the page. */
   projectId?: string | null;
   mainThreadId?: string | null;
@@ -75,6 +76,7 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
       shape: bot?.shape ?? "sphere",
       avatarImage: bot?.avatarImage ?? null,
       avatarPetdex: bot?.avatarPetdex ?? null,
+      avatarAnimation: bot?.avatarAnimation ?? null,
       threadId: member.threadId,
       status: roster.has(member.slug) ? member.status : "unavailable",
       model: member.model,
@@ -116,7 +118,7 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
       section: room.section,
       pinned: room.pinned,
       mode: room.settings.mode,
-      members: full.members.map(({ slug, name, label, color, shape, avatarImage, avatarPetdex }) => ({ slug, name, label, color, shape, avatarImage, avatarPetdex })),
+      members: full.members.map(({ slug, name, label, color, shape, avatarImage, avatarPetdex, avatarAnimation }) => ({ slug, name, label, color, shape, avatarImage, avatarPetdex, avatarAnimation })),
       lastTurnAt: room.turns.at(-1)?.at ?? null,
       lastActivityAt: activity,
       lastText: room.turns.length > 0 ? maskedLastText.slice(0, 80) : maskedLastText,

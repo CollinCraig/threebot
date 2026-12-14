@@ -70,7 +70,7 @@ export function NewBotDialog() {
       setDoes(bundle.does ?? bundle.instructions ?? "");
       setDoesNot(bundle.doesNot ?? "");
       setStyle(bundle.style ?? "");
-      setAvatar({ shape: bundle.shape, color: bundle.color, avatarImage: null, avatarDefinition: null });
+      setAvatar({ shape: bundle.shape, color: bundle.color, avatarImage: null, avatarAnimation: null, avatarDefinition: null });
       toast(`Imported ${bundle.name}`);
       return true;
     } catch (error) {
@@ -120,7 +120,7 @@ export function NewBotDialog() {
           <button type="button" className="min-h-11 rounded-xl border border-line px-4 text-[13px] hover:bg-hover" onClick={() => setImporting(true)}>{t("bots.archive.importButton")}</button>
         </div>
         <div className="new-bot-preview flex flex-col items-center px-5 pt-5">
-          <button type="button" aria-label={t("bots.avatar.editAria")} onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} petdex={avatar.avatarPetdex} definition={avatar.avatarDefinition} size={184} state="idle" /></button>
+          <button type="button" aria-label={t("bots.avatar.editAria")} onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} petdex={avatar.avatarPetdex} animation={avatar.avatarAnimation} definition={avatar.avatarDefinition} size={184} state="idle" /></button>
           <input
             aria-label={t("bots.create.namePlaceholder")}
             value={name}
@@ -185,7 +185,7 @@ export function NewBotDialog() {
               <input value={style} maxLength={BOT_INSTRUCTIONS_MAX} onChange={(e) => setStyle(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} placeholder="Spanish, direct, technical." className="mt-1 h-9 w-full rounded-xl border border-line bg-transparent px-3 text-[13px] outline-none placeholder:text-faint focus:border-line-strong" />
             </label>
             {instructions.length > BOT_INSTRUCTIONS_MAX * 0.9 && <p className={tooLong ? "text-right text-[11.5px] text-danger" : "text-right text-[11.5px] text-muted"}>{instructions.length.toLocaleString()} / {BOT_INSTRUCTIONS_MAX.toLocaleString()}</p>}
-            <AvatarPicker shape={avatar.shape} color={avatar.color} disabled={busy} onChange={(shape, color) => setAvatar({ ...avatar, shape, color, avatarImage: null, avatarPetdex: null, avatarDefinition: shape === avatar.shape ? avatar.avatarDefinition : null })} />
+            <AvatarPicker shape={avatar.shape} color={avatar.color} disabled={busy} onChange={(shape, color) => setAvatar({ ...avatar, shape, color, avatarImage: null, avatarPetdex: null, avatarAnimation: null, avatarDefinition: shape === avatar.shape ? avatar.avatarDefinition : null })} />
           </div>}
           {tooLong && <p role="alert" className="mt-2 text-[12px] text-danger">{t("bots.create.instructionsTooLong", { max: BOT_INSTRUCTIONS_MAX.toLocaleString() })}</p>}
           {!more && newSection && !sectionName.trim() && <p role="alert" className="mt-2 text-[12px] text-danger">{t("bots.create.nameNewSectionError")}</p>}
@@ -216,7 +216,7 @@ export function RenameBotDialog({ slug }: { slug: string }) {
   const bot = useApp((s) => s.bots[slug]);
   const [name, setName] = useState(bot?.name ?? "");
   const [busy, setBusy] = useState(false);
-  const [avatar, setAvatar] = useState<AvatarDraft>({ shape: bot?.shape ?? DEFAULT_AVATAR.shape, color: bot?.color ?? DEFAULT_AVATAR.color, material: bot?.material, avatarImage: bot?.avatarImage, avatarPetdex: bot?.avatarPetdex, avatarDefinition: bot?.avatarDefinition });
+  const [avatar, setAvatar] = useState<AvatarDraft>({ shape: bot?.shape ?? DEFAULT_AVATAR.shape, color: bot?.color ?? DEFAULT_AVATAR.color, material: bot?.material, avatarImage: bot?.avatarImage, avatarPetdex: bot?.avatarPetdex, avatarAnimation: bot?.avatarAnimation, avatarDefinition: bot?.avatarDefinition });
   const [picker, setPicker] = useState(false);
   const close = () => openDialog(null);
   if (!bot) return null;
@@ -234,7 +234,7 @@ export function RenameBotDialog({ slug }: { slug: string }) {
   return (
     <Modal onClose={close} onBack={close} title={t("bots.edit.title")} className="edit-bot-sheet w-[380px]" headerActions={<Pill onClick={save} disabled={busy || !name.trim()}>{t("common.done")}</Pill>}>
       <div className="edit-bot-body dialog-body p-4">
-        <button type="button" className="edit-bot-avatar relative mx-auto mb-5 block" aria-label={t("bots.avatar.editAria")} onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} petdex={avatar.avatarPetdex} definition={avatar.avatarDefinition} size={88} /><span className="absolute -right-2 -bottom-2 grid size-10 place-items-center rounded-full border border-line bg-elevated"><Pencil size={20} /></span></button>
+        <button type="button" className="edit-bot-avatar relative mx-auto mb-5 block" aria-label={t("bots.avatar.editAria")} onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} petdex={avatar.avatarPetdex} animation={avatar.avatarAnimation} definition={avatar.avatarDefinition} size={88} /><span className="absolute -right-2 -bottom-2 grid size-10 place-items-center rounded-full border border-line bg-elevated"><Pencil size={20} /></span></button>
         <label className="edit-bot-label block text-muted" htmlFor="edit-bot-name">{t("bots.edit.nameLabel")}</label>
         <input id="edit-bot-name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} autoComplete="off" className="edit-bot-name h-10 w-full rounded-xl border border-line bg-transparent px-3 text-[14px] outline-none focus:border-line-strong" />
         <p className="edit-bot-label text-muted">{t("bots.edit.appearance")}</p>

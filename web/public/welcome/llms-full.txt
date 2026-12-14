@@ -2159,6 +2159,7 @@ browser (web/)  ──HTTP + WS──>  gateway (server/)  ──WS + HTTP, bear
 | Bot | T3 project at `$THREEBOT_HOME/bots/<slug>`. Name = project title. |
 | Bot's conversation | One main T3 thread per project (`mainThreadId` in `bot.json`). |
 | Avatar, label, section, pinned, hidden, primary, notifications | `bots/<slug>/.bot/bot.json` |
+| Avatar pictures and animations | `bots/<slug>/.bot/avatar-images/<sha256>.png` and `.webp`, served at `/api/bots/<slug>/avatar/<sha>.<ext>` |
 | Sections order, theme, accent, timezone, Auto-review, rules, Labs switches | `bots/.botapp/settings.json` |
 | Usage stats choice, install ID, last ping (opt-in, see [PRIVACY.md](../PRIVACY.md)) | `bots/.botapp/telemetry.json`; pings go from the gateway to the collector in `telemetry/`; token counts come from T3's `orchestration.getThreadProjection` (`providerTurns[].turnTokenUsage`) for Bot threads |
 | Bot persona, memory, library | `AGENTS.md` (+ `CLAUDE.md` link), `memory/MEMORY.md`, `library/` in the Bot folder |

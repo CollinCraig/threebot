@@ -140,6 +140,10 @@ The endpoint is yours, and the provider decides what it does with the text. Some
 
 Threebot contacts Petdex only from your browser, and only while you use the Petdex tab of the avatar editor. Opening that tab downloads Petdex's pet list from `https://petdex.dev/api/manifest` (about 2 MB, once per page load) so you can search it; picking a pet downloads that one pet's sprite sheet from `assets.petdex.dev`. Both downloads carry no cookies and no referrer. The Threebot gateway never contacts Petdex: it stores a small copy of the picked pet with the Bot, so showing the avatar later never contacts Petdex again.
 
+## Avatar pictures and animations
+
+A photo or an animated GIF/WebP you upload is decoded and stored by your own gateway in the Bot's folder (`bots/<slug>/.bot/avatar-images/`), next to the Bot it belongs to. Nothing is sent to a third party: the file you pick stays on your machine, and an animation is re-encoded once to a small WebP the app plays. Uploaded media is your own responsibility to have the rights to; Threebot publishes it nowhere, and it leaves the machine only in a Bot archive you export yourself.
+
 ## Optional gateway delivery for reviewed drafts
 
 The gateway saves reviewed messages, recipient details, the sender shown on the review screen and any delivery receipts in `threebot.db`. The [draft limits](docs/self-hosting.md#optional-gateway-delivery-for-reviewed-drafts) apply per conversation. Backups of this database include that content.

@@ -1079,7 +1079,7 @@ test("profile avatar Done publishes the confirmed choice and keeps failures retr
   assert.equal(useApp.getState().bots.example.color, "teal"); assert.equal(button("Done").disabled, false);
   fail = false; await click(button("Done"));
   assert.equal(closes, 1); assert.equal(useApp.getState().bots.example.color, "blue");
-  assert.deepEqual(requests.filter(request => request.method === "PUT").map(request => JSON.parse(request.body)), [{ shape: "sphere", color: "blue", avatarImage: null, avatarPetdex: null }, { shape: "sphere", color: "blue", avatarImage: null, avatarPetdex: null }]);
+  assert.deepEqual(requests.filter(request => request.method === "PUT").map(request => JSON.parse(request.body)), [{ shape: "sphere", color: "blue", avatarImage: null, avatarPetdex: null, avatarAnimation: null }, { shape: "sphere", color: "blue", avatarImage: null, avatarPetdex: null, avatarAnimation: null }]);
 });
 
 // Three drawn looks with distinct bodies, so the preview's outline says which one it shows.

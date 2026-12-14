@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import { WandSparkles } from "lucide-react";
 import type { BotRole } from "../lib/botRoles";
@@ -8,7 +8,8 @@ import { isObjectShape, legacyValidatorRevision, objectDefinition, safeDefinitio
 import { useApp } from "../store";
 import { botColor, type AvatarState } from "../lib/character";
 import type { AvatarMaterialName } from "../../../shared/avatar-material.mts";
-import { PetdexAvatar } from "./PetdexAvatar";
+import { PetdexAvatar, useReducedMotion } from "./PetdexAvatar";
+import { playsAnimation } from "../../../shared/avatar-animation.mts";
 import "./petdex-avatar.css";
 
 export { SHAPE_NAMES, COLORS, COLOR_NAMES, botColor } from "../lib/character";
@@ -16,6 +17,17 @@ export type { AppAvatarState, AvatarState } from "../lib/character";
 
 // The canvas/material object renderer loads on first object avatar; the body silhouette fills in until then.
 const ObjectAvatar = optionalView(() => import("./ObjectAvatar").then((module) => module.ObjectAvatar));
+
+/** The still underneath, the animation over it. A refused, missing or offline animation leaves the still showing. */
+function MovingPicture({ picture, animation, size }: { picture: string; animation: string; size: number }) {
+  const [failed, setFailed] = useState("");
+  const reduced = useReducedMotion();
+  const playing = playsAnimation({ animation, size, reduced, failed: failed === animation });
+  return <>
+    <img src={picture} width={size} height={size} alt="" className="size-full rounded-full object-cover" />
+    {playing && <img src={animation} width={size} height={size} alt="" aria-hidden="true" className="absolute inset-0 size-full rounded-full object-cover" onError={() => setFailed(animation)} />}
+  </>;
+}
 
 /** Re-renders once the 0.2 avatar validator loads, so a drawing only it accepts appears. */
 export function useLegacyValidatorRevision() {
@@ -37,6 +49,7 @@ export function Avatar({
   className,
   picture,
   petdex,
+  animation,
   definition,
   still = false,
 }: {
@@ -49,6 +62,8 @@ export function Avatar({
   className?: string;
   picture?: string | null;
   petdex?: string | null;
+  /** The animated WebP the still was cropped from; it plays in place of the still wherever the avatar is big enough. */
+  animation?: string | null;
   /** A look that isn't saved on a Bot yet, such as an import being previewed. */
   definition?: unknown;
   still?: boolean;
@@ -84,7 +99,7 @@ export function Avatar({
 
   return (
     <span className={clsx("relative inline-block shrink-0", className)} style={{ width: size, height: size }} data-avatar-state={state}>
-      {petdex ? <PetdexAvatar sheet={petdex} picture={picture} state={state} size={size} still={still} /> : picture ? <img src={picture} width={size} height={size} alt="" className="size-full rounded-full object-cover" /> : object ? <ObjectAvatar key={object.id} definition={object} color={color} size={size} state={state} material={material} still={still} loading={silhouette} failed={silhouette} /> : <svg ref={svg} width={size} height={size} className="overflow-visible" aria-hidden="true" />}
+      {petdex ? <PetdexAvatar sheet={petdex} picture={picture} state={state} size={size} still={still} /> : picture && animation && !still ? <MovingPicture picture={picture} animation={animation} size={size} /> : picture ? <img src={picture} width={size} height={size} alt="" className="size-full rounded-full object-cover" /> : object ? <ObjectAvatar key={object.id} definition={object} color={color} size={size} state={state} material={material} still={still} loading={silhouette} failed={silhouette} /> : <svg ref={svg} width={size} height={size} className="overflow-visible" aria-hidden="true" />}
       {role && (
         <span
           role="img"
@@ -101,7 +116,7 @@ export function Avatar({
   );
 }
 
-export function GroupAvatar({ members, size = 32 }: { members: { slug?: string; shape: string; color: string; avatarImage?: string | null; avatarPetdex?: string | null }[]; size?: number }) {
+export function GroupAvatar({ members, size = 32 }: { members: { slug?: string; shape: string; color: string; avatarImage?: string | null; avatarPetdex?: string | null; avatarAnimation?: string | null }[]; size?: number }) {
   const visible = members.slice(0, 3);
   const count = members.length - visible.length;
   // Two members read best side by side; three form a triangle; a bigger room keeps the triangle
@@ -116,11 +131,11 @@ export function GroupAvatar({ members, size = 32 }: { members: { slug?: string; 
     <span className="relative inline-block shrink-0" style={{ width: size, height: size }} aria-hidden="true">
       {one ? (
         <span className="absolute" style={{ left: size * 0.1, top: size * 0.1 }}>
-          <Avatar shape={visible[0].shape} color={visible[0].color} picture={visible[0].avatarImage} petdex={visible[0].avatarPetdex} size={size * 0.8} />
+          <Avatar shape={visible[0].shape} color={visible[0].color} picture={visible[0].avatarImage} petdex={visible[0].avatarPetdex} animation={visible[0].avatarAnimation} size={size * 0.8} />
         </span>
       ) : visible.map((member, index) => (
         <span key={member.slug ?? index} className="absolute" style={spots[index]}>
-          <Avatar shape={member.shape} color={member.color} picture={member.avatarImage} petdex={member.avatarPetdex} size={spot} />
+          <Avatar shape={member.shape} color={member.color} picture={member.avatarImage} petdex={member.avatarPetdex} animation={member.avatarAnimation} size={spot} />
         </span>
       ))}
       {count > 0 && (

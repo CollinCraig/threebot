@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { isAvatarColor } from "../shared/avatar-color.mts";
 import { readAdopted } from "./adopted-bots.mts";
 import { AVATAR_BODY_LIMIT, readAvatarImage } from "./avatar-images.mts";
+import { readAvatarAnimation } from "./avatar-animation.mts";
 import { busyBotThreads } from "./auto-update.mts";
 import { createBotEnvironments } from "./bot-environments.mts";
 import { botBadgePng, botFace } from "./bot-icons.mts";
@@ -749,7 +750,7 @@ const botRoutes = createBotRoutes({
     return listRemoteAdoptableProjects({ machines: list, pool: environmentPool, existingAdopted: takenProjects(bots, localId) });
   },
   adoptProject: botWorkspace.adoptProject, releaseAdopted: botWorkspace.releaseAdopted,
-  readAvatarImage, sendBotImage, botFace, botBadgePng, avatarBodyLimit: AVATAR_BODY_LIMIT, codingWorkPatch,
+  readAvatarImage, readAvatarAnimation, sendBotImage, botFace, botBadgePng, avatarBodyLimit: AVATAR_BODY_LIMIT, codingWorkPatch,
   readMemoryFiles, listMemoryNotes, readMemoryNote, saveMemoryFile: botWorkspace.saveMemoryFile,
   memoryTidyPrompt, setMemoryTidy, loadInstructions: botWorkspace.loadInstructions,
   instructionsTarget: botWorkspace.instructionsTarget, saveInstructions: syncAfter(saveInstructions),
