@@ -6,7 +6,8 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
-import { Readable } from "node:stream";
+import { compose, Readable } from "node:stream";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
 /** Cloud metadata services, by name and by the address they answer on. */
 const METADATA = new Set(["metadata.google.internal", "metadata.goog", "fd00:ec2::254", "100.100.100.200", "169.254.170.2"]);
@@ -58,6 +59,10 @@ export async function pinAddress(url: URL): Promise<Pinned> {
 }
 
 const NO_BODY_STATUS = new Set([101, 204, 205, 304]);
+const decoders = new Map([
+  ["gzip", createGunzip], ["x-gzip", createGunzip],
+  ["deflate", createInflate], ["br", createBrotliDecompress],
+]);
 
 /** A fetch-shaped call over node:http(s) that pins the checked address and refuses redirects. */
 export async function pinnedFetch(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
@@ -72,6 +77,7 @@ export async function pinnedFetch(input: string | URL | Request, init: RequestIn
 export async function requestPinned(url: URL, init: RequestInit, pinned: Pinned): Promise<Response> {
   const headers: Record<string, string> = {};
   new Headers(init.headers ?? {}).forEach((value, name) => { headers[name] = value; });
+  headers["accept-encoding"] ??= "gzip, deflate, br";
   const body = typeof init.body === "string" ? init.body : undefined;
   const isHttps = url.protocol === "https:";
   const host = url.hostname.replace(/^\[|\]$/g, "");
@@ -102,7 +108,13 @@ export async function requestPinned(url: URL, init: RequestInit, pinned: Pinned)
           if (Array.isArray(value)) responseHeaders.set(name, value.join(", "));
           else if (typeof value === "string") responseHeaders.set(name, value);
         }
-        const body = NO_BODY_STATUS.has(status) ? null : Readable.toWeb(response) as ReadableStream;
+        const encodings = response.headers["content-encoding"]?.toLowerCase().split(",").map((encoding) => encoding.trim())
+          .filter((encoding) => encoding && encoding !== "identity").reverse() ?? [];
+        const decode = encodings.length && encodings.every((encoding) => decoders.has(encoding));
+        const stream = !NO_BODY_STATUS.has(status) && decode
+          ? encodings.reduce<Readable>((input, encoding) => compose(input, decoders.get(encoding)!()), response)
+          : response;
+        const body = NO_BODY_STATUS.has(status) ? null : Readable.toWeb(stream) as ReadableStream;
         if (!body) response.resume();
         resolve(new Response(body, { status, ...(response.statusMessage ? { statusText: response.statusMessage } : {}), headers: responseHeaders }));
       } catch (error) {

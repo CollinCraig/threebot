@@ -454,7 +454,11 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     };
     return {
       password: { set: await hasPassword(), fromEnv: Boolean(envPassword) },
-      tailscale: { ...ts, authUrl: ts.authUrl ?? null, enabled: Boolean(saved.tailscale?.enabled), fromEnv: envTailnet, users: saved.tailscale?.users ?? [...exposure.tailnetUsers], ...tailnet, savedServe, service },
+      tailscale: {
+        ...ts, authUrl: ts.authUrl ?? null, enabled: Boolean(saved.tailscale?.enabled), fromEnv: envTailnet,
+        users: saved.tailscale?.users ?? [...exposure.tailnetUsers], ...tailnet, savedServe,
+        savedServiceName: savedService?.name, service,
+      },
       tunnel: { enabled: Boolean(saved.tunnel?.enabled), url: tunnel?.url ?? null, error: tunnelError ?? saved.tunnel?.error ?? null, available: Boolean(tunnelBin()) },
     };
   }

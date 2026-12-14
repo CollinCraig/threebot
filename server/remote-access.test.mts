@@ -497,6 +497,13 @@ test("the shared URL turns on in one call, on top of the Tailscale link, and rep
 
   await access.disableTailscaleService();
   assert.deepEqual(calls.at(-1), ["clear", "svc:threebot"]);
+  tsStatus.running = false;
+  tsStatus.dnsName = null;
+  const stopped = (await access.status()).tailscale;
+  assert.equal(stopped.savedServiceName, "svc:threebot");
+  assert.equal(stopped.service.url, null);
+  tsStatus.running = true;
+  tsStatus.dnsName = "box.tail1.ts.net";
   const off = (await access.status()).tailscale;
   assert.equal(off.service.enabled, false);
   assert.equal(off.service.serving, false);

@@ -45,6 +45,7 @@ type NodeRemoteAccess = { tailscale?: {
   fromEnv?: boolean;
   running?: boolean;
   savedServe?: { httpsPort: number; dnsName: string | null };
+  savedServiceName?: string;
   service?: { url?: string | null; name?: string; enabled?: boolean };
 } } | null;
 
@@ -76,8 +77,9 @@ export function primaryNodeAddress(access: NodeRemoteAccess, appUrl: string) {
   }
   // A shared Service can send redemption to a gateway other than the one that minted the ticket.
   const service = tailscale?.service;
-  const sharedName = service?.enabled && service.name?.replace(/^svc:/, "");
-  const shared = sameAddress(service?.url) ||
+  const serviceName = tailscale?.savedServiceName ?? (service?.enabled ? service.name : undefined);
+  const sharedName = serviceName?.replace(/^svc:/, "");
+  const shared = (serviceName && sameAddress(service?.url)) ||
     (sharedName && host.endsWith(".ts.net") && host.split(".")[0] === sharedName);
   return shared ? null : configuredUrl;
 }

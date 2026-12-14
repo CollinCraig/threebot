@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { fetchPinnedPeer, resolvePeerAddress } from "./peer-network.mts";
 
 test("peer DNS permits private LAN and Tailscale addresses and rejects mixed or reserved results", async () => {
@@ -20,6 +21,30 @@ test("peer DNS permits private LAN and Tailscale addresses and rejects mixed or 
     await assert.rejects(resolvePeerAddress(new URL(`https://${address}`), { allowPublic: true }), /reserved|private network/);
   }
   assert.deepEqual(await resolvePeerAddress(url, { allowPublic: true }, lookup([{ address: "8.8.8.8", family: 4 }])), { address: "8.8.8.8", family: 4 });
+});
+
+test("pinned peer requests decode compressed responses through the validated address", async (t) => {
+  const json = JSON.stringify({ ok: true, version: "0.1.53" });
+  const compressed = new Map([
+    ["/gzip", [gzipSync(json), "gzip"] as const],
+    ["/deflate", [deflateSync(json), "deflate"] as const],
+    ["/br", [brotliCompressSync(json), "br"] as const],
+  ]);
+  const server = createServer((req, res) => {
+    const encoded = compressed.get(req.url ?? "");
+    if (!encoded) { res.writeHead(404).end(); return; }
+    const [bytes, encoding] = encoded;
+    res.writeHead(200, { "content-encoding": encoding, "content-length": bytes.length }).end(bytes);
+  }).listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  for (const pathname of compressed.keys()) {
+    const url = new URL(`http://peer.test:${address.port}${pathname}`);
+    const response = await fetchPinnedPeer(url, {}, { address: "127.0.0.1", family: 4 });
+    assert.deepEqual(await response.json(), { ok: true, version: "0.1.53" });
+  }
 });
 
 test("peer requests connect to the vetted IP, retain the original host and do not follow redirects", async (t) => {

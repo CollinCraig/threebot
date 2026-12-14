@@ -143,7 +143,7 @@ test("cluster status and join-code advertise the configured Threebot HTTPS origi
 test("the node address uses active per-machine Serve and rejects a shared or inactive address", () => {
   const url = "https://primary.tail.ts.net:9443";
   const shared = "https://threebot.tail.ts.net";
-  const service = { url: shared };
+  const service = { url: shared, name: "svc:threebot", enabled: true };
   assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: true } }, shared), url);
   assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: false } }, shared + "/"), null);
   assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: false } }, "https://threebot.tail.ts.net."), null);
@@ -154,6 +154,8 @@ test("the node address uses active per-machine Serve and rejects a shared or ina
   const disabled = { tailscale: { enabled: false, running: true, savedServe: { dnsName: "primary.tail.ts.net", httpsPort: 9443 } } };
   assert.equal(primaryNodeAddress(disabled, "https://primary.tail.ts.net.:9443"), null);
   assert.equal(primaryNodeAddress(disabled, "https://primary.tail.ts.net:8443"), "https://primary.tail.ts.net:8443");
+  const stopped = { tailscale: { running: false, savedServiceName: "svc:threebot", service: { enabled: false, url: null } } };
+  assert.equal(primaryNodeAddress(stopped, "https://threebot.tail.ts.net."), null);
   assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: false } }, "https://private.gateway.example"), "https://private.gateway.example");
 });
 

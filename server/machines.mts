@@ -59,6 +59,7 @@ type Cached = {
   lastSeenAt?: string | null; probedAt?: number;
   describedOrigins?: string; descriptorLabel?: string; confirmedHosts?: string[];
   identities?: Record<string, string>;
+  tailnetAliases?: Record<string, string>;
   health?: { status: ThreebotStatus; url?: string; httpStatus?: number; checkedAt: number; candidates: string };
 };
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -141,6 +142,10 @@ function matchingPeer(peers: TailscalePeer[], origins: URL[], cachedHost: string
 
 function peerHosts(peer: TailscalePeer) {
   return [peer.dnsName, peer.hostName, ...peer.ips].map(normalizedHost);
+}
+
+function serveOrigins(host: string) {
+  return TAILSCALE_SERVE_HTTPS_PORTS.map((port) => new URL(tailnetUrl(host, port)));
 }
 
 function threebotFields(entry: Cached): Pick<Machine, "threebotVersion" | "threebotUrl" | "threebotStatus" | "threebotHttpStatus" | "threebotUnreachableUrl"> {
@@ -335,11 +340,8 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     }
     const error = results.find((result) => result.origin === entry.threebotUrl && result.httpStatus !== undefined)
       ?? results.find((result) => result.httpStatus !== undefined);
-    if (!error && (deadline.aborted || identityPending)) {
-      if (previous?.status !== "unreachable") entry.health = { status: "unknown", checkedAt, candidates };
-      return;
-    }
-    const status = error || previous?.status === "unreachable" || entry.threebotUrl || entry.threebotVersion ? "unreachable" : "not_detected";
+    const known = previous?.status === "unreachable" || entry.threebotUrl || entry.threebotVersion;
+    const status = error || known ? "unreachable" : deadline.aborted || identityPending ? "unknown" : "not_detected";
     entry.health = { status, url: error?.origin ?? previous?.url, httpStatus: error?.httpStatus, checkedAt, candidates };
   }
 
@@ -392,7 +394,10 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     const machines: Machine[] = [local];
     const seen = new Set([local.environmentId]);
     const peers = tsPeers.filter((peer) => isTailnetHost(normalizedHost(peer.dnsName)));
-    type Source = { id: string; entry: Cached; origins: URL[]; configured: URL | null; link?: PeerLink; directOnline?: boolean };
+    type Source = {
+      id: string; entry: Cached; origins: URL[]; configured: URL | null; link?: PeerLink; directOnline?: boolean;
+      aliases: Map<string, string>; extraOrigins: URL[];
+    };
     const sources: Source[] = [];
 
     for (const link of links ?? []) {
@@ -400,14 +405,32 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       seen.add(link.environmentId);
       const configured = URL.parse(routes[link.environmentId]?.baseUrl ?? "");
       const origins = linkOrigins([...(configured ? [configured.href] : []), ...(link.urls ?? [])]);
-      sources.push({ id: link.environmentId, link, configured, origins, entry: store[link.environmentId] ??= {} });
+      sources.push({ id: link.environmentId, link, configured, origins, entry: store[link.environmentId] ??= {}, aliases: new Map(), extraOrigins: [] });
     }
     for (const [id, route] of Object.entries(routes)) {
       if (!ID.test(id) || seen.has(id)) continue;
       seen.add(id);
       const configured = URL.parse(route.baseUrl);
       const origins = configured ? linkOrigins([configured.href]) : [];
-      sources.push({ id, configured, origins, entry: store[id] ??= {} });
+      sources.push({ id, configured, origins, entry: store[id] ??= {}, aliases: new Map(), extraOrigins: [] });
+    }
+
+    // Exact linked Tailnet addresses can expand into health checks on the supported Serve ports
+    // even if the Tailscale roster is unavailable. Verify identities on those same ports.
+    for (const source of sources) {
+      const { entry, origins, aliases } = source;
+      for (const url of origins) {
+        const host = normalizedHost(url.hostname);
+        const peer = peers.find((candidate) => peerHosts(candidate).includes(host));
+        const canonical = peer ? normalizedHost(peer.dnsName) : isTailnetHost(host) ? host : entry.tailnetAliases?.[host];
+        if (canonical && isTailnetHost(canonical)) aliases.set(host, canonical);
+      }
+      entry.tailnetAliases = Object.fromEntries(aliases);
+      source.extraOrigins = [...new Set(aliases.values())].flatMap(serveOrigins);
+      const remembered = URL.parse(entry.threebotUrl ?? "");
+      if (remembered && [...aliases.values()].includes(normalizedHost(remembered.hostname)) && remoteNodeOrigin(remembered.href)) {
+        source.extraOrigins.push(remembered);
+      }
     }
 
     // Gather T3 identities before assigning gateway addresses. A relay or a user-visible name can
@@ -460,11 +483,16 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       Number(deferredPeers.has(normalizedHost(b.dnsName))) - Number(deferredPeers.has(normalizedHost(a.dnsName))));
     function probePeer(peer: TailscalePeer) {
       const host = normalizedHost(peer.dnsName);
-      return Promise.all(TAILSCALE_SERVE_HTTPS_PORTS.map((port) => metadata(new URL(tailnetUrl(host, port)))));
+      const remembered = sources.flatMap(({ entry }) => {
+        const url = URL.parse(entry.threebotUrl ?? "");
+        return url && normalizedHost(url.hostname) === host && remoteNodeOrigin(url.href) ? [url] : [];
+      });
+      return Promise.all([...serveOrigins(host), ...remembered].map((url) => metadata(url)));
     }
     async function probeSource(source: Source) {
       const { id, entry, origins, configured, link } = source;
       const direct = configured && metadata(configured, true);
+      const extras = Promise.all(source.extraOrigins.map((url) => metadata(url)));
       if (link) {
         // The link's status describes T3, not the gateway. Check private linked origins even when
         // the relay is offline, and always verify a configured direct route separately.
@@ -483,21 +511,29 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
           entry.alwaysOn ??= !entry.laptop;
         }
       }
+      await extras;
     }
     const prioritySources = [...sources].sort((a, b) =>
       Number(b.entry.health?.status === "unknown") - Number(a.entry.health?.status === "unknown"));
+    const referencedPeers = onlinePeers.filter((peer) => referenced.has(normalizedHost(peer.dnsName)));
+    const metadataChecks: Array<Promise<unknown>> = [];
+    // Interleave referenced peers and linked sources so neither class fills the request slots.
+    for (let index = 0; index < Math.max(prioritySources.length, referencedPeers.length); index++) {
+      const peer = referencedPeers[index];
+      const source = prioritySources[index];
+      if (peer) metadataChecks.push(probePeer(peer));
+      if (source) metadataChecks.push(probeSource(source));
+    }
     await Promise.all([
-      ...prioritySources.map(probeSource),
-      ...onlinePeers.filter((peer) => referenced.has(normalizedHost(peer.dnsName))).map(probePeer),
-      ...onlinePeers.filter((peer) => !referenced.has(normalizedHost(peer.dnsName))).map(probePeer),
+      ...metadataChecks, ...onlinePeers.filter((peer) => !referenced.has(normalizedHost(peer.dnsName))).map(probePeer),
     ]);
 
     // Keep positive identity observations per origin. A successful descriptor at one port cannot
     // erase a conflicting identity previously seen on another port whose descriptor is cached.
-    for (const { id, entry, origins, configured } of sources) {
+    for (const { id, entry, origins, configured, extraOrigins } of sources) {
       const confirmed = new Set<string>();
       const remembered: Record<string, string> = {};
-      for (const url of configured ? [...origins, configured] : origins) {
+      for (const url of [...origins, ...extraOrigins, ...(configured ? [configured] : [])]) {
         const current = resultsByOrigin.get(url.origin)?.descriptor;
         const environmentId = current?.environmentId ?? entry.identities?.[url.origin];
         if (!environmentId || !ID.test(environmentId)) continue;
@@ -566,7 +602,7 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       return incompleteHosts.has(host) || waitingHosts.has(host);
     };
     for (const source of sources) {
-      const { id, entry, origins, configured, link } = source;
+      const { id, entry, origins, configured, link, aliases } = source;
       const wrong = new Set<string>();
       for (const [host, identities] of observations) {
         if (identities.size > 1 || !identities.has(id)) wrong.add(host);
@@ -575,9 +611,21 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
         const owner = owners.get(normalizedHost(peer.dnsName));
         if (owner !== undefined && owner !== id) for (const alias of peerHosts(peer)) wrong.add(alias);
       }
+      const pendingTailnet = new Set<string>();
+      for (const [alias, canonical] of aliases) {
+        if (wrong.has(alias)) wrong.add(canonical);
+        if (incompleteHosts.has(alias) || waitingHosts.has(alias)) pendingTailnet.add(canonical);
+      }
+      for (const [alias, canonical] of aliases) {
+        if (wrong.has(canonical)) wrong.add(alias);
+      }
       forgetWrongHosts(entry, wrong);
-      const usable = origins.filter((url) => !wrong.has(normalizedHost(url.hostname)) && !waiting(url));
-      const routeUrl = configured && !wrong.has(normalizedHost(configured.hostname)) && !waiting(configured) ? configured : null;
+      const waitingForIdentity = (url: URL) => {
+        const canonical = aliases.get(normalizedHost(url.hostname));
+        return waiting(url) || Boolean(canonical && (incompleteHosts.has(canonical) || pendingTailnet.has(canonical)));
+      };
+      const usable = origins.filter((url) => !wrong.has(normalizedHost(url.hostname)) && !waitingForIdentity(url));
+      const routeUrl = configured && !wrong.has(normalizedHost(configured.hostname)) && !waitingForIdentity(configured) ? configured : null;
       const verified = peers.find((peer) => owners.get(normalizedHost(peer.dnsName)) === id && !wrong.has(normalizedHost(peer.dnsName)));
       const tailnetHost = verified ? normalizedHost(verified.dnsName) : usable.map((url) => normalizedHost(url.hostname)).find(isTailnetHost);
       if (tailnetHost) entry.tailscaleHost = tailnetHost;
@@ -602,10 +650,11 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
         canAutoPair: localCanPairClient && route === "linked" && online && (!link?.access || link.access === "full-access"),
         canStreamLinked: localCanStreamLinked && route === "linked" && online,
         canHandoff: entry.canHandoff === true, scheduledTaskGateScripts: entry.scheduledTaskGateScripts === true,
-        tailscaleHost: entry.tailscaleHost && !waitingHosts.has(normalizedHost(entry.tailscaleHost)) ? entry.tailscaleHost : null,
+        tailscaleHost: entry.tailscaleHost && !waitingHosts.has(normalizedHost(entry.tailscaleHost)) &&
+          !pendingTailnet.has(normalizedHost(entry.tailscaleHost)) ? entry.tailscaleHost : null,
       };
       machines.push(machine);
-      const identityPending = origins.some(waiting) || Boolean(peerFor(source, waitingPeers));
+      const identityPending = origins.some(waitingForIdentity) || Boolean(peerFor(source, waitingPeers));
       checkGateway(machine, entry, usable, routeUrl, tailnetHost, identityPending);
     }
 

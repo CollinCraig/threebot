@@ -465,6 +465,71 @@ test("a matching configured descriptor cannot clear a cached conflict on another
   assert.equal((await machines.list({ refreshHealth: true })).machines[1].threebotUrl, alternate);
 });
 
+test("losing the Tailscale roster cannot erase an identity conflict found on a Serve port", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-missing-roster-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const t3 = `https://${windowsHost}:8443`;
+  const other = `https://${windowsHost}:9443`;
+  const descriptors: Record<string, object> = { [t3]: windows, [other]: { environmentId: "other" } };
+  const net = network(descriptors, { [other]: "0.1.53" });
+  let hasRoster = true;
+  const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher,
+    tailscalePeers: async () => { if (!hasRoster) throw new Error("Tailscale is unavailable"); return [windowsPeer]; },
+    listLinks: async () => [link("win", "Windows", "reachable", [t3])],
+  });
+  assert.equal((await machines.list()).machines[1].threebotUrl, null);
+  hasRoster = false;
+  delete descriptors[other];
+  assert.equal((await machines.list({ refreshHealth: true })).machines[1].threebotUrl, null);
+  assert.equal(net.asked.filter((url) => url === other + "/.well-known/t3/environment").length, 2);
+  assert.ok(!net.asked.includes(other + "/api/health"));
+});
+
+test("a known gateway remains unreachable during a Serve metadata timeout", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-known-serve-timeout-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const t3 = `https://${windowsHost}:9443`;
+  const gateway = `https://${windowsHost}:8443`;
+  const net = network({ [t3]: windows }, { [gateway]: "0.1.53" });
+  let healthy = true;
+  const machines = createMachines({ ...windowsDiscovery, appDir,
+    tailscalePeers: async () => [windowsPeer], listLinks: async () => [link("win", "Windows", "reachable", [t3])],
+    fetcher: async (url, init) => {
+      if (!healthy && url.startsWith(gateway + "/")) await delay(5000, undefined, { signal: init.signal ?? undefined });
+      return net.fetcher(url, init);
+    },
+  });
+  assert.equal((await machines.list()).machines[1].threebotStatus, "detected");
+  healthy = false;
+  const [, unreachable] = (await machines.list({ refreshHealth: true })).machines;
+  assert.equal(unreachable.status, "online");
+  assert.equal(unreachable.threebotStatus, "unreachable");
+  assert.equal(unreachable.threebotUnreachableUrl, gateway);
+  assert.equal(unreachable.threebotHttpStatus, undefined);
+});
+
+test("referenced peer metadata starts alongside a full queue of linked addresses", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-referenced-budget-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const busy = Array.from({ length: 32 }, (_, index) =>
+    link(`busy-${index}`, `Busy ${index}`, "reachable", [`http://busy-${index}.home.arpa:3773`]));
+  const t3 = `https://${windowsHost}:9443`;
+  const gateway = `https://${windowsHost}:8443`;
+  const net = network({ [relay]: windows, [t3]: windows }, { [gateway]: "0.1.53" });
+  const machines = createMachines({ ...windowsDiscovery, appDir,
+    tailscalePeers: async () => [windowsPeer], listLinks: async () => [...busy, link("win", "Windows", "reachable", [relay])],
+    fetcher: async (url, init) => {
+      if (new URL(url).hostname.startsWith("busy-")) await delay(5000, undefined, { signal: init.signal ?? undefined });
+      if (url === t3 + "/.well-known/t3/environment") await delay(1000, undefined, { signal: init.signal ?? undefined });
+      return net.fetcher(url, init);
+    },
+  });
+  for (const refreshHealth of [false, true]) {
+    const { machines: list } = await machines.list({ refreshHealth });
+    assert.equal(list.at(-1)?.threebotUrl, gateway);
+  }
+});
+
 test("discovery holds request slots until health response bodies finish", async (t) => {
   const appDir = await mkdtemp(path.join(tmpdir(), "machines-probe-body-"));
   t.after(() => rm(appDir, { recursive: true, force: true }));
