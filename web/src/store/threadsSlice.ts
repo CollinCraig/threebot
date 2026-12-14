@@ -327,7 +327,11 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
       else if (ev.type === "run.created" || ev.type === "run.updated") patchThread(threadId, (d) => ({ ...d, runs: { ...d.runs, [ev.payload.id]: ev.payload } }));
       else if (ev.type === "runtime-request.updated") patchThread(threadId, (d) => ({ ...d, requests: { ...d.requests, [ev.payload.id]: ev.payload } }));
       else if (ev.type === "subagent.updated") {
-        patchThread(threadId, (d) => ({ ...d, subagents: { ...d.subagents, [ev.payload.id]: { ...d.subagents?.[ev.payload.id], ...ev.payload } } }));
+        patchThread(threadId, (d) => {
+          const next = { ...d.subagents?.[ev.payload.id], ...ev.payload };
+          if (ev.payload.parked !== true) delete next.parked;
+          return { ...d, subagents: { ...d.subagents, [ev.payload.id]: next } };
+        });
         if (ev.payload.childThreadId) void loadThreadFamily(threadId);
       } else if (["thread.settled", "thread.unsettled", "thread.snoozed", "thread.unsnoozed"].includes(ev.type)) {
         flushThreadItems();

@@ -106,7 +106,7 @@ export type WorkState = {
   /** The latest rollback that failed, matched to the command that asked for it. */
   rollbackFailure: { requestId: string; message: string } | null;
   background: boolean;
-  children: { id: string; status: string }[];
+  children: { id: string; status: string; parked?: boolean }[];
   planTurnVersion: number;
 };
 export const emptyWorkState = (): WorkState => ({
@@ -375,7 +375,7 @@ const childActive = (status: string) =>
 function decodeChild(value: unknown) {
   const r = record(value);
   return typeof r.id === "string" && typeof r.status === "string"
-    ? { id: r.id, status: r.status }
+    ? { id: r.id, status: r.status, ...(r.parked === true ? { parked: true } : {}) }
     : null;
 }
 function replace<T extends { id: string }>(values: T[], next: T | null): T[] {

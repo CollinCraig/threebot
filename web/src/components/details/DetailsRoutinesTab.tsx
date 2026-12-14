@@ -94,6 +94,7 @@ export function RoutineRow({ task, onOpen }: { task: ScheduledTask; onOpen: () =
   const streak = observedFailureStreak({ task, runRef: knownRun, stale, local, thread });
   // T3's own dispatch record travels with the task, wherever it lives; the live run and the streak do not.
   const failed = task.lastRunStatus === "failed" || (currentRun && (thread?.activityRunStatus ?? thread?.status) === "failed");
+  const queued = task.lastRunStatus === "succeeded" && task.lastRunQueued === true;
   // One line, most specific first: a run state this gateway cannot vouch for comes before anything
   // that would present an old run as current, then what the user decided (policy, pause), then a
   // verified streak, and only then T3's dispatch status, which says nothing about the outcome.
@@ -103,7 +104,8 @@ export function RoutineRow({ task, onOpen }: { task: ScheduledTask; onOpen: () =
         : !task.enabled ? "Paused · "
           : streak >= REPEATED_FAILURE_THRESHOLD ? `${streak} observed failures · `
             : failed ? "Failed · "
-              : "";
+              : queued ? "Queued · "
+                : "";
   const showingFailure = !needsAttention && !(stale && !!knownRun) && !task.blockedByPolicy && task.enabled && (streak >= REPEATED_FAILURE_THRESHOLD || failed);
   const stateTone = needsAttention ? "text-attention" : showingFailure ? "text-danger" : "text-muted";
   const toggle = async (enabled: boolean) => {

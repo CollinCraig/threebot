@@ -12,7 +12,7 @@ const bundle = await buildOnce({ configFile: false, logLevel: 'silent', plugins:
 }], build: { ssr: 'virtual:family-library-test', write: false }, ssr: { noExternal: true } });
 const entry = entryChunk(bundle);
 assert.ok(entry);
-const { variantShape, threadIdentity, localAncestors, subagentTarget, subagentStatus, agentStatus, threadLink, conversationLibrary } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString('base64')}`);
+const { variantShape, threadIdentity, localAncestors, subagentTarget, subagentDisplayStatus, subagentStatus, agentStatus, supplementSubagents, threadLink, conversationLibrary } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString('base64')}`);
 const bot = { mainThreadId: 'root', name: 'App', shape: 'star', color: 'purple' };
 const threads = {
   root: { id: 'root', title: 'App', lineage: { parentThreadId: null } },
@@ -53,6 +53,25 @@ test('remote delegates with no local child use their exact environment and threa
 test('cancelled, stopped, failed and queued work are never labelled Done', () => {
   assert.equal(subagentStatus('completed'),'Done');
   for (const status of ['cancelled','interrupted','failed','queued','waiting']) assert.notEqual(subagentStatus(status),'Done');
+});
+
+test('parked idle subagents display as waiting while non-parked idle and other statuses stay unchanged', () => {
+  assert.equal(subagentDisplayStatus('idle', true), 'waiting');
+  assert.equal(subagentStatus(subagentDisplayStatus('idle', true)), 'Waiting');
+  assert.equal(subagentDisplayStatus('idle', false), 'idle');
+  assert.equal(subagentDisplayStatus('idle', undefined), 'idle');
+  assert.equal(subagentStatus(subagentDisplayStatus('idle')), 'Idle');
+  for (const status of ['running', 'waiting', 'completed', 'failed', 'cancelled']) {
+    assert.equal(subagentDisplayStatus(status, true), status);
+  }
+  const [parkedItem, plainItem] = supplementSubagents([], [
+    { id: 'worker-parked', status: 'idle', parked: true, title: 'Swarm worker', updatedAt: '2026-10-30T10:00:00Z' },
+    { id: 'worker-idle', status: 'idle', title: 'Idle worker', updatedAt: '2026-10-30T10:00:00Z' },
+  ], 'root');
+  assert.equal(parkedItem.status, 'idle');
+  assert.equal(parkedItem.parked, true);
+  assert.equal(plainItem.status, 'idle');
+  assert.equal(plainItem.parked, undefined);
 });
 
 test('settlement, native child completion and newer subagent events resolve truthfully', () => {

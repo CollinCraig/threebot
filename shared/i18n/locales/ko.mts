@@ -658,6 +658,7 @@ export const catalog: MessageCatalog = {
   "cards.secret.decline": "거절",
   "cards.secret.showField": "{label} 표시",
   "cards.secret.hideField": "{label} 숨기기",
+  "cards.secret.optionalField": "{label} (선택 사항)",
   "cards.secret.openHost": "{host} 열기",
   "cards.receipt.title": "작업 영수증",
   "cards.receipt.summary": "{bot}에서 {count, plural, other {작업 #개}}를 완료했어요",
