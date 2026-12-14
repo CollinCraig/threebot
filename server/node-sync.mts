@@ -14,6 +14,7 @@ import { lstat, mkdir, readdir, readFile, rename, stat, unlink, utimes, writeFil
 import path from "node:path";
 import { withFileLock } from "./file-lock.mts";
 import { safeOrigin } from "./machines.mts";
+import { fetchPinnedPeer, resolvePeerAddress } from "./peer-network.mts";
 
 export type ClusterPeer = {
   id: string;
@@ -21,6 +22,7 @@ export type ClusterPeer = {
   url: string;
   lastSyncedAt: string | null;
   lastError: string | null;
+  requirePrivate?: boolean;
 };
 
 export type ClusterConfig = {
@@ -178,7 +180,8 @@ export function createNodeSync({
   beforeManifest,
   applyFile,
   onApplied,
-  fetcher = fetch,
+  fetcher,
+  publicPeerOrigins = (process.env.THREEBOT_CLUSTER_PEER_ORIGINS ?? "").split(/[\s,]+/),
   now = Date.now,
 }: {
   botsRoot: string;
@@ -192,10 +195,21 @@ export function createNodeSync({
   applyFile?: (path: string, write: () => Promise<boolean>) => Promise<boolean>;
   onApplied?: (paths: string[]) => Promise<unknown> | unknown;
   fetcher?: FetchFn;
+  publicPeerOrigins?: string[];
   now?: () => number;
 }) {
   const configFile = path.join(appDir, "machines", "cluster.json");
+  const configuredOrigins = new Set(publicPeerOrigins.map(safeOrigin).filter(Boolean));
   let ticket: JoinTicket | null = null;
+
+  async function checkedPeer(origin: string, legacyOrPublic = false) {
+    const url = new URL(origin);
+    try {
+      return await resolvePeerAddress(url, { allowPublic: legacyOrPublic || configuredOrigins.has(origin), allowLoopback: true });
+    } catch (error) {
+      throw failure((error as Error).message);
+    }
+  }
   let cachedConfig: ClusterConfig | null = null;
 
   async function loadConfig(): Promise<ClusterConfig> {
@@ -245,14 +259,17 @@ export function createNodeSync({
   /** Redeem a join code from a joining peer, transferring cluster token + vault key + session secret. */
   async function redeemJoinCode(input: { code: string; id: string; label: string; url: string }) {
     const code = String(input?.code ?? "").trim();
-    if (!ticket || now() > ticket.expiresAt || !eqSecret(code, ticket.code)) {
+    const issued = ticket;
+    if (!issued || now() > issued.expiresAt || !eqSecret(code, issued.code)) {
       throw failure("Invalid or expired node join code.", 401);
     }
     const origin = safeOrigin(input.url);
     if (!origin) throw failure("Peer URL must be HTTPS or loopback HTTP.");
+    await checkedPeer(origin);
+    if (ticket !== issued || now() > issued.expiresAt) throw failure("Invalid or expired node join code.", 401);
     ticket = null; // One-time use
     const cfg = await loadConfig();
-    const peer: ClusterPeer = { id: String(input.id || origin), label: String(input.label || new URL(origin).hostname), url: origin, lastSyncedAt: null, lastError: null };
+    const peer: ClusterPeer = { id: String(input.id || origin), label: String(input.label || new URL(origin).hostname), url: origin, lastSyncedAt: null, lastError: null, requirePrivate: true };
     cfg.peers = [...cfg.peers.filter((p) => p.url !== origin && p.id !== peer.id), peer];
     await saveConfig(cfg);
     const vaultKeyBase64 = existsSync(vaultKeyFile) ? (await readFile(vaultKeyFile)).toString("base64") : null;
@@ -264,13 +281,16 @@ export function createNodeSync({
   async function joinPeer({ peerUrl, code, self }: { peerUrl: string; code: string; self: { id: string; label: string; url: string } }) {
     const origin = safeOrigin(peerUrl);
     if (!origin) throw failure("Peer URL must be HTTPS or loopback HTTP.");
-    const res = await fetcher(`${origin}/api/cluster/redeem`, {
+    const address = await checkedPeer(origin);
+    const target = `${origin}/api/cluster/redeem`;
+    const init: RequestInit = {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(15_000),
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ code: code.trim(), ...self }),
-    });
+    };
+    const res = await (fetcher ? fetcher(target, init) : fetchPinnedPeer(new URL(target), init, address));
     const body = await res.json().catch(() => null);
     if (!res.ok || typeof body?.clusterToken !== "string") {
       throw failure(body?.error ?? `Peer refused join (HTTP ${res.status})`, res.status === 401 ? 401 : 502);
@@ -278,7 +298,7 @@ export function createNodeSync({
     const cfg = await loadConfig();
     cfg.clusterId = String(body.clusterId ?? cfg.clusterId);
     cfg.clusterToken = body.clusterToken;
-    const peer: ClusterPeer = { id: String(body.peerId ?? new URL(origin).hostname), label: String(body.peerLabel ?? new URL(origin).hostname), url: origin, lastSyncedAt: null, lastError: null };
+    const peer: ClusterPeer = { id: String(body.peerId ?? new URL(origin).hostname), label: String(body.peerLabel ?? new URL(origin).hostname), url: origin, lastSyncedAt: null, lastError: null, requirePrivate: true };
     cfg.peers = [...cfg.peers.filter((p) => p.url !== origin), peer];
     await saveConfig(cfg);
 
@@ -415,8 +435,14 @@ export function createNodeSync({
   /** Bidirectional sync with one peer node: pulls newer files and pushes our newer files. */
   async function syncWithPeer(peer: ClusterPeer): Promise<{ pulled: number; pushed: number }> {
     const cfg = await loadConfig();
+    const origin = safeOrigin(peer.url);
+    if (!origin) throw failure("Peer URL must be HTTPS or loopback HTTP.");
+    // Origins already paired before the private-destination check stay explicitly trusted.
+    const address = await checkedPeer(origin, !peer.requirePrivate);
+    const request = (pathname: string, init: RequestInit) => fetcher
+      ? fetcher(origin + pathname, init) : fetchPinnedPeer(new URL(origin + pathname), init, address);
     const headers = { authorization: `Bearer ${cfg.clusterToken}` };
-    const manifestRes = await fetcher(`${peer.url}/api/cluster/manifest`, { redirect: "error", signal: AbortSignal.timeout(15_000), headers });
+    const manifestRes = await request("/api/cluster/manifest", { redirect: "error", signal: AbortSignal.timeout(15_000), headers });
     if (!manifestRes.ok) throw new Error(`Peer manifest HTTP ${manifestRes.status}`);
     const remoteList = ((await manifestRes.json())?.files ?? []) as SyncFileEntry[];
     const localList = await manifest();
@@ -431,7 +457,7 @@ export function createNodeSync({
     for (const remote of remoteList) {
       if (!isAllowedSyncPath(remote.path)) continue;
       if (!incomingWins(localMap.get(remote.path), remote)) continue;
-      const res = await fetcher(`${peer.url}/api/cluster/file?path=${encodeURIComponent(remote.path)}`, { redirect: "error", signal: AbortSignal.timeout(20_000), headers });
+      const res = await request(`/api/cluster/file?path=${encodeURIComponent(remote.path)}`, { redirect: "error", signal: AbortSignal.timeout(20_000), headers });
       if (!res.ok) continue;
       const bytes = Buffer.from(await res.arrayBuffer());
       if (createHash("sha256").update(bytes).digest("hex") !== remote.sha256) continue;
@@ -449,7 +475,7 @@ export function createNodeSync({
       if (remote && !incomingWins(remote, local)) continue;
       const data = await readSyncFile(local.path);
       if (!data || data.sha256 !== local.sha256) continue;
-      const res = await fetcher(`${peer.url}/api/cluster/file`, {
+      const res = await request("/api/cluster/file", {
         method: "PUT",
         redirect: "error",
         signal: AbortSignal.timeout(20_000),

@@ -31,6 +31,30 @@ test("isAllowedSyncPath allows portable Bot/state files and blocks secrets and t
   assert.equal(isAllowedSyncPath("scout/.git/HEAD"), false);
 });
 
+test("node join sends codes only to private or explicitly configured HTTPS peers", async (t) => {
+  const { root, ...files } = await makeNode("node-sync-secure-");
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const publicOrigin = "https://8.8.8.8";
+  const calls: string[] = [];
+  const fetcher = async (url: string, init?: RequestInit) => {
+    calls.push(url);
+    assert.equal(init?.redirect, "error");
+    return new Response(null, { status: 401 });
+  };
+  const sync = createNodeSync({ botsRoot: root, ...files, fetcher, publicPeerOrigins: [] });
+  const code = (await sync.createJoinCode()).code;
+  const self = { id: "local", label: "Local", url: "https://100.64.0.11" };
+  for (const peerUrl of [publicOrigin, "http://192.168.1.2", "https://169.254.169.254", "https://user:pass@192.168.1.2"]) {
+    await assert.rejects(sync.joinPeer({ peerUrl, code, self }));
+  }
+  await assert.rejects(sync.redeemJoinCode({ ...self, code, url: publicOrigin }), /private network/);
+  assert.deepEqual(calls, []);
+  await sync.redeemJoinCode({ ...self, code });
+  const configured = createNodeSync({ botsRoot: root, ...files, fetcher, publicPeerOrigins: [publicOrigin] });
+  await assert.rejects(configured.joinPeer({ peerUrl: publicOrigin, code, self }), /Peer refused join/);
+  assert.deepEqual(calls, [publicOrigin + "/api/cluster/redeem"]);
+});
+
 test("joinPeer bootstraps vault key and bidirectional sync resolves bot.json conflicts by placementEpoch", async () => {
   const nas = await makeNode("node-nas-");
   const m5 = await makeNode("node-m5-");
@@ -78,7 +102,7 @@ test("joinPeer bootstraps vault key and bidirectional sync resolves bot.json con
     });
 
     const { code } = await nasSync.createJoinCode();
-    await m5Sync.joinPeer({ peerUrl: "https://nas.ts.net", code, self: { id: "env-m5", label: "Air M5", url: "https://m5.ts.net" } });
+    await m5Sync.joinPeer({ peerUrl: "https://100.64.0.10", code, self: { id: "env-m5", label: "Air M5", url: "https://100.64.0.11" } });
 
     // M5 received the vault key, vault ciphertext, session secret, and Ops bot!
     assert.equal((await readFile(m5.vaultKeyFile)).toString(), "0123456789abcdef0123456789abcdef");
@@ -167,7 +191,7 @@ test("a peer receives canonical skills and projects them itself", async () => {
     });
 
     const { code } = await nasSync.createJoinCode();
-    await m5Sync.joinPeer({ peerUrl: "https://nas.ts.net", code, self: { id: "env-m5", label: "Air M5", url: "https://m5.ts.net" } });
+    await m5Sync.joinPeer({ peerUrl: "https://100.64.0.10", code, self: { id: "env-m5", label: "Air M5", url: "https://100.64.0.11" } });
 
     assert.equal(await readFile(path.join(m5.root, "ops", ".bot", "skills", "demo", "SKILL.md"), "utf8"), "---\nname: Demo\n---\n");
     assert.equal(await readFile(path.join(m5.root, "ops", ".agents", "skills", "demo", "SKILL.md"), "utf8"), "---\nname: Demo\n---\n", "projected here");
@@ -279,7 +303,7 @@ test("linked memory/ keeps syncing, a refused skill link does not abort peer syn
   };
   const m5Sync = createNodeSync({ botsRoot: m5.root, appDir: m5.appDir, vaultFile: m5.vaultFile, vaultKeyFile: m5.vaultKeyFile, sessionSecretFile: m5.sessionSecretFile, fetcher: inMemoryFetch });
   const { code } = await nasSync.createJoinCode();
-  const joined = await m5Sync.joinPeer({ peerUrl: "https://nas.ts.net", code, self: { id: "env-m5", label: "Air M5", url: "https://m5.ts.net" } });
+  const joined = await m5Sync.joinPeer({ peerUrl: "https://100.64.0.10", code, self: { id: "env-m5", label: "Air M5", url: "https://100.64.0.11" } });
   assert.equal(await readFile(path.join(linkedMemTarget, "MEMORY.md"), "utf8"), "# Synced via link\n", "linked memory/ keeps syncing");
   assert.equal(await readFile(path.join(m5.root, "good", ".bot", "skills", "ok", "SKILL.md"), "utf8"), "---\nname: Good\n---\n", "other bots' skills still pull after a refused skill link");
   assert.deepEqual(await readdir(blockedSkillsTarget), [], "linked .bot/skills stays untouched");

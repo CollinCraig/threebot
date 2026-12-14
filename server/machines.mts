@@ -7,12 +7,16 @@
 // - "linked": through the local T3, which streams threads (`linkThreadStream`) or forwards MCP calls.
 // - "none": link expired, or discovered on Tailscale without a link/direct session yet.
 import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import path from "node:path";
 import type { T3PairClientResult } from "./t3-adapter.mts";
-import type { TailscalePeer } from "./remote-access.mts";
+import { TAILSCALE_SERVE_HTTPS_PORTS, tailnetUrl, type TailscalePeer } from "./remote-access.mts";
+import { fetchPinnedPeer, isPrivatePeerAddress, resolvePeerAddress } from "./peer-network.mts";
+import { withTimeout } from "./timeout.mts";
 
 export type MachineStatus = "online" | "asleep" | "unreachable" | "expired";
 export type MachineRoute = "local" | "direct" | "linked" | "none";
+export type ThreebotStatus = "detected" | "unreachable" | "not_detected" | "unknown";
 export type Machine = {
   environmentId: string; label: string; local: boolean; status: MachineStatus; lastSeenAt: string | null;
   t3Version: string | null; threebotVersion: string | null; laptop: boolean; route: MachineRoute; paired: boolean;
@@ -31,6 +35,10 @@ export type Machine = {
   scheduledTaskGateScripts?: boolean;
   /** Reachable Threebot gateway URL on that machine (HTTPS on Tailnet or HTTP :3780). */
   threebotUrl?: string | null;
+  threebotStatus?: ThreebotStatus;
+  threebotHttpStatus?: number;
+  /** Address that returned an error, or the last address that answered as Threebot. */
+  threebotUnreachableUrl?: string;
   /** Tailscale MagicDNS hostname when this machine is on the same tailnet. */
   tailscaleHost?: string | null;
 };
@@ -49,14 +57,31 @@ type Cached = {
   label?: string; t3Version?: string | null; threebotVersion?: string | null; threebotUrl?: string | null;
   laptop?: boolean; alwaysOn?: boolean; canHandoff?: boolean; scheduledTaskGateScripts?: boolean; tailscaleHost?: string | null;
   lastSeenAt?: string | null; probedAt?: number;
+  describedOrigins?: string; descriptorLabel?: string; confirmedHosts?: string[]; wrongHosts?: string[];
+  health?: { status: ThreebotStatus; url?: string; httpStatus?: number; checkedAt: number; candidates: string };
 };
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+type HealthResult = { origin: string; version?: string; httpStatus?: number };
 
 const ID = /^[a-zA-Z0-9_-]{1,128}$/;
 const PROBE_EVERY = 10 * 60_000;
+const RETRY_HEALTH_AFTER = 15_000;
 const THREEBOT_PORT = 3780;
-const THREEBOT_HTTPS_PORTS = [8443, 443, 8444];
+const MAX_LINK_ORIGINS = 8;
+const MAX_HEALTH_ORIGINS = 24;
+const DISCOVERY_BUDGET = 12_000;
+const DISCOVERY_CONCURRENCY = 32;
 const failure = (message: string, status = 400) => Object.assign(new Error(message), { status });
+const normalizedHost = (host: string) => host.toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+const isRelayHost = (host: string) => host === "t3coderelay.com" || host.endsWith(".t3coderelay.com");
+const isTailnetHost = (host: string) => /^(?:[a-z0-9-]+\.)+ts\.net$/.test(host);
+const isLocalHost = (host: string) => host === "localhost" || host.endsWith(".localhost") || /^127\./.test(host) ||
+  host === "::1" || host === "0.0.0.0" || host === "::" || host.startsWith("::ffff:");
+
+function isPrivateHost(host: string) {
+  return isIP(host) ? isPrivatePeerAddress(host)
+    : isTailnetHost(host) || /\.(?:local|lan|home\.arpa)$/.test(host) || /^[a-z0-9][a-z0-9-]*$/.test(host);
+}
 
 /** A machine's address the gateway may send a credential to: HTTPS, or HTTP on this machine. */
 export function safeOrigin(raw: string): string | null {
@@ -67,6 +92,79 @@ export function safeOrigin(raw: string): string | null {
   return url.origin;
 }
 
+/** A credential-safe HTTPS origin on another machine, suitable for handing to a node operator. */
+export function remoteNodeOrigin(raw: string): string | null {
+  const origin = safeOrigin(raw);
+  if (!origin?.startsWith("https:")) return null;
+  const host = normalizedHost(new URL(origin).hostname);
+  return isLocalHost(host) || isRelayHost(host) ? null : origin;
+}
+
+function linkOrigins(urls: string[]): URL[] {
+  const origins = new Map<string, URL>();
+  for (const raw of urls) {
+    const url = URL.parse(raw);
+    if (!url || url.username || url.password || url.search || url.hash) continue;
+    const host = normalizedHost(url.hostname);
+    // Linked addresses may include public T3 HTTPS endpoints. Limit plain HTTP to the private network.
+    if (/^169\.254\.|^fe[89ab][0-9a-f]:/.test(host)) continue;
+    if (isLocalHost(host)) {
+      // T3 supports separate installations on the same host. Their exact address is useful for
+      // T3 metadata, but never expands into gateway health probes or join suggestions.
+      if (!["127.0.0.1", "localhost", "::1"].includes(host) || !safeOrigin(raw)) continue;
+    } else if (url.protocol !== "https:" && url.protocol !== "http:") continue;
+    origins.set(url.origin, new URL(url.origin));
+    if (origins.size >= MAX_LINK_ORIGINS) break;
+  }
+  return [...origins.values()];
+}
+
+function matchingPeer(peers: TailscalePeer[], origins: URL[], cachedHost: string | null | undefined, names: Array<string | undefined>) {
+  const hosts = new Set(origins.map((url) => normalizedHost(url.hostname)));
+  const direct = peers.filter((peer) => [peer.dnsName, ...peer.ips].some((value) => hosts.has(normalizedHost(value))));
+  if (direct.length) return direct.length === 1 ? direct[0] : undefined;
+  const cached = peers.find((peer) => normalizedHost(peer.dnsName) === cachedHost);
+  if (cached) return cached;
+
+  const keys = new Set([
+    ...names.filter((name): name is string => Boolean(name)).map((name) => normalizedHost(name.trim())),
+    ...[...hosts].filter((host) => !isIP(host) && !isRelayHost(host)).map((host) => host.split(".")[0]),
+  ]);
+  const named = peers.filter((peer) => keys.has(normalizedHost(peer.dnsName)) ||
+    keys.has(normalizedHost(peer.hostName)) || keys.has(normalizedHost(peer.dnsName).split(".")[0]));
+  return named.length === 1 ? named[0] : undefined;
+}
+
+function peerHosts(peer: TailscalePeer) {
+  return [peer.dnsName, peer.hostName, ...peer.ips].map(normalizedHost);
+}
+
+function threebotFields(entry: Cached): Pick<Machine, "threebotVersion" | "threebotUrl" | "threebotStatus" | "threebotHttpStatus" | "threebotUnreachableUrl"> {
+  const status = entry.health?.status ?? (entry.threebotUrl || entry.threebotVersion ? "unreachable" : "not_detected");
+  return {
+    threebotStatus: status,
+    threebotVersion: entry.threebotVersion ?? null,
+    threebotUrl: entry.threebotUrl ?? null,
+    threebotHttpStatus: entry.health?.httpStatus,
+    threebotUnreachableUrl: status === "unreachable" ? entry.health?.url ?? entry.threebotUrl ?? undefined : undefined,
+  };
+}
+
+function forgetWrongHosts(entry: Cached, wrong: Set<string>) {
+  const isWrong = (url: string | null | undefined) => {
+    const parsed = URL.parse(url ?? "");
+    return parsed && wrong.has(normalizedHost(parsed.hostname));
+  };
+  if (entry.tailscaleHost && wrong.has(normalizedHost(entry.tailscaleHost))) delete entry.tailscaleHost;
+  if (isWrong(entry.threebotUrl)) {
+    delete entry.threebotUrl;
+    delete entry.threebotVersion;
+    delete entry.health;
+  } else if (isWrong(entry.health?.url)) {
+    delete entry.health;
+  }
+}
+
 /** T3 only says reachable or not. A laptop or `alwaysOn: false` machine that stops answering is asleep. */
 export function machineStatus(link: Pick<PeerLink, "status">, laptop: boolean, alwaysOn?: boolean): MachineStatus {
   return link.status === "reachable" ? "online" : link.status === "expired" ? "expired" : (laptop || alwaysOn === false) ? "asleep" : "unreachable";
@@ -75,7 +173,7 @@ export function machineStatus(link: Pick<PeerLink, "status">, laptop: boolean, a
 /** The routes file paired machines are written to; T3_ENVIRONMENTS_FILE's entries win over it. */
 export function pairedRoutesFile(appDir: string) { return path.join(appDir, "machines", "environments.json"); }
 
-export function createMachines({ appDir, t3Url, version, localDescriptor, listLinks, pairClient, routeFiles, tailscalePeers, onRoutesChanged, fetcher = fetch, now = Date.now }: {
+export function createMachines({ appDir, t3Url, version, localDescriptor, listLinks, pairClient, routeFiles, tailscalePeers, onRoutesChanged, fetcher: testFetch, now = Date.now }: {
   appDir: string; t3Url: string; version: string;
   localDescriptor: () => Promise<Descriptor | null>;
   /** null: this T3 has no links (older than 0.1.9, or the token can't read them). */
@@ -92,61 +190,165 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
 }) {
   const cacheFile = path.join(appDir, "machines", "cache.json");
   const routesFile = pairedRoutesFile(appDir);
+  const fetcher = testFetch ?? fetch;
   let cache: Record<string, Cached> | null = null;
-  let last: { at: number; value: Promise<{ machines: Machine[]; linksSupported: boolean; links: PeerLink[] }> } | null = null;
+  let last: { at: number; pending: boolean; refreshHealth: boolean; value: ReturnType<typeof discover> } | null = null;
 
   const loadCache = async (): Promise<Record<string, Cached>> => cache ??= await readFile(cacheFile, "utf8").then((text) => JSON.parse(text) as Record<string, Cached>).catch((): Record<string, Cached> => ({}));
   const saveCache = async () => { await mkdir(path.dirname(cacheFile), { recursive: true }); await writeFile(cacheFile, JSON.stringify(cache) + "\n", { mode: 0o600 }); };
+  let activeRequests = 0;
+  const pendingRequests: Array<() => void> = [];
   const get = async (url: string, ms: number) => {
     const response = await fetcher(url, { redirect: "error", signal: AbortSignal.timeout(ms) }).catch(() => null);
     return response?.ok ? response.json().catch(() => null) : null;
   };
 
-  /** Probe Threebot's /api/health on a host (prefers HTTPS on Tailscale Serve ports, falls back to HTTP :3780). */
-  async function probeThreebot(host: string): Promise<{ version: string; url: string } | null> {
-    if (host.endsWith(".t3coderelay.com") || ["127.0.0.1", "localhost", "[::1]"].includes(host)) return null;
-    const formatted = host.includes(":") ? `[${host}]` : host;
-    const candidates = [
-      `http://${formatted}:${THREEBOT_PORT}`,
-      ...(host.endsWith(".ts.net") ? THREEBOT_HTTPS_PORTS.map((port) => `https://${formatted}${port === 443 ? "" : `:${port}`}`) : []),
-    ];
-    for (const origin of candidates) {
-      const health = await get(`${origin}/api/health`, 2000);
-      if (typeof health?.version === "string") return { version: health.version, url: origin };
+  async function discoveryRequest(url: URL, deadline: AbortSignal, ms: number, policy = {}) {
+    if (activeRequests >= DISCOVERY_CONCURRENCY) {
+      await new Promise<void>((resume) => pendingRequests.push(resume));
+    } else {
+      activeRequests++;
     }
+    const signal = AbortSignal.any([deadline, AbortSignal.timeout(ms)]);
+    let stop = () => {};
+    const aborted = new Promise<null>((resolve) => { stop = () => resolve(null); });
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      signal.throwIfAborted();
+      const init: RequestInit = { redirect: "error", signal };
+      const request = testFetch ? testFetch(url.href, init)
+        : resolvePeerAddress(url, policy).then((address) => fetchPinnedPeer(url, init, address));
+      return await Promise.race([request, aborted]);
+    } catch {
+      return null;
+    } finally {
+      signal.removeEventListener("abort", stop);
+      const next = pendingRequests.shift();
+      if (next) next();
+      else activeRequests--;
+    }
+  }
+
+  async function describe(url: URL, deadline: AbortSignal, ms: number, configured = false): Promise<Descriptor | null> {
+    const target = new URL("/.well-known/t3/environment", url);
+    const response = await discoveryRequest(target, deadline, ms, {
+      allowPublic: url.protocol === "https:" && !isTailnetHost(normalizedHost(url.hostname)) &&
+        (configured || !isPrivateHost(normalizedHost(url.hostname))),
+      allowLoopback: Boolean(safeOrigin(url.href)),
+    });
+    if (response?.ok) return response.json().catch(() => null);
+    void response?.body?.cancel().catch(() => {});
     return null;
   }
 
-  /** What a machine says about itself without a credential, and whether a Threebot answers next to it. */
-  async function probe(environmentId: string, urls: string[]) {
-    const entry = (await loadCache())[environmentId] ??= {};
-    if (entry.probedAt && now() - entry.probedAt < PROBE_EVERY) return;
-    entry.probedAt = now();
-    for (const url of urls) {
-      const origin = safeOrigin(url) ?? (() => { try { return new URL(url).origin; } catch { return null; } })();
-      if (!origin) continue;
-      const descriptor: Descriptor | null = await get(origin + "/.well-known/t3/environment", 5000);
-      if (descriptor?.environmentId !== environmentId) continue;
-      entry.t3Version = descriptor.serverVersion ?? null;
-      entry.laptop = descriptor.platform?.machine === "laptop";
-      if (typeof descriptor.alwaysOn === "boolean") entry.alwaysOn = descriptor.alwaysOn;
-      entry.canHandoff = descriptor.capabilities?.threadImport === true;
-      entry.scheduledTaskGateScripts = descriptor.capabilities?.scheduledTaskGateScripts === true;
-      const host = new URL(origin).hostname;
-      if (host.endsWith(".ts.net")) entry.tailscaleHost = host;
-      const tb = await probeThreebot(host);
-      entry.threebotVersion = tb?.version ?? null;
-      entry.threebotUrl = tb?.url ?? null;
-      break;
+  /** Probe exact HTTPS origins first, then known Serve ports, then the legacy private HTTP port. */
+  async function probeThreebot(entry: Cached, origins: URL[], deadline: AbortSignal, { tailnetHost, configured, online = true, refresh = false }: {
+    tailnetHost?: string | null; configured?: URL | null; online?: boolean; refresh?: boolean;
+  } = {}) {
+    const privateOrigins = origins.filter((url) => {
+      const host = normalizedHost(url.hostname);
+      return !isLocalHost(host) && !isRelayHost(host) && (isPrivateHost(host) ||
+        (!isIP(host) && (entry.confirmedHosts?.includes(host) || host === configured?.hostname)));
+    });
+    const tailnetHosts = new Set<string>();
+    if (tailnetHost && isTailnetHost(tailnetHost)) tailnetHosts.add(tailnetHost);
+    for (const url of privateOrigins) {
+      const host = normalizedHost(url.hostname);
+      if (isTailnetHost(host)) tailnetHosts.add(host);
+    }
+    const httpHosts = new Set([...privateOrigins.map((url) => url.hostname), ...tailnetHosts]);
+    const cachedUrl = URL.parse(entry.threebotUrl ?? "");
+    const cachedOrigin = cachedUrl && (httpHosts.has(cachedUrl.hostname) || configured?.hostname === cachedUrl.hostname)
+      ? remoteNodeOrigin(cachedUrl.href) : null;
+    const https = [...new Set([
+      ...[...privateOrigins, ...(configured ? [configured] : [])].map((url) => remoteNodeOrigin(url.href))
+        .filter((origin): origin is string => origin !== null),
+      ...[...tailnetHosts].flatMap((host) => TAILSCALE_SERVE_HTTPS_PORTS.map((port) => tailnetUrl(host, port))),
+      ...(cachedOrigin ? [cachedOrigin] : []),
+    ])].slice(0, MAX_HEALTH_ORIGINS - MAX_LINK_ORIGINS);
+    const http = [...httpHosts].slice(0, MAX_LINK_ORIGINS).map((host) => `http://${host}:${THREEBOT_PORT}`);
+    const candidates = [online, ...https, ...http].join(" ");
+    const checkedAt = now();
+    const previous = entry.health;
+    if (!refresh && previous?.status !== "unknown" && previous?.candidates === candidates && checkedAt - previous.checkedAt <
+      (previous.status === "detected" ? PROBE_EVERY : RETRY_HEALTH_AFTER)) return;
+
+    async function check(origin: string): Promise<HealthResult> {
+      const response = await discoveryRequest(new URL("/api/health", origin), deadline, 2000);
+      if (response && response.status >= 500) {
+        void response.body?.cancel().catch(() => {});
+        return { origin, httpStatus: response.status };
+      }
+      if (!response?.ok) {
+        void response?.body?.cancel().catch(() => {});
+        return { origin };
+      }
+      const health = await response.json().catch(() => null);
+      return { origin, version: health?.ok === true && typeof health.version === "string" ? health.version : undefined };
+    }
+
+    const results = await Promise.all(https.map(check));
+    if (!results.some((result) => result.version)) results.push(...await Promise.all(http.map(check)));
+    const detected = results.find((result) => result.version);
+    if (detected) {
+      entry.threebotVersion = detected.version;
+      entry.threebotUrl = detected.origin;
+      entry.health = { status: "detected", checkedAt, candidates };
+      return;
+    }
+    const error = results.find((result) => result.origin === entry.threebotUrl && result.httpStatus !== undefined)
+      ?? results.find((result) => result.httpStatus !== undefined);
+    if (!error && deadline.aborted) {
+      if (previous?.status !== "unreachable") entry.health = { status: "unknown", checkedAt, candidates };
+      return;
+    }
+    const status = error || previous?.status === "unreachable" || entry.threebotUrl || entry.threebotVersion ? "unreachable" : "not_detected";
+    entry.health = { status, url: error?.origin ?? previous?.url, httpStatus: error?.httpStatus, checkedAt, candidates };
+  }
+
+  function rememberDescriptor(entry: Cached, descriptor: Descriptor) {
+    entry.t3Version = descriptor.serverVersion ?? null;
+    entry.laptop = descriptor.platform?.machine === "laptop";
+    if (typeof descriptor.alwaysOn === "boolean") entry.alwaysOn = descriptor.alwaysOn;
+    entry.canHandoff = descriptor.capabilities?.threadImport === true;
+    entry.scheduledTaskGateScripts = descriptor.capabilities?.scheduledTaskGateScripts === true;
+  }
+
+  /** T3 metadata can come from the relay. The Threebot check uses its own list of private addresses. */
+  async function probeLink(entry: Cached, link: PeerLink, origins: URL[], metadata: (url: URL) => Promise<Descriptor | null>, deadline: AbortSignal, refresh: boolean) {
+    const key = origins.map((url) => url.origin).join(" ");
+    if (!refresh && entry.describedOrigins === key && entry.probedAt !== undefined && now() - entry.probedAt < PROBE_EVERY) return;
+    const results = await Promise.all(origins.map(async (url) => ({
+      host: normalizedHost(url.hostname), descriptor: await metadata(url),
+    })));
+    const wrongHosts = new Set(entry.wrongHosts);
+    const confirmedHosts = new Set(entry.confirmedHosts);
+    for (const { host, descriptor } of results) {
+      if (descriptor?.environmentId === link.environmentId) { wrongHosts.delete(host); confirmedHosts.add(host); }
+    }
+    for (const { host, descriptor } of results) {
+      if (descriptor?.environmentId && descriptor.environmentId !== link.environmentId) { wrongHosts.add(host); confirmedHosts.delete(host); }
+    }
+    if (!deadline.aborted) {
+      entry.probedAt = now();
+      entry.describedOrigins = key;
+    }
+    entry.wrongHosts = [...wrongHosts];
+    entry.confirmedHosts = [...confirmedHosts];
+    const descriptor = results.find(({ descriptor }) => descriptor?.environmentId === link.environmentId)?.descriptor;
+    if (descriptor) {
+      entry.descriptorLabel = descriptor.label;
+      rememberDescriptor(entry, descriptor);
     }
   }
 
-  async function discover() {
+  async function discover(refresh: boolean) {
+    const deadline = AbortSignal.timeout(DISCOVERY_BUDGET);
     const [descriptor, links, routes, tsPeers] = await Promise.all([
-      localDescriptor().catch(() => null),
-      listLinks().catch(() => null),
-      routeFiles().catch((): Record<string, { baseUrl: string }> => ({})),
-      tailscalePeers ? tailscalePeers().catch((): TailscalePeer[] => []) : Promise.resolve([] as TailscalePeer[]),
+      withTimeout(localDescriptor(), 4000, "Local descriptor timed out").catch(() => null),
+      withTimeout(listLinks(), 4000, "T3 links timed out").catch(() => null),
+      withTimeout(routeFiles(), 4000, "Machine routes timed out").catch((): Record<string, { baseUrl: string }> => ({})),
+      tailscalePeers ? withTimeout(tailscalePeers(), 4000, "Tailscale peers timed out").catch((): TailscalePeer[] => []) : Promise.resolve([] as TailscalePeer[]),
     ]);
     const store = await loadCache();
     const localCaps = descriptor?.capabilities ?? {};
@@ -154,7 +356,8 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     const localCanStreamLinked = localCaps.linkThreadStream === true;
     const local: Machine = {
       environmentId: descriptor?.environmentId ?? "local", label: descriptor?.label ?? "This machine", local: true, status: descriptor ? "online" : "unreachable",
-      lastSeenAt: descriptor ? new Date(now()).toISOString() : null, t3Version: descriptor?.serverVersion ?? null, threebotVersion: version,
+      lastSeenAt: descriptor ? new Date(now()).toISOString() : null, t3Version: descriptor?.serverVersion ?? null,
+      threebotVersion: version, threebotStatus: "detected",
       laptop: descriptor?.platform?.machine === "laptop", route: "local", paired: false, lastError: descriptor ? null : `T3 Code doesn't answer at ${t3Url}`,
       alwaysOn: typeof descriptor?.alwaysOn === "boolean" ? descriptor.alwaysOn : descriptor?.platform?.machine !== "laptop",
       canHandoff: localCaps.threadImport === true,
@@ -163,114 +366,193 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     const paired = new Set(Object.keys(await readRoutes(routesFile).catch((): Routes => ({}))));
     const machines: Machine[] = [local];
     const seen = new Set([local.environmentId]);
-    const seenHosts = new Set<string>();
-    const tsByHost = new Map(tsPeers.map((peer) => [peer.dnsName.toLowerCase(), peer]));
+    const peers = tsPeers.filter((peer) => isTailnetHost(normalizedHost(peer.dnsName)));
+    type Source = { id: string; entry: Cached; origins: URL[]; configured: URL | null; link?: PeerLink; directOnline?: boolean };
+    const sources: Source[] = [];
 
     for (const link of links ?? []) {
       if (!ID.test(link.environmentId) || seen.has(link.environmentId)) continue;
       seen.add(link.environmentId);
-      if (link.status === "reachable") await probe(link.environmentId, link.urls ?? []);
-      const entry = store[link.environmentId] ??= {};
-      entry.label = link.label;
-      if (link.status === "reachable") entry.lastSeenAt = new Date(now()).toISOString();
-      // Match Tailscale peer hostname from link URLs when available.
-      for (const u of link.urls ?? []) {
-        try {
-          const host = new URL(u).hostname.toLowerCase();
-          if (tsByHost.has(host)) { entry.tailscaleHost = tsByHost.get(host)!.dnsName; seenHosts.add(host); }
-        } catch {}
+      const configured = URL.parse(routes[link.environmentId]?.baseUrl ?? "");
+      const origins = linkOrigins([...(configured ? [configured.href] : []), ...(link.urls ?? [])]);
+      sources.push({ id: link.environmentId, link, configured, origins, entry: store[link.environmentId] ??= {} });
+    }
+    for (const [id, route] of Object.entries(routes)) {
+      if (!ID.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      const configured = URL.parse(route.baseUrl);
+      const origins = configured ? linkOrigins([configured.href]) : [];
+      sources.push({ id, configured, origins, entry: store[id] ??= {} });
+    }
+
+    // Gather T3 identities before assigning gateway addresses. A relay or a user-visible name can
+    // suggest a match, but any explicit conflicting identity takes precedence across the roster.
+    const metadataDeadline = AbortSignal.any([deadline, AbortSignal.timeout(3200)]);
+    const observations = new Map<string, Map<string, Descriptor>>();
+    const requests = new Map<string, Promise<Descriptor | null>>();
+    function metadata(url: URL, configured = false) {
+      const existing = requests.get(url.origin);
+      if (existing) return existing;
+      const request = describe(url, metadataDeadline, 2500, configured).then((remote) => {
+        if (remote?.environmentId && ID.test(remote.environmentId)) {
+          const host = normalizedHost(url.hostname);
+          const identities = observations.get(host) ?? new Map<string, Descriptor>();
+          identities.set(remote.environmentId, remote);
+          observations.set(host, identities);
+        }
+        return remote;
+      });
+      requests.set(url.origin, request);
+      return request;
+    }
+    await Promise.all([
+      ...sources.map(async (source) => {
+        const { id, entry, origins, configured, link } = source;
+        if (link) {
+          if (link.status === "reachable") await probeLink(entry, link, origins, metadata, metadataDeadline, refresh);
+        } else if (configured) {
+          const remote = await metadata(configured, true);
+          const host = normalizedHost(configured.hostname);
+          if (remote?.environmentId === id) {
+            source.directOnline = true;
+            rememberDescriptor(entry, remote);
+            entry.label = remote.label;
+            entry.alwaysOn ??= !entry.laptop;
+            entry.confirmedHosts = [host];
+            entry.wrongHosts = [];
+          } else if (remote?.environmentId) {
+            entry.wrongHosts = [host];
+            entry.confirmedHosts = [];
+          }
+        }
+      }),
+      ...peers.filter((peer) => peer.online).map((peer) => Promise.all(
+        TAILSCALE_SERVE_HTTPS_PORTS.map((port) => metadata(new URL(tailnetUrl(normalizedHost(peer.dnsName), port)))),
+      )),
+    ]);
+
+    const peerIdentities = new Map(peers.map((peer) => [
+      normalizedHost(peer.dnsName),
+      new Map(peerHosts(peer).flatMap((host) => [...(observations.get(host) ?? [])])),
+    ]));
+    const owners = new Map<string, string | null>();
+    for (const peer of peers) {
+      const host = normalizedHost(peer.dnsName);
+      const identities = peerIdentities.get(host)!;
+      if (identities.size) {
+        owners.set(host, identities.size === 1 ? identities.keys().next().value! : null);
+        continue;
       }
-      if (entry.tailscaleHost) seenHosts.add(entry.tailscaleHost.toLowerCase());
-      const lastSeen = [entry.lastSeenAt, link.lastReachedAt].filter((value): value is string => typeof value === "string").sort().at(-1) ?? null;
-      const isDirect = Boolean(routes[link.environmentId] || paired.has(link.environmentId));
-      const route: MachineRoute = isDirect ? "direct" : link.status === "expired" ? "none" : "linked";
-      const status = machineStatus(link, entry.laptop === true, entry.alwaysOn);
-      machines.push({
-        environmentId: link.environmentId, label: link.label || entry.label || "Linked machine", local: false,
-        status, lastSeenAt: lastSeen, t3Version: entry.t3Version ?? null,
-        threebotVersion: entry.threebotVersion ?? null, threebotUrl: entry.threebotUrl ?? null,
-        laptop: entry.laptop === true, alwaysOn: entry.alwaysOn ?? !entry.laptop,
-        route, paired: paired.has(link.environmentId), lastError: link.lastError,
-        access: link.access ?? null,
-        canAutoPair: localCanPairClient && route === "linked" && status === "online" && (!link.access || link.access === "full-access"),
-        canStreamLinked: localCanStreamLinked && route === "linked" && status === "online",
-        canHandoff: entry.canHandoff === true,
-        scheduledTaskGateScripts: entry.scheduledTaskGateScripts === true,
-        tailscaleHost: entry.tailscaleHost ?? null,
+      const aliases = peerHosts(peer);
+      const claims = sources.filter(({ origins }) => origins.some((url) => aliases.includes(normalizedHost(url.hostname))));
+      if (claims.length) owners.set(host, claims.length === 1 ? claims[0].id : null);
+    }
+
+    // A name or cached peer can fill in a relay-only link when neither the peer's descriptor nor
+    // an exact link address gives its identity. Ambiguous names do not claim a peer.
+    const unclaimed = metadataDeadline.aborted ? [] : peers.filter((peer) => !owners.has(normalizedHost(peer.dnsName)));
+    const claims = new Map<string, string[]>();
+    for (const { id, entry, origins, link } of sources) {
+      if ([...owners.values()].includes(id)) continue;
+      const available = unclaimed.filter((peer) => !entry.wrongHosts?.includes(normalizedHost(peer.dnsName)));
+      const peer = matchingPeer(available, origins, entry.tailscaleHost ? normalizedHost(entry.tailscaleHost) : null, [link?.label, entry.descriptorLabel]);
+      if (!peer) continue;
+      const host = normalizedHost(peer.dnsName);
+      claims.set(host, [...(claims.get(host) ?? []), id]);
+    }
+    for (const [host, ids] of claims) owners.set(host, ids.length === 1 ? ids[0] : null);
+
+    const gatewayChecks: Array<{ priority: number; run: () => Promise<void> }> = [];
+    function checkGateway(machine: Machine, entry: Cached, origins: URL[], configured: URL | null, tailnetHost: string | null | undefined) {
+      gatewayChecks.push({
+        priority: entry.health?.status === "unknown" ? 0 : 1,
+        run: async () => {
+          await probeThreebot(entry, origins, deadline, { tailnetHost, configured, online: machine.status === "online", refresh });
+          Object.assign(machine, threebotFields(entry));
+        },
       });
     }
-    // Hand-configured or directly paired machines T3 doesn't link: their own address says whether they answer.
-    for (const [environmentId, route] of Object.entries(routes)) {
-      if (!ID.test(environmentId) || seen.has(environmentId)) continue;
-      seen.add(environmentId);
-      const descriptor: Descriptor | null = await get(route.baseUrl + "/.well-known/t3/environment", 5000);
-      const online = descriptor?.environmentId === environmentId;
-      const entry = store[environmentId] ??= {};
-      const host = (() => { try { return new URL(route.baseUrl).hostname; } catch { return null; } })();
-      if (host) seenHosts.add(host.toLowerCase());
-      if (online) {
-        const tb = host ? await probeThreebot(host) : null;
-        Object.assign(entry, {
-          label: descriptor.label, t3Version: descriptor.serverVersion ?? null,
-          laptop: descriptor.platform?.machine === "laptop",
-          alwaysOn: typeof descriptor.alwaysOn === "boolean" ? descriptor.alwaysOn : descriptor.platform?.machine !== "laptop",
-          canHandoff: descriptor.capabilities?.threadImport === true,
-          scheduledTaskGateScripts: descriptor.capabilities?.scheduledTaskGateScripts === true,
-          threebotVersion: tb?.version ?? entry.threebotVersion ?? null,
-          threebotUrl: tb?.url ?? entry.threebotUrl ?? null,
-          ...(host && host.endsWith(".ts.net") ? { tailscaleHost: host } : {}),
-          lastSeenAt: new Date(now()).toISOString(),
-        });
+
+    for (const source of sources) {
+      const { id, entry, origins, configured, link } = source;
+      const wrong = new Set(entry.wrongHosts);
+      for (const [host, identities] of observations) {
+        if (identities.size > 1 || !identities.has(id)) wrong.add(host);
       }
-      machines.push({
-        environmentId, label: entry.label ?? environmentId, local: false, status: online ? "online" : (entry.laptop || entry.alwaysOn === false) ? "asleep" : "unreachable",
-        lastSeenAt: entry.lastSeenAt ?? null, t3Version: entry.t3Version ?? null,
-        threebotVersion: entry.threebotVersion ?? null, threebotUrl: entry.threebotUrl ?? null,
+      for (const peer of peers) {
+        const owner = owners.get(normalizedHost(peer.dnsName));
+        if (owner !== undefined && owner !== id) for (const alias of peerHosts(peer)) wrong.add(alias);
+      }
+      forgetWrongHosts(entry, wrong);
+      const usable = origins.filter((url) => !wrong.has(normalizedHost(url.hostname)));
+      const routeUrl = configured && !wrong.has(normalizedHost(configured.hostname)) ? configured : null;
+      const verified = peers.find((peer) => owners.get(normalizedHost(peer.dnsName)) === id && !wrong.has(normalizedHost(peer.dnsName)));
+      const tailnetHost = verified ? normalizedHost(verified.dnsName) : usable.map((url) => normalizedHost(url.hostname)).find(isTailnetHost);
+      if (tailnetHost) entry.tailscaleHost = tailnetHost;
+      // The peer scan can supply metadata even when the link URL only reaches the relay.
+      const peerDescriptor = tailnetHost && peerIdentities.get(tailnetHost)?.get(id);
+      if (peerDescriptor && (!link || !entry.t3Version)) rememberDescriptor(entry, peerDescriptor);
+
+      const online = link ? link.status === "reachable" : source.directOnline === true;
+      if (online) entry.lastSeenAt = new Date(now()).toISOString();
+      if (link) entry.label = link.label;
+      const isDirect = Boolean(configured || paired.has(id));
+      const route = isDirect || !link ? "direct" : link.status === "expired" ? "none" : "linked";
+      const status = link ? machineStatus(link, entry.laptop === true, entry.alwaysOn) :
+        online ? "online" : entry.laptop || entry.alwaysOn === false ? "asleep" : "unreachable";
+      const lastSeenAt = [entry.lastSeenAt, link?.lastReachedAt].filter((value): value is string => typeof value === "string").sort().at(-1) ?? null;
+      const machine: Machine = {
+        environmentId: id, label: entry.label || (link ? "Linked machine" : id), local: false,
+        status, lastSeenAt, t3Version: entry.t3Version ?? null, ...threebotFields(entry),
         laptop: entry.laptop === true, alwaysOn: entry.alwaysOn ?? !entry.laptop,
-        route: "direct", paired: paired.has(environmentId), lastError: online ? null : "Doesn't answer at its configured address",
-        canHandoff: entry.canHandoff === true,
-        scheduledTaskGateScripts: entry.scheduledTaskGateScripts === true,
+        route, paired: paired.has(id), lastError: link ? link.lastError : online ? null : "Doesn't answer at its configured address",
+        access: link?.access ?? null,
+        canAutoPair: localCanPairClient && route === "linked" && online && (!link?.access || link.access === "full-access"),
+        canStreamLinked: localCanStreamLinked && route === "linked" && online,
+        canHandoff: entry.canHandoff === true, scheduledTaskGateScripts: entry.scheduledTaskGateScripts === true,
         tailscaleHost: entry.tailscaleHost ?? null,
-      });
+      };
+      machines.push(machine);
+      checkGateway(machine, entry, usable, routeUrl, tailnetHost);
     }
-    // Tailscale peer auto-discovery: probe online tailnet hosts not already listed to find unlinked T3/Threebot hosts.
-    for (const peer of tsPeers) {
-      if (!peer.online || seenHosts.has(peer.dnsName.toLowerCase())) continue;
-      const origin = `https://${peer.dnsName}`;
-      const peerDesc: Descriptor | null = await get(origin + "/.well-known/t3/environment", 2500);
-      if (!peerDesc?.environmentId || !ID.test(peerDesc.environmentId) || seen.has(peerDesc.environmentId)) continue;
-      seen.add(peerDesc.environmentId);
-      seenHosts.add(peer.dnsName.toLowerCase());
-      const tb = await probeThreebot(peer.dnsName);
-      const entry = store[peerDesc.environmentId] ??= {};
-      Object.assign(entry, {
-        label: peerDesc.label ?? peer.hostName, t3Version: peerDesc.serverVersion ?? null,
-        laptop: peerDesc.platform?.machine === "laptop",
-        alwaysOn: typeof peerDesc.alwaysOn === "boolean" ? peerDesc.alwaysOn : peerDesc.platform?.machine !== "laptop",
-        canHandoff: peerDesc.capabilities?.threadImport === true,
-        scheduledTaskGateScripts: peerDesc.capabilities?.scheduledTaskGateScripts === true,
-        threebotVersion: tb?.version ?? null, threebotUrl: tb?.url ?? null,
-        tailscaleHost: peer.dnsName, lastSeenAt: new Date(now()).toISOString(),
-      });
-      machines.push({
-        environmentId: peerDesc.environmentId, label: entry.label ?? peer.hostName, local: false,
-        status: "online", lastSeenAt: entry.lastSeenAt ?? null, t3Version: entry.t3Version ?? null,
-        threebotVersion: entry.threebotVersion ?? null, threebotUrl: entry.threebotUrl ?? null,
-        laptop: entry.laptop === true, alwaysOn: entry.alwaysOn ?? !entry.laptop,
+
+    // Add each remaining online peer with a verified T3 identity once, sharing the same probe budget.
+    for (const peer of peers) {
+      const host = normalizedHost(peer.dnsName);
+      const id = owners.get(host);
+      const remote = id && peerIdentities.get(host)?.get(id);
+      if (!peer.online || !id || !remote || seen.has(id)) continue;
+      seen.add(id);
+      const entry = store[id] ??= {};
+      rememberDescriptor(entry, remote);
+      entry.label = remote.label ?? peer.hostName;
+      entry.alwaysOn ??= !entry.laptop;
+      entry.lastSeenAt = new Date(now()).toISOString();
+      entry.tailscaleHost = host;
+      const machine: Machine = {
+        environmentId: id, label: entry.label, local: false,
+        status: "online", lastSeenAt: entry.lastSeenAt, t3Version: entry.t3Version ?? null,
+        ...threebotFields(entry), laptop: entry.laptop === true, alwaysOn: entry.alwaysOn ?? !entry.laptop,
         route: "none", paired: false, lastError: null,
-        canHandoff: entry.canHandoff === true, scheduledTaskGateScripts: entry.scheduledTaskGateScripts === true, tailscaleHost: peer.dnsName,
-      });
+        canHandoff: entry.canHandoff === true, scheduledTaskGateScripts: entry.scheduledTaskGateScripts === true, tailscaleHost: host,
+      };
+      machines.push(machine);
+      checkGateway(machine, entry, [], null, host);
     }
+    await Promise.all(gatewayChecks.sort((a, b) => a.priority - b.priority).map(({ run }) => run()));
     await saveCache().catch(() => {});
     return { machines, linksSupported: links !== null, links: links ?? [] };
   }
 
   /** Every machine; answers from a look at most `maxAge` old so the app and the monitor share one. */
-  function list({ maxAge = 15_000 }: { maxAge?: number } = {}) {
-    if (!last || now() - last.at > maxAge) {
-      const value = discover();
-      last = { at: now(), value };
-      value.catch(() => { if (last?.value === value) last = null; });
+  function list({ maxAge = 15_000, refreshHealth = false }: { maxAge?: number; refreshHealth?: boolean } = {}): ReturnType<typeof discover> {
+    if (refreshHealth && last?.pending && !last.refreshHealth) {
+      return last.value.catch(() => null).then(() => list({ maxAge, refreshHealth }));
+    }
+    if (!last || (!last.pending && (refreshHealth || now() - last.at > maxAge))) {
+      const request = { at: now(), pending: true, refreshHealth, value: discover(refreshHealth) };
+      last = request;
+      void request.value.then(() => { request.pending = false; }, () => { if (last === request) last = null; });
     }
     return last.value;
   }

@@ -32,7 +32,7 @@ export function blockedResolvedAddress(address: string): boolean {
   return isLoopback(value) || isPrivate(value);
 }
 
-type Pinned = { address: string; family: number };
+export type Pinned = { address: string; family: number };
 
 /** The address to connect to, checked first. Throws a fixed message, never the address. */
 export async function pinAddress(url: URL): Promise<Pinned> {
@@ -65,19 +65,26 @@ export async function pinnedFetch(input: string | URL | Request, init: RequestIn
   if (!/^https?:$/.test(url.protocol)) throw new Error("Only http:// and https:// endpoints are supported.");
   const bareHost = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (url.protocol === "http:" && !(bareHost === "localhost" || isLoopback(bareHost))) throw new Error("Plain http is only for an endpoint on this machine.");
-  const pinned = await pinAddress(url);
+  return requestPinned(url, init, await pinAddress(url));
+}
+
+/** Issue an HTTP request to an already vetted address while preserving the original host and TLS identity. */
+export async function requestPinned(url: URL, init: RequestInit, pinned: Pinned): Promise<Response> {
   const headers: Record<string, string> = {};
   new Headers(init.headers ?? {}).forEach((value, name) => { headers[name] = value; });
   const body = typeof init.body === "string" ? init.body : undefined;
   const isHttps = url.protocol === "https:";
+  const host = url.hostname.replace(/^\[|\]$/g, "");
   return await new Promise<Response>((resolve, reject) => {
     const request = (isHttps ? https : http).request({
       method: (init.method ?? "GET").toUpperCase(),
-      hostname: url.hostname.replace(/^\[|\]$/g, ""),
-      servername: isHttps ? url.hostname.replace(/^\[|\]$/g, "") : undefined,
+      hostname: host,
+      servername: isHttps && !net.isIP(host) ? host : undefined,
       port: url.port || (isHttps ? 443 : 80),
       path: `${url.pathname}${url.search}`,
       headers: { ...headers, ...(body === undefined ? {} : { "content-length": String(Buffer.byteLength(body)) }) },
+      // Pool reuse would bypass the lookup for an origin whose vetted address has changed.
+      agent: false,
       // Resolve through the pin, so the socket cannot land somewhere else than the check did.
       lookup: (_hostname, options, callback) => {
         // Node asks for every address when it picks a family itself (happy eyeballs).
@@ -87,18 +94,21 @@ export async function pinnedFetch(input: string | URL | Request, init: RequestIn
       signal: init.signal ?? undefined,
       "timeout": undefined,
     }, (response) => {
-      const responseHeaders = new Headers();
-      for (const [name, value] of Object.entries(response.headers)) {
-        if (Array.isArray(value)) responseHeaders.set(name, value.join(", "));
-        else if (typeof value === "string") responseHeaders.set(name, value);
+      try {
+        const status = response.statusCode ?? 502;
+        if (status < 200 || status > 599) throw new Error("Peer returned an unsupported HTTP status.");
+        const responseHeaders = new Headers();
+        for (const [name, value] of Object.entries(response.headers)) {
+          if (Array.isArray(value)) responseHeaders.set(name, value.join(", "));
+          else if (typeof value === "string") responseHeaders.set(name, value);
+        }
+        const body = NO_BODY_STATUS.has(status) ? null : Readable.toWeb(response) as ReadableStream;
+        if (!body) response.resume();
+        resolve(new Response(body, { status, ...(response.statusMessage ? { statusText: response.statusMessage } : {}), headers: responseHeaders }));
+      } catch (error) {
+        response.destroy();
+        reject(error);
       }
-      const status = response.statusCode ?? 502;
-      if (NO_BODY_STATUS.has(status)) {
-        response.resume();
-        resolve(new Response(null, { status, ...(response.statusMessage ? { statusText: response.statusMessage } : {}), headers: responseHeaders }));
-        return;
-      }
-      resolve(new Response(Readable.toWeb(response) as ReadableStream, { status, ...(response.statusMessage ? { statusText: response.statusMessage } : {}), headers: responseHeaders }));
     });
     request.on("error", (error) => reject(error));
     if (body !== undefined) request.write(body);

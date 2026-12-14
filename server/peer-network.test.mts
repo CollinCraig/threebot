@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { fetchPinnedPeer, resolvePeerAddress } from "./peer-network.mts";
+
+test("peer DNS permits private LAN and Tailscale addresses and rejects mixed or reserved results", async () => {
+  const url = new URL("https://peer.home.arpa:8443");
+  const ip = { address: "100.72.10.11", family: 4 };
+  const ip6 = { address: "fd7a:115c:a1e0::10", family: 6 };
+  const lookup = (addresses: typeof ip[]) => async (host: string) => {
+    assert.equal(host, "peer.home.arpa");
+    return addresses;
+  };
+  assert.deepEqual(await resolvePeerAddress(url, {}, lookup([ip6, ip])), ip);
+  for (const address of ["8.8.8.8", "127.0.0.1", "169.254.169.254", "100.100.100.200", "fd00:ec2::254", "::ffff:7f00:1"]) {
+    await assert.rejects(resolvePeerAddress(url, {}, lookup([ip, { address, family: address.includes(":") ? 6 : 4 }])), /private network/);
+  }
+  for (const address of ["169.254.169.254", "100.100.100.200", "[fd00:ec2::254]"]) {
+    await assert.rejects(resolvePeerAddress(new URL(`https://${address}`), { allowPublic: true }), /reserved|private network/);
+  }
+  assert.deepEqual(await resolvePeerAddress(url, { allowPublic: true }, lookup([{ address: "8.8.8.8", family: 4 }])), { address: "8.8.8.8", family: 4 });
+});
+
+test("peer requests connect to the vetted IP, retain the original host and do not follow redirects", async (t) => {
+  const hosts: Array<string | undefined> = [];
+  const paths: Array<string | undefined> = [];
+  const server = createServer((req, res) => {
+    hosts.push(req.headers.host);
+    paths.push(req.url);
+    if (req.url === "/unsupported") { res.writeHead(700).end(); return; }
+    res.writeHead(302, { location: "/next" }).end();
+  }).listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const host = `test-address.invalid:${address.port}`;
+  await assert.rejects(fetchPinnedPeer(new URL(`http://${host}/health`), {}, { address: "127.0.0.1", family: 4 }), /cannot follow redirects/);
+  assert.deepEqual(hosts, [host]);
+  assert.deepEqual(paths, ["/health"]);
+  await assert.rejects(fetchPinnedPeer(new URL(`http://${host}/unsupported`), {}, { address: "127.0.0.1", family: 4 }), /unsupported HTTP status/);
+});

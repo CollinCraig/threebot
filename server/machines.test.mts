@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createMachines, machineStatus, pairedRoutesFile, safeOrigin, type PeerLink } from "./machines.mts";
@@ -17,7 +17,8 @@ function network(descriptors: Record<string, object>, health: Record<string, str
     asked.push(url);
     const u = new URL(url);
     if (u.pathname === "/.well-known/t3/environment" && descriptors[u.origin]) return Response.json(descriptors[u.origin]);
-    if (u.pathname === "/api/health" && health[u.hostname]) return Response.json({ ok: true, version: health[u.hostname] });
+    const version = health[u.origin] ?? health[u.hostname];
+    if (u.pathname === "/api/health" && version) return Response.json({ ok: true, version });
     if (u.pathname === "/oauth/token" && init.method === "POST") {
       const body = new URLSearchParams(String(init.body));
       assert.equal(body.get("grant_type"), "urn:ietf:params:oauth:grant-type:token-exchange");
@@ -44,8 +45,8 @@ test("linked machines come from T3 with status, versions and how the gateway rea
     assert.equal(nas.threebotVersion, "0.1.6");
     assert.equal(nas.lastSeenAt, "2026-11-11T12:00:00.000Z");
     assert.equal(first.machines[0].threebotVersion, "0.1.7");
-    // Only reachable machines are probed, and never with a credential.
-    assert.ok(!net.asked.some((url) => url.includes("m4")));
+    // T3 metadata is probed for reachable links. Gateway health is independent of T3.
+    assert.ok(!net.asked.some((url) => url.includes("m4") && url.includes("/.well-known/")));
     // A laptop T3 has seen answer, then stop answering, reads as asleep; the last-seen time stays.
     links = [link("m5", "Air M5 (2)", "reachable", ["https://m5.ts.net"])];
     const laptop = network({ "https://m5.ts.net": { environmentId: "m5", serverVersion: "0.1.9", platform: { machine: "laptop" } } });
@@ -140,7 +141,7 @@ test("Tailscale peer discovery finds online tailnet T3 and Threebot hosts automa
   try {
     const net = network({
       "https://vps.tail.ts.net": { environmentId: "vps-1", label: "VPS", serverVersion: "0.1.15", alwaysOn: true, platform: { machine: "server" }, capabilities: { threadImport: true } },
-    }, { "vps.tail.ts.net": "0.1.35" });
+    }, { "http://vps.tail.ts.net:3780": "0.1.35" });
     const machines = createMachines({
       appDir: root, t3Url: "http://127.0.0.1:3773", version: "0.1.35", fetcher: net.fetcher,
       localDescriptor: async () => LOCAL,
@@ -160,4 +161,280 @@ test("Tailscale peer discovery finds online tailnet T3 and Threebot hosts automa
     assert.equal(list[1].threebotUrl, "http://vps.tail.ts.net:3780");
     assert.equal(list[1].canHandoff, true);
   } finally { await rm(root, { recursive: true }); }
+});
+
+const relay = "https://example.t3coderelay.com";
+const windowsHost = "windows.tail.ts.net";
+const windows = { environmentId: "win", label: "Windows", serverVersion: "0.1.53" };
+const windowsPeer = { id: "p-win", hostName: "windows", dnsName: windowsHost, online: true, os: "windows", ips: ["100.64.0.20"], lastSeen: null };
+const windowsDiscovery = { t3Url: "x", version: "0.1.56", localDescriptor: async () => LOCAL, routeFiles: async () => ({}) };
+
+test("a relay descriptor leaves other linked origins available for the gateway health probe", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-relay-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const url = `https://${windowsHost}:10443`;
+  const net = network({ [relay]: windows }, { [url]: "0.1.53", [`http://${windowsHost}:3780`]: "0.1.52" });
+  const fetcher: typeof net.fetcher = (address, init) => {
+    assert.equal(init.redirect, "error");
+    assert.equal(init.headers, undefined);
+    return net.fetcher(address, init);
+  };
+  const machines = createMachines({ ...windowsDiscovery, appDir, fetcher, listLinks: async () => [
+    link("win", "Windows", "reachable", [relay, url, "https://public.example:1234", "https://169.254.169.254",
+      "https://user:pass@bad.tail.ts.net", "https://localhost", "https://unrelated.tail.ts.net?token=123", "file:///tmp"]),
+  ] });
+
+  const [, machine] = (await machines.list()).machines;
+  assert.equal(machine.t3Version, "0.1.53");
+  assert.equal(machine.threebotStatus, "detected");
+  assert.equal(machine.threebotVersion, "0.1.53");
+  assert.equal(machine.threebotUrl, url);
+  assert.ok(net.asked.includes(relay + "/.well-known/t3/environment"));
+  assert.ok(net.asked.includes(url + "/api/health"));
+  assert.ok(!net.asked.some((address) => address.endsWith("/api/health") && new URL(address).hostname !== windowsHost));
+  assert.ok(!net.asked.includes(`http://${windowsHost}:3780/api/health`));
+});
+
+test("relay and LAN links find the corresponding Tailscale peer without duplicating the machine", async (t) => {
+  const cases = [
+    { name: "tailnet IP in link", urls: [relay, "http://100.64.0.20:3773"], label: "Desktop" },
+    { name: "LAN hostname in link", urls: [relay, "http://windows.home.arpa:3773"], label: "Desktop" },
+    { name: "MagicDNS name in label", urls: [relay], label: windowsHost },
+    { name: "remote descriptor label", urls: [relay], label: "Desktop", descriptorLabel: "WINDOWS" },
+    { name: "cached peer", urls: [relay], label: "Desktop", cached: true },
+    { name: "matching environment ID on tailnet", urls: [relay], label: "Desktop", peerDescriptor: true },
+  ];
+  for (const { name, urls, label, descriptorLabel, cached, peerDescriptor } of cases) {
+    await t.test(name, async (t) => {
+      const appDir = await mkdtemp(path.join(tmpdir(), "machines-tailnet-"));
+      t.after(() => rm(appDir, { recursive: true, force: true }));
+      if (cached) {
+        await mkdir(path.join(appDir, "machines"));
+        await writeFile(path.join(appDir, "machines", "cache.json"), JSON.stringify({ win: { tailscaleHost: windowsHost } }));
+      }
+      const url = `https://${windowsHost}:9443`;
+      const net = network({ [relay]: { ...windows, label: descriptorLabel }, ...(peerDescriptor ? { [`https://${windowsHost}`]: windows } : {}) }, { [url]: "0.1.53" });
+      const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher,
+        tailscalePeers: async () => [windowsPeer], listLinks: async () => [link("win", label, "reachable", urls)],
+      });
+
+      const { machines: list } = await machines.list();
+      assert.equal(list.length, 2);
+      assert.equal(list[1].environmentId, "win");
+      assert.equal(list[1].tailscaleHost, windowsHost);
+      assert.equal(list[1].threebotUrl, url);
+    });
+  }
+});
+
+test("gateway 5xx responses are reported with their HTTP status while T3 stays reachable", async (t) => {
+  for (const status of [502, 503, 504, 404]) {
+    await t.test(`HTTP ${status}`, async (t) => {
+      const appDir = await mkdtemp(path.join(tmpdir(), "machines-http-"));
+      t.after(() => rm(appDir, { recursive: true, force: true }));
+      const url = `https://${windowsHost}:8443`;
+      const net = network({ [relay]: windows });
+      const machines = createMachines({ ...windowsDiscovery, appDir,
+        listLinks: async () => [link("win", "Windows", "reachable", [relay, url])],
+        fetcher: (address, init) => address === url + "/api/health"
+          ? Promise.resolve(new Response(null, { status }))
+          : net.fetcher(address, init),
+      });
+      const [, machine] = (await machines.list()).machines;
+      assert.equal(machine.status, "online");
+      assert.equal(machine.threebotStatus, status >= 500 ? "unreachable" : "not_detected");
+      assert.equal(machine.threebotHttpStatus, status >= 500 ? status : undefined);
+      assert.equal(machine.threebotUnreachableUrl, status >= 500 ? url : undefined);
+      assert.equal(machine.threebotUrl, null);
+      assert.equal(machine.threebotVersion, null);
+    });
+  }
+});
+
+test("a gateway known from an older cache remains unreachable while offline and is rediscovered on recovery", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-known-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  await mkdir(path.join(appDir, "machines"));
+  const url = `https://${windowsHost}:10443`;
+  await writeFile(path.join(appDir, "machines", "cache.json"), JSON.stringify({ win: {
+    tailscaleHost: windowsHost, threebotUrl: url, threebotVersion: "0.1.53",
+  } }));
+  let healthy = false;
+  let clock = 0;
+  const net = network({ [relay]: windows });
+  const machines = createMachines({ ...windowsDiscovery, appDir, now: () => clock,
+    tailscalePeers: async () => [windowsPeer], listLinks: async () => [link("win", "Windows", "reachable", [relay])],
+    fetcher: async (address, init) => {
+      if (!address.endsWith("/api/health")) return net.fetcher(address, init);
+      if (healthy && address === url + "/api/health") return Response.json({ ok: true, version: "0.1.54" });
+      throw new DOMException("Timed out", "TimeoutError");
+    },
+  });
+  const [, offline] = (await machines.list()).machines;
+  assert.equal(offline.threebotStatus, "unreachable");
+  assert.equal(offline.threebotHttpStatus, undefined);
+  assert.equal(offline.threebotUnreachableUrl, url);
+  assert.equal(offline.threebotUrl, url);
+  assert.equal(offline.threebotVersion, "0.1.53");
+
+  clock += 16_000;
+  healthy = true;
+  const [, recovered] = (await machines.list()).machines;
+  assert.equal(recovered.threebotStatus, "detected");
+  assert.equal(recovered.threebotUrl, url);
+  assert.equal(recovered.threebotVersion, "0.1.54");
+  assert.equal(recovered.threebotUnreachableUrl, undefined);
+});
+
+test("a conflicting descriptor blocks that host from the link and leaves it discoverable under its own ID", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-identity-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const origin = `https://${windowsHost}`;
+  const url = `${origin}:8443`;
+  const net = network({ [relay]: windows, [origin]: { environmentId: "other", label: "Other Threebot" } }, { [url]: "0.1.56" });
+  const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher,
+    tailscalePeers: async () => [windowsPeer], listLinks: async () => [link("win", "Windows", "reachable", [relay, origin])],
+  });
+  const [, linked, other] = (await machines.list()).machines;
+  assert.equal(linked.environmentId, "win");
+  assert.equal(linked.threebotStatus, "not_detected");
+  assert.equal(linked.threebotUrl, null);
+  assert.equal(linked.tailscaleHost, null);
+  assert.equal(other.environmentId, "other");
+  assert.equal(other.threebotUrl, url);
+});
+
+test("the legacy T3 descriptor on a private DNS name still supplies version and handoff", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-lan-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  for (const host of ["windows.home.arpa", "private.corp.example"]) {
+    const origin = `http://${host}:3773`;
+    const health = `http://${host}:3780`;
+    const net = network({ [origin]: { ...windows, capabilities: { threadImport: true } } }, { [health]: "0.1.53" });
+    const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher,
+      listLinks: async () => [link("win", "Windows", "reachable", [origin])],
+    });
+    const [, machine] = (await machines.list()).machines;
+    assert.equal(machine.t3Version, "0.1.53");
+    assert.equal(machine.canHandoff, true);
+    assert.equal(machine.threebotUrl, health);
+  }
+});
+
+test("a non-default T3 Serve descriptor owns the gateway ahead of a similarly named relay link", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-peer-owner-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const differentRelay = "https://different.t3coderelay.com";
+  const t3 = `https://${windowsHost}:8443`;
+  const gateway = `https://${windowsHost}:9443`;
+  const net = network({ [relay]: { environmentId: "lookalike" }, [differentRelay]: windows, [t3]: windows }, { [gateway]: "0.1.53" });
+  const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher,
+    tailscalePeers: async () => [windowsPeer], listLinks: async () => [
+      link("lookalike", "Windows", "reachable", [relay, `http://${windowsPeer.ips[0]}:3773`]),
+      link("win", "Desk", "reachable", [differentRelay]),
+    ],
+  });
+  const [, lookalike, actual] = (await machines.list()).machines;
+  assert.equal(lookalike.environmentId, "lookalike");
+  assert.equal(lookalike.threebotUrl, null);
+  assert.equal(lookalike.tailscaleHost, null);
+  assert.equal(actual.environmentId, "win");
+  assert.equal(actual.threebotUrl, gateway);
+});
+
+test("a direct route with conflicting T3 identity cannot regain its gateway URL via a verified Tailnet peer", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-direct-owner-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const wrong = "https://another.home.arpa:8443";
+  const correct = `https://${windowsHost}:9443`;
+  const net = network({ [wrong]: { environmentId: "other" }, [`https://${windowsHost}:8445`]: windows }, { [wrong]: "0.1.56", [correct]: "0.1.53" });
+  const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher,
+    tailscalePeers: async () => [windowsPeer], listLinks: async () => [], routeFiles: async () => ({ win: { baseUrl: wrong } }),
+  });
+  const [, win] = (await machines.list()).machines;
+  assert.equal(win.route, "direct");
+  assert.equal(win.threebotUrl, correct);
+  assert.ok(!net.asked.includes(wrong + "/api/health"));
+});
+
+test("slow linked gateways cannot serialize all health checks ahead of a healthy later row", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-probe-concurrency-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const links = Array.from({ length: 6 }, (_, index) => link(`slow-${index}`, `Slow ${index}`, "reachable"));
+  links.push(link("win", "Windows", "reachable", [`https://${windowsHost}`]));
+  let release = () => {};
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  let notify = (_started: boolean) => {};
+  const started = new Promise<boolean>((resolve) => { notify = resolve; });
+  const net = network({}, { [`https://${windowsHost}`]: "0.1.53" });
+  const machines = createMachines({ ...windowsDiscovery, appDir, listLinks: async () => links,
+    fetcher: async (url, init) => {
+      if (url.endsWith("/api/health") && new URL(url).hostname.startsWith("slow-")) await blocked;
+      if (url === `https://${windowsHost}/api/health`) notify(true);
+      return net.fetcher(url, init);
+    },
+  });
+  const discovery = machines.list();
+  const timeout = setTimeout(() => notify(false), 1500);
+  const reachedHealthy = await started;
+  clearTimeout(timeout);
+  release();
+  const result = await discovery;
+  assert.equal(reachedHealthy, true);
+  assert.equal(result.machines.at(-1)?.threebotStatus, "detected");
+});
+
+test("a match with an offline T3 link can detect Threebot and retains outage evidence through a later timeout", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-health-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const url = `https://${windowsHost}:8443`;
+  let health: number | null = 502;
+  const net = network({});
+  const machines = createMachines({ ...windowsDiscovery, appDir,
+    tailscalePeers: async () => [windowsPeer], listLinks: async () => [link("win", "Windows", "unreachable", [relay])],
+    fetcher: async (address, init) => {
+      if (address !== url + "/api/health") return net.fetcher(address, init);
+      if (health === null) throw new DOMException("Timed out", "TimeoutError");
+      return health === 200 ? Response.json({ ok: true, version: "0.1.53" }) : new Response(null, { status: health });
+    },
+  });
+  const [, error] = (await machines.list()).machines;
+  assert.equal(error.threebotHttpStatus, 502);
+  health = null;
+  const [, missing] = (await machines.list({ refreshHealth: true })).machines;
+  assert.equal(missing.threebotStatus, "unreachable");
+  assert.equal(missing.threebotUnreachableUrl, url);
+  assert.equal(missing.threebotHttpStatus, undefined);
+  health = 200;
+  const [, recovered] = (await machines.list({ refreshHealth: true })).machines;
+  assert.equal(recovered.status, "unreachable");
+  assert.equal(recovered.threebotStatus, "detected");
+  assert.equal(recovered.threebotUrl, url);
+});
+
+test("fresh health waits for an ordinary lookup then checks Threebot again", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-fresh-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const url = `https://${windowsHost}:8443`;
+  const net = network({ [relay]: windows }, { [url]: "0.1.53" });
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const links = [link("win", "Windows", "reachable", [relay, url])];
+  let calls = 0;
+  let time = 0;
+  let down = false;
+  const machines = createMachines({ ...windowsDiscovery, appDir, now: () => time,
+    listLinks: async () => { if (++calls === 2) await gate; return links; },
+    fetcher: async (address, init) => down && address === url + "/api/health"
+      ? new Response(null, { status: 502 }) : net.fetcher(address, init),
+  });
+  await machines.list();
+  down = true;
+  time++;
+  const ordinary = machines.list({ maxAge: 0 });
+  const fresh = machines.list({ refreshHealth: true });
+  release();
+  assert.equal((await ordinary).machines[1].threebotStatus, "detected");
+  assert.equal((await fresh).machines[1].threebotStatus, "unreachable");
+  assert.equal(calls, 3);
 });

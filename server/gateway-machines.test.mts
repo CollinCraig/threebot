@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { gatewayInvocation } from "../scripts/fixture.mts";
 import { startFakeT3 } from "../scripts/fixture-t3.mts";
 import { createDatabase } from "./db.mts";
+import { primaryNodeAddress } from "./gateway-cluster.mts";
 import { createRooms } from "./rooms.mts";
 import { T3Client } from "./t3rpc.mts";
 import { createVault } from "./vault.mts";
@@ -122,6 +123,35 @@ test("a gateway without a local token reads and maintains Bots on their paired T
   }
 });
 
+test("cluster status and join-code advertise the configured Threebot HTTPS origin before any peer joins", async (t) => {
+  const root = await home(t);
+  const primaryUrl = "https://primary.tail.ts.net:9443";
+  const node = await start(root, { APP_URL: primaryUrl + "/app/" });
+  t.after(node.stop);
+  const status = await node.request("/api/cluster/status");
+  assert.equal(status.enabled, true);
+  assert.deepEqual(status.peers, []);
+  assert.equal(status.primaryUrl, primaryUrl);
+  assert.equal(status.activeJoinCode, null);
+  const invite = await node.request("/api/cluster/join-code", "POST");
+  assert.equal(invite.primaryUrl, primaryUrl);
+  assert.equal(invite.clusterId, status.clusterId);
+  assert.match(invite.code, /^TB-(?:[A-F0-9]{6}-){2}[A-F0-9]{6}$/);
+  assert.deepEqual((await node.request("/api/cluster/status")).activeJoinCode, { expiresAt: invite.expiresAt });
+});
+
+test("the node address uses active per-machine Serve and rejects a shared or inactive address", () => {
+  const url = "https://primary.tail.ts.net:9443";
+  const shared = "https://threebot.tail.ts.net";
+  const service = { url: shared };
+  assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: true } }, shared), url);
+  assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: false } }, shared + "/"), null);
+  assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: false } }, "https://threebot.tail.ts.net."), null);
+  assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: false } }, "https://primary.tail.ts.net.:9443"), null);
+  assert.equal(primaryNodeAddress({ tailscale: { service: { name: "svc:threebot", enabled: true } } }, shared), null);
+  assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: false } }, "https://private.gateway.example"), "https://private.gateway.example");
+});
+
 test("cluster peers import SQLite snapshots live, debounce local writes and retain them after restart", async (t) => {
   const leftHome = await home(t), rightHome = await home(t);
   const appDir = path.join(leftHome, "bots/.botapp");
@@ -149,7 +179,9 @@ test("cluster peers import SQLite snapshots live, debounce local writes and reta
       await left.request("/api/vault", "POST", { type: "login", website: "https://example.invalid", username: "fixture" });
     }
     assert.equal((await left.request("/api/vault")).items[0].username, "fixture");
-    const { code } = await left.request("/api/cluster/join-code", "POST");
+    assert.equal((await left.request("/api/cluster/status")).primaryUrl, null);
+    const { code, primaryUrl } = await left.request("/api/cluster/join-code", "POST");
+    assert.equal(primaryUrl, null);
     await right.request("/api/cluster/join", "POST", { peerUrl: left.url, code });
     assert.equal((await right.request("/api/projects")).items[0].title, "Original note");
     assert.equal((await right.request("/api/rooms")).rooms[0].name, "Original room");

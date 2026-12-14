@@ -383,7 +383,7 @@ const environmentForThread = (threadId: string) => botEnvs.environmentForRoomPay
 const { listServerTabs, typeIntoTab } = createPreviewBroker({ environmentForThread, environmentPool, resolveEnvironment });
 
 const cluster = createGatewayCluster({
-  appDir, t3Url: cfg.t3Url, port: cfg.port, version, appUrl, secondaryProfile, remoteOnly,
+  appDir, t3Url: cfg.t3Url, port: cfg.port, version, appUrl, landingOnly: auth.exposure.landingOnly, secondaryProfile, remoteOnly,
   getLocalToken: () => localToken, requireLocalT3, checkProfileT3, localDescriptor, localEnvironmentId,
   t3Adapter, environmentPool, tailscalePeers: () => (secondaryProfile ? Promise.resolve([]) : auth.tailscale.peers()),
   configuredRoutes, getBot: botWorkspace.getBot, listBots: botWorkspace.listBots, saveBot: botWorkspace.saveBot,

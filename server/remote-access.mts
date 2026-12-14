@@ -180,7 +180,7 @@ export interface ServeConfig {
   Services?: Record<string, Pick<ServeConfig, "TCP" | "Web"> | null>;
 }
 
-const WEB_PORTS = [443, 8443, 8444, 8445, 9443];
+export const TAILSCALE_SERVE_HTTPS_PORTS = [443, 8443, 8444, 8445, 9443] as const;
 /** An HTTPS port already serving our listener, or the first one nothing else uses. */
 export function pickServePort(serveJson: ServeConfig | null | undefined, localUrl: string): { port: number; ours: boolean } | null {
   const web = (serveJson ?? {}).Web ?? {};
@@ -190,7 +190,7 @@ export function pickServePort(serveJson: ServeConfig | null | undefined, localUr
     used.add(port);
     if (conf?.Handlers?.["/"]?.Proxy === localUrl) return { port, ours: true };
   }
-  const free = WEB_PORTS.find((p) => !used.has(p));
+  const free = TAILSCALE_SERVE_HTTPS_PORTS.find((p) => !used.has(p));
   return free ? { port: free, ours: false } : null;
 }
 export function serveOwner(serveJson: ServeConfig | null | undefined, port: number): string | null {
