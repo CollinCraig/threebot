@@ -345,6 +345,28 @@ test("a non-default T3 Serve descriptor owns the gateway ahead of a similarly na
   assert.equal(actual.threebotUrl, gateway);
 });
 
+test("a shared short name cannot establish either Tailnet peer's identity", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-ambiguous-short-name-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const first = { ...windowsPeer, hostName: "desk", dnsName: "desk.tail.ts.net", ips: ["100.64.1.1"] };
+  const second = { ...windowsPeer, id: "p-second", hostName: "desk", dnsName: "desk-1.tail.ts.net", ips: ["100.64.1.2"] };
+  const short = "http://desk:3773";
+  const exact = "https://desk-1.tail.ts.net:9443";
+  const gateway = "https://desk-1.tail.ts.net:8443";
+  const other = "https://desk.tail.ts.net:8443";
+  const net = network({ [short]: windows, [exact]: windows }, { [gateway]: "0.1.53", [other]: "0.1.56" });
+  let peers = [first, second];
+  const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher,
+    tailscalePeers: async () => peers, listLinks: async () => [link("win", "Desk", "reachable", [short, exact])],
+  });
+  for (const roster of [[first, second], [second, first]]) {
+    peers = roster;
+    const [, machine] = (await machines.list({ refreshHealth: true })).machines;
+    assert.equal(machine.threebotUrl, gateway);
+    assert.equal(machine.tailscaleHost, second.dnsName);
+  }
+});
+
 test("a direct route with conflicting T3 identity cannot regain its gateway URL via a verified Tailnet peer", async (t) => {
   const appDir = await mkdtemp(path.join(tmpdir(), "machines-direct-owner-"));
   t.after(() => rm(appDir, { recursive: true, force: true }));
@@ -509,7 +531,8 @@ test("a verified cached MagicDNS alias keeps an IP-linked gateway available with
   const t3 = `https://${windowsHost}:8443`;
   const address = `http://${windowsPeer.ips[0]}:3773`;
   const gateway = `https://${windowsHost}:9443`;
-  const net = network({ [t3]: windows, [address]: windows }, { [gateway]: "0.1.53" });
+  const descriptors: Record<string, typeof windows> = { [t3]: windows, [address]: windows };
+  const net = network(descriptors, { [gateway]: "0.1.53" });
   let hasRoster = true;
   const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher,
     tailscalePeers: async () => { if (!hasRoster) throw new Error("Tailscale is unavailable"); return [windowsPeer]; },
@@ -520,6 +543,11 @@ test("a verified cached MagicDNS alias keeps an IP-linked gateway available with
   const [, machine] = (await machines.list({ refreshHealth: true })).machines;
   assert.equal(machine.threebotStatus, "detected");
   assert.equal(machine.threebotUrl, gateway);
+  net.asked.length = 0;
+  delete descriptors[t3]; // The previous association alone cannot verify the MagicDNS route.
+  const [, unverified] = (await machines.list({ refreshHealth: true })).machines;
+  assert.equal(unverified.threebotStatus, "unreachable");
+  assert.ok(!net.asked.includes(gateway + "/api/health"));
 });
 
 test("a known gateway remains unreachable during a Serve metadata timeout", async (t) => {
@@ -567,23 +595,23 @@ test("referenced peer metadata starts alongside a full queue of linked addresses
   }
 });
 
-test("deferred exact Serve hosts get another turn even when discovery has no Tailscale roster", async (t) => {
+test("exact Serve checks are shared across sources without the Tailscale roster", async (t) => {
   const appDir = await mkdtemp(path.join(tmpdir(), "machines-direct-serve-budget-"));
   t.after(() => rm(appDir, { recursive: true, force: true }));
   const t3 = `https://${windowsHost}:9443`;
   const gateway = `https://${windowsHost}:8443`;
-  const busy = Array.from({ length: 8 }, (_, index) =>
-    link(`busy-${index}`, `Busy ${index}`, "reachable", [`https://busy-${index}.tail.ts.net`]));
+  const busy = link("busy", "Busy", "reachable",
+    Array.from({ length: 8 }, (_, index) => `https://busy-${index}.tail.ts.net`));
   const net = network({ [t3]: windows }, { [gateway]: "0.1.53" });
   const machines = createMachines({ ...windowsDiscovery, appDir,
-    listLinks: async () => [...busy, link("win", "Windows", "reachable", [t3])],
+    listLinks: async () => [busy, link("win", "Windows", "reachable", [t3])],
     fetcher: async (url, init) => {
       if (new URL(url).hostname.startsWith("busy-")) await delay(5000, undefined, { signal: init.signal ?? undefined });
       if (url === t3 + "/.well-known/t3/environment") await delay(1000, undefined, { signal: init.signal ?? undefined });
       return net.fetcher(url, init);
     },
   });
-  assert.equal((await machines.list()).machines.at(-1)?.threebotStatus, "unknown");
+  assert.equal((await machines.list()).machines.at(-1)?.threebotUrl, gateway);
   assert.equal((await machines.list({ refreshHealth: true })).machines.at(-1)?.threebotUrl, gateway);
 });
 

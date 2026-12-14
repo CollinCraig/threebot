@@ -3,11 +3,8 @@
 // that resolves public first and private a moment later (DNS rebinding) never reaches the network.
 // Redirects are errors, like the MCP client's own requests.
 import { lookup as dnsLookup } from "node:dns/promises";
-import http from "node:http";
-import https from "node:https";
 import net from "node:net";
-import { compose, Readable } from "node:stream";
-import { createBrotliDecompress, createGunzip, createInflate, createInflateRaw } from "node:zlib";
+import { Agent } from "undici";
 
 /** Cloud metadata services, by name and by the address they answer on. */
 const METADATA = new Set(["metadata.google.internal", "metadata.goog", "fd00:ec2::254", "100.100.100.200", "169.254.170.2"]);
@@ -58,45 +55,7 @@ export async function pinAddress(url: URL): Promise<Pinned> {
   return { address: chosen.address, family: chosen.family };
 }
 
-const NO_BODY_STATUS = new Set([101, 204, 205, 304]);
-// Some HTTP servers send bare DEFLATE streams instead of the zlib wrapper. Keep the
-// first bytes with the stream and select a decoder without buffering the response.
-async function* inflateResponse(source: AsyncIterable<Uint8Array>) {
-  const input = source[Symbol.asyncIterator]();
-  const head: Uint8Array[] = [];
-  let length = 0;
-  try {
-    while (length < 2) {
-      const { value, done } = await input.next();
-      if (done) break;
-      head.push(value);
-      length += value.byteLength;
-    }
-    if (!length) return;
-    const [cmf, flg] = Buffer.concat(head.map((part) => part.subarray(0, 2)), 2);
-    const wrapped = length >= 2 && (cmf & 15) === 8 && (cmf >> 4) <= 7 && ((cmf << 8) | flg) % 31 === 0;
-    async function* replay() {
-      yield* head;
-      while (true) {
-        const { value, done } = await input.next();
-        if (done) return;
-        yield value;
-      }
-    }
-    yield* compose(Readable.from(replay(), { objectMode: false }), wrapped ? createInflate() : createInflateRaw());
-  } finally {
-    await input.return?.();
-  }
-}
-
-const decoders = new Map<string, (source: Readable) => Readable>([
-  ["gzip", (source) => compose(source, createGunzip())],
-  ["x-gzip", (source) => compose(source, createGunzip())],
-  ["deflate", (source) => compose(source, inflateResponse)],
-  ["br", (source) => compose(source, createBrotliDecompress())],
-]);
-
-/** A fetch-shaped call over node:http(s) that pins the checked address and refuses redirects. */
+/** A fetch-shaped call that pins the checked address and never follows redirects. */
 export async function pinnedFetch(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
   if (!/^https?:$/.test(url.protocol)) throw new Error("Only http:// and https:// endpoints are supported.");
@@ -107,55 +66,25 @@ export async function pinnedFetch(input: string | URL | Request, init: RequestIn
 
 /** Issue an HTTP request to an already vetted address while preserving the original host and TLS identity. */
 export async function requestPinned(url: URL, init: RequestInit, pinned: Pinned): Promise<Response> {
-  const headers: Record<string, string> = {};
-  new Headers(init.headers ?? {}).forEach((value, name) => { headers[name] = value; });
-  headers["accept-encoding"] ??= "gzip, deflate, br";
-  const body = typeof init.body === "string" ? init.body : undefined;
-  const isHttps = url.protocol === "https:";
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  return await new Promise<Response>((resolve, reject) => {
-    const request = (isHttps ? https : http).request({
-      method: (init.method ?? "GET").toUpperCase(),
-      hostname: host,
-      servername: isHttps && !net.isIP(host) ? host : undefined,
-      port: url.port || (isHttps ? 443 : 80),
-      path: `${url.pathname}${url.search}`,
-      headers: { ...headers, ...(body === undefined ? {} : { "content-length": String(Buffer.byteLength(body)) }) },
-      // Pool reuse would bypass the lookup for an origin whose vetted address has changed.
-      agent: false,
-      // Resolve through the pin, so the socket cannot land somewhere else than the check did.
+  // A fresh dispatcher only dials the checked address, so DNS changes and pooled connections
+  // cannot bypass the pin. The original origin still supplies the HTTP Host and TLS name.
+  const dispatcher = new Agent({
+    connect: {
       lookup: (_hostname, options, callback) => {
-        // Node asks for every address when it picks a family itself (happy eyeballs).
-        if ((options as { all?: boolean } | undefined)?.all) (callback as unknown as (error: null, addresses: Pinned[]) => void)(null, [pinned]);
+        if (options.all) (callback as unknown as (error: null, addresses: Pinned[]) => void)(null, [pinned]);
         else callback(null, pinned.address, pinned.family);
       },
-      signal: init.signal ?? undefined,
-      "timeout": undefined,
-    }, (response) => {
-      try {
-        const status = response.statusCode ?? 502;
-        if (status < 200 || status > 599) throw new Error("Peer returned an unsupported HTTP status.");
-        const responseHeaders = new Headers();
-        for (const [name, value] of Object.entries(response.headers)) {
-          if (Array.isArray(value)) responseHeaders.set(name, value.join(", "));
-          else if (typeof value === "string") responseHeaders.set(name, value);
-        }
-        const encodings = response.headers["content-encoding"]?.toLowerCase().split(",").map((encoding) => encoding.trim())
-          .filter((encoding) => encoding && encoding !== "identity").reverse() ?? [];
-        const decode = encodings.length && encodings.every((encoding) => decoders.has(encoding));
-        const stream = !NO_BODY_STATUS.has(status) && decode
-          ? encodings.reduce<Readable>((input, encoding) => decoders.get(encoding)!(input), response)
-          : response;
-        const body = NO_BODY_STATUS.has(status) ? null : Readable.toWeb(stream) as ReadableStream;
-        if (!body) response.resume();
-        resolve(new Response(body, { status, ...(response.statusMessage ? { statusText: response.statusMessage } : {}), headers: responseHeaders }));
-      } catch (error) {
-        response.destroy();
-        reject(error);
-      }
-    });
-    request.on("error", (error) => reject(error));
-    if (body !== undefined) request.write(body);
-    request.end();
+    },
   });
+  const options = { ...init, dispatcher, redirect: "manual" as const };
+  try {
+    const response = await fetch(url, options);
+    if (response.status < 200 || response.status > 599) throw new Error("Peer returned an unsupported HTTP status.");
+    // Graceful close keeps the response readable until Fetch finishes or cancels it.
+    void dispatcher.close().catch(() => {});
+    return response;
+  } catch (error) {
+    void dispatcher.destroy().catch(() => {});
+    throw error;
+  }
 }

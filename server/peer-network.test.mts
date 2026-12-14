@@ -50,6 +50,34 @@ test("pinned peer requests decode compressed responses through the validated add
   }
 });
 
+test("pinned response bodies settle after truncated compression or cancellation", { timeout: 5000 }, async (t) => {
+  const json = '{"ok":true}';
+  const bytes = deflateSync(json);
+  const server = createServer((req, res) => {
+    res.writeHead(200, { "content-encoding": "deflate" });
+    if (req.url === "/truncated") res.end(bytes.subarray(0, -2));
+    else res.write(bytes.subarray(0, 3));
+  }).listen(0, "127.0.0.1");
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const origin = `http://peer.test:${address.port}`;
+  const pin = { address: "127.0.0.1", family: 4 } as const;
+  const truncated = await fetchPinnedPeer(new URL("/truncated", origin), {}, pin);
+  // Fetch may accept the complete payload despite the missing checksum. Either way, the
+  // body must settle without an uncaught decompressor error.
+  await truncated.text().then((body) => assert.equal(body, json), (error) => assert.ok(error instanceof TypeError));
+  const controller = new AbortController();
+  const streaming = await fetchPinnedPeer(new URL("/stream", origin), { signal: controller.signal }, pin);
+  const pending = streaming.text();
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+});
+
 test("peer requests connect to the vetted IP, retain the original host and do not follow redirects", async (t) => {
   const hosts: Array<string | undefined> = [];
   const paths: Array<string | undefined> = [];

@@ -77,7 +77,7 @@ export function primaryNodeAddress(access: NodeRemoteAccess, appUrl: string) {
   }
   // A shared Service can send redemption to a gateway other than the one that minted the ticket.
   const service = tailscale?.service;
-  const serviceName = tailscale?.savedServiceName ?? (service?.enabled ? service.name : undefined);
+  const serviceName = tailscale?.savedServiceName ?? service?.name;
   const sharedName = serviceName?.replace(/^svc:/, "");
   const shared = sameAddress(service?.url) ||
     (sharedName && host.endsWith(".ts.net") && host.split(".")[0] === sharedName);
