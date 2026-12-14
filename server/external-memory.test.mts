@@ -38,7 +38,8 @@ async function dir(t: TestContext) {
   t.after(async () => {
     // A worker still marking a sent turn writes into this folder; Windows then refuses to remove it (ENOTEMPTY).
     await Promise.all(workers.map((stop) => stop()));
-    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    // A removal that still loses the race is left to the OS: cleanup never fails an otherwise passing test.
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
   });
   return root;
 }

@@ -141,7 +141,7 @@ async function harness(options: Parameters<typeof scripted>[0] & { chains?: Reco
     await failover.idle(id);
     t3.shell({ kind: "thread.updated", thread: thread(id, "running") });
   };
-  return { dir, t3, events, deleted, store, failover, fail, cleanup: async () => { failover.stop(); await rm(dir, { recursive: true, force: true }); } };
+  return { dir, t3, events, deleted, store, failover, fail, cleanup: async () => { failover.stop(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); } };
 }
 
 test("a Bot turn that hits its usage limit continues on the backup model, once", async () => {
@@ -364,7 +364,7 @@ test("the events route filters by thread and task, newest first, without interna
     assert.deepEqual(byThread.body.events.map((event: FailoverEvent) => event.id), ["2", "1"]);
     assert.equal("retryMessageId" in byThread.body.events[1], false);
     assert.deepEqual((await call("?task=task-1")).body.events.map((event: FailoverEvent) => event.id), ["2"]);
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); }
 });
 
 // ---------- T3 restarts while failover works ----------
@@ -490,7 +490,7 @@ test("the failover streams resubscribe one at a time across a T3 restart and log
   } finally {
     failover.stop();
     assert.equal(live, 0);
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   }
 });
 
