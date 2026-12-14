@@ -568,6 +568,56 @@ test("a verified cached MagicDNS alias keeps an IP-linked gateway available with
   assert.ok(!net.asked.includes(gateway + "/api/health"));
 });
 
+test("a reassigned Tailnet IP must verify its T3 identity again before revealing its gateway", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-reassigned-ip-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const ip = `http://${windowsPeer.ips[0]}:3773`;
+  const originalGateway = `https://${windowsHost}:8443`;
+  const replacement = { ...windowsPeer, id: "p-replacement", hostName: "replacement", dnsName: "replacement.tail.ts.net" };
+  const replacementGateway = `https://${replacement.dnsName}:8443`;
+  const pendingPort = `https://${replacement.dnsName}:8444/.well-known/t3/environment`;
+  const descriptors: Record<string, typeof windows> = { [ip]: windows };
+  const net = network(descriptors, { [originalGateway]: "0.1.53", [replacementGateway]: "0.1.56" });
+  let rosterPeer = windowsPeer;
+  let now = 100_000;
+  let timeout = true;
+  const opts = { ...windowsDiscovery, appDir, now: () => now,
+    tailscalePeers: async () => [rosterPeer], listLinks: async () => [link("win", "Windows", "reachable", [ip])],
+    fetcher: async (url: string, init: RequestInit) => {
+      if (timeout && url === pendingPort) await delay(5000, undefined, { signal: init.signal ?? undefined });
+      return net.fetcher(url, init);
+    },
+  };
+  const machines = createMachines(opts);
+  assert.equal((await machines.list()).machines[1].threebotUrl, originalGateway);
+
+  rosterPeer = replacement;
+  delete descriptors[ip];
+  now += 16_000;
+  net.asked.length = 0;
+  const [, waiting] = (await machines.list()).machines;
+  assert.ok(net.asked.includes(ip + "/.well-known/t3/environment"));
+  assert.equal(waiting.threebotStatus, "unreachable");
+  assert.ok(!net.asked.includes(replacementGateway + "/api/health"));
+
+  timeout = false;
+  const restarted = createMachines(opts);
+  assert.equal((await restarted.list()).machines[1].threebotStatus, "unreachable");
+  assert.ok(!net.asked.includes(replacementGateway + "/api/health"));
+
+  descriptors[ip] = windows;
+  now += 16_000;
+  assert.equal((await restarted.list()).machines[1].threebotUrl, replacementGateway);
+
+  // A new peer can also take over the same MagicDNS name.
+  rosterPeer = { ...replacement, id: "p-reusing-name" };
+  delete descriptors[ip];
+  now += 16_000;
+  net.asked.length = 0;
+  assert.equal((await restarted.list()).machines[1].threebotUrl, null);
+  assert.ok(!net.asked.includes(replacementGateway + "/api/health"));
+});
+
 test("a known gateway remains unreachable during a Serve metadata timeout", async (t) => {
   const appDir = await mkdtemp(path.join(tmpdir(), "machines-known-serve-timeout-"));
   t.after(() => rm(appDir, { recursive: true, force: true }));
