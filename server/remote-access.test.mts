@@ -167,6 +167,9 @@ test("Tailscale turns on in one call: listener for the signed-in user, then Serv
   assert.equal(status.tailscale.serving, true);
   await access.tailscaleOff();
   assert.deepEqual(calls.slice(2), [["unserve", 443], ["close"]]);
+  const off = (await access.status()).tailscale;
+  assert.equal(off.url, undefined);
+  assert.deepEqual(off.savedServe, { dnsName: "box.tail1.ts.net", httpsPort: 443 });
 });
 
 test("Tailscale explains what's missing instead of half setting up", async () => {

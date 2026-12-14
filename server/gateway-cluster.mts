@@ -44,6 +44,7 @@ type NodeRemoteAccess = { tailscale?: {
   enabled?: boolean;
   fromEnv?: boolean;
   running?: boolean;
+  savedServe?: { httpsPort: number; dnsName: string | null };
   service?: { url?: string | null; name?: string; enabled?: boolean };
 } } | null;
 
@@ -63,6 +64,9 @@ export function primaryNodeAddress(access: NodeRemoteAccess, appUrl: string) {
     return url.hostname.replace(/\.$/, "") === host && url.port === port;
   };
   if (sameAddress(tailscale?.url)) return null; // Serve reports this exact route as inactive.
+  const savedServe = tailscale?.savedServe;
+  if (savedServe && host.endsWith(".ts.net") && Number(port || 443) === savedServe.httpsPort &&
+    (!savedServe.dnsName || host === savedServe.dnsName.toLowerCase().replace(/\.$/, ""))) return null;
   if ((tailscale?.enabled || tailscale?.fromEnv) && host.endsWith(".ts.net")) {
     const localHost = tailscale.dnsName?.toLowerCase().replace(/\.$/, "");
     // A stopped daemon may report neither its name nor a Serve URL. The configured tailnet

@@ -398,6 +398,73 @@ test("incomplete peer metadata preserves completed matches and defers ambiguous 
   assert.equal(next.find((machine) => machine.environmentId === "real")?.threebotUrl, lateGateway);
 });
 
+test("a single timed-out Serve port cannot validate a relay-only name match", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-port-timeout-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const late = `https://${windowsHost}:9443`;
+  const gateway = `https://${windowsHost}:8443`;
+  const net = network({ [relay]: { environmentId: "lookalike" }, [late]: windows }, { [gateway]: "0.1.53" });
+  let slow = true;
+  const machines = createMachines({ ...windowsDiscovery, appDir,
+    tailscalePeers: async () => [windowsPeer], listLinks: async () => [link("lookalike", "Windows", "reachable", [relay])],
+    fetcher: async (url, init) => {
+      if (slow && url === late + "/.well-known/t3/environment") await delay(2700, undefined, { signal: init.signal ?? undefined });
+      return net.fetcher(url, init);
+    },
+  });
+  assert.equal((await machines.list()).machines[1].threebotStatus, "unknown");
+  assert.ok(!net.asked.includes(gateway + "/api/health"));
+  slow = false;
+  const [, lookalike, actual] = (await machines.list({ refreshHealth: true })).machines;
+  assert.equal(lookalike.threebotUrl, null);
+  assert.equal(actual.environmentId, "win");
+  assert.equal(actual.threebotUrl, gateway);
+});
+
+test("a pending Tailscale IP descriptor prevents claiming the peer through MagicDNS", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-alias-timeout-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const alias = `http://${windowsPeer.ips[0]}:3773`;
+  const gateway = `https://${windowsHost}:8443`;
+  const busy = Array.from({ length: 33 }, (_, index) =>
+    link(`busy-${index}`, `Busy ${index}`, "reachable", [`http://busy-${index}.home.arpa:3773`]));
+  const links = [...busy, link("lookalike", "Unrelated link", "reachable", [alias])];
+  const net = network({ [alias]: windows }, { [gateway]: "0.1.53" });
+  const machines = createMachines({ ...windowsDiscovery, appDir,
+    tailscalePeers: async () => [windowsPeer], listLinks: async () => links,
+    fetcher: async (url, init) => {
+      if (new URL(url).hostname.startsWith("busy-")) await delay(5000, undefined, { signal: init.signal ?? undefined });
+      if (url === alias + "/.well-known/t3/environment") await delay(1000, undefined, { signal: init.signal ?? undefined });
+      return net.fetcher(url, init);
+    },
+  });
+  const { machines: list } = await machines.list();
+  assert.equal(net.asked.filter((url) => new URL(url).hostname === windowsHost && url.endsWith("/.well-known/t3/environment")).length, 5);
+  assert.equal(list.at(-1)?.threebotStatus, "unknown");
+  assert.ok(!net.asked.includes(gateway + "/api/health"));
+});
+
+test("a matching configured descriptor cannot clear a cached conflict on another port", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-cached-conflict-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const configured = "https://desk.home.arpa:8443";
+  const alternate = "https://desk.home.arpa:9443";
+  const descriptors = { [configured]: windows, [alternate]: { ...windows, environmentId: "other" } };
+  const net = network(descriptors, { [alternate]: "0.1.53" });
+  let time = 0;
+  const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher, now: () => time,
+    listLinks: async () => [link("win", "Windows", "reachable", [alternate])],
+    routeFiles: async () => ({ win: { baseUrl: configured } }),
+  });
+  assert.equal((await machines.list()).machines[1].threebotUrl, null);
+  time += 16_000;
+  assert.equal((await machines.list({ maxAge: 0 })).machines[1].threebotUrl, null);
+  assert.equal(net.asked.filter((url) => url === alternate + "/.well-known/t3/environment").length, 1);
+  assert.ok(!net.asked.includes(alternate + "/api/health"));
+  descriptors[alternate] = windows;
+  assert.equal((await machines.list({ refreshHealth: true })).machines[1].threebotUrl, alternate);
+});
+
 test("discovery holds request slots until health response bodies finish", async (t) => {
   const appDir = await mkdtemp(path.join(tmpdir(), "machines-probe-body-"));
   t.after(() => rm(appDir, { recursive: true, force: true }));

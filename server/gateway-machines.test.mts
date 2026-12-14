@@ -151,6 +151,9 @@ test("the node address uses active per-machine Serve and rejects a shared or ina
   assert.equal(primaryNodeAddress({ tailscale: { service: { name: "svc:threebot", enabled: true } } }, shared), null);
   assert.equal(primaryNodeAddress({ tailscale: { enabled: true, running: false } }, "https://primary.tail.ts.net.:9443"), null);
   assert.equal(primaryNodeAddress({ tailscale: { fromEnv: true, running: true, dnsName: "primary.tail.ts.net" } }, url), null);
+  const disabled = { tailscale: { enabled: false, running: true, savedServe: { dnsName: "primary.tail.ts.net", httpsPort: 9443 } } };
+  assert.equal(primaryNodeAddress(disabled, "https://primary.tail.ts.net.:9443"), null);
+  assert.equal(primaryNodeAddress(disabled, "https://primary.tail.ts.net:8443"), "https://primary.tail.ts.net:8443");
   assert.equal(primaryNodeAddress({ tailscale: { url, service, serving: false } }, "https://private.gateway.example"), "https://private.gateway.example");
 });
 

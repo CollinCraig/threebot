@@ -57,13 +57,14 @@ type Cached = {
   label?: string; t3Version?: string | null; threebotVersion?: string | null; threebotUrl?: string | null;
   laptop?: boolean; alwaysOn?: boolean; canHandoff?: boolean; scheduledTaskGateScripts?: boolean; tailscaleHost?: string | null;
   lastSeenAt?: string | null; probedAt?: number;
-  describedOrigins?: string; descriptorLabel?: string; confirmedHosts?: string[]; wrongHosts?: string[];
+  describedOrigins?: string; descriptorLabel?: string; confirmedHosts?: string[];
+  identities?: Record<string, string>;
   health?: { status: ThreebotStatus; url?: string; httpStatus?: number; checkedAt: number; candidates: string };
 };
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 type HealthResult = { origin: string; version?: string; httpStatus?: number };
-type DiscoveryResponse = { complete: boolean; status?: number; data?: unknown };
-type DescriptorResult = { descriptor: Descriptor | null; complete: boolean };
+type DiscoveryResponse = { complete: boolean; budgetExhausted: boolean; status?: number; data?: unknown };
+type DescriptorResult = Pick<DiscoveryResponse, "complete" | "budgetExhausted"> & { descriptor: Descriptor | null };
 
 const ID = /^[a-zA-Z0-9_-]{1,128}$/;
 const PROBE_EVERY = 10 * 60_000;
@@ -246,7 +247,8 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
             chunks.push(value);
           }
           signal.throwIfAborted();
-          return { status: response.status, data: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown };
+          try { return { status: response.status, data: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown }; }
+          catch { return { status: response.status }; }
         } finally {
           await reader.cancel().catch(() => {});
         }
@@ -254,10 +256,16 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       const result = await Promise.race([read, aborted]);
       return result ? {
         ...result,
-        complete: !deadline.aborted || result.data !== undefined || (result.status !== undefined && result.status >= 400),
-      } : { complete: !deadline.aborted };
-    } catch {
-      return { complete: !deadline.aborted };
+        complete: !signal.aborted || result.data !== undefined || (result.status !== undefined && result.status >= 400),
+        budgetExhausted: deadline.aborted,
+      } : { complete: false, budgetExhausted: deadline.aborted };
+    } catch (error) {
+      // A refused connection is a definitive absence of a listener. A deadline expiring (or a
+      // DNS, TLS or transport failure) says nothing about the identity behind that address.
+      return {
+        complete: !signal.aborted && (error as NodeJS.ErrnoException)?.code === "ECONNREFUSED",
+        budgetExhausted: deadline.aborted,
+      };
     } finally {
       signal.removeEventListener("abort", stop);
       const next = pendingRequests.shift();
@@ -274,7 +282,7 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       allowLoopback: Boolean(safeOrigin(url.href)),
     });
     const descriptor = response.data && typeof response.data === "object" ? response.data as Descriptor : null;
-    return { descriptor, complete: response.complete };
+    return { descriptor, complete: response.complete, budgetExhausted: response.budgetExhausted };
   }
 
   /** Probe exact HTTPS origins first, then known Serve ports, then the legacy private HTTP port. */
@@ -347,23 +355,11 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
   async function probeLink(entry: Cached, link: PeerLink, origins: URL[], metadata: (url: URL) => Promise<DescriptorResult>, refresh: boolean) {
     const key = origins.map((url) => url.origin).join(" ");
     if (!refresh && entry.describedOrigins === key && entry.probedAt !== undefined && now() - entry.probedAt < PROBE_EVERY) return;
-    const results = await Promise.all(origins.map(async (url) => ({
-      host: normalizedHost(url.hostname), ...await metadata(url),
-    })));
-    const wrongHosts = new Set(entry.wrongHosts);
-    const confirmedHosts = new Set(entry.confirmedHosts);
-    for (const { host, descriptor } of results) {
-      if (descriptor?.environmentId === link.environmentId) { wrongHosts.delete(host); confirmedHosts.add(host); }
-    }
-    for (const { host, descriptor } of results) {
-      if (descriptor?.environmentId && descriptor.environmentId !== link.environmentId) { wrongHosts.add(host); confirmedHosts.delete(host); }
-    }
+    const results = await Promise.all(origins.map((url) => metadata(url)));
     if (results.every(({ complete }) => complete)) {
       entry.probedAt = now();
       entry.describedOrigins = key;
     }
-    entry.wrongHosts = [...wrongHosts];
-    entry.confirmedHosts = [...confirmedHosts];
     const descriptor = results.find(({ descriptor }) => descriptor?.environmentId === link.environmentId)?.descriptor;
     if (descriptor) {
       entry.descriptorLabel = descriptor.label;
@@ -419,19 +415,25 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     const metadataDeadline = AbortSignal.any([deadline, AbortSignal.timeout(3200)]);
     const observations = new Map<string, Map<string, Descriptor>>();
     const requests = new Map<string, Promise<DescriptorResult>>();
-    const incompleteOrigins = new Set<string>();
+    const resultsByOrigin = new Map<string, DescriptorResult>();
+    const incompleteHosts = new Set<string>();
+    const deferredHosts = new Set<string>();
+    function observe(host: string, id: string, descriptor: Descriptor) {
+      const identities = observations.get(host) ?? new Map<string, Descriptor>();
+      identities.set(id, descriptor);
+      observations.set(host, identities);
+    }
+
     function metadata(url: URL, configured = false) {
       const existing = requests.get(url.origin);
       if (existing) return existing;
       const request = describe(url, metadataDeadline, 2500, configured).then((result) => {
         const remote = result.descriptor;
-        if (!result.complete) incompleteOrigins.add(url.origin);
-        if (remote?.environmentId && ID.test(remote.environmentId)) {
-          const host = normalizedHost(url.hostname);
-          const identities = observations.get(host) ?? new Map<string, Descriptor>();
-          identities.set(remote.environmentId, remote);
-          observations.set(host, identities);
-        }
+        const host = normalizedHost(url.hostname);
+        resultsByOrigin.set(url.origin, result);
+        if (!result.complete) incompleteHosts.add(host);
+        if (result.budgetExhausted) deferredHosts.add(host);
+        if (remote?.environmentId && ID.test(remote.environmentId)) observe(host, remote.environmentId, remote);
         return result;
       });
       requests.set(url.origin, request);
@@ -456,11 +458,9 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     }
     const onlinePeers = peers.filter((peer) => peer.online).sort((a, b) =>
       Number(deferredPeers.has(normalizedHost(b.dnsName))) - Number(deferredPeers.has(normalizedHost(a.dnsName))));
-    const incompletePeers = new Set(onlinePeers.map((peer) => normalizedHost(peer.dnsName)));
-    async function probePeer(peer: TailscalePeer) {
+    function probePeer(peer: TailscalePeer) {
       const host = normalizedHost(peer.dnsName);
-      const results = await Promise.all(TAILSCALE_SERVE_HTTPS_PORTS.map((port) => metadata(new URL(tailnetUrl(host, port)))));
-      if (results.every(({ complete }) => complete)) incompletePeers.delete(host);
+      return Promise.all(TAILSCALE_SERVE_HTTPS_PORTS.map((port) => metadata(new URL(tailnetUrl(host, port)))));
     }
     async function probeSource(source: Source) {
       const { id, entry, origins, configured, link } = source;
@@ -476,30 +476,46 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       }
       if (configured && direct) {
         const { descriptor: remote } = await direct;
-        const host = normalizedHost(configured.hostname);
-        const wrong = new Set(entry.wrongHosts);
-        const confirmed = new Set(entry.confirmedHosts);
         if (remote?.environmentId === id) {
           source.directOnline = true;
           rememberDescriptor(entry, remote);
           entry.label = remote.label;
           entry.alwaysOn ??= !entry.laptop;
-          confirmed.add(host);
-          wrong.delete(host);
-        } else if (remote?.environmentId) {
-          wrong.add(host);
-          confirmed.delete(host);
         }
-        entry.wrongHosts = [...wrong];
-        entry.confirmedHosts = [...confirmed];
       }
     }
+    const prioritySources = [...sources].sort((a, b) =>
+      Number(b.entry.health?.status === "unknown") - Number(a.entry.health?.status === "unknown"));
     await Promise.all([
+      ...prioritySources.map(probeSource),
       ...onlinePeers.filter((peer) => referenced.has(normalizedHost(peer.dnsName))).map(probePeer),
-      ...sources.map(probeSource),
       ...onlinePeers.filter((peer) => !referenced.has(normalizedHost(peer.dnsName))).map(probePeer),
     ]);
-    deferredPeers = incompletePeers;
+
+    // Keep positive identity observations per origin. A successful descriptor at one port cannot
+    // erase a conflicting identity previously seen on another port whose descriptor is cached.
+    for (const { id, entry, origins, configured } of sources) {
+      const confirmed = new Set<string>();
+      const remembered: Record<string, string> = {};
+      for (const url of configured ? [...origins, configured] : origins) {
+        const current = resultsByOrigin.get(url.origin)?.descriptor;
+        const environmentId = current?.environmentId ?? entry.identities?.[url.origin];
+        if (!environmentId || !ID.test(environmentId)) continue;
+        const host = normalizedHost(url.hostname);
+        remembered[url.origin] = environmentId;
+        if (!observations.get(host)?.has(environmentId)) observe(host, environmentId, { environmentId });
+        if (environmentId === id) confirmed.add(host);
+      }
+      entry.identities = remembered;
+      entry.confirmedHosts = [...confirmed];
+    }
+
+    // A peer's identity scan includes the exact link URLs using its IPs and other aliases as
+    // well as its MagicDNS name. An unresolved check on either keeps every alias out of pairing.
+    const incompletePeers = new Set(peers.filter((peer) =>
+      peerHosts(peer).some((host) => incompleteHosts.has(host))).map((peer) => normalizedHost(peer.dnsName)));
+    deferredPeers = new Set(peers.filter((peer) =>
+      peerHosts(peer).some((host) => deferredHosts.has(host))).map((peer) => normalizedHost(peer.dnsName)));
 
     const peerIdentities = new Map(peers.map((peer) => [
       normalizedHost(peer.dnsName),
@@ -525,8 +541,7 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     const claims = new Map<string, string[]>();
     for (const source of sources) {
       if ([...owners.values()].includes(source.id)) continue;
-      const available = unclaimed.filter((peer) => !source.entry.wrongHosts?.includes(normalizedHost(peer.dnsName)));
-      const peer = peerFor(source, available);
+      const peer = peerFor(source, unclaimed);
       if (!peer) continue;
       const host = normalizedHost(peer.dnsName);
       claims.set(host, [...(claims.get(host) ?? []), source.id]);
@@ -546,10 +561,13 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
 
     const waitingPeers = peers.filter((peer) => incompletePeers.has(normalizedHost(peer.dnsName)));
     const waitingHosts = new Set(waitingPeers.flatMap(peerHosts));
-    const waiting = (url: URL) => incompleteOrigins.has(url.origin) || waitingHosts.has(normalizedHost(url.hostname));
+    const waiting = (url: URL) => {
+      const host = normalizedHost(url.hostname);
+      return incompleteHosts.has(host) || waitingHosts.has(host);
+    };
     for (const source of sources) {
       const { id, entry, origins, configured, link } = source;
-      const wrong = new Set(entry.wrongHosts);
+      const wrong = new Set<string>();
       for (const [host, identities] of observations) {
         if (identities.size > 1 || !identities.has(id)) wrong.add(host);
       }
