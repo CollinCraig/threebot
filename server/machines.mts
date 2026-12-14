@@ -329,7 +329,7 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     ])].filter((origin) => !pendingOrigins?.has(origin)).slice(0, MAX_HEALTH_ORIGINS - MAX_LINK_ORIGINS);
     const http = [...httpHosts].map((host) => `http://${host}:${THREEBOT_PORT}`)
       .filter((origin) => !pendingOrigins?.has(origin)).slice(0, MAX_LINK_ORIGINS);
-    const candidates = [online, identityPending, ...https, ...http].join(" ");
+    const candidates = [online, identityPending, entry.selectedTailnetPeer?.id, ...https, ...http].join(" ");
     const checkedAt = now();
     const previous = entry.health;
     if (!refresh && previous?.status !== "unknown" && previous?.candidates === candidates && checkedAt - previous.checkedAt <

@@ -658,6 +658,40 @@ test("a relay-only link revalidates the gateway when another peer takes over its
   assert.ok(!net.asked.includes(replacementGateway + "/api/health"));
 });
 
+test("a roster-only peer rechecks Threebot health after re-enrolling under the same name", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-roster-reenrollment-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const t3 = `https://${windowsHost}:9443`;
+  const gateway = `https://${windowsHost}:8443`;
+  const net = network({ [t3]: windows }, { [gateway]: "0.1.53" });
+  let rosterPeer = windowsPeer;
+  let now = 100_000;
+  let checks = 0;
+  const machines = createMachines({ ...windowsDiscovery, appDir, now: () => now,
+    tailscalePeers: async () => [rosterPeer], listLinks: async () => [],
+    fetcher: async (url, init) => {
+      if (url === gateway + "/api/health") {
+        checks++;
+        if (rosterPeer.id !== windowsPeer.id) return new Response(null, { status: 502 });
+      }
+      return net.fetcher(url, init);
+    },
+  });
+  assert.equal((await machines.list()).machines[1].threebotStatus, "detected");
+  assert.equal(checks, 1);
+  now += 16_000;
+  assert.equal((await machines.list()).machines[1].threebotStatus, "detected");
+  assert.equal(checks, 1);
+
+  rosterPeer = { ...windowsPeer, id: "p-reenrolled" };
+  now += 16_000;
+  const [, offline] = (await machines.list()).machines;
+  assert.equal(checks, 2);
+  assert.equal(offline.threebotStatus, "unreachable");
+  assert.equal(offline.threebotHttpStatus, 502);
+  assert.equal(offline.threebotUrl, gateway);
+});
+
 test("a known gateway remains unreachable during a Serve metadata timeout", async (t) => {
   const appDir = await mkdtemp(path.join(tmpdir(), "machines-known-serve-timeout-"));
   t.after(() => rm(appDir, { recursive: true, force: true }));
