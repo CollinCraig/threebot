@@ -13,6 +13,7 @@ import { tr } from "./i18n.mts";
 import { effectiveAlerts, routineOwner, routinePlace, routineTag, type RoutineRecord } from "./routine-alerts.mts";
 import { appRouteUrl } from "../shared/deep-link.mts";
 import { createThrottledLog } from "./t3-transient.mts";
+import { singleFlight } from "./single-flight.mts";
 
 const MAX_SUBSCRIPTIONS = 20;
 const MAX_ENDPOINT = 2_048;
@@ -186,7 +187,9 @@ export function createPushStore({
   const watching = new Map<string, { view: string; until: number }>();
   const resolveLocale = async (): Promise<string> => (locale ? (await Promise.resolve(locale()).catch(() => "en")) ?? "en" : "en");
 
-  async function load(): Promise<PushState> {
+  // Concurrent first reads share one, so two can't each make their own keys.
+  const load = singleFlight(readState);
+  async function readState(): Promise<PushState> {
     if (state) return state;
     let parsed: Partial<PushState> | null = null;
     try { parsed = JSON.parse(await fs.readFile(file, "utf8")) as Partial<PushState>; }

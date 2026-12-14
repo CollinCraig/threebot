@@ -4,6 +4,7 @@
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { singleFlight } from "./single-flight.mts";
 
 export type UsageSource = "you" | "routine" | "bot";
 export type UsageEntry = { key: string; day: string; bot: string; source: UsageSource; model: string; input: number; cached: number; cacheWrite: number; output: number };
@@ -136,7 +137,8 @@ const PRUNE_DAYS = 90 * 24 * 60 * 60 * 1000;
 
 export function createUsageLedger({ file, now = Date.now }: { file: string; now?: () => number }) {
   let state: UsageLedgerFile | null = null;
-  const load = async (): Promise<UsageLedgerFile> => {
+  const load = singleFlight(() => readState());
+  const readState = async (): Promise<UsageLedgerFile> => {
     if (state) return state;
     let raw: string | null = null;
     let saved: UsageLedgerFile | null = null;

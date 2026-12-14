@@ -3,6 +3,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { isSilentRoutinePass } from "../shared/routine-pass.mts";
+import { singleFlight } from "./single-flight.mts";
 
 const THREAD_ID = /^[\w:%.-]{1,300}$/;
 const ITEM_ID = /^[\w:%.-]{1,600}$/;
@@ -214,7 +215,8 @@ function checked(value: unknown, pattern: RegExp, label: string): string {
 export function createThreadMeta({ file, now = () => new Date().toISOString() }: { file: string; now?: () => string }) {
   let state: Record<string, ThreadState> | null = null;
   let writes = Promise.resolve();
-  const read = async () => {
+  const read = singleFlight(() => readState());
+  const readState = async () => {
     if (state) return state;
     try { state = JSON.parse(await fs.readFile(file, "utf8")); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; state = {}; }

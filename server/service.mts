@@ -83,8 +83,9 @@ export function serviceSpec({ node = stableNode(), cli, home, pathEnv = process.
     const info = safeUserInfo();
     account = { user: user ?? info.username, uid: uid ?? info.uid, home: info.homedir };
     // A system service gets no login session. HOME keeps ~/.t3 and ~/.gemini where `threebot up` saw them,
-    // and XDG_RUNTIME_DIR lets the updater (systemd-run --user) and `t3 service` reach this account's
-    // user manager, which linger keeps running, so an update never runs inside this unit's cgroup.
+    // and XDG_RUNTIME_DIR lets `t3 service` reach this account's user manager, which linger keeps
+    // running. The updater runs as root, so it asks the system manager (see startUpdater) and never
+    // runs inside this unit's cgroup.
     env.HOME = account.home;
     env.XDG_RUNTIME_DIR = `/run/user/${account.uid}`;
     env.THREEBOT_SERVICE_SCOPE = "system";

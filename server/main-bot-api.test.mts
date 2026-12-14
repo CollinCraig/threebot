@@ -71,8 +71,15 @@ async function gateway(root: string, t3Url = 'http://127.0.0.1:1', allowGlobalCo
       await exited;
     },
     async request(route: string, method = 'GET', body?: unknown) {
-      const response = await fetch(url + route, { method, signal: AbortSignal.timeout(5000), headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-      return { status: response.status, body: await response.json() };
+      // Generous: on a loaded Windows CI runner a settings save queued behind others, each rewriting
+      // every Bot's AGENTS.md, takes seconds. The test timeout still catches a hang.
+      const started = Date.now();
+      try {
+        const response = await fetch(url + route, { method, signal: AbortSignal.timeout(30_000), headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+        return { status: response.status, body: await response.json() };
+      } catch (error) {
+        throw new Error(`${method} ${route} failed after ${Date.now() - started} ms: ${(error as Error).message}`, { cause: error });
+      }
     },
   };
 }

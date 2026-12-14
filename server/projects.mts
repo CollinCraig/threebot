@@ -7,6 +7,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { flushStoreSnapshot } from "./store-snapshot.mts";
 import type { ThreebotDb } from "./db.mts";
+import { singleFlight } from "./single-flight.mts";
 
 export type Kind = "project" | "task" | "machine" | "service" | "repo" | "note" | "link";
 export type LinkType = "thread" | "bot" | "item" | "url" | "t3project";
@@ -258,7 +259,9 @@ export function createProjects({ file, now = () => new Date().toISOString(), db,
     return { version, seq, items, activity };
   }
 
-  async function load(): Promise<BoardState> {
+  // Concurrent first reads share one: a stray read (say a live stream's hello) must not overwrite a save.
+  const load = singleFlight(readState);
+  async function readState(): Promise<BoardState> {
     if (state) return state;
     if (db) {
       state = fromDatabase(db);
