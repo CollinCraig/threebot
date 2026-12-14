@@ -55,6 +55,10 @@ Messages, prompts or replies, thread or routine titles, Bot names, file names or
 
 To `https://stats.swk.tools`, a small collector in this repository ([`telemetry/`](telemetry)): a Cloudflare Worker that checks every ping against the format above, drops any other field, keeps one ping per install ID per day, and stores no IP addresses or request headers. Pings are kept for at most 400 days; a daily job deletes older ones.
 
+### What is published
+
+[threebot.dev/stats/](https://threebot.dev/stats/) shows aggregates built from the pings, refreshed every 4 hours (the same numbers are at `https://threebot.dev/stats/data.json`): per UTC day, tokens, output tokens and turns summed per AI lab (Anthropic, OpenAI, Google, Z.ai, DeepSeek, and xAI with every other model), and the share of installs on each operating system and CPU architecture, as percentages. It never shows install IDs, install counts, model ids or versions. Only complete UTC days are published, and a day that fewer than 3 installs reported usage for is left out. Within a published day, a lab's sum can come from a single install, but it never says which one, and no model id or version is shown.
+
 ## Site and MCP server icons
 
 To show logos, the Threebot gateway (not your browser) fetches a site's own icon from that site: for a login in your Vault, a connected app, an MCP server that T3 Code shows no icon for, and the few suggested connectors listed in Settings → MCP servers (their sites, such as tuyo.com, github.com and notion.so, are asked when that page opens, cached as below, whether or not you add one). No icon service is asked, so none learns which sites, apps or servers you use.

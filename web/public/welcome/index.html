@@ -125,6 +125,7 @@
   ]
 }
 </script>
+<link rel="stylesheet" href="/welcome/img/stats-charts.css" />
 <script>document.documentElement.classList.add("js");</script>
 <style>
 @font-face { font-family: "Rubik"; font-style: normal; font-weight: 300 900; font-display: swap; src: url("/welcome/fonts/rubik.woff2") format("woff2"); }
@@ -579,7 +580,19 @@ img.pi { border-radius: 4px; }
 .vs-links a { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 16px; border-radius: 999px; background: #ffffff0a; box-shadow: inset 0 0 0 1px var(--line-2); color: var(--fg); transition: background .2s; }
 .vs-links a:hover { background: #ffffff17; }
 
-/* 06 · Roadmap preview strip */
+/* 06 · Open Telemetry: the public stats chart (drawn by /welcome/img/stats-charts.js) */
+.pulse-card { padding: clamp(22px, 3vw, 34px); border-radius: 24px; background: linear-gradient(180deg, #14121f, var(--card) 60%); box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 0 #ffffff0d; }
+.pulse-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px 24px; margin-bottom: 18px; }
+.pulse-head .eyebrow { margin-bottom: 12px; }
+.pulse-head .eyebrow::before { background: var(--done); box-shadow: 0 0 10px var(--done); }
+.pulse-head h2 { font-size: clamp(26px, 3.2vw, 40px); }
+.pulse-head p { max-width: 58ch; margin-top: 10px; font-size: 16px; color: var(--muted); text-wrap: pretty; }
+.pulse-optin { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 16px; margin-top: 20px; padding: 14px 18px; border-radius: 14px; background: linear-gradient(90deg, #00c97214, #a97efe14); box-shadow: inset 0 0 0 1px var(--line-2); font-size: 14px; color: var(--muted); }
+.pulse-optin b { font-weight: 500; color: var(--fg); }
+.pulse-optin span { position: relative; padding-left: 17px; }
+.pulse-optin span::before { content: ""; position: absolute; left: 0; top: .55em; width: 7px; height: 7px; border-radius: 50%; background: var(--done); box-shadow: 0 0 10px var(--done); }
+
+/* 07 · Roadmap preview strip */
 .rm-strip { padding: clamp(24px, 3.4vw, 40px); background: radial-gradient(60% 70% at 15% 0%, #a97efe14, transparent 65%), radial-gradient(50% 60% at 90% 100%, #00c9720e, transparent 65%), linear-gradient(180deg, #14121f, var(--card) 60%); }
 .rm-strip-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px 24px; padding-bottom: 24px; border-bottom: 1px solid var(--line); }
 .rm-strip-head .eyebrow { margin-bottom: 12px; }
@@ -794,6 +807,7 @@ footer span { max-width: 620px; }
       <a href="#compare" class="opt">Compare</a>
       <a href="#film" class="opt">Film</a>
       <a href="https://threebot.dev/catalog/">Catalog</a>
+      <a href="https://threebot.dev/stats/">Stats</a>
       <a href="https://threebot.dev/roadmap/">Roadmap</a>
       <a href="https://threebot.dev/docs/">Docs</a>
     </div>
@@ -1135,12 +1149,56 @@ footer span { max-width: 620px; }
     </div>
   </section>
 
+  <section class="sec" id="pulse">
+    <div class="wrap">
+      <div class="pulse-card reveal" data-pulse>
+        <div class="pulse-head">
+          <div>
+            <span class="eyebrow">06 · Open Telemetry</span>
+            <h2>Real usage, in the open. <span class="dim">Every lab welcome.</span></h2>
+            <p>Each day&rsquo;s split across AI labs and platforms, from self-hosted installs that opted in to anonymous usage stats. Threebot runs on every model family and OS, not one vendor&rsquo;s.</p>
+          </div>
+          <a class="btn ghost sm" href="https://threebot.dev/stats/">Explore full stats &rarr;</a>
+        </div>
+        <div class="slop-toolbar">
+          <div class="slop-switch" data-tabs="view" role="group" aria-label="Breakdown">
+            <button type="button" class="active" data-view="labs">AI Labs</button>
+            <button type="button" data-view="os">OS</button>
+            <button type="button" data-view="arch">Architecture</button>
+          </div>
+          <div class="slop-switch right" data-tabs="range" role="group" aria-label="Date range">
+            <button type="button" data-range="30">30 days</button>
+            <button type="button" class="active" data-range="14">14 days</button>
+            <button type="button" data-range="7">7 days</button>
+          </div>
+          <span class="slop-sep" aria-hidden="true"></span>
+          <div class="slop-switch" data-tabs="style" role="group" aria-label="Chart style">
+            <button type="button" class="active" data-style="area">Area</button>
+            <button type="button" data-style="bar">Bars</button>
+          </div>
+        </div>
+        <div class="slop-context"><span data-context-left>Daily share of total tokens (input + output)</span><span class="mono" data-context-right></span></div>
+        <div class="slop-body">
+          <div class="slop-chart-wrap">
+            <svg class="slop-svg" data-chart style="height:285px" tabindex="0" role="img" aria-label="Daily share per AI lab, operating system or CPU architecture. Use the left and right arrow keys to read each day."></svg>
+            <div class="slop-tt" data-tooltip hidden></div>
+          </div>
+          <div class="slop-rank-panel" data-ranks></div>
+        </div>
+        <div class="pulse-optin">
+          <span><b>Off by default.</b> No prompts, no IP addresses, no accounts. Turn it on in <b>Settings &rarr; General &rarr; Privacy</b> to add your lab mix.</span>
+          <a class="btn ghost sm" href="https://threebot.dev/stats/#payload">Inspect the exact payload &rarr;</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section class="sec" id="roadmap">
     <div class="wrap">
       <div class="card rm-strip reveal">
         <div class="rm-strip-head">
           <div>
-            <span class="eyebrow">06 · Roadmap</span>
+            <span class="eyebrow">07 · Roadmap</span>
             <h2>Built in the open. <span class="dim">Nightlies every 4 hours.</span></h2>
           </div>
           <a class="btn ghost sm" href="https://threebot.dev/roadmap/">View full roadmap &rarr;</a>
@@ -1250,7 +1308,7 @@ footer span { max-width: 620px; }
 </main>
 
 <footer class="wrap">
-  <span>Threebot is an independent project, built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>), and isn't affiliated with its team. Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. · <a href="https://threebot.dev/catalog/">Catalog</a> · <a href="https://threebot.dev/roadmap/">Roadmap</a> · <a href="https://threebot.dev/docs/">Docs</a> · <a href="https://threebot.dev/vs/grok-bot/">vs Grok Bot</a> · <a href="https://threebot.dev/vs/openclaw/">vs OpenClaw</a> · <a href="https://threebot.dev/hermes/">For Hermes</a> · <a href="https://threebot.dev/llms.txt">llms.txt</a> · <a href="https://threebot.dev/llms-full.txt">llms-full.txt</a> · <a href="https://github.com/swk-tools/threebot/blob/main/LICENSE" rel="noopener">MIT License</a> This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
+  <span>Threebot is an independent project, built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>), and isn't affiliated with its team. Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. · <a href="https://threebot.dev/catalog/">Catalog</a> · <a href="https://threebot.dev/stats/">Stats</a> · <a href="https://threebot.dev/roadmap/">Roadmap</a> · <a href="https://threebot.dev/docs/">Docs</a> · <a href="https://threebot.dev/vs/grok-bot/">vs Grok Bot</a> · <a href="https://threebot.dev/vs/openclaw/">vs OpenClaw</a> · <a href="https://threebot.dev/hermes/">For Hermes</a> · <a href="https://threebot.dev/llms.txt">llms.txt</a> · <a href="https://threebot.dev/llms-full.txt">llms-full.txt</a> · <a href="https://github.com/swk-tools/threebot/blob/main/LICENSE" rel="noopener">MIT License</a> This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span>Screenshots use sample data. <a href="#film">At Home</a> by Jaime Nistal features <a href="https://www.youtube.com/watch?v=mimgWuGJKqE">“Out of My Mind” by Ye</a>.</span>
 </footer>
 
@@ -1719,6 +1777,40 @@ footer span { max-width: 620px; }
 })();
 </script>
 <script src="/welcome/img/ball.js" defer></script>
+<script src="/welcome/img/stats-charts.js"></script>
+<script>
+// 06 · Open Telemetry: the same chart as threebot.dev/stats/, from the aggregate this site publishes.
+(() => {
+  const S = window.ThreebotStats, root = document.querySelector("[data-pulse]");
+  if (!S || !root) return;
+  const panel = S.createPanel({
+    svg: root.querySelector("[data-chart]"), tooltip: root.querySelector("[data-tooltip]"), ranks: root.querySelector("[data-ranks]"),
+    contextLeft: root.querySelector("[data-context-left]"), contextRight: root.querySelector("[data-context-right]"), height: 285,
+  });
+  const view = { kind: "labs", range: 14, style: "area" };
+  let data = S.clean(null);
+  const draw = () => {
+    const labs = view.kind === "labs";
+    const rows = S.inRange(labs ? data.days : data.platformDays, view.range, data.latestDay).map((d) => ({ day: d.day, values: labs ? d.tokens : d[view.kind] }));
+    panel.update({
+      rows, style: view.style, metric: labs ? "tokens" : null, partialDay: data.partialDay,
+      series: labs ? S.LAB_SERIES : view.kind === "os" ? S.OS_SERIES : S.ARCH_SERIES,
+      context: (labs ? "Daily share of total tokens (input + output)" : `Daily share of opted-in installs by ${view.kind === "os" ? "operating system" : "CPU architecture"}`) + (data.partialDay ? " · latest day still being counted" : ""),
+    });
+  };
+  for (const tabs of root.querySelectorAll("[data-tabs]")) {
+    S.bindTabs(tabs, (d) => {
+      if (d.view) view.kind = d.view;
+      if (d.range) view.range = Number(d.range);
+      if (d.style) view.style = d.style;
+      draw();
+    });
+  }
+  draw();
+  // Only threebot.dev publishes the numbers; a self-hosted copy of this page shows the empty chart.
+  S.load().then((next) => { data = next; draw(); });
+})();
+</script>
 <script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

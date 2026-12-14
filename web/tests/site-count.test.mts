@@ -199,7 +199,7 @@ test('a failing request never surfaces an error or blocks the page', async () =>
 
 const PUBLIC_PAGES = [
   'index.html', 'docs/index.html', 'docs/github-daily-digest/index.html', 'docs/phone-access/index.html', 'docs/routines/index.html',
-  'catalog/index.html', 'roadmap/index.html', 'vs/grok-bot/index.html', 'vs/openclaw/index.html', 'hermes/index.html',
+  'catalog/index.html', 'roadmap/index.html', 'vs/grok-bot/index.html', 'vs/openclaw/index.html', 'hermes/index.html', 'stats/index.html',
 ];
 
 test('every public page loads the counter once and discloses it in the footer', () => {
