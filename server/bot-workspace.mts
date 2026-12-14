@@ -875,7 +875,9 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       input = objectAvatarPatch(colorPatch(input));
       const picture = input.avatarImage == null ? null : await decodeAvatarImage(input.avatarImage);
       const petdex = input.avatarPetdex == null ? null : await decodePetdexSheet(input.avatarPetdex);
+      const animation = input.avatarAnimation == null ? null : await decodeAvatarAnimation(input.avatarAnimation, input.avatarCrop);
       if (petdex && !picture) throw Object.assign(new Error("A Petdex pet needs its still picture"), { status: 400 });
+      if (animation && !picture) throw Object.assign(new Error("An animated avatar needs its still picture"), { status: 400 });
       const [{ machines: list }, bots, settings] = await Promise.all([listMachines({ maxAge: 5_000 }), listBots(), settingsOrDefaults()]);
       const runtimeMode = settings.autoReview === false ? "full-access" : "auto";
       return adoptRemoteProject({
@@ -904,6 +906,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
             ...(input.avatarDefinition ? { avatarDefinition: input.avatarDefinition } : {}),
             ...(petdex ? { avatarPetdex: await storeAvatarImage({ workspaceRoot: dir, slug }, petdex) } : {}),
             ...(picture ? { avatarImage: await storeAvatarImage({ workspaceRoot: dir, slug }, picture) } : {}),
+            ...(animation ? { avatarAnimation: await storeAvatarMedia({ workspaceRoot: dir, slug }, "webp", animation) } : {}),
             section: input.section ?? null,
             pinned: Boolean(input.pinned),
             hidden: false,
@@ -940,7 +943,9 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     input = objectAvatarPatch(colorPatch(input));
     const picture = input.avatarImage == null ? null : await decodeAvatarImage(input.avatarImage);
     const petdex = input.avatarPetdex == null ? null : await decodePetdexSheet(input.avatarPetdex);
+    const animation = input.avatarAnimation == null ? null : await decodeAvatarAnimation(input.avatarAnimation, input.avatarCrop);
     if (petdex && !picture) throw Object.assign(new Error("A Petdex pet needs its still picture"), { status: 400 });
+    if (animation && !picture) throw Object.assign(new Error("An animated avatar needs its still picture"), { status: 400 });
     const name = typeof input.name === "string" && input.name.trim() ? input.name.trim() : (project.title ?? path.basename(dir));
     const slug = await freeSlug(name);
     const git = await gitRepo(dir);
@@ -966,6 +971,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
         ...(input.avatarDefinition ? { avatarDefinition: input.avatarDefinition } : {}),
         ...(petdex ? { avatarPetdex: await storeAvatarImage({ workspaceRoot: dir, slug }, petdex) } : {}),
         ...(picture ? { avatarImage: await storeAvatarImage({ workspaceRoot: dir, slug }, picture) } : {}),
+        ...(animation ? { avatarAnimation: await storeAvatarMedia({ workspaceRoot: dir, slug }, "webp", animation) } : {}),
         section: input.section ?? null,
         pinned: Boolean(input.pinned),
         hidden: false,

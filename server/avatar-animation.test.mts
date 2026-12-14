@@ -81,7 +81,10 @@ test('a kept animation is small enough to store and stays inside the Bot folder'
   const workspaceRoot = await mkdtemp(path.join(tmpdir(), 'bot-avatar-animation-'));
   try {
     const bot = { slug: 'test', workspaceRoot };
-    const patch = await avatarAnimationPatch(bot, { avatarAnimation: dataUrl(await bandedGif()) });
+    const still = '/api/bots/test/avatar/' + 'd'.repeat(64) + '.png';
+    // A new animation always arrives with the still it was cut from.
+    await assert.rejects(avatarAnimationPatch(bot, { avatarAnimation: dataUrl(await bandedGif()) }), /needs its still picture/);
+    const patch = await avatarAnimationPatch(bot, { avatarAnimation: dataUrl(await bandedGif()), avatarImage: still });
     assert.match(patch.avatarAnimation as string, /^\/api\/bots\/test\/avatar\/[a-f0-9]{64}\.webp$/);
     const file = avatarAnimationFile(patch.avatarAnimation);
     assert.ok(file?.startsWith('.bot/avatar-images/'));
@@ -92,13 +95,13 @@ test('a kept animation is small enough to store and stays inside the Bot folder'
     assert.deepEqual(await avatarAnimationPatch({ ...bot, ...patch }, { avatarAnimation: patch.avatarAnimation }), { avatarAnimation: patch.avatarAnimation });
     // Keeping the old animation over a new still would show the wrong picture, so it is dropped instead.
     assert.deepEqual(await avatarAnimationPatch({ ...bot, ...patch }, { avatarAnimation: patch.avatarAnimation, avatarImage: '/api/bots/test/avatar/' + 'c'.repeat(64) + '.png' }), { avatarAnimation: null, avatarImage: '/api/bots/test/avatar/' + 'c'.repeat(64) + '.png' });
-    const cropped = await avatarAnimationPatch(bot, { avatarAnimation: dataUrl(await bandedGif()), avatarCrop: { left: 0, top: 0, size: 80, sourceWidth: 160, sourceHeight: 80 } });
+    const cropped = await avatarAnimationPatch(bot, { avatarAnimation: dataUrl(await bandedGif()), avatarImage: still, avatarCrop: { left: 0, top: 0, size: 80, sourceWidth: 160, sourceHeight: 80 } });
     assert.equal('avatarCrop' in cropped, false);
     assert.equal(avatarAnimationFile('/api/bots/test/avatar/' + 'a'.repeat(64) + '.png'), null);
     assert.deepEqual(await avatarAnimationPatch({ ...bot, ...patch }, { avatarAnimation: null }), { avatarAnimation: null });
     // A file the gateway did not mint is refused, like every other avatar reference.
     for (const value of ['/etc/passwd', '/api/bots/test/avatar/' + 'b'.repeat(64) + '.png', 'https://example.invalid/a.webp']) {
-      await assert.rejects(avatarAnimationPatch(bot, { avatarAnimation: value }), /could not be loaded/);
+      await assert.rejects(avatarAnimationPatch(bot, { avatarAnimation: value, avatarImage: still }), /could not be loaded/);
     }
   } finally { await rm(workspaceRoot, { recursive: true, force: true }); }
 });
@@ -117,6 +120,19 @@ test('a gateway save serves the animation as WebP and keeps the still in step', 
   assert.equal(response.headers.get('content-security-policy'), "default-src 'none'");
   assert.ok((await sharp(Buffer.from(await response.arrayBuffer()), { animated: true }).metadata()).pages! > 1);
 
+  // A room's member list carries the animation to the page. Before this it was always null.
+  const room = await fixture.request('/api/rooms', 'POST', { name: 'Animated', members: ['alpha', 'beta'], runtimeMode: 'auto', model: null });
+  assert.equal(room.status, 201, JSON.stringify(room.body));
+  const rooms = await fixture.request('/api/rooms');
+  const member = rooms.body.rooms[0].members.find((entry: { slug: string }) => entry.slug === 'alpha');
+  assert.equal(member.avatarAnimation, animation);
+
+  // A new animation without the still it was cut from is refused, so no Bot can point at an orphan.
+  const orphan = await fixture.request('/api/bots/alpha', 'PUT', { avatarAnimation: dataUrl(await bandedGif()) });
+  assert.equal(orphan.status, 400);
+  assert.match(orphan.body.error, /needs its still picture/);
+  assert.equal((await fixture.request('/api/bots/alpha')).body.avatarAnimation, animation, 'the refused save changed nothing');
+
   // A reload keeps it, and a new still without a new animation drops it, so the two never disagree.
   await fixture.restart();
   assert.equal((await fixture.request('/api/bots/alpha')).body.avatarAnimation, animation);
@@ -124,6 +140,21 @@ test('a gateway save serves the animation as WebP and keeps the still in step', 
   assert.equal(replaced.status, 200);
   assert.equal(replaced.body.avatarAnimation, null);
   assert.equal((await fetch(fixture.url + animation)).status, 200, 'the old file stays readable by its hashed URL');
+});
+
+test('a Bot made from a project keeps the animation it was given', { timeout: 90000 }, async t => {
+  const { createFixture } = await import('../scripts/fixture.mts');
+  const fixture = await createFixture({ scenario: 'adopt' }); t.after(() => fixture.close());
+  const png = await sharp({ create: { width: 8, height: 6, channels: 4, background: '#22aa44' } }).png().toBuffer();
+  const adopted = await fixture.request('/api/bots/adopt', 'POST', {
+    projectId: 'project-app', threadId: 'thread-app-1', name: 'Animated Keeper', shape: 'sphere', color: 'teal',
+    avatarImage: `data:image/png;base64,${png.toString('base64')}`, avatarAnimation: dataUrl(await bandedGif()),
+  });
+  assert.equal(adopted.status, 200, JSON.stringify({ body: adopted.body, keys: Object.keys(adopted.body) }));
+  assert.match(adopted.body.avatarImage as string, /\.png$/);
+  assert.match(adopted.body.avatarAnimation as string, /^\/api\/bots\/animated-keeper\/avatar\/[a-f0-9]{64}\.webp$/);
+  const served = await fetch(fixture.url + adopted.body.avatarAnimation);
+  assert.equal(served.headers.get('content-type'), 'image/webp');
 });
 
 test('an archive carries the animation, and older archives without one still import', async () => {

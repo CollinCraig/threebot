@@ -936,7 +936,7 @@ function LinkRow({ link, itemsById, onRemove }: { link: BoardLink; itemsById: Re
     const owner = thread ? Object.values(bots).find((bot) => bot.projectId === thread.projectId) : undefined;
     const bot = Object.values(bots).find((b) => b.mainThreadId === link.threadId);
     const state = threadState(thread);
-    icon = bot || owner ? <ActivityAvatar threadId={thread?.id} status={state} shape={(bot ?? owner)!.shape} color={(bot ?? owner)!.color} picture={(bot ?? owner)!.avatarImage} petdex={(bot ?? owner)!.avatarPetdex} size={18} /> : <MessageSquare size={14} className="text-muted" />;
+    icon = bot || owner ? <ActivityAvatar threadId={thread?.id} status={state} shape={(bot ?? owner)!.shape} color={(bot ?? owner)!.color} picture={(bot ?? owner)!.avatarImage} petdex={(bot ?? owner)!.avatarPetdex} animation={(bot ?? owner)!.avatarAnimation} size={18} /> : <MessageSquare size={14} className="text-muted" />;
     label ||= bot ? t("projects.links.botChat", { name: bot.name }) : thread?.title || t("projects.links.t3Thread");
     detail = link.environmentId ? t("projects.links.onAnotherMachine") : state === "running" ? t("projects.links.workingNow") : state === "waiting" ? t("nav.needsYou") : thread ? (projects[thread.projectId]?.title ?? "") : t("projects.links.thread");
     if (bot) action = () => select(bot.slug);

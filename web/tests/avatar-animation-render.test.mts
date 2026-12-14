@@ -20,13 +20,13 @@ const bundle = await (await import("./support.mts")).buildOnce({
   plugins: [{
     name: "avatar-animation-render",
     resolveId: (id) => id.endsWith("virtual:avatar-animation-render") ? "\0avatar-animation-render" : undefined,
-    load: (id) => id === "\0avatar-animation-render" ? `export { createElement, act } from "react"; export { createRoot } from "react-dom/client"; export { Avatar } from ${JSON.stringify(`${src}components/Avatar.tsx`)};` : undefined,
+    load: (id) => id === "\0avatar-animation-render" ? `export { createElement, act } from "react"; export { createRoot } from "react-dom/client"; export { Avatar } from ${JSON.stringify(`${src}components/Avatar.tsx`)}; export { animationSizeError } from ${JSON.stringify(`${src}components/AvatarEditor.tsx`)};` : undefined,
   }],
   ssr: { noExternal: true }, build: { ssr: "virtual:avatar-animation-render", write: false },
 });
 const dir = await mkdtemp(join(tmpdir(), "avatar-animation-render-"));
 const file = join(dir, "entry.mjs"); await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, Avatar } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, Avatar, animationSizeError } = await import(pathToFileURL(file).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(dir, { recursive: true, force: true }); });
 
 const still = "/api/bots/alpha/avatar/" + "a".repeat(64) + ".png";
@@ -72,4 +72,16 @@ test("an animation that cannot load leaves the still showing", async () => {
   assert.deepEqual(images(host), [still], "offline or refused bytes fall back to the still");
   await act(async () => { root.unmount(); });
   host.remove();
+});
+
+test("an upload too large to keep moving says so, measured on the decoded bytes", () => {
+  const dataUrl = (bytes: number) => `data:image/gif;base64,${Buffer.alloc(bytes).toString("base64")}`;
+  const ten = 10 * 1024 * 1024;
+  assert.equal(animationSizeError(dataUrl(ten)), null, "exactly 10 MB still fits");
+  assert.equal(animationSizeError(dataUrl(ten - 1)), null);
+  // The base64 text of 10 MB is ~13.3 MB, so counting characters would refuse this one.
+  assert.equal(animationSizeError(dataUrl(ten + 1)), "Choose an animation smaller than 10 MB");
+  assert.equal(animationSizeError(dataUrl(2 * ten)), "Choose an animation smaller than 10 MB");
+  // The data URL's own prefix is not payload.
+  assert.equal(animationSizeError("data:image/webp;base64," + Buffer.alloc(ten).toString("base64")), null);
 });

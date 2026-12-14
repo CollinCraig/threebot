@@ -175,6 +175,17 @@ function DrawPanel({ draw, chosen, color, disabled, onClose }: { draw: DrawContr
 type Crop = { source: HTMLImageElement; zoom: number; x: number; y: number; data: string; animated: boolean };
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_ANIMATION_BYTES = 10 * 1024 * 1024;
+/** The decoded size of a data URL's payload, not the length of its base64 text. */
+const dataBytes = (data: string) => {
+  const base64 = data.slice(data.indexOf(",") + 1);
+  const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+  return base64.length / 4 * 3 - padding;
+};
+
+/** The message an over-large upload gets, or null when it fits; checked before the still is exported. */
+export function animationSizeError(data: string) {
+  return dataBytes(data) > MAX_ANIMATION_BYTES ? "Choose an animation smaller than 10 MB" : null;
+}
 
 /** The square the still is cropped to, in source pixels: the gateway cuts the animation with it. */
 const cropRect = (crop: Crop): AvatarCropRect => {
@@ -292,7 +303,7 @@ function AvatarImport({ color, disabled, onImport }: { color: string; disabled: 
     if (!result.ok) { await loadLegacyValidator(); result = importDefinition(json); }
     if (!result.ok) return setError(result.error);
     setError(""); setJson("");
-    onImport({ shape: objectShape(result.definition.id), color, avatarImage: null, avatarPetdex: null, avatarDefinition: result.definition });
+    onImport({ shape: objectShape(result.definition.id), color, avatarImage: null, avatarPetdex: null, avatarAnimation: null, avatarDefinition: result.definition });
   };
   return <details className="avatar-import">
     <summary>Import an avatar</summary>
@@ -355,14 +366,16 @@ export function AvatarEditor({ value, onChange, disabled = false, onPendingChang
   };
   const setAvatar = () => {
     if (!crop) return;
+    const moving = crop.animated && keepMoving;
+    // Checked outside the export's try, so this message is the one shown.
+    const tooBig = moving ? animationSizeError(crop.data) : null;
+    if (tooBig) { setError(tooBig); return; }
     try {
       const canvas = document.createElement("canvas"); canvas.width = canvas.height = 1024;
       const ctx = canvas.getContext("2d"); if (!ctx) throw Error("Could not export the avatar");
       const scale = 1024 * crop.zoom / Math.min(crop.source.naturalWidth, crop.source.naturalHeight);
       const w = crop.source.naturalWidth * scale, h = crop.source.naturalHeight * scale;
       ctx.drawImage(crop.source, (1024 - w) / 2 + crop.x * 1024, (1024 - h) / 2 + crop.y * 1024, w, h);
-      const moving = crop.animated && keepMoving;
-      if (moving && crop.data.length > Math.ceil(MAX_ANIMATION_BYTES / 3) * 4) throw Error("Choose an animation smaller than 10 MB");
       // A file the gateway cannot keep moving fails the save with its own message; the still is unchanged then.
       onChange({ ...value, avatarImage: canvas.toDataURL("image/png"), avatarPetdex: null, ...(moving ? { avatarAnimation: crop.data, avatarCrop: cropRect(crop) } : { avatarAnimation: null }) });
       setCrop(null);

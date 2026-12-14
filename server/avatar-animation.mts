@@ -113,6 +113,8 @@ export async function avatarAnimationPatch<T extends { avatarAnimation?: unknown
     return !Object.hasOwn(clean, 'avatarImage') || clean.avatarImage === bot.avatarImage ? clean as T : { ...clean, avatarAnimation: null } as T;
   }
   if (clean.avatarAnimation === null) return { ...clean, avatarAnimation: null } as T;
+  // A new animation always arrives with the still it was cut from, in the same save.
+  if (typeof clean.avatarImage !== 'string') throw fail('An animated avatar needs its still picture');
   const bytes = await decodeAvatarAnimation(clean.avatarAnimation, avatarCrop);
   return { ...clean, avatarAnimation: await storeAvatarMedia(bot, 'webp', bytes) } as T;
 }
