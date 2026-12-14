@@ -152,7 +152,7 @@ function McpTab({ onDone }: { onDone: (message: string) => void }) {
   );
 }
 
-function SessionsTab({ onDone }: { onDone: (message: string) => void }) {
+function SessionsTab({ onDone }: { onDone: (message: string, importedBots: boolean) => void }) {
   const t = useT();
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -173,7 +173,7 @@ function SessionsTab({ onDone }: { onDone: (message: string) => void }) {
         setFailure(t("apps.importSessionsUnsupported"));
         return;
       }
-      onDone(t("apps.importSessionsDone", { count: result.bots.length }));
+      onDone(t("apps.importSessionsDone", { count: result.bots.length }), result.bots.length > 0);
     }
     catch (problem) { if (mounted.current) setFailure(problem instanceof Error ? problem.message : t("apps.importErrorGeneric")); }
     finally { if (mounted.current) setBusy(false); }
@@ -455,6 +455,17 @@ const botHasNothingSelected = (bot: ImportedBotDraft, chosen: BotContent) => {
   return true;
 };
 const sizeLabel = (bytes: number) => bytes <= 0 ? "0 B" : bytes < 1024 ? `${Math.max(1, Math.round(bytes))} B` : `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+/** A short preview of long instructions: never cuts a word in half, and marks the cut with an ellipsis. */
+function collapsedSnippet(points: string[], max = 400): string {
+  if (points.length <= max) return points.join("");
+  const head = points.slice(0, max);
+  let cut = head.length;
+  for (let index = head.length - 1; index >= 300; index -= 1) {
+    if (/\s/.test(head[index]!)) { cut = index; break; }
+  }
+  while (cut > 0 && /\s/.test(head[cut - 1]!)) cut -= 1;
+  return `${head.slice(0, cut).join("")}…`;
+}
 /** After reloading a Bot, expand any grouped Hermes memory row whose partial key was already chosen. */
 function syncGroupedRows(selection: PickState, rows: Array<{ key: string; keys?: string[] }>): PickState {
   const list = selection.mode === "all" ? selection.exclude : selection.include;
@@ -504,6 +515,9 @@ function BotCard(props: {
   const nothingSelected = botHasNothingSelected(bot, content);
   const instructionsOnly = Boolean(bot.instructions) && selectedSkills === 0 && selectedMemory === 0;
   const incomplete = bot.incomplete;
+  // Code points, so an emoji outside the BMP never counts as two characters.
+  const instructionPoints = bot.instructions ? Array.from(bot.instructions) : [];
+  const instructionsShortened = instructionPoints.length > 400;
   const panelId = `${id}-panel`;
   const checkId = `${id}-bot`;
   const needle = props.search.trim().toLowerCase();
@@ -581,14 +595,17 @@ function BotCard(props: {
               </div>
               <div className="min-w-0 rounded-2xl border border-line bg-elevated p-3">
                 <p className="whitespace-pre-wrap text-[12px] leading-relaxed text-fg [overflow-wrap:anywhere]">
-                  {props.showInstructions ? bot.instructions : Array.from(bot.instructions).slice(0, 400).join("")}
+                  {props.showInstructions ? bot.instructions : collapsedSnippet(instructionPoints)}
                 </p>
                 {props.showInstructions && bot.instructionsTruncated && (
                   <p className="mt-2 rounded-lg border border-attention/40 px-2 py-1 text-[11.5px] leading-snug text-fg [overflow-wrap:anywhere]">
                     {t("apps.importInstructionsTruncated")}
                   </p>
                 )}
-                {(bot.instructionsTruncated || bot.instructions.length > 400) && (
+                {!props.showInstructions && (instructionsShortened || bot.instructionsTruncated) && (
+                  <p className="mt-1.5 text-[11.5px] leading-snug text-muted [overflow-wrap:anywhere]">{t("apps.importInstructionsPreviewHint")}</p>
+                )}
+                {(bot.instructionsTruncated || instructionsShortened) && (
                   <button type="button" aria-expanded={props.showInstructions} onClick={() => props.onShowInstructions(!props.showInstructions)}
                     className="mt-1 min-h-11 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active">
                     {props.showInstructions ? t("apps.importShowLess") : t("apps.importShowMore")}
@@ -966,7 +983,7 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
 }
 
 export function ImportWorkspaceDialog({ onClose, initialTab, onOpenBot, onOpenSettings }: {
-  onClose: () => void;
+  onClose: (importedBots?: boolean) => void;
   initialTab?: ImportWorkspaceTab;
   onOpenBot?: (slug: string) => boolean | void | Promise<boolean | void>;
   onOpenSettings?: (pane: ImportSettingsPane) => void;
@@ -982,6 +999,9 @@ export function ImportWorkspaceDialog({ onClose, initialTab, onOpenBot, onOpenSe
   const [tab, setTab] = useState<ImportWorkspaceTab>(initialTab ?? tabs[0].id);
   const [done, setDone] = useState<string | null>(null);
   const [imported, setImported] = useState<{ source: WorkspaceSource; result: WorkspaceImportResult } | null>(null);
+  // Remembers, for the whole time the dialog is open, whether a Bot or a session came over: switching tabs never clears it.
+  const importedAnyBot = useRef(false);
+  const handleClose = () => onClose(importedAnyBot.current);
   const current = tabs.some((item) => item.id === tab) ? tab : tabs[0].id;
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1003,7 +1023,7 @@ export function ImportWorkspaceDialog({ onClose, initialTab, onOpenBot, onOpenSe
     strip.current?.querySelector<HTMLButtonElement>(`[data-tab="${id}"]`)?.focus();
   };
   return (
-    <Modal onClose={onClose} title={t("apps.importDialogTitle")} className="import-workspace-modal w-[600px] max-w-full overflow-hidden">
+    <Modal onClose={handleClose} title={t("apps.importDialogTitle")} className="import-workspace-modal w-[600px] max-w-full overflow-hidden">
       <div ref={strip} role="tablist" aria-label={t("apps.importTabsLabel")} onKeyDown={onStripKeyDown}
         className="import-workspace-tabs flex shrink-0 gap-1.5 overflow-x-auto border-b border-line px-4 py-2.5 sm:px-5">
         {tabs.map((item) => (
@@ -1017,13 +1037,13 @@ export function ImportWorkspaceDialog({ onClose, initialTab, onOpenBot, onOpenSe
       </div>
       <div role="tabpanel" id={`import-panel-${current}`} aria-labelledby={`import-tab-${current}`} className="flex min-h-0 flex-1 flex-col">
         {done ? (
-          <TabFrame footer={<Pill className="min-h-11 shrink-0" onClick={onClose}>{t("common.close")}</Pill>}>
+          <TabFrame footer={<Pill className="min-h-11 shrink-0" onClick={handleClose}>{t("common.close")}</Pill>}>
             <p className="text-[13.5px] text-fg" role="status">{done}</p>
           </TabFrame>
         ) : current === "mcp" ? <McpTab onDone={setDone} />
-          : current === "sessions" ? <SessionsTab onDone={setDone} />
-            : imported ? <WorkspaceResult source={imported.source} result={imported.result} onClose={onClose} onOpenBot={onOpenBot} onOpenSettings={onOpenSettings} />
-              : <WorkspaceTab key={current} source={current} onDone={(result) => setImported({ source: current, result })} />}
+          : current === "sessions" ? <SessionsTab onDone={(message, importedBots) => { if (importedBots) importedAnyBot.current = true; setDone(message); }} />
+            : imported ? <WorkspaceResult source={imported.source} result={imported.result} onClose={handleClose} onOpenBot={onOpenBot} onOpenSettings={onOpenSettings} />
+              : <WorkspaceTab key={current} source={current} onDone={(result) => { if (result.imported.length > 0) importedAnyBot.current = true; setImported({ source: current, result }); }} />}
       </div>
     </Modal>
   );

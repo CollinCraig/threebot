@@ -1696,7 +1696,7 @@ test("GitHub issue feedback lives in General, not Labs, and Updates names the us
   assert.equal(note.querySelector("a")?.getAttribute("href"), "https://github.com/swk-tools/threebot/issues/359");
 });
 
-test("Settings Bots, New Bot and Settings search expose the Hermes / agents importer directly on the Hermes tab", async () => {
+test("Settings Bots, New Bot and Settings search expose the agents importer directly on the Hermes tab", async () => {
   window.happyDOM.setWindowSize({ width: 1200, height: 900 });
   const base = handleRequest;
   handleRequest = async (url, init) => {
@@ -1717,12 +1717,12 @@ test("Settings Bots, New Bot and Settings search expose the Hermes / agents impo
   assert.match(navText, /Bots/);
   assert.match(navText, /Apps/);
 
-  // Settings → Bots offers Import from Hermes & other agents, opens on Hermes, and restores focus on close.
+  // Settings → Bots offers Import from agents, opens on Hermes, and restores focus on close.
   useApp.setState({ settingsPane: "bots", bots: {}, settings });
   await render();
   const botsImport = document.querySelector<HTMLButtonElement>(".settings-import-agents");
   assert.ok(botsImport, "Settings → Bots exposes the agents importer row");
-  assert.match(botsImport.textContent ?? "", /Import from Hermes & other agents/);
+  assert.match(botsImport.textContent ?? "", /Import from agents/);
   await click(botsImport);
   await act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(document.querySelector('[role="tab"][data-tab="hermes"]')?.getAttribute("aria-selected"), "true", "opens straight on the Hermes tab");
@@ -1732,10 +1732,11 @@ test("Settings Bots, New Bot and Settings search expose the Hermes / agents impo
   await act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(document.activeElement === botsImport, true, "closing returns focus to the Settings → Bots row");
 
-  // NewBotDialog also exposes From Hermes / agents beside Import Bot… and opens on Hermes.
+  // NewBotDialog also exposes Import from agents beside Import Bot… and opens on Hermes.
+  useApp.setState({ dialog: "new-bot" });
   await render(h(NewBotDialog));
-  const newBotImport = button("From Hermes / agents");
-  assert.ok(newBotImport, "NewBotDialog exposes From Hermes / agents");
+  const newBotImport = button("Import from agents");
+  assert.ok(newBotImport, "NewBotDialog exposes Import from agents");
   await click(newBotImport);
   await act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
   assert.equal(document.querySelector('[role="tab"][data-tab="hermes"]')?.getAttribute("aria-selected"), "true", "NewBotDialog opens straight on the Hermes tab");
@@ -1743,5 +1744,28 @@ test("Settings Bots, New Bot and Settings search expose the Hermes / agents impo
   assert.ok(closeNewBotImport);
   await click(closeNewBotImport);
   await act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
-  assert.equal(document.activeElement === newBotImport, true, "closing returns focus to NewBotDialog's From Hermes / agents button");
+  assert.equal(document.activeElement === newBotImport, true, "closing returns focus to NewBotDialog's Import from agents button");
+  assert.equal(useApp.getState().dialog, "new-bot", "closing without importing keeps New Bot open");
+
+  // Importing a Bot from New Bot finishes the job and closes the form behind the dialog too.
+  handleRequest = async (url, init) => {
+    if (url === "/api/bots") return Response.json({ bots: [] });
+    if (url === "/api/bot-identities") return Response.json({ bots: [] });
+    if (url.startsWith("/api/t3/features")) return Response.json({ features: { agentMcpServers: "supported", agentSessions: "supported" } });
+    if (url === "/api/import/workspace/preview") return Response.json({ preview: { source: "hermes", root: "/home/me/.hermes", bots: [{ key: "profiles/sena", name: "sena", instructions: "You are Sena.", memory: [], skills: [], color: null, skipped: [], skippedMemory: 0, skippedSkills: 0 }], skipped: [] } });
+    if (url === "/api/import/workspace") return Response.json({ imported: [{ key: "profiles/sena", slug: "sena", name: "sena", instructions: true, memory: 0, skills: 0, skippedMemory: 0, skippedSkills: 0, skipped: [] }], notImported: [], failed: [], skipped: [] });
+    return base(url, init);
+  };
+  await click(newBotImport);
+  await act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const importBot = button("Import 1 Bot");
+  assert.ok(importBot, "the Hermes preview offers importing the Bot it found");
+  await click(importBot);
+  await act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.match(document.querySelector(".import-workspace-modal")?.textContent ?? "", /Import complete/);
+  await click(button("Close"));
+  await act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(useApp.getState().dialog === null, true, "a finished import closes New Bot instead of leaving the form open behind it");
+  assert.equal(document.querySelector(".import-workspace-modal") === null, true, "the importer closes with it");
+  useApp.setState({ dialog: null });
 });

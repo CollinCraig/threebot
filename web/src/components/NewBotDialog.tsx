@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Download, FolderGit2, Laptop, Pencil, Server, Sparkles } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, FolderGit2, Laptop, Pencil, Server, Sparkles, Upload } from "lucide-react";
 import { Avatar, useLegacyValidatorRevision } from "./Avatar";
 import { AvatarEditorDialog, AvatarPicker, type AvatarDraft } from "./AvatarEditor";
 import { TemplateStoreDialog } from "./TemplateStore";
@@ -123,14 +123,22 @@ export function NewBotDialog() {
             )}
           </div>
         )}
-        <div className="flex flex-wrap items-center gap-2 px-5 pt-3">
-          <button type="button" className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line px-3.5 text-[13px] hover:bg-hover" onClick={() => setBrowsingTemplates(true)}>
-            <Sparkles size={14} aria-hidden="true" /> Browse Templates
+        <div className="mx-5 mt-3 overflow-hidden rounded-2xl border border-line bg-card/40 divide-y divide-line">
+          <button type="button" className="flex min-h-11 w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-[13.5px] transition-colors hover:bg-hover" onClick={() => setBrowsingTemplates(true)}>
+            <Sparkles size={16} className="shrink-0 text-muted" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">Browse Templates</span>
+            <ChevronRight size={15} className="shrink-0 text-muted" aria-hidden="true" />
           </button>
-          <button type="button" title={t("bots.create.fromZipHint")} className="min-h-11 rounded-xl border border-line px-4 text-[13px] hover:bg-hover" onClick={() => setImporting(true)}>{t("bots.archive.importButton")}</button>
+          <button type="button" className="flex min-h-11 w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-[13.5px] transition-colors hover:bg-hover" onClick={() => setImporting(true)}>
+            <Upload size={16} className="shrink-0 text-muted" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">{t("bots.archive.importButton")}</span>
+            <ChevronRight size={15} className="shrink-0 text-muted" aria-hidden="true" />
+          </button>
           {!host && (
-            <button ref={importAgentsTrigger} type="button" title={t("settings.bots.importAgentsDesc")} className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line px-3.5 text-[13px] hover:bg-hover" onClick={() => { returnAgentsFocus.current = true; setImportingAgents(true); }}>
-              <Download size={14} aria-hidden="true" /> {t("bots.create.importFromAgents")}
+            <button ref={importAgentsTrigger} type="button" className="flex min-h-11 w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-[13.5px] transition-colors hover:bg-hover" onClick={() => { returnAgentsFocus.current = true; setImportingAgents(true); }}>
+              <Download size={16} className="shrink-0 text-muted" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">{t("apps.importFromAgents")}</span>
+              <ChevronRight size={15} className="shrink-0 text-muted" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -225,7 +233,12 @@ export function NewBotDialog() {
         <Suspense fallback={null}>
           <ImportWorkspaceDialog
             initialTab="hermes"
-            onClose={() => { setImportingAgents(false); void refreshBots().catch(() => {}); }}
+            onClose={(didImport) => {
+              void refreshBots().catch(() => {});
+              // A finished import already has its new Bots on screen: no reason to leave this form open behind it.
+              if (didImport) { returnAgentsFocus.current = false; setImportingAgents(false); close(); return; }
+              setImportingAgents(false);
+            }}
             onOpenBot={async (slug) => {
               const opened = await openImportedBot(slug, refreshBots);
               if (opened) { returnAgentsFocus.current = false; setImportingAgents(false); }
