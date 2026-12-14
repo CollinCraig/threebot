@@ -6,6 +6,7 @@ import path from "node:path";
 import { flushStoreSnapshot } from "./store-snapshot.mts";
 import type { ThreebotDb } from "./db.mts";
 import { randomBytes } from "node:crypto";
+import { singleFlight } from "./single-flight.mts";
 
 export const MIN_MEMBERS = 2;
 export const MAX_MEMBERS = 8;
@@ -298,7 +299,8 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
     return normalized(rooms);
   }
 
-  async function load(): Promise<RoomsFile> {
+  const load = singleFlight(readState);
+  async function readState(): Promise<RoomsFile> {
     if (cache) return cache;
     if (db) {
       cache = fromDatabase(db);

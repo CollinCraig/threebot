@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { homeDir, installedRuntime, packageRoot } from "./release.mts";
+import { singleFlight } from "./single-flight.mts";
 
 /** Bump when the payload's shape changes; the collector refuses schemas it doesn't know. */
 export const TELEMETRY_SCHEMA = 1;
@@ -203,7 +204,9 @@ export function createTelemetry({ file, collect, endpoint = process.env.THREEBOT
   let inflight: AbortController | null = null;
   const blockedBy = envOptOut(env);
 
-  async function read(): Promise<TelemetryState> {
+  // Concurrent first reads share one, so two can't each make their own install id.
+  const read = singleFlight(readState);
+  async function readState(): Promise<TelemetryState> {
     if (state) return state;
     const saved = JSON.parse(await fs.readFile(file, "utf8").catch(() => "{}") || "{}") ?? {};
     state = {

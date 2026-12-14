@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { promises as fsp } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -249,6 +250,35 @@ test("the page's routes save as the user, refuse other websites and stream every
   assert.equal(routes.streamCount(), 0);
   assert.equal(await routes.handle(fakeRequest(), fakeResponse(), url("/api/other")), false);
   await done();
+});
+
+test("a first read still out when a save lands can't wipe that save from the board", async (t) => {
+  const { store, file, done } = await board();
+  t.after(done);
+  // The live stream's hello reads the board without waiting its turn. Hold that first read of the
+  // file until a save has gone through, as a slow disk on a busy CI runner can.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const readFile = fsp.readFile;
+  let first = true;
+  t.mock.method(fsp, "readFile", async function (this: unknown, ...args: Parameters<typeof readFile>) {
+    if (first && String(args[0]) === file) {
+      first = false;
+      const result = readFile.apply(this, args).then((value) => ({ value }), (error: unknown) => ({ error }));
+      await held;
+      const settled = await result;
+      if ("error" in settled) throw settled.error;
+      return settled.value;
+    }
+    return readFile.apply(this, args);
+  });
+  const hello = store.snapshot();
+  const saving = store.save([{ kind: "task", title: "First" }], { type: "user" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  release();
+  await Promise.all([hello, saving]);
+  await store.save([{ kind: "task", title: "Second" }], bot);
+  assert.deepEqual((await store.snapshot()).items.map((item) => item.title).sort(), ["First", "Second"]);
 });
 
 test("same-origin checks accept the app behind a proxy and refuse cross-site writes", () => {

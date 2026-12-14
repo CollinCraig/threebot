@@ -38,6 +38,7 @@ import { isProjectEnrichmentSnapshot, type SharedT3Streams, type StreamHandleLik
 import { scheduledTaskIdFromMessageId } from "./thread-meta.mts";
 import { createTaskDeletionTracker } from "./routine-fallbacks.mts";
 import { createThrottledLog, isInterruptOnly, isTransientT3Error, neverSentToT3 } from "./t3-transient.mts";
+import { singleFlight } from "./single-flight.mts";
 
 type Bot = { slug: string; projectId?: string | null; mainThreadId?: string | null };
 type ShellThread = {
@@ -105,7 +106,8 @@ export function createFailoverStore({ file, log = (line: string) => console.erro
   let state: State | null = null;
   let writes: Promise<void> = Promise.resolve();
 
-  async function load(): Promise<State> {
+  const load = singleFlight(readState);
+  async function readState(): Promise<State> {
     if (state) return state;
     try {
       const parsed = JSON.parse(await fs.readFile(file, "utf8")) as Partial<State>;

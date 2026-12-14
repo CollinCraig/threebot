@@ -32,6 +32,7 @@ import {
   runtimePaths,
   startUpdateChecks,
   startUpdater,
+  updaterLauncher,
   switchVersion,
   tarCommand,
   WINDOWS_UPDATE_RECORD,
@@ -1183,4 +1184,31 @@ test("startUpdater() spawns detached background updates with windowsHide: true",
   assert.equal(calls[0]?.options.stdio, "ignore");
   assert.equal(calls[0]?.options.windowsHide, true);
   assert.equal(unrefCount, 1);
+});
+
+test("startUpdater() on Linux asks root's system manager, and a user's own manager otherwise", () => {
+  const calls: Array<{ command: string; args: readonly string[] }> = [];
+  const fakeSpawn = ((command: string, args: readonly string[]) => {
+    calls.push({ command, args });
+    return { unref() {} } as unknown as ChildProcess;
+  }) as unknown as typeof import("node:child_process").spawn;
+  const env = { PATH: "/usr/bin", HOME: "/root", THREEBOT_HOME: "/root/.threebot", XDG_RUNTIME_DIR: "/run/user/0", SECRET: "not passed on" };
+  const tail = [process.execPath, "/opt/threebot/cli.mjs", "update", "--yes", "0.1.57"];
+
+  // Root, as a system unit on a VPS runs it: no user manager or session bus to rely on.
+  startUpdater("0.1.57", { platform: "linux", uid: 0, cli: "/opt/threebot/cli.mjs", env, spawnImpl: fakeSpawn });
+  assert.equal(calls[0]?.command, "systemd-run");
+  assert.deepEqual(calls[0]?.args, ["--collect", "--quiet", "--setenv=PATH=/usr/bin", "--setenv=HOME=/root", "--setenv=THREEBOT_HOME=/root/.threebot", "--setenv=XDG_RUNTIME_DIR=/run/user/0", ...tail]);
+
+  // An ordinary account with a user unit: its own user manager, which sets its own runtime dir.
+  const user = { PATH: "/usr/bin", HOME: "/home/me", THREEBOT_HOME: "/home/me/.threebot", XDG_RUNTIME_DIR: "/run/user/1000" };
+  startUpdater("0.1.57", { platform: "linux", uid: 1000, cli: "/opt/threebot/cli.mjs", env: user, spawnImpl: fakeSpawn });
+  assert.equal(calls[1]?.command, "systemd-run");
+  assert.deepEqual(calls[1]?.args, ["--user", "--collect", "--quiet", "--setenv=PATH=/usr/bin", "--setenv=HOME=/home/me", "--setenv=THREEBOT_HOME=/home/me/.threebot", ...tail]);
+
+  assert.deepEqual(updaterLauncher({ uid: 0, env: {} }), ["systemd-run", "--collect", "--quiet"]);
+  assert.deepEqual(updaterLauncher({ uid: 501, env: {} }), ["systemd-run", "--user", "--collect", "--quiet"]);
+  // Elsewhere there is no systemd-run: the updater starts directly, whoever runs it.
+  startUpdater("0.1.57", { platform: "darwin", uid: 0, cli: "/opt/threebot/cli.mjs", env, spawnImpl: fakeSpawn });
+  assert.equal(calls[2]?.command, process.execPath);
 });

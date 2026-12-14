@@ -755,6 +755,10 @@ export function updateLogger(home: string = homeDir(), { print = (line: string) 
  * output of ours to write to, because systemd stops every process in the service's cgroup on restart,
  * so the updater has to run outside it. systemd-run also starts it with a clean environment, so pass
  * on what the updater needs.
+ *
+ * Root (a system unit on a VPS, see service.mts) asks the system manager: a root account often has no
+ * user manager or session bus at all, and `systemd-run --user` then fails. Everyone else asks their
+ * own user manager, which a non-root account can always reach and the system one would refuse.
  */
 export function startUpdater(
   version: string,
@@ -765,6 +769,7 @@ export function startUpdater(
     cli = path.join(here, "cli.mjs"),
     env = process.env,
     platform = process.platform,
+    uid = process.getuid?.() ?? -1,
     spawnImpl = spawn,
   }: {
     channel?: ReleaseChannelInput;
@@ -773,6 +778,8 @@ export function startUpdater(
     cli?: string;
     env?: NodeJS.ProcessEnv;
     platform?: NodeJS.Platform;
+    /** Who runs this: 0 (root) uses the system manager on Linux. */
+    uid?: number;
     spawnImpl?: typeof spawn;
   } = {},
 ): ChildProcess {
@@ -788,11 +795,23 @@ export function startUpdater(
     ...(allowDowngrade ? ["--allow-downgrade"] : []),
     version,
   ];
-  const keep = ["PATH", "HOME", "THREEBOT_HOME", "THREEBOT_RELEASES_URL", "THREEBOT_RELEASE_BASE_URL"].filter((k) => env[k]).map((k) => `--setenv=${k}=${env[k]}`);
-  const command = platform === "linux" ? ["systemd-run", "--user", "--collect", "--quiet", ...keep, ...args] : args;
+  const command = platform === "linux" ? [...updaterLauncher({ uid, env }), ...args] : args;
   const child = spawnImpl(command[0], command.slice(1), { detached: true, stdio: "ignore", windowsHide: true, env });
   child.unref();
   return child;
+}
+
+/**
+ * The `systemd-run` prefix that starts the updater outside the gateway's cgroup on Linux: the system
+ * manager for root, the account's own user manager otherwise (see startUpdater).
+ */
+export function updaterLauncher({ uid, env }: { uid: number; env: NodeJS.ProcessEnv }): string[] {
+  const system = uid === 0;
+  // A transient system unit gets no XDG_RUNTIME_DIR; pass on the gateway's, so an updater restarting
+  // a root user unit from before system units can still reach `systemctl --user`.
+  const names = ["PATH", "HOME", "THREEBOT_HOME", "THREEBOT_RELEASES_URL", "THREEBOT_RELEASE_BASE_URL", ...(system ? ["XDG_RUNTIME_DIR"] : [])];
+  const keep = names.filter((k) => env[k]).map((k) => `--setenv=${k}=${env[k]}`);
+  return ["systemd-run", ...(system ? [] : ["--user"]), "--collect", "--quiet", ...keep];
 }
 
 /**

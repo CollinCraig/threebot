@@ -227,6 +227,8 @@ export function createExternalMemoryWorker({
   const threads = new Map<string, ShellThread>();
   const work = new Map<string, ShellThread>();
   let workers = 0;
+  /** Thread checks still running, which stop() waits for so nothing writes the state file after it. */
+  const running = new Set<Promise<void>>();
 
   const serial = <T,>(job: () => T | Promise<T>): Promise<T> => {
     const result = queue.catch(() => {}).then(async () => { await load(); return job(); });
@@ -350,11 +352,13 @@ export function createExternalMemoryWorker({
     while (connection && workers < 2 && work.size) {
       const active = connection;
       const [key, thread] = work.entries().next().value!; work.delete(key); workers++;
-      void retainThread(thread).catch((error) => logger(`external memory: ${error instanceof Error ? error.message : "read failed"}`))
+      const job: Promise<void> = retainThread(thread).catch((error) => logger(`external memory: ${error instanceof Error ? error.message : "read failed"}`))
         .finally(() => {
+          running.delete(job);
           if (connection === active && threads.get(key) === thread) stamps.set(key, thread.updatedAt);
           workers--; pump();
         });
+      running.add(job);
     }
   }
   function enqueue(thread: ShellThread) {
@@ -413,7 +417,7 @@ export function createExternalMemoryWorker({
     try {
       const settings_ = await settings();
       const anyEnabled = settings_.provider !== "none" && (await listBots()).some((bot) => retainEnabled(externalMemoryBotConfig(bot.externalMemory)));
-      if (!anyEnabled) { stop(); return false; }
+      if (!anyEnabled) { void stop(); return false; }
       if (connection || starting) return true;
       starting = open().catch((error) => {
         logger(`external memory: couldn't subscribe (${error instanceof Error ? error.message : "unknown error"})`);
@@ -428,12 +432,21 @@ export function createExternalMemoryWorker({
     }
   }
 
-  function stop() {
+  /**
+   * Stop listening. Resolves once the sends already under way have finished and their marks are on
+   * disk, so a caller can then remove the state file's folder (Windows refuses while a write is open).
+   */
+  function stop(): Promise<void> {
     stopped = true; primed = false;
     if (retry) { clearTimeout(retry); retry = undefined; }
     const old = stream; stream = null; connection = null;
     try { old?.cancel(); } catch { /* the transport already ended */ }
     stamps.clear(); threads.clear(); work.clear();
+    return idle();
+  }
+  async function idle(): Promise<void> {
+    while (running.size) await Promise.allSettled([...running]);
+    await queue;
   }
 
   return {

@@ -11,6 +11,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { normalizeFallbackModels, type RoutineModelRef } from "../shared/routine-advanced.mts";
+import { singleFlight } from "./single-flight.mts";
 
 export type RoutineFallbackRecord = { fallbackModels: RoutineModelRef[]; updatedAt: string };
 type State = { version: 1; tasks: Record<string, RoutineFallbackRecord> };
@@ -30,7 +31,8 @@ export function createRoutineFallbacks({ file, log = (line: string) => console.e
   let state: State | null = null;
   let writes: Promise<void> = Promise.resolve();
 
-  async function load(): Promise<State> {
+  const load = singleFlight(readState);
+  async function readState(): Promise<State> {
     if (state) return state;
     try {
       const parsed = JSON.parse(await fs.readFile(file, "utf8")) as Partial<State>;

@@ -3,6 +3,12 @@ import path from "node:path";
 import { ADOPTED_DATA, adoptedRegistryFile, readAdopted, type AdoptedBot } from "./adopted-bots.mts";
 import { avatarMaterial, type AvatarMaterialName } from "../shared/avatar-material.mts";
 
+/**
+ * How long after a change a file's stamp (inode, size, times) is not trusted to tell edits apart. Covers
+ * coarse timestamp clocks: about 16 ms on Windows, 2 s on FAT drives and some network shares.
+ */
+export const RACY_STAMP_MS = 2_000;
+
 /** A Bot as the app sees it: its `.bot/bot.json`, with defaults filled in, plus where its folder is. */
 export interface Bot {
   slug: string; workspaceRoot: string; name: string; label: string; shape: string; color: string;
@@ -125,9 +131,14 @@ export function createMainBotRegistry({
     snapshot = null;
     generation++;
   }
+  let racy = 0;
   const stampOf = async (file: string) => {
     try {
       const stat = await fs.stat(file, { bigint: true });
+      // A file changed this recently can change again within the same timestamp tick (Windows
+      // stamps from a clock that moves every ~16 ms) and keep this exact stamp at the same size. Such a stamp
+      // never matches, so the file is read again until it has been still for a while.
+      if (Date.now() - Number(stat.mtimeNs / 1_000_000n) < RACY_STAMP_MS) return `racy:${++racy}`;
       return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : `error:${(error as NodeJS.ErrnoException).code}`;
