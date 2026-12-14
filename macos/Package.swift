@@ -5,5 +5,6 @@ let package = Package(
     name: "ThreebotMac",
     platforms: [.macOS(.v14)],
     products: [.executable(name: "ThreebotMac", targets: ["ThreebotMac"])],
-    targets: [.executableTarget(name: "ThreebotMac")]
+    dependencies: [.package(path: "../mobile/ios/ThreebotCore")],
+    targets: [.executableTarget(name: "ThreebotMac", dependencies: ["ThreebotCore"])]
 )

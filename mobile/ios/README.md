@@ -3,6 +3,13 @@
 A small SwiftUI app that opens your Threebot gateway's web app in a `WKWebView`. It uses the same
 gateway, Bots and frontend as the browser. Native parts are kept to what the web view can't do well:
 
+- **Pair with Mac** — Select **Threebot → Pair iPhone** on your Mac, then **Scan Mac QR Code**
+  in the iPhone app. Compare the address and, for local Wi-Fi, the certificate code on both
+  devices. **Find Nearby Macs** lists hosts advertising over Bonjour on the same network.
+  Sign in if prompted. The QR contains an address and, for local Wi-Fi, a certificate
+  fingerprint. It cannot grant access on its own. See [the Mac guide](../../macos/README.md).
+- **Saved servers** — Use **Change Server** to switch between up to 16 addresses. Swipe a row
+  to remove it from this list. Sign out of the web app first if you want to end its session.
 - **Setup**: the gateway address is checked (`GET /api/session`) and saved. Only `https://` is accepted,
   except loopback `http://` (`127.0.0.1`, `localhost`, `::1`) in Debug builds for the Simulator.
   A pasted Threebot link is reduced to its origin. **Change Server** in Settings switches gateways;
@@ -16,7 +23,7 @@ gateway, Bots and frontend as the browser. Native parts are kept to what the web
 - **App links**: `threebot://open?bot=<slug>` opens that Bot on the saved gateway, and `threebot://open`
   opens the start page. Use them from Shortcuts or other apps.
 
-Version 0.1.55, bundle ID `dev.threebot.mobile`, iPhone, iOS 17 or later.
+Version 0.1.56, bundle ID `dev.threebot.mobile`, iPhone, iOS 17 or later.
 
 ## Layout
 
@@ -51,7 +58,7 @@ or the Bot list lives in the package, where `swift test` covers it without a sim
 
 ## Build and test (macOS)
 
-Requirements: Xcode 15.3 or later (Xcode 16 recommended) with an iOS 17+ Simulator runtime, and
+Requirements: Xcode 16 or later with an iOS 17+ Simulator runtime, and
 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2.38 or later (`brew install xcodegen`).
 Run these from `mobile/ios`:
 

@@ -27,10 +27,15 @@ final class AppModel {
 
     private let store = OriginStore(allowInsecureLoopback: AppModel.allowInsecureLoopback)
     private(set) var web: WebController?
+    private(set) var saved: [GatewayOrigin] = []
     var isChangingServer = false
 
     init() {
-        if let origin = store.load() { web = WebController(origin: origin) }
+        if let origin = store.load() {
+            web = WebController(origin: origin)
+            store.save(origin)
+        }
+        saved = store.saved
     }
 
     var origin: GatewayOrigin? { web?.origin }
@@ -38,8 +43,15 @@ final class AppModel {
 
     func connect(_ origin: GatewayOrigin) {
         store.save(origin)
+        saved = store.saved
         if let web, web.origin == origin { web.retry() } else { web = WebController(origin: origin) }
         isChangingServer = false
+    }
+
+    func forget(_ item: GatewayOrigin) {
+        store.forget(item)
+        saved = store.saved
+        if origin == item { web = nil }
     }
 
     func changeServer() { isChangingServer = true }

@@ -22,6 +22,12 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 keepFullscreen();
+// The native Mac menu can open this pane. A DOM event grants no access to native code.
+window.addEventListener("threebot:remote-access", (event) => {
+  event.preventDefault();
+  useApp.setState({ settingsPane: "access" });
+  openDialog("settings");
+});
 installNativeAndroidShare({ store: useApp, open: openDialog });
 
 if ("serviceWorker" in navigator && window.isSecureContext && !import.meta.env.DEV) {
