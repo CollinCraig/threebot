@@ -7,7 +7,7 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { compose, Readable } from "node:stream";
-import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
+import { createBrotliDecompress, createGunzip, createInflate, createInflateRaw } from "node:zlib";
 
 /** Cloud metadata services, by name and by the address they answer on. */
 const METADATA = new Set(["metadata.google.internal", "metadata.goog", "fd00:ec2::254", "100.100.100.200", "169.254.170.2"]);
@@ -59,9 +59,41 @@ export async function pinAddress(url: URL): Promise<Pinned> {
 }
 
 const NO_BODY_STATUS = new Set([101, 204, 205, 304]);
-const decoders = new Map([
-  ["gzip", createGunzip], ["x-gzip", createGunzip],
-  ["deflate", createInflate], ["br", createBrotliDecompress],
+// Some HTTP servers send bare DEFLATE streams instead of the zlib wrapper. Keep the
+// first bytes with the stream and select a decoder without buffering the response.
+async function* inflateResponse(source: AsyncIterable<Uint8Array>) {
+  const input = source[Symbol.asyncIterator]();
+  const head: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (length < 2) {
+      const { value, done } = await input.next();
+      if (done) break;
+      head.push(value);
+      length += value.byteLength;
+    }
+    if (!length) return;
+    const [cmf, flg] = Buffer.concat(head.map((part) => part.subarray(0, 2)), 2);
+    const wrapped = length >= 2 && (cmf & 15) === 8 && (cmf >> 4) <= 7 && ((cmf << 8) | flg) % 31 === 0;
+    async function* replay() {
+      yield* head;
+      while (true) {
+        const { value, done } = await input.next();
+        if (done) return;
+        yield value;
+      }
+    }
+    yield* compose(Readable.from(replay(), { objectMode: false }), wrapped ? createInflate() : createInflateRaw());
+  } finally {
+    await input.return?.();
+  }
+}
+
+const decoders = new Map<string, (source: Readable) => Readable>([
+  ["gzip", (source) => compose(source, createGunzip())],
+  ["x-gzip", (source) => compose(source, createGunzip())],
+  ["deflate", (source) => compose(source, inflateResponse)],
+  ["br", (source) => compose(source, createBrotliDecompress())],
 ]);
 
 /** A fetch-shaped call over node:http(s) that pins the checked address and refuses redirects. */
@@ -112,7 +144,7 @@ export async function requestPinned(url: URL, init: RequestInit, pinned: Pinned)
           .filter((encoding) => encoding && encoding !== "identity").reverse() ?? [];
         const decode = encodings.length && encodings.every((encoding) => decoders.has(encoding));
         const stream = !NO_BODY_STATUS.has(status) && decode
-          ? encodings.reduce<Readable>((input, encoding) => compose(input, decoders.get(encoding)!()), response)
+          ? encodings.reduce<Readable>((input, encoding) => decoders.get(encoding)!(input), response)
           : response;
         const body = NO_BODY_STATUS.has(status) ? null : Readable.toWeb(stream) as ReadableStream;
         if (!body) response.resume();

@@ -79,7 +79,7 @@ export function primaryNodeAddress(access: NodeRemoteAccess, appUrl: string) {
   const service = tailscale?.service;
   const serviceName = tailscale?.savedServiceName ?? (service?.enabled ? service.name : undefined);
   const sharedName = serviceName?.replace(/^svc:/, "");
-  const shared = (serviceName && sameAddress(service?.url)) ||
+  const shared = sameAddress(service?.url) ||
     (sharedName && host.endsWith(".ts.net") && host.split(".")[0] === sharedName);
   return shared ? null : configuredUrl;
 }

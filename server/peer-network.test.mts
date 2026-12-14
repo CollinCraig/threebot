@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
+import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "node:zlib";
 import { fetchPinnedPeer, resolvePeerAddress } from "./peer-network.mts";
 
 test("peer DNS permits private LAN and Tailscale addresses and rejects mixed or reserved results", async () => {
@@ -28,13 +28,16 @@ test("pinned peer requests decode compressed responses through the validated add
   const compressed = new Map([
     ["/gzip", [gzipSync(json), "gzip"] as const],
     ["/deflate", [deflateSync(json), "deflate"] as const],
+    ["/raw-deflate", [deflateRawSync(json), "deflate"] as const],
     ["/br", [brotliCompressSync(json), "br"] as const],
   ]);
   const server = createServer((req, res) => {
     const encoded = compressed.get(req.url ?? "");
     if (!encoded) { res.writeHead(404).end(); return; }
     const [bytes, encoding] = encoded;
-    res.writeHead(200, { "content-encoding": encoding, "content-length": bytes.length }).end(bytes);
+    res.writeHead(200, { "content-encoding": encoding, "content-length": bytes.length });
+    res.write(bytes.subarray(0, 1));
+    setImmediate(() => res.end(bytes.subarray(1)));
   }).listen(0, "127.0.0.1");
   t.after(() => server.close());
   await once(server, "listening");

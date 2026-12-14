@@ -485,6 +485,43 @@ test("losing the Tailscale roster cannot erase an identity conflict found on a S
   assert.ok(!net.asked.includes(other + "/api/health"));
 });
 
+test("cached Tailnet aliases reconcile identity across rows after the roster is lost", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-cross-alias-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const t3 = `https://${windowsHost}:8443`;
+  const address = `http://${windowsPeer.ips[0]}:3773`;
+  const gateway = `https://${windowsHost}:9443`;
+  const net = network({ [t3]: windows, [address]: { environmentId: "other" } }, { [gateway]: "0.1.53" });
+  let hasRoster = true;
+  const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher,
+    tailscalePeers: async () => { if (!hasRoster) throw new Error("Tailscale is unavailable"); return [windowsPeer]; },
+    listLinks: async () => [link("win", "Windows", "reachable", [t3]), link("other", "Other", "reachable", [address])],
+  });
+  assert.ok((await machines.list()).machines.slice(1).every((machine) => machine.threebotUrl === null));
+  hasRoster = false;
+  assert.ok((await machines.list({ refreshHealth: true })).machines.slice(1).every((machine) => machine.threebotUrl === null));
+  assert.ok(!net.asked.includes(gateway + "/api/health"));
+});
+
+test("a verified cached MagicDNS alias keeps an IP-linked gateway available without the roster", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-cached-magicdns-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const t3 = `https://${windowsHost}:8443`;
+  const address = `http://${windowsPeer.ips[0]}:3773`;
+  const gateway = `https://${windowsHost}:9443`;
+  const net = network({ [t3]: windows, [address]: windows }, { [gateway]: "0.1.53" });
+  let hasRoster = true;
+  const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher,
+    tailscalePeers: async () => { if (!hasRoster) throw new Error("Tailscale is unavailable"); return [windowsPeer]; },
+    listLinks: async () => [link("win", "Windows", "reachable", [address])],
+  });
+  assert.equal((await machines.list()).machines[1].threebotUrl, gateway);
+  hasRoster = false;
+  const [, machine] = (await machines.list({ refreshHealth: true })).machines;
+  assert.equal(machine.threebotStatus, "detected");
+  assert.equal(machine.threebotUrl, gateway);
+});
+
 test("a known gateway remains unreachable during a Serve metadata timeout", async (t) => {
   const appDir = await mkdtemp(path.join(tmpdir(), "machines-known-serve-timeout-"));
   t.after(() => rm(appDir, { recursive: true, force: true }));
@@ -528,6 +565,26 @@ test("referenced peer metadata starts alongside a full queue of linked addresses
     const { machines: list } = await machines.list({ refreshHealth });
     assert.equal(list.at(-1)?.threebotUrl, gateway);
   }
+});
+
+test("deferred exact Serve hosts get another turn even when discovery has no Tailscale roster", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-direct-serve-budget-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const t3 = `https://${windowsHost}:9443`;
+  const gateway = `https://${windowsHost}:8443`;
+  const busy = Array.from({ length: 8 }, (_, index) =>
+    link(`busy-${index}`, `Busy ${index}`, "reachable", [`https://busy-${index}.tail.ts.net`]));
+  const net = network({ [t3]: windows }, { [gateway]: "0.1.53" });
+  const machines = createMachines({ ...windowsDiscovery, appDir,
+    listLinks: async () => [...busy, link("win", "Windows", "reachable", [t3])],
+    fetcher: async (url, init) => {
+      if (new URL(url).hostname.startsWith("busy-")) await delay(5000, undefined, { signal: init.signal ?? undefined });
+      if (url === t3 + "/.well-known/t3/environment") await delay(1000, undefined, { signal: init.signal ?? undefined });
+      return net.fetcher(url, init);
+    },
+  });
+  assert.equal((await machines.list()).machines.at(-1)?.threebotStatus, "unknown");
+  assert.equal((await machines.list({ refreshHealth: true })).machines.at(-1)?.threebotUrl, gateway);
 });
 
 test("discovery holds request slots until health response bodies finish", async (t) => {
