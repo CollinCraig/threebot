@@ -14,10 +14,10 @@ import type { AuditInput } from "./db.mts";
 import type { EnvironmentPool } from "./environment-pool.mts";
 import { createHandoffService } from "./handoff.mts";
 import { createOutageAlerts, type BotWork } from "./machine-alerts.mts";
-import { createMachines, type Machine, type PeerLink } from "./machines.mts";
+import { createMachines, remoteNodeOrigin, type Machine, type PeerLink } from "./machines.mts";
 import type { Bot, BotPatch } from "./main-bot.mts";
 import { createNodeSync, type NodeSync } from "./node-sync.mts";
-import { remoteAppOrigin, type TailscalePeer } from "./remote-access.mts";
+import type { TailscalePeer } from "./remote-access.mts";
 import type { EventStream } from "./routes/events.mts";
 import type { T3Adapter } from "./t3-adapter.mts";
 import { createT3Mcp } from "./t3-mcp.mts";
@@ -35,6 +35,53 @@ export interface ClusterNodeSyncDeps {
   applyFile: (rel: string, write: () => Promise<boolean>) => Promise<boolean>;
   /** Called with applied paths after node-sync's file lock is released (e.g. re-projecting shared skills). */
   onApplied?: (paths: string[]) => Promise<unknown> | unknown;
+}
+
+type NodeRemoteAccess = { tailscale?: {
+  url?: string | null;
+  serving?: boolean;
+  dnsName?: string | null;
+  enabled?: boolean;
+  fromEnv?: boolean;
+  running?: boolean;
+  savedServe?: { httpsPort: number; dnsName: string | null };
+  savedServiceName?: string;
+  service?: { url?: string | null; name?: string; enabled?: boolean };
+} } | null;
+
+export function primaryNodeAddress(access: NodeRemoteAccess, appUrl: string) {
+  const tailscale = access?.tailscale;
+  const serveUrl = tailscale?.serving ? remoteNodeOrigin(tailscale.url ?? "") : null;
+  if (serveUrl) return serveUrl;
+
+  const configuredUrl = remoteNodeOrigin(appUrl);
+  if (!configuredUrl) return null;
+  const { hostname, port } = new URL(configuredUrl);
+  const host = hostname.replace(/\.$/, "");
+  const sameAddress = (other: string | null | undefined) => {
+    const origin = remoteNodeOrigin(other ?? "");
+    if (!origin) return false;
+    const url = new URL(origin);
+    return url.hostname.replace(/\.$/, "") === host && url.port === port;
+  };
+  if (sameAddress(tailscale?.url)) return null; // Serve reports this exact route as inactive.
+  const savedServe = tailscale?.savedServe;
+  if (savedServe && host.endsWith(".ts.net") && Number(port || 443) === savedServe.httpsPort &&
+    (!savedServe.dnsName || host === savedServe.dnsName.toLowerCase().replace(/\.$/, ""))) return null;
+  if ((tailscale?.enabled || tailscale?.fromEnv) && host.endsWith(".ts.net")) {
+    const localHost = tailscale.dnsName?.toLowerCase().replace(/\.$/, "");
+    // A stopped daemon may report neither its name nor a Serve URL. The configured tailnet
+    // address still cannot be used to redeem tickets on this node.
+    if (tailscale.running !== true && (!localHost || localHost === host)) return null;
+    if (tailscale.fromEnv && host === localHost && !tailscale.url) return null;
+  }
+  // A shared Service can send redemption to a gateway other than the one that minted the ticket.
+  const service = tailscale?.service;
+  const serviceName = tailscale?.savedServiceName ?? service?.name;
+  const sharedName = serviceName?.replace(/^svc:/, "");
+  const shared = sameAddress(service?.url) ||
+    (sharedName && host.endsWith(".ts.net") && host.split(".")[0] === sharedName);
+  return shared ? null : configuredUrl;
 }
 
 export function createGatewayNodeSync(deps: ClusterNodeSyncDeps) {
@@ -67,6 +114,7 @@ export interface GatewayClusterDeps {
   port: number;
   version: string;
   appUrl: string;
+  landingOnly: boolean;
   secondaryProfile: boolean;
   remoteOnly: boolean;
   getLocalToken: () => string;
@@ -83,7 +131,7 @@ export interface GatewayClusterDeps {
   saveBot: (slug: string, patch: BotPatch) => Promise<Bot>;
   botWorkOn: (environmentId: string) => Promise<BotWork[]>;
   environmentForThread: (threadId: string) => Promise<string | null>;
-  remoteAccessStatus: () => Promise<{ tailscale?: { url?: string | null } } | null>;
+  remoteAccessStatus: () => Promise<NodeRemoteAccess>;
   settingsOrDefaults: () => Promise<{ autoReview?: boolean; defaultModel?: unknown; locale?: string }>;
   nodeSync: NodeSync;
   events: EventStream;
@@ -97,6 +145,7 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
     port,
     version,
     appUrl,
+    landingOnly,
     secondaryProfile,
     remoteOnly,
     getLocalToken,
@@ -145,9 +194,11 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
   });
 
   async function selfNodeInfo(): Promise<{ id: string; label: string; url: string }> {
-    const desc = await localDescriptor().catch(() => null);
-    const access = await remoteAccessStatus().catch(() => null);
-    const url = access?.tailscale?.url ?? remoteAppOrigin(appUrl) ?? `http://127.0.0.1:${port}`;
+    const [desc, access] = await Promise.all([
+      localDescriptor().catch(() => null),
+      secondaryProfile ? null : remoteAccessStatus().catch(() => null),
+    ]);
+    const url = primaryNodeAddress(access, !secondaryProfile && !landingOnly ? appUrl : "") ?? `http://127.0.0.1:${port}`;
     return { id: desc?.environmentId ?? "local", label: desc?.label ?? "Threebot", url };
   }
 

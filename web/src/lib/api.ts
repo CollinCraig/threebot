@@ -3,6 +3,7 @@ import type { AdoptableProject, Bot, GithubFeedbackMode, Machine, Settings, Thre
 import type { FeedbackClientContext, FeedbackRuntimeContext } from "../../../shared/feedback-context.mts";
 
 type Session = { authenticated: boolean; passwordRequired: boolean; accessLogin: boolean };
+type ClusterPrimaryAddress = { primaryUrl?: string | null; primaryUrlAccess?: "private" | "public" | "unverified" | null };
 
 async function session(): Promise<Session> {
   const controller = new AbortController();
@@ -295,8 +296,8 @@ export const api = {
     req<{ bot: Bot; threadId: string; projectId: string; target: { environmentId: string; label: string } }>(`/api/bots/${encodeURIComponent(slug)}/failover`, { method: "POST", body: JSON.stringify(input) }),
   snapshotBot: (slug: string) =>
     req<{ ok: boolean; bytes?: number; reason?: string }>(`/api/bots/${encodeURIComponent(slug)}/snapshot`, { method: "POST", body: "{}" }),
-  clusterStatus: () => req<{ enabled: boolean; clusterId?: string; peers: Array<{ id: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null }>; activeJoinCode?: { expiresAt: string } | null }>("/api/cluster/status", { cache: "no-store" }),
-  clusterCreateJoinCode: () => req<{ code: string; expiresAt: string; clusterId: string }>("/api/cluster/join-code", { method: "POST", body: "{}" }),
+  clusterStatus: () => req<ClusterPrimaryAddress & { enabled: boolean; clusterId?: string; peers: Array<{ id: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null }>; activeJoinCode?: { expiresAt: string } | null }>("/api/cluster/status", { cache: "no-store" }),
+  clusterCreateJoinCode: () => req<ClusterPrimaryAddress & { code: string; expiresAt: string; clusterId: string }>("/api/cluster/join-code", { method: "POST", body: "{}" }),
   clusterJoin: (peerUrl: string, code: string) => req<{ clusterId: string; peer: { id: string; label: string; url: string }; synced: { pulled: number; pushed: number; error?: string } }>("/api/cluster/join", { method: "POST", body: JSON.stringify({ peerUrl, code }) }),
   clusterSync: () => req<{ results: Array<{ peer: string; pulled: number; pushed: number; error?: string }> }>("/api/cluster/sync", { method: "POST", body: "{}" }),
   clusterRemovePeer: (peer: string) => req<{ peers: Array<{ id: string; label: string; url: string }> }>("/api/cluster/peers", { method: "DELETE", body: JSON.stringify({ peer }) }),

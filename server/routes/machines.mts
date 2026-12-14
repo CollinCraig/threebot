@@ -6,9 +6,10 @@ import { createRouter, type SendFn } from "./router.mts";
 import type { EventStream } from "./events.mts";
 import type { EnvironmentTarget } from "../environment-routes.mts";
 import type { AuditInput } from "../db.mts";
-import type { Machine } from "../machines.mts";
+import { remoteNodeOrigin, type Machine } from "../machines.mts";
 import type { HandoffService } from "../handoff.mts";
 import type { NodeSync } from "../node-sync.mts";
+import { isPrivatePeerAddress, resolvePeerAddresses } from "../peer-network.mts";
 import type { T3StreamHandle } from "../t3-adapter.mts";
 import { T3ToolError } from "../t3-mcp.mts";
 
@@ -32,7 +33,7 @@ export function createMachineRoutes({
   requireJson,
 }: {
   machines: {
-    list: (opts?: { maxAge?: number }) => Promise<{ machines: Machine[]; linksSupported: boolean }>;
+    list: (opts?: { maxAge?: number; refreshHealth?: boolean }) => Promise<{ machines: Machine[]; linksSupported: boolean }>;
     pair: (environmentId: string, code: string, url?: string) => Promise<{ baseUrl: string } & Record<string, unknown>>;
     autoPair?: (environmentId: string) => Promise<{ environmentId: string; baseUrl: string }>;
     autoPairEligible?: () => Promise<Array<{ environmentId: string; baseUrl: string }>>;
@@ -58,7 +59,8 @@ export function createMachineRoutes({
   const router = createRouter();
 
   router.get("/api/machines", async ({ res, url }) => {
-    const { machines: list, linksSupported } = await machines.list({ maxAge: url.searchParams.get("fresh") === "1" ? 0 : 15_000 });
+    const refreshHealth = url.searchParams.get("fresh") === "1";
+    const { machines: list, linksSupported } = await machines.list({ refreshHealth });
     return send(res, 200, { machines: list, linksSupported }, { "cache-control": "no-store" });
   });
 
@@ -211,14 +213,27 @@ export function createMachineRoutes({
   });
 
   // ---------- Threebot peer node cluster management ----------
+  async function primaryNodeAddress() {
+    const self = await selfNodeInfo?.().catch(() => null);
+    const primaryUrl = self ? remoteNodeOrigin(self.url) : null;
+    if (!primaryUrl) return { primaryUrl, primaryUrlAccess: null };
+    const addresses = await resolvePeerAddresses(new URL(primaryUrl), { allowPublic: true }).catch(() => null);
+    const primaryUrlAccess = addresses
+      ? addresses.every(({ address }) => isPrivatePeerAddress(address)) ? "private" : "public"
+      : "unverified";
+    return { primaryUrl, primaryUrlAccess };
+  }
+
   router.get("/api/cluster/status", async ({ res }) => {
     if (!nodeSync) return send(res, 200, { enabled: false, peers: [] }, { "cache-control": "no-store" });
-    return send(res, 200, { enabled: true, ...(await nodeSync.status()) }, { "cache-control": "no-store" });
+    const [status, address] = await Promise.all([nodeSync.status(), primaryNodeAddress()]);
+    return send(res, 200, { enabled: true, ...status, ...address }, { "cache-control": "no-store" });
   });
 
   router.post("/api/cluster/join-code", async ({ res }) => {
     if (!nodeSync) return send(res, 409, { error: "Cluster sync is not enabled." });
-    return send(res, 200, await nodeSync.createJoinCode(), { "cache-control": "no-store" });
+    const address = await primaryNodeAddress();
+    return send(res, 200, { ...(await nodeSync.createJoinCode()), ...address }, { "cache-control": "no-store" });
   });
 
   router.post("/api/cluster/join", async ({ req, res }) => {

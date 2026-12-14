@@ -72,6 +72,9 @@ export type Machine = {
   canHandoff?: boolean;
   scheduledTaskGateScripts?: boolean;
   threebotUrl?: string | null;
+  threebotStatus?: "detected" | "unreachable" | "not_detected" | "unknown";
+  threebotHttpStatus?: number;
+  threebotUnreachableUrl?: string;
   tailscaleHost?: string | null;
 };
 export type CodingMachine = { environmentId: string; label: string };

@@ -196,6 +196,8 @@ If a public host also points at the gateway, `PUBLIC_LANDING_ONLY=true` reduces 
 
 If you serve the app from another address, list it in `ALLOWED_ORIGINS`. The gateway refuses WebSockets and changes that come from any other site.
 
+For **Settings → Machines → Threebot node sync & failover**, use the primary node’s own Tailscale or other private HTTPS address. If you deliberately pair across public HTTPS, set `THREEBOT_CLUSTER_PEER_ORIGINS` to the other node’s exact HTTPS origin on each node before pairing. Separate multiple origins with commas.
+
 ## User profiles
 
 User profiles are a beta feature. Turn them on in **Settings → Labs → User profiles** on the

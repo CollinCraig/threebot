@@ -25,8 +25,8 @@ export interface StoredPassword { salt: string; hash: string; setAt: string }
 export interface AccessState {
   password?: StoredPassword;
   tailscale?:
-    | { enabled: true; port: number; httpsPort: number; users: string[] }
-    | { enabled: false; port?: number; httpsPort?: number; users?: string[] };
+    | { enabled: true; port: number; httpsPort: number; users: string[]; dnsName?: string }
+    | { enabled: false; port?: number; httpsPort?: number; users?: string[]; dnsName?: string };
   /** A quick tunnel stays asked-for after a failed start, with the last failure kept so status can say it. */
   tunnel?: { enabled: boolean; error?: string };
   /** The shared failover address. `port` is the loopback listener it was pointed at, so turning it off only clears our own route. */
@@ -180,7 +180,7 @@ export interface ServeConfig {
   Services?: Record<string, Pick<ServeConfig, "TCP" | "Web"> | null>;
 }
 
-const WEB_PORTS = [443, 8443, 8444, 8445, 9443];
+export const TAILSCALE_SERVE_HTTPS_PORTS = [443, 8443, 8444, 8445, 9443] as const;
 /** An HTTPS port already serving our listener, or the first one nothing else uses. */
 export function pickServePort(serveJson: ServeConfig | null | undefined, localUrl: string): { port: number; ours: boolean } | null {
   const web = (serveJson ?? {}).Web ?? {};
@@ -190,7 +190,7 @@ export function pickServePort(serveJson: ServeConfig | null | undefined, localUr
     used.add(port);
     if (conf?.Handlers?.["/"]?.Proxy === localUrl) return { port, ours: true };
   }
-  const free = WEB_PORTS.find((p) => !used.has(p));
+  const free = TAILSCALE_SERVE_HTTPS_PORTS.find((p) => !used.has(p));
   return free ? { port: free, ours: false } : null;
 }
 export function serveOwner(serveJson: ServeConfig | null | undefined, port: number): string | null {
@@ -425,14 +425,17 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     const saved = await store.read();
     const ts = await tailscale.status();
     let tailnet: { url: string; serving: boolean } | null = null;
-    const savedPort = !envTailnet && saved.tailscale?.enabled ? saved.tailscale.httpsPort : undefined;
+    const savedServe = !envTailnet && saved.tailscale?.httpsPort ? {
+      httpsPort: saved.tailscale.httpsPort, dnsName: saved.tailscale.dnsName ?? ts.dnsName ?? null,
+    } : undefined;
+    const savedPort = saved.tailscale?.enabled ? savedServe?.httpsPort : undefined;
     const savedService = saved.tailscaleService;
     const up = Boolean(ts.installed && ts.running && ts.dnsName);
     // Asked once, and only when a saved route needs checking.
     const config = up && (envTailnet || savedPort || savedService?.enabled) ? await tailscale.serveConfig() : null;
     const listenerPort = exposure.tailnetPort;
-    if (config && ts.dnsName && (envTailnet || savedPort)) {
-      const activePort = listenerPort > 0 && ts.https !== false ? findHttpsServePort(config, ts.dnsName, listenerPort, savedPort) : null;
+    if (ts.dnsName && (envTailnet || savedPort)) {
+      const activePort = config && listenerPort > 0 && ts.https !== false ? findHttpsServePort(config, ts.dnsName, listenerPort, savedPort) : null;
       const httpsPort = savedPort ?? activePort;
       if (httpsPort) tailnet = { url: tailnetUrl(ts.dnsName, httpsPort), serving: activePort !== null };
     }
@@ -451,7 +454,11 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     };
     return {
       password: { set: await hasPassword(), fromEnv: Boolean(envPassword) },
-      tailscale: { ...ts, authUrl: ts.authUrl ?? null, enabled: Boolean(saved.tailscale?.enabled), fromEnv: envTailnet, users: saved.tailscale?.users ?? [...exposure.tailnetUsers], ...tailnet, service },
+      tailscale: {
+        ...ts, authUrl: ts.authUrl ?? null, enabled: Boolean(saved.tailscale?.enabled), fromEnv: envTailnet,
+        users: saved.tailscale?.users ?? [...exposure.tailnetUsers], ...tailnet, savedServe,
+        savedServiceName: savedService?.name, service,
+      },
       tunnel: { enabled: Boolean(saved.tunnel?.enabled), url: tunnel?.url ?? null, error: tunnelError ?? saved.tunnel?.error ?? null, available: Boolean(tunnelBin()) },
     };
   }
@@ -481,7 +488,7 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     const users = [ts.login.toLowerCase()];
     await openTailnet(port, users);
     if (!pick.ours) await tailscale.serve(pick.port, localUrl);
-    await store.update({ tailscale: { enabled: true, port, httpsPort: pick.port, users } });
+    await store.update({ tailscale: { enabled: true, port, httpsPort: pick.port, users, dnsName: ts.dnsName ?? undefined } });
     return { url: tailnetUrl(ts.dnsName!, pick.port) };
   }
 

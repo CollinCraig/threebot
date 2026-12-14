@@ -167,6 +167,9 @@ test("Tailscale turns on in one call: listener for the signed-in user, then Serv
   assert.equal(status.tailscale.serving, true);
   await access.tailscaleOff();
   assert.deepEqual(calls.slice(2), [["unserve", 443], ["close"]]);
+  const off = (await access.status()).tailscale;
+  assert.equal(off.url, undefined);
+  assert.deepEqual(off.savedServe, { dnsName: "box.tail1.ts.net", httpsPort: 443 });
 });
 
 test("Tailscale explains what's missing instead of half setting up", async () => {
@@ -217,6 +220,11 @@ test("a saved Tailscale route needs a live listener, HTTPS certificates and an H
   const config = await tailscale.serveConfig();
   config.TCP = { 443: {} };
   assert.equal((await access.status()).tailscale.serving, false);
+
+  tsStatus.running = false;
+  const stopped = await access.status();
+  assert.equal(stopped.tailscale.serving, false);
+  assert.equal(stopped.tailscale.url, "https://box.tail1.ts.net");
 });
 
 test("a public Cloudflare link needs a password, and its address is left for `threebot tunnel status`", async () => {
@@ -489,6 +497,13 @@ test("the shared URL turns on in one call, on top of the Tailscale link, and rep
 
   await access.disableTailscaleService();
   assert.deepEqual(calls.at(-1), ["clear", "svc:threebot"]);
+  tsStatus.running = false;
+  tsStatus.dnsName = null;
+  const stopped = (await access.status()).tailscale;
+  assert.equal(stopped.savedServiceName, "svc:threebot");
+  assert.equal(stopped.service.url, null);
+  tsStatus.running = true;
+  tsStatus.dnsName = "box.tail1.ts.net";
   const off = (await access.status()).tailscale;
   assert.equal(off.service.enabled, false);
   assert.equal(off.service.serving, false);

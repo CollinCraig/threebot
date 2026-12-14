@@ -3,10 +3,8 @@
 // that resolves public first and private a moment later (DNS rebinding) never reaches the network.
 // Redirects are errors, like the MCP client's own requests.
 import { lookup as dnsLookup } from "node:dns/promises";
-import http from "node:http";
-import https from "node:https";
 import net from "node:net";
-import { Readable } from "node:stream";
+import { Agent } from "undici";
 
 /** Cloud metadata services, by name and by the address they answer on. */
 const METADATA = new Set(["metadata.google.internal", "metadata.goog", "fd00:ec2::254", "100.100.100.200", "169.254.170.2"]);
@@ -32,7 +30,7 @@ export function blockedResolvedAddress(address: string): boolean {
   return isLoopback(value) || isPrivate(value);
 }
 
-type Pinned = { address: string; family: number };
+export type Pinned = { address: string; family: number };
 
 /** The address to connect to, checked first. Throws a fixed message, never the address. */
 export async function pinAddress(url: URL): Promise<Pinned> {
@@ -57,51 +55,43 @@ export async function pinAddress(url: URL): Promise<Pinned> {
   return { address: chosen.address, family: chosen.family };
 }
 
-const NO_BODY_STATUS = new Set([101, 204, 205, 304]);
-
-/** A fetch-shaped call over node:http(s) that pins the checked address and refuses redirects. */
+/** A fetch-shaped call that pins the checked address and never follows redirects. */
 export async function pinnedFetch(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
   if (!/^https?:$/.test(url.protocol)) throw new Error("Only http:// and https:// endpoints are supported.");
   const bareHost = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (url.protocol === "http:" && !(bareHost === "localhost" || isLoopback(bareHost))) throw new Error("Plain http is only for an endpoint on this machine.");
-  const pinned = await pinAddress(url);
-  const headers: Record<string, string> = {};
-  new Headers(init.headers ?? {}).forEach((value, name) => { headers[name] = value; });
-  const body = typeof init.body === "string" ? init.body : undefined;
-  const isHttps = url.protocol === "https:";
-  return await new Promise<Response>((resolve, reject) => {
-    const request = (isHttps ? https : http).request({
-      method: (init.method ?? "GET").toUpperCase(),
-      hostname: url.hostname.replace(/^\[|\]$/g, ""),
-      servername: isHttps ? url.hostname.replace(/^\[|\]$/g, "") : undefined,
-      port: url.port || (isHttps ? 443 : 80),
-      path: `${url.pathname}${url.search}`,
-      headers: { ...headers, ...(body === undefined ? {} : { "content-length": String(Buffer.byteLength(body)) }) },
-      // Resolve through the pin, so the socket cannot land somewhere else than the check did.
+  return requestPinned(url, init, [await pinAddress(url)]);
+}
+
+/** Issue an HTTP request to vetted addresses while preserving the original host and TLS identity. */
+export async function requestPinned(url: URL, init: RequestInit, addresses: readonly Pinned[]): Promise<Response> {
+  // A fresh dispatcher only dials checked addresses, so DNS changes and pooled connections
+  // cannot bypass the pin. The original origin still supplies the HTTP Host and TLS name.
+  const dispatcher = new Agent({
+    connect: {
+      autoSelectFamily: true,
       lookup: (_hostname, options, callback) => {
-        // Node asks for every address when it picks a family itself (happy eyeballs).
-        if ((options as { all?: boolean } | undefined)?.all) (callback as unknown as (error: null, addresses: Pinned[]) => void)(null, [pinned]);
-        else callback(null, pinned.address, pinned.family);
+        const matches = addresses.filter(({ family }) => !options.family || family === options.family);
+        if (options.all) {
+          (callback as unknown as (error: null, addresses: Pinned[]) => void)(null, matches);
+        } else {
+          const first = matches[0];
+          if (first) callback(null, first.address, first.family);
+          else callback(new Error("No vetted address for the requested family."), "", 0);
+        }
       },
-      signal: init.signal ?? undefined,
-      "timeout": undefined,
-    }, (response) => {
-      const responseHeaders = new Headers();
-      for (const [name, value] of Object.entries(response.headers)) {
-        if (Array.isArray(value)) responseHeaders.set(name, value.join(", "));
-        else if (typeof value === "string") responseHeaders.set(name, value);
-      }
-      const status = response.statusCode ?? 502;
-      if (NO_BODY_STATUS.has(status)) {
-        response.resume();
-        resolve(new Response(null, { status, ...(response.statusMessage ? { statusText: response.statusMessage } : {}), headers: responseHeaders }));
-        return;
-      }
-      resolve(new Response(Readable.toWeb(response) as ReadableStream, { status, ...(response.statusMessage ? { statusText: response.statusMessage } : {}), headers: responseHeaders }));
-    });
-    request.on("error", (error) => reject(error));
-    if (body !== undefined) request.write(body);
-    request.end();
+    },
   });
+  const options = { ...init, dispatcher, redirect: "manual" as const };
+  try {
+    const response = await fetch(url, options);
+    if (response.status < 200 || response.status > 599) throw new Error("Peer returned an unsupported HTTP status.");
+    // Graceful close keeps the response readable until Fetch finishes or cancels it.
+    void dispatcher.close().catch(() => {});
+    return response;
+  } catch (error) {
+    void dispatcher.destroy().catch(() => {});
+    throw error;
+  }
 }

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { Laptop, RefreshCw, Server, Sparkles } from "lucide-react";
 import { api } from "../lib/api";
+import { copyText } from "../lib/t3";
 import type { CodingMachine, CodingWork, Machine } from "../lib/types";
 import { Group, Row, Select } from "./SettingsParts";
 import { Pill, Spinner } from "./ui";
@@ -107,12 +108,21 @@ function PairRow({ machine }: { machine: Machine }) {
   return <Pill variant="soft" disabled={machine.status !== "online"} onClick={() => setOpen(true)} title={machine.status === "online" ? "Show files and live threads from this machine" : "Pair while the machine is online"}>Pair</Pill>;
 }
 
+function threebotUnreachable(machine: Machine) {
+  return machine.threebotHttpStatus ? `Threebot unreachable (HTTP ${machine.threebotHttpStatus})` : "Threebot unreachable";
+}
+
 function MachineRow({ machine }: { machine: Machine }) {
   const Icon = machine.laptop ? Laptop : Server;
+  const unreachable = machine.threebotStatus === "unreachable";
+  const gateway = unreachable ? threebotUnreachable(machine)
+    : machine.threebotStatus === "unknown" ? "Threebot status unknown"
+    : machine.threebotVersion ? `Threebot ${machine.threebotVersion}`
+    : machine.local ? null : "No Threebot detected";
   const details = [
     machine.local ? "This machine" : machine.status === "online" ? "Seen just now" : `Last seen ${ago(machine.lastSeenAt).toLowerCase()}`,
     machine.t3Version ? `T3 Code ${machine.t3Version}` : "T3 version unknown",
-    machine.threebotVersion ? `Threebot ${machine.threebotVersion}` : machine.local ? null : "No Threebot detected",
+    gateway,
     machine.tailscaleHost ? "Tailscale" : null,
     machine.canHandoff ? "Handoff ready" : null,
   ].filter(Boolean).join(" · ");
@@ -127,6 +137,7 @@ function MachineRow({ machine }: { machine: Machine }) {
         {machine.local && <HostResourcesBadge />}
       </div>
       <div className="mt-0.5 text-[12.5px] text-muted">{details}</div>
+      {unreachable && <div className="mt-0.5 text-[12px] text-muted">On {machine.label}, restart Threebot or its background launcher and check the service and port.</div>}
       <div className="mt-0.5 text-[12px] text-muted">{ROUTE[machine.route]}</div>
     </div>
     {!machine.local && <PairRow machine={machine} />}
@@ -134,8 +145,8 @@ function MachineRow({ machine }: { machine: Machine }) {
 }
 
 function ClusterSyncGroup({ machines }: { machines: Machine[] }) {
-  const [cluster, setCluster] = useState<{ enabled: boolean; peers: Array<{ id: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null }> } | null>(null);
-  const [joinCode, setJoinCode] = useState<{ code: string; expiresAt: string } | null>(null);
+  const [cluster, setCluster] = useState<Awaited<ReturnType<typeof api.clusterStatus>> | null>(null);
+  const [joinCode, setJoinCode] = useState<Awaited<ReturnType<typeof api.clusterCreateJoinCode>> | null>(null);
   const [joining, setJoining] = useState(false);
   const [peerUrl, setPeerUrl] = useState("");
   const [codeInput, setCodeInput] = useState("");
@@ -144,12 +155,18 @@ function ClusterSyncGroup({ machines }: { machines: Machine[] }) {
   const reload = () => void api.clusterStatus().then(setCluster).catch(() => {});
   useEffect(() => { reload(); }, []);
 
-  const candidates = machines.filter((m) => !m.local && m.threebotUrl);
-  useEffect(() => {
-    if (!peerUrl && candidates[0]?.threebotUrl) setPeerUrl(candidates[0].threebotUrl);
-  }, [candidates, peerUrl]);
-
   if (!cluster?.enabled) return null;
+
+  const { primaryUrl, primaryUrlAccess } = joinCode?.primaryUrl === undefined ? cluster : joinCode;
+  const candidates = machines.flatMap((machine) => {
+    if (machine.local || machine.threebotStatus !== "detected" || !machine.threebotUrl) return [];
+    try {
+      const url = new URL(machine.threebotUrl);
+      return url.protocol === "https:" && url.origin === machine.threebotUrl ? [{ machine, url: url.origin }] : [];
+    } catch { return []; }
+  });
+  const unreachable = machines.filter((machine) => !machine.local && machine.threebotStatus === "unreachable");
+  const copy = (value: string, message: string) => void copyText(value).then(() => toast(message), () => toast("Couldn't copy. Select the text to copy it."));
 
   const makeCode = async () => {
     setBusy(true);
@@ -182,7 +199,8 @@ function ClusterSyncGroup({ machines }: { machines: Machine[] }) {
 
   return <Group title="Threebot node sync & failover">
     <div className="px-5 py-3.5 text-[12.5px] text-muted">
-      Sync Bot profiles, memory, context snapshots and encrypted Vault across your Threebot nodes so you can continue talking on another machine if one goes offline.
+      Sync Bot profiles, memory, context snapshots and encrypted Vault between Threebot installations.
+      Generate a code on your primary Threebot node. On the other machine, open <strong>Join another node</strong> and enter the primary node’s Threebot address and one-time code.
     </div>
     {cluster.peers.map((peer) => (
       <div key={peer.url} className="flex items-center gap-3 border-t border-line px-5 py-3 text-[13px]">
@@ -194,14 +212,34 @@ function ClusterSyncGroup({ machines }: { machines: Machine[] }) {
       </div>
     ))}
     {joinCode && (
-      <div className="border-t border-line px-5 py-3 text-[12.5px]">
-        <div className="text-muted">Enter this one-time code on your other Threebot node (valid 10 min):</div>
-        <div className="mt-1.5 select-all font-mono text-[14px] font-medium">{joinCode.code}</div>
+      <div className="space-y-2 border-t border-line px-5 py-3 text-[12.5px]">
+        <div className="text-muted">On the other machine, use this address and one-time code within 10 minutes.</div>
+        {primaryUrl ? <div className="flex flex-wrap items-center gap-2">
+          <span>{primaryUrlAccess === "private" ? "This node’s private address" : primaryUrlAccess === "public" ? "This node’s public address" : "This node’s address"}</span>
+          <span className="select-all break-all font-mono">{primaryUrl}</span>
+          <Pill variant="soft" onClick={() => copy(primaryUrl, "Address copied")}>Copy address</Pill>
+        </div> : <div className="text-muted">No private HTTPS address is configured for this node. Set one up in Remote access before joining from another machine.</div>}
+        {primaryUrlAccess === "public" && <div className="text-muted">Before joining over public HTTPS, set <code>THREEBOT_CLUSTER_PEER_ORIGINS</code> on each node to the other node’s exact HTTPS origin.</div>}
+        {primaryUrlAccess === "unverified" && <div className="text-muted">This node could not verify the address. Use a private HTTPS address that the other machine can reach.</div>}
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="select-all font-mono text-[14px] font-medium">{joinCode.code}</span>
+          <Pill variant="soft" onClick={() => copy(joinCode.code, "Code copied")}>Copy code</Pill>
+        </div>
       </div>
     )}
     {joining && (
       <form className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" onSubmit={(e) => { e.preventDefault(); void submitJoin(); }}>
-        <input aria-label="Peer Threebot HTTPS URL" value={peerUrl} onChange={(e) => setPeerUrl(e.target.value)} placeholder="https://truenas.ts.net:8443" className="settings-input min-w-48 flex-1" />
+        {candidates.length > 0 && <div className="flex w-full flex-wrap gap-2">
+          {candidates.map(({ machine, url }) => <Pill key={machine.environmentId} variant="soft" type="button" aria-pressed={peerUrl === url} onClick={() => setPeerUrl(url)}>
+            {machine.label} · <span className="break-all font-mono">{url}</span>
+          </Pill>)}
+        </div>}
+        {unreachable.length > 0 && <ul className="w-full text-[12px] text-muted">
+          {unreachable.map((machine) => <li key={machine.environmentId}>
+            {machine.label} · {threebotUnreachable(machine)}{machine.threebotUnreachableUrl && <> · <span className="break-all font-mono">{machine.threebotUnreachableUrl}</span></>}
+          </li>)}
+        </ul>}
+        <input type="url" aria-label="Primary Threebot HTTPS address" value={peerUrl} onChange={(e) => setPeerUrl(e.target.value)} placeholder="https://truenas.ts.net:8443" className="settings-input min-w-48 flex-1" />
         <input aria-label="Join code" value={codeInput} onChange={(e) => setCodeInput(e.target.value)} placeholder="TB-XXXXXX-..." className="settings-input w-44 font-mono" />
         <Pill type="submit" disabled={busy || !peerUrl.trim() || !codeInput.trim()}>{busy ? "Joining…" : "Join"}</Pill>
         <Pill variant="ghost" type="button" onClick={() => setJoining(false)}>Cancel</Pill>
@@ -222,7 +260,7 @@ export function MachinesPane({ save }: { save: (patch: { codingWork: CodingWork 
   useEffect(() => { void loadMachines(true).then((result) => setState({ loading: false, linksSupported: result?.linksSupported ?? false })); }, []);
   const list = machines ?? [];
   return <>
-    <p className="mb-4 text-[13px] text-muted">The computers your T3 Code links or Tailscale discovers. Threads and Bots can run on or move between any connected machine.</p>
+    <p className="mb-4 text-[13px] text-muted">T3 machine linking lets Bots run coding work and move threads between connected computers. This list also shows machines discovered on Tailscale.</p>
     {!state.loading && !state.linksSupported && <div role="note" className="mb-4 rounded-xl bg-active p-3.5 text-[13px] text-muted">This T3 Code doesn't share its linked machines (it needs T3 Code 0.1.9 or later). Machines in T3_ENVIRONMENTS_FILE still work.</div>}
     <Group title="Machines">
       {machines === null ? <div role="status" className="grid h-20 place-items-center"><Spinner /></div> : list.map((machine) => <MachineRow key={machine.environmentId} machine={machine} />)}
