@@ -69,6 +69,10 @@ test('the chart module reads only known keys, real days and non-negative numbers
   assert.equal(data.latestDay, '2026-12-14');
   assert.equal(data.partialDay, '2026-12-14', 'made the same UTC day: the newest day is still being counted');
   assert.equal(charts.clean({ ...data, generatedAt: '2026-12-15T00:10:00Z', days: [{ day: '2026-12-14', tokens: { Anthropic: 1 } }] }).partialDay, null);
+  // Only real calendar days as strings: 2026-99-99 or an array that stringifies to a day is dropped, not thrown on.
+  const odd = charts.clean({ days: [{ day: '2026-99-99', tokens: { Anthropic: 1 } }, { day: ['2026-12-01'], tokens: { Anthropic: 1 } }, { day: '2026-02-30', tokens: { Anthropic: 1 } }], platformDays: [{ day: 20261201 }] });
+  assert.deepEqual(plain(odd), { days: [], platformDays: [], latestDay: null, partialDay: null });
+  assert.deepEqual(plain(charts.parse([{ day: '2026-12-01', values: { Anthropic: 1e308, OpenAI: 1e308 } }], charts.LAB_SERIES)), [], 'an overflowing total is left out');
   assert.deepEqual(plain(charts.clean(null)), { days: [], platformDays: [], latestDay: null, partialDay: null });
   assert.deepEqual(plain(charts.clean('nope')), { days: [], platformDays: [], latestDay: null, partialDay: null });
 });
@@ -153,7 +157,7 @@ test('the bundled data.json is a valid, empty schema-1 aggregate, and the deploy
   const workflow = readFileSync(repo + '.github/workflows/landing.yml', 'utf8');
   assert.match(workflow, /schedule:\s*\n\s*- cron: "17 \*\/4 \* \* \*"/);
   assert.ok(workflow.includes('cp -R web/public/welcome/stats _site/stats'));
-  assert.match(workflow, /curl -fsSL --max-time 15 "https:\/\/stats\.swk\.tools\/v1\/public" -o "\$live"/);
+  assert.match(workflow, /curl -fsSL --retry 2 --max-time 15 "https:\/\/stats\.swk\.tools\/v1\/public" -o "\$live"/);
   assert.match(workflow, /d\.schema === 1 && Array\.isArray\(d\.days\) && d\.days\.length > 0/);
   assert.match(workflow, /cp "\$live" _site\/stats\/data\.json\r?\n\s*cp "\$live" _site\/welcome\/stats\/data\.json\r?\n\s*else\r?\n\s*echo "Live public stats unavailable or invalid; keeping the bundled snapshot\."/);
   assert.match(workflow, /softwareVersion[^\n]*_site\/stats\/index\.html _site\/welcome\/stats\/index\.html/);

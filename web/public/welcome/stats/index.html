@@ -240,7 +240,7 @@ footer span { max-width: 620px; }
         <button type="button" data-style="bar">Bars</button>
       </div>
     </div>
-    <div class="slop-context"><span data-context-left>Daily share of total tokens (input + output) · latest day partial*</span><span class="mono" data-context-right></span></div>
+    <div class="slop-context"><span data-context-left>Daily share of total tokens (input + output)</span><span class="mono" data-context-right></span></div>
     <div class="slop-body">
       <div class="slop-chart-wrap">
         <svg class="slop-svg" data-chart style="height:340px" tabindex="0" role="img" aria-label="Daily share of usage per AI lab. Use the left and right arrow keys to read each day."></svg>
@@ -271,7 +271,7 @@ footer span { max-width: 620px; }
         <button type="button" data-style="bar">Bars</button>
       </div>
     </div>
-    <div class="slop-context"><span data-context-left>Daily share of opted-in installs by operating system · latest day partial*</span><span class="mono" data-context-right></span></div>
+    <div class="slop-context"><span data-context-left>Daily share of opted-in installs by operating system</span><span class="mono" data-context-right></span></div>
     <div class="slop-body">
       <div class="slop-chart-wrap">
         <svg class="slop-svg" data-chart style="height:290px" tabindex="0" role="img" aria-label="Daily share of installs per operating system or CPU architecture. Use the left and right arrow keys to read each day."></svg>
@@ -279,7 +279,7 @@ footer span { max-width: 620px; }
       </div>
       <div class="slop-rank-panel" data-ranks></div>
     </div>
-    <p class="footnote">* The newest day is still being counted. Volumes are summed tokens or turns per lab; shares are each day&rsquo;s split. Other operating systems and architectures are left out of the platform shares. <noscript>The charts need JavaScript; the numbers are in <a href="/stats/data.json">data.json</a>.</noscript></p>
+    <p class="footnote">Complete UTC days only: a day appears once it has ended. Volumes are summed tokens or turns per lab; shares are each day&rsquo;s split. Other operating systems and architectures are left out of the platform shares. <noscript>The charts need JavaScript; the numbers are in <a href="/stats/data.json">data.json</a>.</noscript></p>
   </section>
 
   <section class="stat-section" id="payload" aria-labelledby="payload-title">
@@ -356,7 +356,7 @@ footer span { max-width: 620px; }
   const labs = panelFor(labsRoot, 340), plat = panelFor(platRoot, 290);
   const lab = { metric: "tokens", range: 14, style: "area" }, pl = { dim: "os", range: 14, style: "area" };
   let data = S.clean(null);
-  const partial = () => (data.partialDay ? " · latest day partial*" : "");
+  const partial = () => (data.partialDay ? " · latest day still being counted" : "");
   const drawLabs = () => labs.update({
     rows: S.inRange(data.days, lab.range, data.latestDay).map((d) => ({ day: d.day, values: d[lab.metric] })),
     series: S.LAB_SERIES, style: lab.style, metric: lab.metric, partialDay: data.partialDay,

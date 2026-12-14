@@ -47,20 +47,26 @@
     : v >= 1e6 ? (v / 1e6 >= 10 ? (v / 1e6).toFixed(0) : (v / 1e6).toFixed(1)) + "M"
     : v >= 1e3 ? Math.round(v / 1e3) + "K"
     : String(Math.round(v));
+  /** A real calendar day as YYYY-MM-DD (not just the shape: 2026-99-99 is not one). */
+  const isDay = (v) => {
+    if (typeof v !== "string" || !DAY.test(v)) return false;
+    const t = Date.parse(`${v}T00:00:00Z`);
+    return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === v;
+  };
   const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
   const pick = (obj, series) => Object.fromEntries(series.map((s) => [s.key, num(obj && obj[s.key])]));
 
   /** Keeps only what the charts read: known keys, real days and non-negative numbers. */
   function clean(raw) {
     const d = raw && typeof raw === "object" ? raw : {};
-    const days = (Array.isArray(d.days) ? d.days : []).filter((r) => r && DAY.test(r.day))
+    const days = (Array.isArray(d.days) ? d.days : []).filter((r) => r && isDay(r.day))
       .map((r) => ({ day: r.day, ...Object.fromEntries(METRICS.map((m) => [m, pick(r[m], LAB_SERIES)])) }))
       .sort((a, b) => a.day.localeCompare(b.day));
-    const platformDays = (Array.isArray(d.platformDays) ? d.platformDays : []).filter((r) => r && DAY.test(r.day))
+    const platformDays = (Array.isArray(d.platformDays) ? d.platformDays : []).filter((r) => r && isDay(r.day))
       .map((r) => ({ day: r.day, os: pick(r.os, OS_SERIES), arch: pick(r.arch, ARCH_SERIES) }))
       .sort((a, b) => a.day.localeCompare(b.day));
     const last = [days.at(-1)?.day, platformDays.at(-1)?.day].filter(Boolean).sort().at(-1) ?? null;
-    const generated = typeof d.generatedAt === "string" && DAY.test(d.generatedAt.slice(0, 10)) ? d.generatedAt.slice(0, 10) : null;
+    const generated = typeof d.generatedAt === "string" && isDay(d.generatedAt.slice(0, 10)) ? d.generatedAt.slice(0, 10) : null;
     // The newest day is still being counted when the file was made that same UTC day.
     return { days, platformDays, latestDay: last, partialDay: last && last === generated ? last : null };
   }
@@ -78,7 +84,7 @@
       const vals = series.map((s) => num(r.values[s.key]));
       const total = vals.reduce((a, b) => a + b, 0);
       return { day: r.day, total, vals, pcts: vals.map((v) => (total ? (100 * v) / total : 0)) };
-    }).filter((r) => r.total > 0);
+    }).filter((r) => Number.isFinite(r.total) && r.total > 0);
   }
 
   /** Sidebar numbers: volume and share over the window, and the shift in points between its first and last
@@ -204,6 +210,7 @@
       if (!n) {
         svg.appendChild(svgEl("text", { x: padL + plotW / 2, y: padT + plotH / 2, "text-anchor": "middle", class: "slop-empty" }, "No public numbers for this range yet"));
         state.layer = null;
+        if (tooltip) tooltip.hidden = true;
         return;
       }
       const ticks = [...new Set(W > 520 && n >= 8 ? [0, Math.round((n - 1) / 4), Math.round((n - 1) / 2), Math.round(((n - 1) * 3) / 4), n - 1] : [0, Math.round((n - 1) / 2), n - 1])];
@@ -263,8 +270,8 @@
     });
     svg.addEventListener("blur", () => { state.hoverDay = null; drawCursor(); });
     document.addEventListener("keydown", (ev) => {
-      if (ev.key !== "Escape" || (!state.pinnedKey && state.hoverDay === null)) return;
-      state.pinnedKey = null; state.hoverDay = null;
+      if (ev.key !== "Escape" || (!state.pinnedKey && !state.hoverKey && state.hoverDay === null)) return;
+      state.pinnedKey = null; state.hoverKey = null; state.hoverDay = null;
       applyFocus(); drawCursor();
     });
     if (typeof ResizeObserver === "function") {
@@ -280,6 +287,7 @@
         state.partialDay = next.partialDay || null;
         state.parsed = parse(next.rows, next.series);
         state.hoverDay = null;
+        state.hoverKey = null;
         if (state.pinnedKey && !state.series.some((s) => s.key === state.pinnedKey)) state.pinnedKey = null;
         if (contextLeft && next.context) contextLeft.textContent = next.context;
         if (contextRight) contextRight.textContent = state.parsed.length ? `${fmtDay(state.parsed[0].day)} – ${fmtDay(state.parsed.at(-1).day)} · UTC` : "";

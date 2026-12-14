@@ -124,11 +124,12 @@ jobs:
       - name: Write in the live public stats
         run: |
           live="$RUNNER_TEMP/public-stats.json"
-          if curl -fsSL --max-time 15 "https://stats.swk.tools/v1/public" -o "$live" \
+          if curl -fsSL --retry 2 --max-time 15 "https://stats.swk.tools/v1/public" -o "$live" \
             && node -e '
               const text = require("fs").readFileSync(process.argv[1], "utf8");
               const d = JSON.parse(text);
-              const day = (r) => r && /^\d{4}-\d{2}-\d{2}$/.test(r.day);
+              const day = (r) => r && typeof r.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.day)
+                && new Date(r.day + "T00:00:00Z").toISOString().slice(0, 10) === r.day;
               const ok = d && d.schema === 1 && Array.isArray(d.days) && d.days.length > 0 && d.days.every(day)
                 && Array.isArray(d.platformDays) && d.platformDays.every(day) && !/install_?id/i.test(text);
               if (!ok) process.exit(1);

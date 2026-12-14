@@ -89,16 +89,16 @@ type ArchLabel = (typeof ARCH_LABELS)[keyof typeof ARCH_LABELS];
 /** A day is published only when at least this many installs reported it (token sums and platform shares separately). */
 export const PUBLIC_MIN_INSTALLS = 3;
 export const PUBLIC_DAYS = 90;
-const PUBLIC_NOTE = "Aggregate opt-in telemetry only. Daily lab-level & platform-level percentages; no individual installs, prompts, IPs, or single-install models.";
+const PUBLIC_NOTE = "Aggregate opt-in telemetry only: daily token, output and turn sums per AI lab and OS and CPU percentages, for complete UTC days that at least 3 installs reported. No install IDs, install counts, model names, versions, prompts or IPs.";
 
 /** The AI lab behind a model id, as T3 Code reports it (for example `claude-opus-5-5`, `openai/gpt-5.5`, `o3`). */
 export function labOf(model: string): Lab {
   const m = model.toLowerCase();
   if (/claude|anthropic|sonnet|opus|haiku/.test(m)) return "Anthropic";
   if (/gemini|google|gemma/.test(m)) return "Google";
-  if (/glm|zhipu|z\.ai/.test(m)) return "Z.ai (GLM)";
+  if (/glm|zhipu|z[.-]ai/.test(m)) return "Z.ai (GLM)";
   if (/deepseek/.test(m)) return "DeepSeek";
-  if (/gpt|codex|openai|(?:^|[^a-z0-9])o[134](?:[^a-z0-9]|$)/.test(m)) return "OpenAI";
+  if (/gpt|codex|openai|(?:^|[/:])o[134](?:[-.:]|$)/.test(m)) return "OpenAI";
   return "xAI / Other";
 }
 
@@ -118,29 +118,33 @@ type LabDay = { day: string; tokens: Record<Lab, number>; output: Record<Lab, nu
 type PlatformDay = { day: string; os: Record<OsLabel, number>; arch: Record<ArchLabel, number> };
 const zeroLabs = () => Object.fromEntries(LABS.map((lab) => [lab, 0])) as Record<Lab, number>;
 
+/** Complete UTC days only: the day in progress is left out, so successive snapshots can't be subtracted to isolate one ping. */
 export async function publicStats(db: D1Database, today: string, now = Date.now()) {
-  const from = utcDay(Date.parse(`${today}T00:00:00Z`) - (PUBLIC_DAYS - 1) * 86_400_000);
+  const from = utcDay(Date.parse(`${today}T00:00:00Z`) - PUBLIC_DAYS * 86_400_000);
   const [tokenRows, platformRows] = await Promise.all([
-    // Per install per model per day (the table's own grain), so installs can be counted per lab here.
-    // Install IDs stay inside this function.
-    db.prepare("SELECT day, install_id, model, turns, input_tokens, output_tokens FROM tokens WHERE day >= ? AND day <= ?").bind(from, today)
-      .all<{ day: string; install_id: string; model: string; turns: number; input_tokens: number; output_tokens: number }>(),
-    db.prepare("SELECT day, os, arch, COUNT(*) AS n FROM pings WHERE day >= ? AND day <= ? GROUP BY day, os, arch").bind(from, today)
+    // Summed per day and model in SQL, only for days that at least PUBLIC_MIN_INSTALLS installs reported actual usage
+    // for (rows with no turns or tokens don't count toward it), so install IDs never leave D1.
+    db.prepare(
+      `WITH used AS (SELECT * FROM tokens WHERE day >= ?1 AND day < ?2 AND (turns > 0 OR input_tokens > 0 OR output_tokens > 0)),
+            shown AS (SELECT day FROM used GROUP BY day HAVING COUNT(DISTINCT install_id) >= ?3)
+       SELECT day, model, SUM(turns) AS turns, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens
+       FROM used WHERE day IN (SELECT day FROM shown) GROUP BY day, model`,
+    ).bind(from, today, PUBLIC_MIN_INSTALLS)
+      .all<{ day: string; model: string; turns: number; input_tokens: number; output_tokens: number }>(),
+    db.prepare("SELECT day, os, arch, COUNT(*) AS n FROM pings WHERE day >= ? AND day < ? GROUP BY day, os, arch").bind(from, today)
       .all<{ day: string; os: string; arch: string; n: number }>(),
   ]);
 
-  const byDay = new Map<string, { installs: Set<string>; entry: LabDay }>();
+  const byDay = new Map<string, LabDay>();
   for (const row of tokenRows.results) {
-    const at = byDay.get(row.day) ?? { installs: new Set<string>(), entry: { day: row.day, tokens: zeroLabs(), output: zeroLabs(), turns: zeroLabs() } };
-    byDay.set(row.day, at);
+    const entry = byDay.get(row.day) ?? { day: row.day, tokens: zeroLabs(), output: zeroLabs(), turns: zeroLabs() };
+    byDay.set(row.day, entry);
     const lab = labOf(row.model);
-    at.installs.add(row.install_id);
-    at.entry.tokens[lab] += row.input_tokens + row.output_tokens;
-    at.entry.output[lab] += row.output_tokens;
-    at.entry.turns[lab] += row.turns;
+    entry.tokens[lab] += Number(row.input_tokens) + Number(row.output_tokens);
+    entry.output[lab] += Number(row.output_tokens);
+    entry.turns[lab] += Number(row.turns);
   }
-  // A day that too few installs reported is left out whole.
-  const days = [...byDay.values()].filter((at) => at.installs.size >= PUBLIC_MIN_INSTALLS).map((at) => at.entry).sort((a, b) => a.day.localeCompare(b.day));
+  const days = [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day));
 
   const osKeys = Object.values(OS_LABELS), archKeys = Object.values(ARCH_LABELS);
   const platforms = new Map<string, { os: Record<OsLabel, number>; arch: Record<ArchLabel, number> }>();
@@ -187,7 +191,8 @@ export default {
     }
     if (url.pathname === "/v1/public") {
       if (request.method !== "GET" && request.method !== "HEAD") return json(405, { error: "use GET" });
-      return json(200, await publicStats(env.DB, utcDay(Date.now())), PUBLIC_HEADERS);
+      const now = Date.now();
+      return json(200, await publicStats(env.DB, utcDay(now), now), PUBLIC_HEADERS);
     }
     if (url.pathname === "/v1/stats" && request.method === "GET") {
       if (!authorized(request, env.STATS_TOKEN)) return json(404, { error: "not found" });
