@@ -5,23 +5,28 @@ import { get, set, useApp, type Dialog, type ToastLink } from "./context";
 import { stopRoomPoll } from "./roomsSlice";
 import { flushThreadItems } from "./threadsSlice";
 
+function visitBotMainThread(slug: string) {
+  const state = get();
+  const bot = state.bots[slug];
+  if (!bot?.mainThreadId) return;
+  const env = bot.activeEnvironmentId ?? bot.environmentId;
+  const key = env && env !== "local" ? threadKey({ environmentId: env, threadId: bot.mainThreadId }) : bot.mainThreadId;
+  // Selecting a Bot in a hidden tab or behind a modal is not reading its chat.
+  const onScreen = chatOnScreen(state, bot, key, {
+    visible: typeof document === "undefined" || document.visibilityState === "visible",
+    narrow: typeof matchMedia === "function" && matchMedia(MOBILE_LAYOUT_QUERY).matches,
+  });
+  if (onScreen) threadClient(key).dispatch({ type: "thread.visit", threadId: threadTarget(key).threadId, visitedAt: new Date().toISOString() }).catch(() => {});
+}
+
 export function select(slug: string | null) {
   // The chat being left and the one opening show their latest streamed text, not a frame-old copy.
   flushThreadItems();
   stopRoomPoll();
   set({ selected: slug, selectedThreadId: null, exchangeBotSlug: null, page: null, projectItemId: null, selectedRoom: null, roomView: null, roomStale: false, roomMissing: false, roomGone: false, roomError: null });
-  if (slug) localStorage.setItem("bot.selected", slug);
-  const state = get();
-  const bot = slug ? state.bots[slug] : null;
-  if (bot?.mainThreadId) {
-    const env = bot.activeEnvironmentId ?? bot.environmentId;
-    const key = env && env !== "local" ? threadKey({ environmentId: env, threadId: bot.mainThreadId }) : bot.mainThreadId;
-    // Selecting a Bot in a hidden tab or behind a modal is not reading its chat.
-    const onScreen = chatOnScreen(state, bot, key, {
-      visible: typeof document === "undefined" || document.visibilityState === "visible",
-      narrow: typeof matchMedia === "function" && matchMedia(MOBILE_LAYOUT_QUERY).matches,
-    });
-    if (onScreen) threadClient(key).dispatch({ type: "thread.visit", threadId: threadTarget(key).threadId, visitedAt: new Date().toISOString() }).catch(() => {});
+  if (slug) {
+    localStorage.setItem("bot.selected", slug);
+    visitBotMainThread(slug);
   }
 }
 
@@ -71,6 +76,50 @@ export function openDialog(dialog: Dialog) {
 /** Settings → Apps: what Bots can use (MCP servers and hosted apps), from the sidebar, ⌘K or a link. */
 export function openApps() {
   set({ settingsPane: "apps", dialog: "settings" });
+}
+
+/** Open Settings on a specific pane and move focus into the new pane once any prior modal has closed. */
+export function openSettingsPane(settingsPane: string) {
+  set({ settingsPane, dialog: "settings" });
+  if (typeof requestAnimationFrame !== "function") return;
+  requestAnimationFrame(() => {
+    const state = get();
+    if (state.dialog !== "settings" || state.settingsPane !== settingsPane) return;
+    const panel = document.querySelector<HTMLElement>(".settings-content");
+    if (!panel) return;
+    if (!panel.hasAttribute("tabindex")) panel.tabIndex = -1;
+    panel.focus({ preventScroll: true });
+  });
+}
+
+/**
+ * Refresh Bots first, then atomically close open dialogs and select the newly imported Bot so mobile
+ * history never pops back to the previous screen. Returns false if the Bot is not available yet.
+ */
+export async function openImportedBot(slug: string, refresh: () => Promise<void>): Promise<boolean> {
+  try {
+    await refresh();
+  } catch {
+    return false;
+  }
+  if (!get().bots[slug]) return false;
+  flushThreadItems();
+  stopRoomPoll();
+  // Setting dialog: null and selected: slug in one state transition avoids triggering overlay history.back().
+  set({ dialog: null, selected: slug, selectedThreadId: null, exchangeBotSlug: null, page: null, projectItemId: null, selectedRoom: null, roomView: null, roomStale: false, roomMissing: false, roomGone: false, roomError: null });
+  localStorage.setItem("bot.selected", slug);
+  visitBotMainThread(slug);
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      const state = get();
+      if (state.dialog !== null || state.selected !== slug) return;
+      const target = document.querySelector<HTMLElement>(".chat-composer textarea") ?? document.querySelector<HTMLElement>("main");
+      if (!target) return;
+      if (target.tagName === "MAIN" && !target.hasAttribute("tabindex")) target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    });
+  }
+  return true;
 }
 
 export function toast(msg: string, link: ToastLink | null = null) {

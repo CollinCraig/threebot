@@ -10,7 +10,7 @@
 // body scrolls, on a phone and on the desktop alike.
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import { AlertTriangle, Bot, Brain, Check, CheckCircle2, ChevronDown, Eye, FileText, Folder, Info, Search, Sparkles, X } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, Bot, Brain, Check, CheckCircle2, ChevronDown, ExternalLink, Eye, FileText, Folder, Info, Search, Sparkles, X } from "lucide-react";
 import { Modal, Pill, Spinner } from "./ui";
 import { useT, type MessageKey, type TranslateFn } from "../i18n";
 import {
@@ -19,7 +19,9 @@ import {
   type ImportedBotResult, type ImportSkip, type NotImportedBotResult, type WorkspaceImportResult, type WorkspacePreview, type WorkspaceSource,
 } from "../lib/t3Extensions";
 
-type Tab = "mcp" | "sessions" | "openclaw" | "hermes";
+export type ImportWorkspaceTab = "mcp" | "sessions" | "openclaw" | "hermes";
+export type ImportSettingsPane = "apps" | "vault";
+const HERMES_MIGRATION_GUIDE_URL = "https://threebot.dev/docs/migrate-from-hermes/";
 const AGENTS: Record<string, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor", grok: "Grok Build", opencode: "OpenCode" };
 const agentName = (agent: string) => AGENTS[agent] ?? agent;
 const PLACEHOLDERS: Record<WorkspaceSource, string> = { openclaw: "~/.openclaw/workspace", hermes: "~/.hermes" };
@@ -29,13 +31,13 @@ const SKIP_REASON_KEYS: Record<ImportSkip["reason"], MessageKey> = {
 };
 const skipKey = (skip: ImportSkip) => `${skip.path}\u0000${skip.reason}`;
 
-function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
+function useLoad<T>(load: () => Promise<T>, deps: unknown[], fallbackError: string) {
   const [state, setState] = useState<{ value: T | null; error: string | null; loading: boolean }>({ value: null, error: null, loading: true });
   useEffect(() => {
     let live = true;
     setState({ value: null, error: null, loading: true });
     load().then((value) => { if (live) setState({ value, error: null, loading: false }); },
-      (error: unknown) => { if (live) setState({ value: null, error: error instanceof Error ? error.message : "Couldn't load it.", loading: false }); });
+      (error: unknown) => { if (live) setState({ value: null, error: error instanceof Error ? error.message : fallbackError, loading: false }); });
     return () => { live = false; };
   }, deps);
   return state;
@@ -101,42 +103,46 @@ function InlineAlert({ tone = "attention", children }: { tone?: "attention" | "d
 }
 
 function McpTab({ onDone }: { onDone: (message: string) => void }) {
-  const { value, error, loading } = useLoad(() => t3Extensions.agentMcpServers(), []);
+  const t = useT();
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const { value, error, loading } = useLoad(() => t3Extensions.agentMcpServers(), [], t("apps.importLoadErrorGeneric"));
   const [picked, setPicked] = useState<string[]>([]);
   const [values, setValues] = useState<Record<string, Record<string, string>>>({});
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  if (loading) return <TabFrame><p className="flex items-center gap-2 text-[13px] text-muted"><Spinner />Looking for MCP servers…</p></TabFrame>;
+  if (loading) return <TabFrame><p className="flex items-center gap-2 text-[13px] text-muted"><Spinner />{t("apps.importLoadingMcp")}</p></TabFrame>;
   if (error) return <TabFrame><InlineAlert>{error}</InlineAlert></TabFrame>;
   const servers: AgentMcpImportPlan[] = value?.servers ?? [];
-  if (!servers.length) return <TabFrame><p className="text-[13px] text-muted">None of your agents has an MCP server T3 Code can bring over.</p></TabFrame>;
+  if (!servers.length) return <TabFrame><p className="text-[13px] text-muted">{t("apps.importEmptyMcp")}</p></TabFrame>;
   const ready = picked.length > 0 && picked.every((key) => servers.find((plan) => plan.key === key)?.valuesToEnter.every((name) => values[key]?.[name]?.trim()));
   const run = async () => {
     setBusy(true); setFailure(null);
     try {
       const result = await t3Extensions.importAgentMcpServers(picked.map((key) => ({ key, values: values[key] ?? {} })));
+      if (!mounted.current) return;
       if (result.supported === false || !Array.isArray(result.saved)) {
-        setFailure("This T3 Code version doesn't support importing MCP servers yet.");
+        setFailure(t("apps.importMcpUnsupported"));
         return;
       }
-      onDone(`Imported ${result.saved.join(", ")}.`);
-    } catch (problem) { setFailure(problem instanceof Error ? problem.message : "Couldn't import."); }
-    finally { setBusy(false); }
+      onDone(t("apps.importMcpDone", { names: result.saved.join(", ") }));
+    } catch (problem) { if (mounted.current) setFailure(problem instanceof Error ? problem.message : t("apps.importErrorGeneric")); }
+    finally { if (mounted.current) setBusy(false); }
   };
   return (
-    <TabFrame footer={<Pill className="min-h-11 shrink-0" disabled={!ready || busy} onClick={() => void run()}>{busy && <Spinner />}{busy ? "Importing…" : "Import servers"}</Pill>}>
+    <TabFrame footer={<Pill className="min-h-11 shrink-0" disabled={!ready || busy} onClick={() => void run()}>{busy && <Spinner />}{busy ? t("apps.importImporting") : t("apps.importServersAction")}</Pill>}>
       {servers.map((plan) => (
         <PickRow key={plan.key} checked={picked.includes(plan.key)} onChange={(on) => setPicked(toggle(picked, plan.key, on))}
           extra={picked.includes(plan.key) && plan.valuesToEnter.length > 0 ? (
             <div className="space-y-1.5 px-3.5 pb-3">
               {plan.valuesToEnter.map((name) => (
-                <input key={name} type="password" autoComplete="off" aria-label={`${name} for ${plan.name}`} placeholder={name} value={values[plan.key]?.[name] ?? ""}
+                <input key={name} type="password" autoComplete="off" aria-label={t("apps.importSecretForServer", { field: name, server: plan.name })} placeholder={name} value={values[plan.key]?.[name] ?? ""}
                   onChange={(event) => setValues({ ...values, [plan.key]: { ...values[plan.key], [name]: event.target.value } })}
                   className="min-h-11 w-full rounded-xl border border-line bg-active px-3 text-[13px] text-fg outline-none placeholder:text-faint" />
               ))}
             </div>
           ) : undefined}>
-          <span className="block text-[13.5px] font-medium">{plan.name}<span className="ms-2 text-[12px] font-normal text-muted">from {agentName(plan.agent)}</span></span>
+          <span className="block text-[13.5px] font-medium">{plan.name}<span className="ms-2 text-[12px] font-normal text-muted">{t("apps.importFromAgent", { agent: agentName(plan.agent) })}</span></span>
           <span className="block truncate font-mono text-[11.5px] text-muted">{plan.transport === "stdio" ? [plan.command, ...(plan.args ?? [])].join(" ") : plan.url}</span>
           {plan.warnings.map((warning) => <span key={warning} className="mt-1 flex items-start gap-1 text-[12px] text-muted"><AlertTriangle size={12} className="mt-0.5 shrink-0 text-attention" aria-hidden="true" />{warning}</span>)}
         </PickRow>
@@ -146,34 +152,38 @@ function McpTab({ onDone }: { onDone: (message: string) => void }) {
   );
 }
 
-function SessionsTab({ onDone }: { onDone: (message: string) => void }) {
-  const { value, error, loading } = useLoad(() => t3Extensions.agentSessions(), []);
+function SessionsTab({ onDone }: { onDone: (message: string, importedBots: boolean) => void }) {
+  const t = useT();
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const { value, error, loading } = useLoad(() => t3Extensions.agentSessions(), [], t("apps.importLoadErrorGeneric"));
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  if (loading) return <TabFrame><p className="flex items-center gap-2 text-[13px] text-muted"><Spinner />Looking for sessions…</p></TabFrame>;
+  if (loading) return <TabFrame><p className="flex items-center gap-2 text-[13px] text-muted"><Spinner />{t("apps.importLoadingSessions")}</p></TabFrame>;
   if (error) return <TabFrame><InlineAlert>{error}</InlineAlert></TabFrame>;
   const sessions: AgentSession[] = value?.sessions ?? [];
-  if (!sessions.length) return <TabFrame><p className="text-[13px] text-muted">No Claude, Codex or OpenCode sessions found.</p></TabFrame>;
+  if (!sessions.length) return <TabFrame><p className="text-[13px] text-muted">{t("apps.importEmptySessions")}</p></TabFrame>;
   const run = async () => {
     setBusy(true); setFailure(null);
     try {
       const result = await t3Extensions.importAgentSessions(picked);
+      if (!mounted.current) return;
       if (result.supported === false || !Array.isArray(result.bots)) {
-        setFailure("This T3 Code version doesn't support importing agent sessions yet.");
+        setFailure(t("apps.importSessionsUnsupported"));
         return;
       }
-      onDone(`Adopted ${result.bots.length} session${result.bots.length === 1 ? "" : "s"} as Bots.`);
+      onDone(t("apps.importSessionsDone", { count: result.bots.length }), result.bots.length > 0);
     }
-    catch (problem) { setFailure(problem instanceof Error ? problem.message : "Couldn't import."); }
-    finally { setBusy(false); }
+    catch (problem) { if (mounted.current) setFailure(problem instanceof Error ? problem.message : t("apps.importErrorGeneric")); }
+    finally { if (mounted.current) setBusy(false); }
   };
   return (
-    <TabFrame footer={<Pill className="min-h-11 shrink-0" disabled={!picked.length || busy} onClick={() => void run()}>{busy && <Spinner />}{busy ? "Importing…" : "Adopt as Bots"}</Pill>}>
+    <TabFrame footer={<Pill className="min-h-11 shrink-0" disabled={!picked.length || busy} onClick={() => void run()}>{busy && <Spinner />}{busy ? t("apps.importImporting") : t("apps.importAdoptSessionsAction")}</Pill>}>
       {sessions.map((session) => (
         <PickRow key={session.id} checked={picked.includes(session.id)} onChange={(on) => setPicked(toggle(picked, session.id, on))}>
           <span className="block truncate text-[13.5px] font-medium">{session.title}</span>
-          <span className="block truncate text-[12px] text-muted">{agentName(session.agent)} · {session.messageCount} messages{session.workspaceRoot ? ` · ${session.workspaceRoot}` : ""}</span>
+          <span className="block truncate text-[12px] text-muted">{agentName(session.agent)} · {t("apps.importSessionMessages", { count: session.messageCount })}{session.workspaceRoot ? ` · ${session.workspaceRoot}` : ""}</span>
         </PickRow>
       ))}
       {failure && <InlineAlert>{failure}</InlineAlert>}
@@ -241,10 +251,21 @@ function otherSkips(result: WorkspaceImportResult) {
   return result.skipped.filter((skip) => !shown.has(skipKey(skip)));
 }
 
-/** What the import did, Bot by Bot: what came over, what was left out and why, and what failed. */
-function WorkspaceResult({ result, onClose }: { result: WorkspaceImportResult; onClose: () => void }) {
+/** What the import did, Bot by Bot: what came over, what was left out and why, what failed, and what comes next. */
+function WorkspaceResult({ source, result, onClose, onOpenBot, onOpenSettings }: {
+  source: WorkspaceSource;
+  result: WorkspaceImportResult;
+  onClose: () => void;
+  onOpenBot?: (slug: string) => boolean | void | Promise<boolean | void>;
+  onOpenSettings?: (pane: ImportSettingsPane) => void;
+}) {
   const t = useT();
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const heading = useRef<HTMLHeadingElement>(null);
+  const nextStepsId = useId();
+  const [openingSlug, setOpeningSlug] = useState<string | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
   // The Import button is gone with the picker; focus follows the result instead of falling to the page.
   useEffect(() => { heading.current?.focus(); }, []);
   const hasSkips = [...result.imported, ...result.notImported].some((bot) => bot.skipped.length) || result.skipped.length > 0;
@@ -261,6 +282,19 @@ function WorkspaceResult({ result, onClose }: { result: WorkspaceImportResult; o
     ...(result.failed.length ? [t("apps.importBotsFailed", { count: result.failed.length })] : []),
   ];
   const other = otherSkips(result);
+  const openBot = async (slug: string) => {
+    if (!onOpenBot || openingSlug) return;
+    setOpeningSlug(slug);
+    setOpenError(null);
+    try {
+      const opened = await onOpenBot(slug);
+      if (opened === false && mounted.current) setOpenError(t("apps.importOpenBotError"));
+    } catch {
+      if (mounted.current) setOpenError(t("apps.importOpenBotError"));
+    } finally {
+      if (mounted.current) setOpeningSlug(null);
+    }
+  };
   return (
     <TabFrame footer={<Pill className="min-h-11 shrink-0" onClick={onClose}>{t("common.close")}</Pill>}>
       <div className="flex min-w-0 items-start gap-2">
@@ -276,10 +310,28 @@ function WorkspaceResult({ result, onClose }: { result: WorkspaceImportResult; o
           </Fragment>
         ))}
       </p>
+      {openError && <InlineAlert>{openError}</InlineAlert>}
       {result.imported.map((bot) => (
         <section key={bot.key} className="min-w-0 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-hover)] p-3.5">
-          <h4 className="min-w-0 text-[13.5px] font-medium [overflow-wrap:anywhere]">{bot.name}</h4>
-          <p className="mt-0.5 text-[12px] leading-relaxed text-muted [overflow-wrap:anywhere]">{resultSummary(t, bot)}</p>
+          <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+            <div className="min-w-0 flex-1">
+              <h4 className="min-w-0 text-[13.5px] font-medium [overflow-wrap:anywhere]"><bdi>{bot.name}</bdi></h4>
+              <p className="mt-0.5 text-[12px] leading-relaxed text-muted [overflow-wrap:anywhere]">{resultSummary(t, bot)}</p>
+            </div>
+            {onOpenBot && (
+              <button
+                type="button"
+                disabled={openingSlug !== null}
+                aria-label={t("apps.importOpenBotAria", { name: bot.name })}
+                onClick={() => void openBot(bot.slug)}
+                className="inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-elevated px-3.5 text-[12.5px] font-medium text-fg transition-colors hover:bg-active disabled:opacity-40"
+              >
+                {openingSlug === bot.slug ? <Spinner /> : null}
+                <span>{t("apps.importOpenBot")}</span>
+                <ArrowUpRight size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
           {bot.skipped.length > 0 ? (
             <details className="mt-1 text-[12px] text-muted">
               <summary className="min-h-11 cursor-pointer content-center">{t("apps.importViewBotSkipped", { count: bot.skipped.length, name: bot.name })}</summary>
@@ -292,7 +344,7 @@ function WorkspaceResult({ result, onClose }: { result: WorkspaceImportResult; o
       ))}
       {result.notImported.map((bot) => (
         <section key={bot.key} className="min-w-0 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-hover)] p-3.5">
-          <h4 className="min-w-0 text-[13.5px] font-medium [overflow-wrap:anywhere]">{bot.name}</h4>
+          <h4 className="min-w-0 text-[13.5px] font-medium [overflow-wrap:anywhere]"><bdi>{bot.name}</bdi></h4>
           <p className="mt-0.5 text-[12px] font-medium text-fg">{t("apps.importNotCreated")}</p>
           <p className="text-[12px] leading-relaxed text-muted">{t(NOT_IMPORTED_REASONS[bot.reason])}</p>
           {bot.skipped.length > 0 ? (
@@ -309,7 +361,7 @@ function WorkspaceResult({ result, onClose }: { result: WorkspaceImportResult; o
         <section key={bot.key} role="alert" className="min-w-0 rounded-2xl border border-danger/40 bg-[var(--bg-hover)] p-3.5">
           <div className="flex min-w-0 items-start gap-2">
             <AlertTriangle size={14} className="mt-0.5 shrink-0 text-danger" aria-hidden="true" />
-            <h4 className="min-w-0 text-[13.5px] font-medium [overflow-wrap:anywhere]">{bot.name}</h4>
+            <h4 className="min-w-0 text-[13.5px] font-medium [overflow-wrap:anywhere]"><bdi>{bot.name}</bdi></h4>
           </div>
           <p className="mt-0.5 text-[12px] text-fg [overflow-wrap:anywhere]">{bot.error}</p>
           {bot.slug && <p className="text-[12px] text-muted">{t("apps.importFailedKept", { slug: bot.slug })}</p>}
@@ -320,6 +372,54 @@ function WorkspaceResult({ result, onClose }: { result: WorkspaceImportResult; o
           <summary className="min-h-11 cursor-pointer content-center">{t("apps.importOtherSkipped", { count: other.length })}</summary>
           <SkipList skipped={other} truncated={result.skippedTruncated} />
         </details>
+      )}
+      {result.imported.length > 0 && (
+        <section aria-labelledby={nextStepsId} className="min-w-0 rounded-2xl border border-line bg-elevated p-3.5">
+          <h4 id={nextStepsId} className="text-[13px] font-semibold text-fg">{t("apps.importNextStepsTitle")}</h4>
+          <ul className="mt-2 divide-y divide-line text-[12.5px] text-muted">
+            <li className="py-2.5 first:pt-0 last:pb-0">
+              <span className="block leading-relaxed [overflow-wrap:anywhere]">{t("apps.importNextModelRoutines")}</span>
+            </li>
+            <li className="flex min-w-0 flex-col gap-1.5 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+              <span className="min-w-0 flex-1 leading-relaxed [overflow-wrap:anywhere]">{t("apps.importNextApps")}</span>
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSettings("apps")}
+                  className="inline-flex min-h-11 shrink-0 items-center self-start rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active sm:self-center"
+                >
+                  {t("apps.importNextOpenApps")}
+                </button>
+              )}
+            </li>
+            <li className="flex min-w-0 flex-col gap-1.5 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+              <span className="min-w-0 flex-1 leading-relaxed [overflow-wrap:anywhere]">{t("apps.importNextVault")}</span>
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSettings("vault")}
+                  className="inline-flex min-h-11 shrink-0 items-center self-start rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active sm:self-center"
+                >
+                  {t("apps.importNextOpenVault")}
+                </button>
+              )}
+            </li>
+            {source === "hermes" && (
+              <li className="flex min-w-0 flex-col gap-1.5 py-2.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                <span className="min-w-0 flex-1 leading-relaxed [overflow-wrap:anywhere]">{t("apps.importNextGuide")}</span>
+                <a
+                  href={HERMES_MIGRATION_GUIDE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-11 shrink-0 items-center gap-1 self-start rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active sm:self-center"
+                >
+                  <span>{t("apps.importNextGuideLink")}</span>
+                  <ExternalLink size={12} aria-hidden="true" />
+                </a>
+              </li>
+            )}
+          </ul>
+        </section>
       )}
     </TabFrame>
   );
@@ -355,6 +455,17 @@ const botHasNothingSelected = (bot: ImportedBotDraft, chosen: BotContent) => {
   return true;
 };
 const sizeLabel = (bytes: number) => bytes <= 0 ? "0 B" : bytes < 1024 ? `${Math.max(1, Math.round(bytes))} B` : `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+/** A short preview of long instructions: never cuts a word in half, and marks the cut with an ellipsis. */
+function collapsedSnippet(points: string[], max = 400): string {
+  if (points.length <= max) return points.join("");
+  const head = points.slice(0, max);
+  let cut = head.length;
+  for (let index = head.length - 1; index >= 300; index -= 1) {
+    if (/\s/.test(head[index]!)) { cut = index; break; }
+  }
+  while (cut > 0 && /\s/.test(head[cut - 1]!)) cut -= 1;
+  return `${head.slice(0, cut).join("")}…`;
+}
 /** After reloading a Bot, expand any grouped Hermes memory row whose partial key was already chosen. */
 function syncGroupedRows(selection: PickState, rows: Array<{ key: string; keys?: string[] }>): PickState {
   const list = selection.mode === "all" ? selection.exclude : selection.include;
@@ -404,6 +515,9 @@ function BotCard(props: {
   const nothingSelected = botHasNothingSelected(bot, content);
   const instructionsOnly = Boolean(bot.instructions) && selectedSkills === 0 && selectedMemory === 0;
   const incomplete = bot.incomplete;
+  // Code points, so an emoji outside the BMP never counts as two characters.
+  const instructionPoints = bot.instructions ? Array.from(bot.instructions) : [];
+  const instructionsShortened = instructionPoints.length > 400;
   const panelId = `${id}-panel`;
   const checkId = `${id}-bot`;
   const needle = props.search.trim().toLowerCase();
@@ -436,7 +550,7 @@ function BotCard(props: {
               </div>
             )}
             {incomplete && custom && <p className="mt-1.5 text-[12px] leading-snug text-muted [overflow-wrap:anywhere]">{t("apps.importCustomIncomplete")}</p>}
-            {nothingSelected && (
+            {checked && nothingSelected && (
               <div className="mt-1.5 flex items-start gap-2 rounded-xl border border-attention/40 px-2.5 py-1.5 text-[12px] leading-snug text-fg">
                 <AlertTriangle size={13} className="mt-0.5 shrink-0 text-attention" aria-hidden="true" />
                 <span className="min-w-0 [overflow-wrap:anywhere]">{t("apps.importNothingSelected")}</span>
@@ -465,6 +579,7 @@ function BotCard(props: {
       )}
       {expanded && (
         <div id={panelId} className="min-w-0 space-y-3.5 border-t border-line px-3.5 pt-3 pb-3.5">
+          {!checked && <p className="text-[12px] text-muted">{t("apps.importCustomizingSelectsBot")}</p>}
           {custom && (
             <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
               <button type="button" onClick={props.onRestore} className="min-h-11 shrink-0 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active">
@@ -480,14 +595,17 @@ function BotCard(props: {
               </div>
               <div className="min-w-0 rounded-2xl border border-line bg-elevated p-3">
                 <p className="whitespace-pre-wrap text-[12px] leading-relaxed text-fg [overflow-wrap:anywhere]">
-                  {props.showInstructions ? bot.instructions : Array.from(bot.instructions).slice(0, 400).join("")}
+                  {props.showInstructions ? bot.instructions : collapsedSnippet(instructionPoints)}
                 </p>
                 {props.showInstructions && bot.instructionsTruncated && (
                   <p className="mt-2 rounded-lg border border-attention/40 px-2 py-1 text-[11.5px] leading-snug text-fg [overflow-wrap:anywhere]">
                     {t("apps.importInstructionsTruncated")}
                   </p>
                 )}
-                {(bot.instructionsTruncated || bot.instructions.length > 400) && (
+                {!props.showInstructions && (instructionsShortened || bot.instructionsTruncated) && (
+                  <p className="mt-1.5 text-[11.5px] leading-snug text-muted [overflow-wrap:anywhere]">{t("apps.importInstructionsPreviewHint")}</p>
+                )}
+                {(bot.instructionsTruncated || instructionsShortened) && (
                   <button type="button" aria-expanded={props.showInstructions} onClick={() => props.onShowInstructions(!props.showInstructions)}
                     className="mt-1 min-h-11 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active">
                     {props.showInstructions ? t("apps.importShowLess") : t("apps.importShowMore")}
@@ -500,8 +618,8 @@ function BotCard(props: {
             <SectionHeader icon={<Sparkles size={14} aria-hidden="true" />} id={`${id}-skills`} title={t("apps.importSkillsGroup")}
               count={incomplete?.skills ? t("apps.importSkillsSelectedIncomplete", { selected: selectedSkills }) : t("apps.importSkillsSelectedOf", { selected: selectedSkills, total: bot.skills.length })}
               action={bot.skills.length > 0 ? (
-                <button type="button" disabled={!checked} onClick={() => props.onSection("skills", allSkills ? { mode: "only", include: [] } : { mode: "all", exclude: [] })}
-                  className="ms-auto min-h-11 shrink-0 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active disabled:opacity-40">
+                <button type="button" onClick={() => props.onSection("skills", allSkills ? { mode: "only", include: [] } : { mode: "all", exclude: [] })}
+                  className="ms-auto min-h-11 shrink-0 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active">
                   {allSkills ? t("apps.importClearAll") : t("apps.importSelectAll")}
                 </button>
               ) : undefined} />
@@ -530,7 +648,7 @@ function BotCard(props: {
                   {visibleSkills.map((skill) => (
                     <li key={skill.key} className="min-w-0">
                       <label className="flex min-h-11 min-w-0 cursor-pointer items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-hover">
-                        <CheckboxControl className="mt-0.5" checked={rowSelected(content.skills, skill)} disabled={!checked}
+                        <CheckboxControl className="mt-0.5" checked={rowSelected(content.skills, skill)}
                           onChange={(on) => props.onContent("skills", toggleRow(content.skills, skill, on))} />
                         <span className="min-w-0 flex-1">
                           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
@@ -553,8 +671,8 @@ function BotCard(props: {
             <SectionHeader icon={<Brain size={14} aria-hidden="true" />} id={`${id}-memory`} title={t("apps.importMemoryGroup")}
               count={t("apps.importMemorySelectedOf", { selected: selectedMemory, total: bot.memory.length })}
               action={bot.memory.length > 0 ? (
-                <button type="button" disabled={!checked} onClick={() => props.onSection("memory", allMemory ? { mode: "only", include: [] } : { mode: "all", exclude: [] })}
-                  className="ms-auto min-h-11 shrink-0 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active disabled:opacity-40">
+                <button type="button" onClick={() => props.onSection("memory", allMemory ? { mode: "only", include: [] } : { mode: "all", exclude: [] })}
+                  className="ms-auto min-h-11 shrink-0 rounded-full px-3 text-[12px] font-medium text-fg transition-colors hover:bg-active">
                   {allMemory ? t("apps.importClearAll") : t("apps.importSelectAll")}
                 </button>
               ) : undefined} />
@@ -567,7 +685,7 @@ function BotCard(props: {
                   return (
                     <li key={memory.key} className="min-w-0">
                       <div className="flex min-h-11 min-w-0 items-center gap-3 px-3.5 py-2">
-                        <CheckboxControl id={memoryCheckId} checked={rowSelected(content.memory, memory)} disabled={!checked}
+                        <CheckboxControl id={memoryCheckId} checked={rowSelected(content.memory, memory)}
                           onChange={(on) => props.onContent("memory", toggleRow(content.memory, memory, on))} />
                         <label htmlFor={memoryCheckId} className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5">
                           <FileText size={14} className="shrink-0 text-muted" aria-hidden="true" />
@@ -609,14 +727,17 @@ function BotCard(props: {
 
 function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (result: WorkspaceImportResult) => void }) {
   const t = useT();
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const botsHeadingId = useId();
   const botSearchRef = useRef<HTMLInputElement>(null);
   const autoTried = useRef<Set<string>>(new Set());
+  const botLoadSeq = useRef<Record<string, number>>({});
   const previewSeq = useRef(0);
   const [root, setRoot] = useState("");
   const [asked, setAsked] = useState("");
   const [look, setLook] = useState(0);
-  const { value, error, loading } = useLoad(() => t3Extensions.previewWorkspace(source, asked || undefined), [source, asked, look]);
+  const { value, error, loading } = useLoad(() => t3Extensions.previewWorkspace(source, asked || undefined), [source, asked, look], t("apps.importLoadErrorGeneric"));
   const [picked, setPicked] = useState<string[]>([]);
   const [botQuery, setBotQuery] = useState("");
   const [content, setContent] = useState<Record<string, BotContent>>({});
@@ -637,7 +758,8 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
     previewSeq.current += 1;
     if (!preview) return;
     autoTried.current.clear();
-    setPicked(preview.bots.map((bot) => bot.key));
+    // One Bot is ready to import right away; when several profiles exist, start unchecked so the user chooses.
+    setPicked(preview.bots.length === 1 ? [preview.bots[0]!.key] : []);
     setBotQuery("");
     setContent({});
     setExtra({});
@@ -650,10 +772,13 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
     setFailure(null);
   }, [preview]);
   const contentFor = (botKey: string) => content[botKey] ?? ALL_CONTENT;
-  const customize = (botKey: string, kind: "skills" | "memory", selection: PickState) => setContent((previous) => {
-    const current = previous[botKey] ?? ALL_CONTENT;
-    return { ...previous, [botKey]: { ...current, [kind]: selection } };
-  });
+  const customize = (botKey: string, kind: "skills" | "memory", selection: PickState) => {
+    setPicked((previous) => (previous.includes(botKey) ? previous : [...previous, botKey]));
+    setContent((previous) => {
+      const current = previous[botKey] ?? ALL_CONTENT;
+      return { ...previous, [botKey]: { ...current, [kind]: selection } };
+    });
+  };
   const restore = (botKey: string) => setContent((previous) => { const next = { ...previous }; delete next[botKey]; return next; });
   /** A Bot with no instructions and nothing selected would be an empty Bot: Import waits until that changes. */
   const blockedBots = picked.filter((botKey) => {
@@ -671,7 +796,11 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
   });
   /** Re-read one Bot with the whole budget, keeping every choice already made on screen. */
   const loadBot = async (botKey: string) => {
+    autoTried.current.add(botKey);
     const seq = previewSeq.current;
+    const req = (botLoadSeq.current[botKey] ?? 0) + 1;
+    botLoadSeq.current[botKey] = req;
+    const isCurrent = () => mounted.current && previewSeq.current === seq && botLoadSeq.current[botKey] === req;
     const name = bots.find((bot) => bot.key === botKey)?.name ?? botKey;
     setLoadingBots((previous) => toggle(previous, botKey, true));
     setLoadErrors((previous) => {
@@ -683,9 +812,15 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
     setLive(t("apps.importAnnounceLoading", { name }));
     try {
       const answer = await t3Extensions.previewWorkspace(source, asked || undefined, [botKey]);
-      if (previewSeq.current !== seq) return;
+      if (!isCurrent()) return;
       const found = answer.preview.bots.find((bot) => bot.key === botKey);
-      if (!found) throw new Error("That Bot isn't there any more.");
+      if (!found) throw new Error(t("apps.importBotGone"));
+      setLoadErrors((previous) => {
+        if (!(botKey in previous)) return previous;
+        const next = { ...previous };
+        delete next[botKey];
+        return next;
+      });
       setExtra((previous) => ({ ...previous, [botKey]: found }));
       setContent((previous) => {
         const current = previous[botKey];
@@ -695,11 +830,11 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
       });
       setLive(t("apps.importAnnounceLoaded", { name: found.name }));
     } catch (problem) {
-      if (previewSeq.current !== seq) return;
-      const message = problem instanceof Error ? problem.message : "Couldn't load this Bot.";
+      if (!isCurrent()) return;
+      const message = problem instanceof Error ? problem.message : t("apps.importLoadBotError");
       setLoadErrors((previous) => ({ ...previous, [botKey]: message }));
     } finally {
-      if (previewSeq.current === seq) setLoadingBots((previous) => toggle(previous, botKey, false));
+      if (isCurrent()) setLoadingBots((previous) => toggle(previous, botKey, false));
     }
   };
   const togglePanel = (bot: ImportedBotDraft) => {
@@ -737,9 +872,12 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
   const announce = (value: string) => setLive(value);
   const run = async () => {
     setBusy(true); setFailure(null);
-    try { onDone(await t3Extensions.importWorkspace(source, picked, asked || undefined, payload())); }
-    catch (problem) { setFailure(problem instanceof Error ? problem.message : "Couldn't import."); }
-    finally { setBusy(false); }
+    try {
+      const imported = await t3Extensions.importWorkspace(source, picked, asked || undefined, payload());
+      if (mounted.current) onDone(imported);
+    }
+    catch (problem) { if (mounted.current) setFailure(problem instanceof Error ? problem.message : t("apps.importErrorGeneric")); }
+    finally { if (mounted.current) setBusy(false); }
   };
   return (
     <TabFrame footer={bots.length > 0 ? (
@@ -750,18 +888,19 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
         </p>
         <Pill className="min-h-11 shrink-0" disabled={!picked.length || busy || blocked} onClick={() => void run()}>
           {busy && <Spinner />}
-          {busy ? "Importing…" : t("apps.importButtonBots", { count: picked.length })}
+          {busy ? t("apps.importImporting") : t("apps.importButtonBots", { count: picked.length })}
         </Pill>
       </>
     ) : undefined}>
       {source === "hermes" && <p className="text-[12.5px] leading-relaxed text-muted">{t("apps.importHermesHint")}</p>}
+      <p className="text-[12px] leading-relaxed text-muted">{t("apps.importScopeNote")}</p>
       <form className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap" onSubmit={(event) => { event.preventDefault(); setFailure(null); setAsked(root.trim()); setLook((count) => count + 1); }}>
         <div className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-elevated px-3">
           <Folder size={14} className="shrink-0 text-muted" aria-hidden="true" />
-          <input aria-label="Folder" value={root} onChange={(event) => setRoot(event.target.value)} placeholder={PLACEHOLDERS[source]}
+          <input aria-label={t("apps.importFolderLabel")} value={root} onChange={(event) => setRoot(event.target.value)} placeholder={PLACEHOLDERS[source]}
             className="min-h-11 min-w-0 flex-1 bg-transparent py-1 font-mono text-[13px] text-fg outline-none placeholder:text-faint" />
         </div>
-        <Pill variant="soft" type="submit" className="min-h-11 shrink-0">Look</Pill>
+        <Pill variant="soft" type="submit" className="min-h-11 shrink-0">{t("apps.importLook")}</Pill>
       </form>
       {loading ? <Spinner /> : error ? <InlineAlert>{error}</InlineAlert> : preview && (
         <>
@@ -771,7 +910,7 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
               <span className="min-w-0 [overflow-wrap:anywhere]">{t("apps.importLimitNotice")}</span>
             </div>
           )}
-          {!bots.length && <p className="text-[13px] text-muted">Nothing to import in {preview.root}.</p>}
+          {!bots.length && <p className="text-[13px] text-muted">{t("apps.importNothingInFolder", { root: preview.root })}</p>}
           {bots.length > 1 && (
             <div className="min-w-0 space-y-2">
               <SectionHeader icon={<Bot size={14} aria-hidden="true" />} id={botsHeadingId} title={t("apps.importBotsGroup")}
@@ -843,24 +982,32 @@ function WorkspaceTab({ source, onDone }: { source: WorkspaceSource; onDone: (re
   );
 }
 
-export function ImportWorkspaceDialog({ onClose, initialTab }: { onClose: () => void; initialTab?: Tab }) {
+export function ImportWorkspaceDialog({ onClose, initialTab, onOpenBot, onOpenSettings }: {
+  onClose: (importedBots?: boolean) => void;
+  initialTab?: ImportWorkspaceTab;
+  onOpenBot?: (slug: string) => boolean | void | Promise<boolean | void>;
+  onOpenSettings?: (pane: ImportSettingsPane) => void;
+}) {
   const t = useT();
   const { features } = useT3Features();
-  const tabs: Array<{ id: Tab; label: string }> = [
-    ...(features.agentMcpServers !== "unsupported" ? [{ id: "mcp" as const, label: "MCP servers" }] : []),
-    ...(features.agentSessions !== "unsupported" ? [{ id: "sessions" as const, label: "Sessions" }] : []),
+  const tabs: Array<{ id: ImportWorkspaceTab; label: string }> = [
+    ...(features.agentMcpServers !== "unsupported" ? [{ id: "mcp" as const, label: t("apps.importTabMcp") }] : []),
+    ...(features.agentSessions !== "unsupported" ? [{ id: "sessions" as const, label: t("apps.importTabSessions") }] : []),
     { id: "openclaw", label: "OpenClaw" },
     { id: "hermes", label: "Hermes" },
   ];
-  const [tab, setTab] = useState<Tab>(initialTab ?? tabs[0].id);
+  const [tab, setTab] = useState<ImportWorkspaceTab>(initialTab ?? tabs[0].id);
   const [done, setDone] = useState<string | null>(null);
-  const [imported, setImported] = useState<WorkspaceImportResult | null>(null);
+  const [imported, setImported] = useState<{ source: WorkspaceSource; result: WorkspaceImportResult } | null>(null);
+  // Remembers, for the whole time the dialog is open, whether a Bot or a session came over: switching tabs never clears it.
+  const importedAnyBot = useRef(false);
+  const handleClose = () => onClose(importedAnyBot.current);
   const current = tabs.some((item) => item.id === tab) ? tab : tabs[0].id;
   const strip = useRef<HTMLDivElement>(null);
   useEffect(() => {
     strip.current?.querySelector<HTMLElement>(`[data-tab="${current}"]`)?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
   }, [current]);
-  const chooseTab = (next: Tab) => { setTab(next); setDone(null); setImported(null); };
+  const chooseTab = (next: ImportWorkspaceTab) => { setTab(next); setDone(null); setImported(null); };
   /** The strip is one tab stop: the arrow keys, Home and End move between the tabs and take the selection with them. */
   const onStripKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const keys = tabs.map((item) => item.id);
@@ -876,13 +1023,13 @@ export function ImportWorkspaceDialog({ onClose, initialTab }: { onClose: () => 
     strip.current?.querySelector<HTMLButtonElement>(`[data-tab="${id}"]`)?.focus();
   };
   return (
-    <Modal onClose={onClose} title="Import from your existing agents" className="import-workspace-modal w-[600px] max-w-full overflow-hidden">
+    <Modal onClose={handleClose} title={t("apps.importDialogTitle")} className="import-workspace-modal w-[600px] max-w-full overflow-hidden">
       <div ref={strip} role="tablist" aria-label={t("apps.importTabsLabel")} onKeyDown={onStripKeyDown}
         className="import-workspace-tabs flex shrink-0 gap-1.5 overflow-x-auto border-b border-line px-4 py-2.5 sm:px-5">
         {tabs.map((item) => (
           <button key={item.id} type="button" role="tab" data-tab={item.id} id={`import-tab-${item.id}`} aria-controls={`import-panel-${item.id}`}
             aria-selected={current === item.id} tabIndex={current === item.id ? 0 : -1} onClick={() => chooseTab(item.id)}
-            className={clsx("inline-flex min-h-9 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-[13px] transition-colors sm:px-3.5",
+            className={clsx("inline-flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-full px-3 text-[13px] transition-colors sm:px-3.5",
               current === item.id ? "bg-active font-medium text-fg" : "text-muted hover:bg-hover hover:text-fg")}>
             {item.label}
           </button>
@@ -890,13 +1037,13 @@ export function ImportWorkspaceDialog({ onClose, initialTab }: { onClose: () => 
       </div>
       <div role="tabpanel" id={`import-panel-${current}`} aria-labelledby={`import-tab-${current}`} className="flex min-h-0 flex-1 flex-col">
         {done ? (
-          <TabFrame footer={<Pill className="min-h-11 shrink-0" onClick={onClose}>{t("common.close")}</Pill>}>
+          <TabFrame footer={<Pill className="min-h-11 shrink-0" onClick={handleClose}>{t("common.close")}</Pill>}>
             <p className="text-[13.5px] text-fg" role="status">{done}</p>
           </TabFrame>
         ) : current === "mcp" ? <McpTab onDone={setDone} />
-          : current === "sessions" ? <SessionsTab onDone={setDone} />
-            : imported ? <WorkspaceResult result={imported} onClose={onClose} />
-              : <WorkspaceTab key={current} source={current} onDone={setImported} />}
+          : current === "sessions" ? <SessionsTab onDone={(message, importedBots) => { if (importedBots) importedAnyBot.current = true; setDone(message); }} />
+            : imported ? <WorkspaceResult source={imported.source} result={imported.result} onClose={handleClose} onOpenBot={onOpenBot} onOpenSettings={onOpenSettings} />
+              : <WorkspaceTab key={current} source={current} onDone={(result) => { if (result.imported.length > 0) importedAnyBot.current = true; setImported({ source: current, result }); }} />}
       </div>
     </Modal>
   );

@@ -313,7 +313,7 @@ export function FirstRunWizard({
   // Always offer an Escape hatch while checking or stepping through setup (unless a creation request is in flight).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || busy) return;
+      if (event.key !== "Escape" || event.defaultPrevented || busy || document.querySelector("[data-bot-modal]")) return;
       event.preventDefault();
       finish(step === "celebrate" ? bot : null);
     };

@@ -1,10 +1,10 @@
-import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, FolderGit2, Laptop, Pencil, Server, Sparkles } from "lucide-react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, Download, FolderGit2, Laptop, Pencil, Server, Sparkles, Upload } from "lucide-react";
 import { Avatar, useLegacyValidatorRevision } from "./Avatar";
 import { AvatarEditorDialog, AvatarPicker, type AvatarDraft } from "./AvatarEditor";
 import { TemplateStoreDialog } from "./TemplateStore";
 import { Modal, Pill, Spinner } from "./ui";
-import { createBot, defaultModel, deleteBot, ensureBotSection, openDialog, releaseBot, toast, updateBot, useApp } from "../store";
+import { createBot, defaultModel, deleteBot, ensureBotSection, openDialog, openImportedBot, openSettingsPane, refreshBots, releaseBot, toast, updateBot, useApp } from "../store";
 import { DEFAULT_AVATAR } from "../lib/character";
 import { sharedObjects } from "../lib/objectAvatars";
 import type { Bot, Machine } from "../lib/types";
@@ -14,6 +14,8 @@ import { parseBotBundle } from "../lib/botTemplates";
 import { BotImportPreview } from "./BotArchive";
 import { availableSections } from "../lib/sections";
 import { useT } from "../i18n";
+
+const ImportWorkspaceDialog = lazy(() => import("./ImportWorkspaceDialog").then((module) => ({ default: module.ImportWorkspaceDialog })));
 
 export { AvatarPicker } from "./AvatarEditor";
 
@@ -51,11 +53,19 @@ export function NewBotDialog() {
   const [avatar, setAvatar] = useState<AvatarDraft>(() => ({ ...DEFAULT_AVATAR }));
   const [picker, setPicker] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importingAgents, setImportingAgents] = useState(false);
+  const importAgentsTrigger = useRef<HTMLButtonElement>(null);
+  const returnAgentsFocus = useRef(false);
   const [browsingTemplates, setBrowsingTemplates] = useState(false);
   // "More options" starts collapsed and only the person opens or closes it.
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const close = () => openDialog(null);
+  useEffect(() => {
+    if (importingAgents || !returnAgentsFocus.current) return;
+    returnAgentsFocus.current = false;
+    importAgentsTrigger.current?.focus({ preventScroll: true });
+  }, [importingAgents]);
   const instructions = composeBotInstructions({ does, doesNot, style });
   const tooLong = instructions.length > BOT_INSTRUCTIONS_MAX;
   const newSection = sectionChoice === "new";
@@ -113,11 +123,24 @@ export function NewBotDialog() {
             )}
           </div>
         )}
-        <div className="flex flex-wrap items-center gap-2 px-5 pt-3">
-          <button type="button" className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line px-3.5 text-[13px] hover:bg-hover" onClick={() => setBrowsingTemplates(true)}>
-            <Sparkles size={14} aria-hidden="true" /> Browse Templates
+        <div className="mx-5 mt-3 overflow-hidden rounded-2xl border border-line bg-card/40 divide-y divide-line">
+          <button type="button" className="flex min-h-11 w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-[13.5px] transition-colors hover:bg-hover" onClick={() => setBrowsingTemplates(true)}>
+            <Sparkles size={16} className="shrink-0 text-muted" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">Browse Templates</span>
+            <ChevronRight size={15} className="shrink-0 text-muted" aria-hidden="true" />
           </button>
-          <button type="button" className="min-h-11 rounded-xl border border-line px-4 text-[13px] hover:bg-hover" onClick={() => setImporting(true)}>{t("bots.archive.importButton")}</button>
+          <button type="button" className="flex min-h-11 w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-[13.5px] transition-colors hover:bg-hover" onClick={() => setImporting(true)}>
+            <Upload size={16} className="shrink-0 text-muted" aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate">{t("bots.archive.importButton")}</span>
+            <ChevronRight size={15} className="shrink-0 text-muted" aria-hidden="true" />
+          </button>
+          {!host && (
+            <button ref={importAgentsTrigger} type="button" className="flex min-h-11 w-full items-center gap-2.5 px-3.5 py-2.5 text-left text-[13.5px] transition-colors hover:bg-hover" onClick={() => { returnAgentsFocus.current = true; setImportingAgents(true); }}>
+              <Download size={16} className="shrink-0 text-muted" aria-hidden="true" />
+              <span className="min-w-0 flex-1 truncate">{t("apps.importFromAgents")}</span>
+              <ChevronRight size={15} className="shrink-0 text-muted" aria-hidden="true" />
+            </button>
+          )}
         </div>
         <div className="new-bot-preview flex flex-col items-center px-5 pt-5">
           <button type="button" aria-label={t("bots.avatar.editAria")} onClick={() => setPicker(true)}><Avatar {...avatar} picture={avatar.avatarImage} petdex={avatar.avatarPetdex} animation={avatar.avatarAnimation} definition={avatar.avatarDefinition} size={184} state="idle" /></button>
@@ -206,6 +229,25 @@ export function NewBotDialog() {
           onCreated={() => { setBrowsingTemplates(false); close(); }} />
       )}
       {importing && <BotImportPreview onClose={() => setImporting(false)} onComplete={close} />}
+      {importingAgents && (
+        <Suspense fallback={null}>
+          <ImportWorkspaceDialog
+            initialTab="hermes"
+            onClose={(didImport) => {
+              void refreshBots().catch(() => {});
+              // A finished import already has its new Bots on screen: no reason to leave this form open behind it.
+              if (didImport) { returnAgentsFocus.current = false; setImportingAgents(false); close(); return; }
+              setImportingAgents(false);
+            }}
+            onOpenBot={async (slug) => {
+              const opened = await openImportedBot(slug, refreshBots);
+              if (opened) { returnAgentsFocus.current = false; setImportingAgents(false); }
+              return opened;
+            }}
+            onOpenSettings={(pane) => { returnAgentsFocus.current = false; setImportingAgents(false); void refreshBots().catch(() => {}); openSettingsPane(pane); }}
+          />
+        </Suspense>
+      )}
       {picker && <AvatarEditorDialog initial={avatar} onSave={async draft => { setAvatar(draft); }} onClose={() => setPicker(false)} />}
     </Modal>
   );

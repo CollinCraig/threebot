@@ -24,10 +24,17 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 let preview: unknown = null;
 let result: unknown = null;
 let importStatus = 200;
+/** Optional custom handler for POST /api/import/workspace (e.g. deferred in-flight tab-switch race tests). */
+let importAnswer: ((body: Record<string, unknown>) => Promise<{ status: number; body: unknown }> | { status: number; body: unknown }) | null = null;
 /** The dialog's "Load this Bot's content" asks for one Bot; a test can answer that call by hand. */
-let previewAnswer: ((body: Record<string, unknown>) => { status: number; body: unknown }) | null = null;
+let previewAnswer: ((body: Record<string, unknown>) => Promise<{ status: number; body: unknown }> | { status: number; body: unknown }) | null = null;
 /** What the MCP tab finds in the other agents, for the tab that has to keep its fields out of a label. */
 let mcpServers: unknown[] | null = null;
+/** What the MCP import answers it saved; by default the names it was given. */
+let mcpImportSaved: string[] | null = null;
+/** What the Sessions tab can list, and the Bots importing them creates. */
+let agentSessions: unknown[] | null = null;
+let sessionImportBots: Array<{ id: string; threadId: string; slug: string }> = [];
 const calls: Array<{ path: string; body: Record<string, unknown> | null }> = [];
 globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = String(input);
@@ -36,11 +43,21 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
   if (path.startsWith("/api/t3/features")) return json({ features: { agentMcpServers: "supported", agentSessions: "supported" } });
   if (path === "/api/import/workspace/preview") {
-    if (previewAnswer) { const answer = previewAnswer(body ?? {}); return json(answer.body, answer.status); }
+    if (previewAnswer) { const answer = await previewAnswer(body ?? {}); return json(answer.body, answer.status); }
     return json({ preview });
   }
-  if (path === "/api/import/workspace") return importStatus === 200 ? json(result) : json({ error: "Couldn't import." }, importStatus);
-  if (path === "/api/import/agent-mcp-servers") return json({ supported: true, servers: mcpServers ?? [] });
+  if (path === "/api/import/workspace") {
+    if (importAnswer) { const answer = await importAnswer(body ?? {}); return json(answer.body, answer.status); }
+    return importStatus === 200 ? json(result) : json({ error: "Couldn't import." }, importStatus);
+  }
+  if (path === "/api/import/agent-mcp-servers") {
+    if (init?.method === "POST") return json({ supported: true, saved: mcpImportSaved ?? (mcpServers ?? []).map((server) => (server as { name: string }).name) });
+    return json({ supported: true, servers: mcpServers ?? [] });
+  }
+  if (path === "/api/import/agent-sessions") {
+    if (init?.method === "POST") return json({ supported: true, bots: sessionImportBots });
+    return json({ supported: true, sessions: agentSessions ?? [] });
+  }
   return json({}, 404);
 };
 
@@ -101,18 +118,31 @@ const imported = (over: Record<string, unknown>) => ({
 
 let root: ReturnType<typeof createRoot> | null = null;
 let closed = 0;
-const mount = async (tab: "hermes" | "mcp" = "hermes") => {
+/** The argument onClose last received: whether a Bot or session came over during the dialog's run. */
+let closedImported: boolean | undefined;
+let openedBots: string[] = [];
+let openedSettings: string[] = [];
+const mount = async (tab: "hermes" | "openclaw" | "mcp" | "sessions" = "hermes", extraProps: Record<string, unknown> = {}) => {
   root = createRoot(document.body.appendChild(document.createElement("div")));
-  await act(async () => { root!.render(h(ImportWorkspaceDialog, { initialTab: tab, onClose: () => { closed += 1; } })); await flush(); });
+  await act(async () => {
+    root!.render(h(ImportWorkspaceDialog, {
+      initialTab: tab,
+      onClose: (importedBots?: boolean) => { closed += 1; closedImported = importedBots; },
+      onOpenBot: (slug: string) => { openedBots.push(slug); },
+      onOpenSettings: (pane: string) => { openedSettings.push(pane); },
+      ...extraProps,
+    }));
+    await flush();
+  });
 };
 /** Start the dialog over with the same preview, as a second import from the picker would. */
-const remount = async () => {
+const remount = async (tab: "hermes" | "openclaw" | "mcp" | "sessions" = "hermes") => {
   const previous = root;
   root = null;
   await act(async () => previous!.unmount());
   document.body.innerHTML = "";
   calls.length = 0;
-  await mount();
+  await mount(tab);
 };
 /** Preview, pick, import: the three clicks a person makes. */
 /** The footer button, whose label counts the Bots picked. */
@@ -121,18 +151,32 @@ const importButton = () => {
   assert.ok(found, "the Import button");
   return found as HTMLButtonElement;
 };
-const importAll = async () => { await mount(); await click(importButton()); };
+const importAll = async () => {
+  await mount();
+  if (importButton().disabled) {
+    const selectAll = [...document.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === "Select all");
+    if (selectAll) await click(selectAll);
+  }
+  await click(importButton());
+};
 
 beforeEach(async () => {
   if (root) { const previous = root; root = null; await act(async () => previous.unmount()); }
   document.body.innerHTML = "";
   calls.length = 0;
   closed = 0;
+  closedImported = undefined;
+  openedBots = [];
+  openedSettings = [];
   importStatus = 200;
+  importAnswer = null;
   preview = null;
   result = null;
   previewAnswer = null;
   mcpServers = null;
+  mcpImportSaved = null;
+  agentSessions = null;
+  sessionImportBots = [];
   resetT3Features();
 });
 
@@ -277,6 +321,86 @@ test("result: Close closes the dialog", async () => {
   await importAll();
   await click(button("Close"));
   assert.equal(closed, 1);
+  assert.equal(closedImported, true, "a Bot came over: the caller can refresh and close its own form");
+});
+
+test("close: cancelling or an import that created no Bot reports that none came over", async () => {
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ instructions: "You are Sena." })], skipped: [] };
+  await mount();
+  const dismiss = document.querySelector<HTMLButtonElement>('.import-workspace-modal button[aria-label="Close"]');
+  assert.ok(dismiss, "the dialog's Close control");
+  await click(dismiss);
+  assert.equal(closed, 1);
+  assert.equal(closedImported, false, "cancelling brings no Bot over");
+
+  result = { imported: [], notImported: [{ key: "profiles/sena", name: "sena", reason: "limit", skipped: [] }], failed: [], skipped: [] };
+  await remount();
+  await click(importButton());
+  await click(button("Close"));
+  assert.equal(closed, 2);
+  assert.equal(closedImported, false, "nothing was created, so there is no Bot to refresh for");
+});
+
+test("close: a Bot that came over still counts after switching tabs or a partial failure", async () => {
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ instructions: "You are Sena." })], skipped: [] };
+  result = { imported: [imported({})], notImported: [], failed: [], skipped: [] };
+  await importAll();
+  // Switching tabs clears the result screen, not the fact that a Bot came over.
+  const mcpTab = [...document.querySelectorAll<HTMLButtonElement>('.import-workspace-modal [role="tab"]')].find((tab) => tab.dataset.tab === "mcp");
+  assert.ok(mcpTab, "the MCP tab");
+  await click(mcpTab);
+  const dismiss = document.querySelector<HTMLButtonElement>('.import-workspace-modal button[aria-label="Close"]');
+  assert.ok(dismiss, "the dialog's Close control");
+  await click(dismiss);
+  assert.equal(closedImported, true, "switching tabs does not forget the Bot that was imported");
+
+  result = {
+    imported: [imported({})],
+    notImported: [],
+    failed: [{ key: "profiles/coder", name: "coder", slug: "coder", error: "Couldn't save all files for this Bot." }],
+    skipped: [],
+  };
+  await remount();
+  await click(importButton());
+  await click(button("Close"));
+  assert.equal(closedImported, true, "a partial failure that still created a Bot counts");
+});
+
+test("close: MCP-only imports and empty session imports bring no Bot, while an adopted session does", async () => {
+  resetT3Features({ agentMcpServers: "supported", agentSessions: "supported" });
+  mcpServers = [{
+    key: "claude:postgres", agent: "claude", originalName: "postgres", name: "postgres", transport: "stdio",
+    command: "npx", args: ["-y", "pg-mcp"], valuesToEnter: ["PGPASSWORD"], envReferences: [], warnings: [],
+  }];
+  await mount("mcp");
+  const serverRow = [...document.querySelectorAll("label")].find((element) => element.textContent?.includes("postgres"));
+  assert.ok(serverRow, "the MCP server row");
+  await clickCheckbox(serverRow.querySelector('input[type="checkbox"]') as HTMLInputElement);
+  await typeInto(document.querySelector('input[type="password"]') as HTMLInputElement, "hunter2");
+  await click(button("Import servers"));
+  assert.match(dialogText(), /Imported postgres\./);
+  await click(button("Close"));
+  assert.equal(closedImported, false, "importing MCP servers creates no Bot");
+
+  agentSessions = [{ id: "claude:abc", agent: "claude", title: "Fix the build", workspaceRoot: "/home/me/app", messageCount: 12, updatedAt: "2026-01-01T00:00:00Z" }];
+  sessionImportBots = [];
+  await remount("sessions");
+  const sessionRow = () => [...document.querySelectorAll("label")].find((element) => element.textContent?.includes("Fix the build"));
+  assert.ok(sessionRow(), "the session row");
+  await clickCheckbox(sessionRow()!.querySelector('input[type="checkbox"]') as HTMLInputElement);
+  await click(button("Adopt as Bots"));
+  assert.match(dialogText(), /Adopted 0 sessions as Bots\./);
+  await click(button("Close"));
+  assert.equal(closedImported, false, "a session import that created no Bot does not count");
+
+  sessionImportBots = [{ id: "claude:abc", threadId: "thread-1", slug: "fix-the-build" }];
+  await remount("sessions");
+  assert.ok(sessionRow(), "the session row");
+  await clickCheckbox(sessionRow()!.querySelector('input[type="checkbox"]') as HTMLInputElement);
+  await click(button("Adopt as Bots"));
+  assert.match(dialogText(), /Adopted 1 session as a Bot\./);
+  await click(button("Close"));
+  assert.equal(closedImported, true, "an adopted session becomes a Bot, so it counts");
 });
 
 test("truncated skips: an empty per-Bot list never prints 'Only the first 0' or '0+'", async () => {
@@ -309,6 +433,7 @@ test("truncated skips: an empty per-Bot list never prints 'Only the first 0' or 
     skipped: retained,
     skippedTruncated: true,
   };
+  await click(button("Select all"));
   await click(importButton());
   const doneText = dialogText();
   assert.match(doneText, /Only the first 2 are listed\./);
@@ -481,10 +606,11 @@ test("incomplete: Load this Bot's content reads one Bot alone, keeps the other c
   assert.match(sectionFor("Skills").textContent ?? "", /2 of 2 skills selected/, "the Bot's row now shows all of its skills");
   assert.equal(dialogText().includes("This preview is incomplete"), false, "read alone, its preview is complete");
 
-  // The other Bot's choice survived, and only that one choice travels.
+  // Select alpha too (sena was auto-selected when its skills were customized) and import both.
+  await clickCheckbox(botSection("alpha").querySelector('input[id$="-bot"]') as HTMLInputElement);
   await click(importButton());
   const sent = importBody();
-  assert.deepEqual(sent?.keys, ["profiles/alpha", "profiles/sena"]);
+  assert.deepEqual(sent?.keys, ["profiles/sena", "profiles/alpha"]);
   assert.deepEqual(sent?.selections, [{ botKey: "profiles/sena", skills: { mode: "only", include: [] } }]);
 });
 
@@ -570,7 +696,7 @@ test("a Bot emptied by the shared preview limit stays importable directly in All
   };
   await mount();
   const botCheckboxes = [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
-  await clickCheckbox(botCheckboxes[0]); // uncheck "first", leaving only the limit-emptied "second"
+  await clickCheckbox(botCheckboxes[1]); // pick only the limit-emptied "second"
   assert.doesNotMatch(document.body.textContent ?? "", /Nothing selected to import for this Bot\./);
   const submit = button("Import 1 Bot");
   assert.equal(submit.disabled, false, "a limit-emptied Bot in All content mode can still be imported directly");
@@ -591,10 +717,13 @@ test("layout: the action and the count wait in a footer that never scrolls with 
   assert.ok(body, "the body is the one region that scrolls");
   assert.equal(footer.contains(importButton()), true, "Import stays put while the Bots scroll");
   assert.equal(body.contains(importButton()), false);
-  assert.match(footer.textContent ?? "", /2 Bots selected/, "the footer counts what is going to be imported");
+  assert.match(footer.textContent ?? "", /Select Bots to import/, "multi-profile previews start unchecked with a clear footer prompt");
+  assert.equal(importButton().disabled, true);
   assert.equal(document.querySelector(".import-workspace-modal") !== null, true, "the panel clips, so List and footer can't scroll together");
 
-  // Unchecking a Bot counts down where the Import button is.
+  // Select all moves the footer count up, and unchecking a Bot counts back down.
+  await click(button("Select all"));
+  assert.match(document.querySelector(".import-workspace-footer")?.textContent ?? "", /2 Bots selected/, "the footer counts what is going to be imported");
   await clickCheckbox(document.querySelector('input[id$="-bot"]') as HTMLInputElement);
   assert.match(document.querySelector(".import-workspace-footer")?.textContent ?? "", /1 Bot selected/);
 
@@ -674,6 +803,38 @@ test("instructions: Show more reveals the note that the file itself comes from d
   assert.equal(dialogText().includes("cut to fit the preview"), false);
 });
 
+test("instructions: a long preview breaks on a word boundary, says the file comes from disk, and expands to the whole text", async () => {
+  const words = Array.from({ length: 90 }, (_, n) => `word${n}`);
+  const instructions = words.join(" ");
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ name: "sena", instructions })], skipped: [] };
+  await mount();
+  await click(button("Choose content"));
+  const previewText = () => [...sectionFor("Instructions").querySelectorAll("p")].find((element) => element.className.includes("whitespace-pre-wrap"))?.textContent ?? "";
+  const shown = previewText();
+  assert.equal(shown.endsWith("…"), true, "the shortened text marks where it was cut");
+  const head = shown.slice(0, -1);
+  assert.equal(head.length <= 400, true, "at most 400 code points are shown while collapsed");
+  assert.equal(head.length > 300, true, "the cut keeps a useful amount of text");
+  assert.equal(head.endsWith(" "), false, "no trailing space sits before the ellipsis");
+  assert.deepEqual(head.split(" "), words.slice(0, head.split(" ").length), "every word before the ellipsis is whole");
+  assert.equal(dialogText().includes(instructions), false, "the whole text waits for Show more");
+  assert.match(dialogText(), /Preview snippet — the full file is imported from disk\./);
+  await click(button("Show more"));
+  assert.equal(previewText(), instructions, "Show more reveals the whole text");
+  assert.equal(dialogText().includes("Preview snippet — the full file is imported from disk."), false, "the muted hint leaves once the whole text is on screen");
+  assert.equal(button("Show less").getAttribute("aria-expanded"), "true");
+});
+
+test("instructions: 400 emoji still fit without a cut, counted by code point", async () => {
+  const instructions = "😀".repeat(400);
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ name: "sena", instructions })], skipped: [] };
+  await mount();
+  await click(button("Choose content"));
+  assert.equal(dialogText().includes(instructions), true, "all 400 code points are shown");
+  assert.equal([...document.querySelectorAll("button")].some((element) => element.textContent?.trim() === "Show more"), false, "nothing was cut, so there is nothing to expand");
+  assert.equal(dialogText().includes("Preview snippet — the full file is imported from disk."), false);
+});
+
 test("mcp: the value a server asks for is outside the row's label, and its action waits in the footer", async () => {
   resetT3Features({ agentMcpServers: "supported", agentSessions: "supported" });
   mcpServers = [{
@@ -697,7 +858,7 @@ test("mcp: the value a server asks for is outside the row's label, and its actio
   assert.equal(button("Import servers").disabled, false);
 });
 
-test("bots toolbar: Clear all, Select all and search work across many Bots without losing choices", async () => {
+test("bots toolbar: multi-profile previews start unchecked with Select all, and search picks without losing choices", async () => {
   const bots = Array.from({ length: 7 }, (_, n) => bot({
     key: `profiles/bot-${n}`,
     name: n === 6 ? "sena" : `bot-${n}`,
@@ -706,7 +867,8 @@ test("bots toolbar: Clear all, Select all and search work across many Bots witho
   preview = { source: "hermes", root: "/home/me/.hermes", bots, skipped: [] };
   result = { imported: [imported({ key: "profiles/bot-6", name: "sena", instructions: true })], notImported: [], failed: [], skipped: [] };
   await mount();
-  assert.match(dialogText(), /7 of 7 Bots selected/);
+  assert.match(dialogText(), /0 of 7 Bots selected/);
+  assert.equal(importButton().disabled, true);
   assert.equal(document.querySelectorAll('input[role="searchbox"]').length, 1, "six Bots or more get a search box");
   assert.match(dialogText(), /Applies to all items, including filtered items\./);
 
@@ -715,7 +877,9 @@ test("bots toolbar: Clear all, Select all and search work across many Bots witho
   assert.equal(firstCheck.className.includes("sr-only"), false, "the native checkbox must stay clickable on touch");
   assert.equal(firstCheck.className.includes("size-11"), true, "the checkbox provides a 44px hit target");
 
-  // Clear all unchecks every Bot in one tap, then searching for sena lets you pick only sena.
+  // Select all ticks every Bot in one tap, Clear all resets them, then searching for sena lets you pick only sena.
+  await click(button("Select all"));
+  assert.match(dialogText(), /7 of 7 Bots selected/);
   await click(button("Clear all"));
   assert.match(dialogText(), /0 of 7 Bots selected/);
   assert.equal(importButton().disabled, true);
@@ -735,7 +899,7 @@ test("bots toolbar: Clear all, Select all and search work across many Bots witho
   assert.deepEqual(importBody(), { source: "hermes", keys: ["profiles/bot-6"] });
 });
 
-test("solo incomplete Bot: narrowing down to one incomplete Bot reloads it automatically and clears stale skips", async () => {
+test("solo incomplete Bot: picking one incomplete Bot reloads it automatically and clears stale skips", async () => {
   const root = "/home/me/.hermes";
   const shared = {
     source: "hermes" as const,
@@ -782,12 +946,11 @@ test("solo incomplete Bot: narrowing down to one incomplete Bot reloads it autom
   assert.match(dialogText(), /This preview is incomplete/);
   assert.match(dialogText(), /View 2 skipped items/);
 
-  // Clear all, then select only sena: auto-reloads sena alone and clears the stale warnings and skips.
-  await click(button("Clear all"));
+  // Multi-profile preview starts unchecked: picking sena alone auto-reloads sena and clears the stale warnings and skips.
   const senaCheck = botSection("sena").querySelector('input[id$="-bot"]') as HTMLInputElement;
   await clickCheckbox(senaCheck);
   const reloadedCalls = calls.filter((call) => call.path === "/api/import/workspace/preview" && Array.isArray(call.body?.keys));
-  assert.equal(reloadedCalls.length, 1, "narrowing to one incomplete Bot re-reads it once with the full budget");
+  assert.equal(reloadedCalls.length, 1, "picking one incomplete Bot re-reads it once with the full budget");
   assert.deepEqual(reloadedCalls[0]?.body?.keys, ["profiles/sena"]);
   assert.equal(dialogText().includes("This preview is incomplete"), false, "the stale incomplete warning clears");
   assert.equal(dialogText().includes("View 2 skipped items"), false, "the stale shared skip list clears");
@@ -873,4 +1036,135 @@ test("reloading an incomplete Bot expands grouped Hermes memory keys for rows al
   assert.deepEqual(importBody()?.selections, [
     { botKey: "profiles/sena", memory: { mode: "all", exclude: ["m_copy1", "m_copy2"] } },
   ], "both backing keys of the grouped Hermes copy are excluded");
+});
+
+// ---------- Step 4 (#330): guided flow, post-import checklist and actions ----------
+
+test("guided flow: scope note explains what stays untouched, tabs have 44px touch targets, and customizing selects the Bot", async () => {
+  preview = {
+    source: "hermes",
+    root: "/home/me/.hermes",
+    bots: [
+      bot({ key: "profiles/alpha", name: "alpha", instructions: "Alpha.", skills: [skillRow("a"), skillRow("b")] }),
+      bot({ key: "profiles/sena", name: "sena", instructions: "Sena.", skills: [skillRow("x"), skillRow("y")] }),
+    ],
+    skipped: [],
+  };
+  await mount();
+  assert.match(dialogText(), /Models, Apps\/MCP, Vault secrets and routines stay untouched/);
+  for (const tabButton of document.querySelectorAll('[role="tab"]')) {
+    assert.equal(tabButton.className.includes("min-h-11"), true, "every import source tab meets the 44px touch target");
+  }
+  const senaCard = botSection("sena");
+  const senaCheck = senaCard.querySelector('input[id$="-bot"]') as HTMLInputElement;
+  assert.equal(senaCheck.checked, false, "multi-profile preview starts unchecked");
+  await click([...senaCard.querySelectorAll("button")].find((el) => el.textContent?.trim() === "Choose content") as HTMLButtonElement);
+  await clickCheckbox(rowCheckbox("x"));
+  assert.equal(senaCheck.checked, true, "tailoring content inside an unchecked Bot selects that Bot automatically");
+  assert.match(dialogText(), /1 of 2 Bots selected/);
+});
+
+test("post-import checklist: Open Bot and Settings actions fire, and What's next hides when no Bot was imported", async () => {
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ instructions: "You are Sena." })], skipped: [] };
+  result = { imported: [imported({ slug: "sena-2", name: "sena" })], notImported: [], failed: [], skipped: [] };
+  await importAll();
+
+  const openBotBtn = document.querySelector('button[aria-label="Open sena"]') as HTMLButtonElement | null;
+  assert.ok(openBotBtn, "each imported Bot offers an Open Bot action");
+  await click(openBotBtn);
+  assert.deepEqual(openedBots, ["sena-2"]);
+
+  assert.match(dialogText(), /What's next/);
+  assert.match(dialogText(), /Open each Bot's Details to choose its model/);
+  await click(button("Open Apps"));
+  await click(button("Open Vault"));
+  assert.deepEqual(openedSettings, ["apps", "vault"]);
+
+  const guide = document.querySelector('a[href="https://threebot.dev/docs/migrate-from-hermes/"]') as HTMLAnchorElement | null;
+  assert.ok(guide, "Hermes imports link to the migration guide");
+  assert.equal(guide.getAttribute("target"), "_blank");
+  assert.equal(guide.getAttribute("rel"), "noopener noreferrer");
+
+  // OpenClaw imports show What's next without the Hermes-specific migration guide link.
+  await remount();
+  await act(async () => {
+    root!.unmount();
+    document.body.innerHTML = "";
+  });
+  preview = { source: "openclaw", root: "/home/me/.openclaw/workspace", bots: [bot({ key: ".", name: "openclaw", instructions: "Hi." })], skipped: [] };
+  result = { imported: [imported({ key: ".", slug: "openclaw", name: "openclaw" })], notImported: [], failed: [], skipped: [] };
+  await mount("openclaw");
+  await click(importButton());
+  assert.match(dialogText(), /What's next/);
+  assert.equal(document.querySelector('a[href="https://threebot.dev/docs/migrate-from-hermes/"]') === null, true, "OpenClaw does not show the Hermes guide");
+
+  // Empty import result never presents What's next as if the migration succeeded.
+  await remount();
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ instructions: "You are Sena." })], skipped: [] };
+  result = { imported: [], notImported: [{ key: "profiles/sena", name: "sena", reason: "limit", skipped: [] }], failed: [], skipped: [] };
+  await click(importButton());
+  assert.equal(dialogText().includes("What's next"), false, "empty imports prioritize the reason instead of next steps");
+});
+
+test("races: switching tabs mid-import never overwrites the new tab, and a failed Open Bot shows an inline alert", async () => {
+  let resolveImport!: (value: { status: number; body: unknown }) => void;
+  preview = { source: "hermes", root: "/home/me/.hermes", bots: [bot({ instructions: "You are Sena." })], skipped: [] };
+  importAnswer = () => new Promise((resolve) => { resolveImport = resolve; });
+  await mount("hermes");
+  await act(async () => { importButton().click(); await flush(); });
+  // Switch from Hermes to OpenClaw while Hermes import is still in flight.
+  await click(document.querySelector('[role="tab"][data-tab="openclaw"]') as HTMLButtonElement);
+  await act(async () => {
+    resolveImport({ status: 200, body: { imported: [imported({})], notImported: [], failed: [], skipped: [] } });
+    await flush();
+  });
+  assert.equal(document.querySelector('[role="tab"][data-tab="openclaw"]')?.getAttribute("aria-selected"), "true");
+  assert.equal(dialogText().includes("Import complete"), false, "a stale Hermes import never overwrites the OpenClaw tab");
+
+  // When onOpenBot returns false, the result screen stays open with an inline alert.
+  await act(async () => { root!.unmount(); document.body.innerHTML = ""; });
+  importAnswer = null;
+  result = { imported: [imported({ slug: "sena", name: "sena" })], notImported: [], failed: [], skipped: [] };
+  await mount("hermes", { onOpenBot: async () => false });
+  await click(importButton());
+  await click(document.querySelector('button[aria-label="Open sena"]') as HTMLButtonElement);
+  assert.match(document.querySelector('[role="alert"]')?.textContent ?? "", /Couldn't open that Bot yet/);
+});
+
+test("races: an older failed loadBot never leaves a stale error after a newer load succeeds", async () => {
+  const rootPath = "/home/me/.hermes";
+  const shared = {
+    source: "hermes" as const,
+    root: rootPath,
+    bots: [
+      bot({ key: "profiles/other", name: "other", instructions: "Other." }),
+      bot({ key: "profiles/sena", name: "sena", instructions: "You are Sena.", incomplete: { skills: true }, skills: [skillRow("a")] }),
+    ],
+    skipped: [],
+  };
+  let resolveFirst!: (value: { status: number; body: unknown }) => void;
+  let resolveSecond!: (value: { status: number; body: unknown }) => void;
+  let reloads = 0;
+  preview = shared;
+  previewAnswer = (body) => {
+    if (!body.keys) return { status: 200, body: { preview: shared } };
+    reloads += 1;
+    return new Promise((resolve) => {
+      if (reloads === 1) resolveFirst = resolve;
+      else resolveSecond = resolve;
+    });
+  };
+  await mount();
+  // First: checking sena triggers auto-reload #1. Second: clicking Load this Bot's content triggers reload #2.
+  await clickCheckbox(botSection("sena").querySelector('input[id$="-bot"]') as HTMLInputElement);
+  const loadBtn = [...botSection("sena").querySelectorAll("button")].find((el) => el.textContent?.includes("Load this Bot's content")) as HTMLButtonElement;
+  await click(loadBtn);
+  await act(async () => {
+    resolveSecond({ status: 200, body: { preview: { source: "hermes", root: rootPath, bots: [bot({ key: "profiles/sena", name: "sena", instructions: "You are Sena.", skills: [skillRow("a"), skillRow("b")] })], skipped: [] } } });
+    await flush();
+    resolveFirst({ status: 500, body: { error: "Stale failure." } });
+    await flush();
+  });
+  assert.equal(dialogText().includes("Stale failure."), false, "a superseded load failure never overwrites a newer success");
+  assert.match(botSection("sena").textContent ?? "", /2 skills/);
 });
