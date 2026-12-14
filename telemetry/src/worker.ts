@@ -125,8 +125,8 @@ export async function publicStats(db: D1Database, today: string, now = Date.now(
     // Summed per day and model in SQL, only for days that at least PUBLIC_MIN_INSTALLS installs reported actual usage
     // for (rows with no turns or tokens don't count toward it), so install IDs never leave D1.
     db.prepare(
-      `WITH used AS (SELECT * FROM tokens WHERE day >= ?1 AND day < ?2 AND (turns > 0 OR input_tokens > 0 OR output_tokens > 0)),
-            shown AS (SELECT day FROM used GROUP BY day HAVING COUNT(DISTINCT install_id) >= ?3)
+      `WITH used AS (SELECT * FROM tokens WHERE day >= ? AND day < ? AND (turns > 0 OR input_tokens > 0 OR output_tokens > 0)),
+            shown AS (SELECT day FROM used GROUP BY day HAVING COUNT(DISTINCT install_id) >= ?)
        SELECT day, model, SUM(turns) AS turns, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens
        FROM used WHERE day IN (SELECT day FROM shown) GROUP BY day, model`,
     ).bind(from, today, PUBLIC_MIN_INSTALLS)
