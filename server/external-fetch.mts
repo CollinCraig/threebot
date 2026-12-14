@@ -61,18 +61,25 @@ export async function pinnedFetch(input: string | URL | Request, init: RequestIn
   if (!/^https?:$/.test(url.protocol)) throw new Error("Only http:// and https:// endpoints are supported.");
   const bareHost = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (url.protocol === "http:" && !(bareHost === "localhost" || isLoopback(bareHost))) throw new Error("Plain http is only for an endpoint on this machine.");
-  return requestPinned(url, init, await pinAddress(url));
+  return requestPinned(url, init, [await pinAddress(url)]);
 }
 
-/** Issue an HTTP request to an already vetted address while preserving the original host and TLS identity. */
-export async function requestPinned(url: URL, init: RequestInit, pinned: Pinned): Promise<Response> {
-  // A fresh dispatcher only dials the checked address, so DNS changes and pooled connections
+/** Issue an HTTP request to vetted addresses while preserving the original host and TLS identity. */
+export async function requestPinned(url: URL, init: RequestInit, addresses: readonly Pinned[]): Promise<Response> {
+  // A fresh dispatcher only dials checked addresses, so DNS changes and pooled connections
   // cannot bypass the pin. The original origin still supplies the HTTP Host and TLS name.
   const dispatcher = new Agent({
     connect: {
+      autoSelectFamily: true,
       lookup: (_hostname, options, callback) => {
-        if (options.all) (callback as unknown as (error: null, addresses: Pinned[]) => void)(null, [pinned]);
-        else callback(null, pinned.address, pinned.family);
+        const matches = addresses.filter(({ family }) => !options.family || family === options.family);
+        if (options.all) {
+          (callback as unknown as (error: null, addresses: Pinned[]) => void)(null, matches);
+        } else {
+          const first = matches[0];
+          if (first) callback(null, first.address, first.family);
+          else callback(new Error("No vetted address for the requested family."), "", 0);
+        }
       },
     },
   });

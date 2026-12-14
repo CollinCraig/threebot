@@ -367,6 +367,24 @@ test("a shared short name cannot establish either Tailnet peer's identity", asyn
   }
 });
 
+test("a relay-only name match remains ambiguous when another peer is offline or owned", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-roster-name-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const first = { ...windowsPeer, hostName: "desk", dnsName: "desk.tail.ts.net", ips: ["100.64.1.1"] };
+  const second = { ...windowsPeer, id: "p-second", hostName: "desk", dnsName: "desk-1.tail.ts.net", ips: ["100.64.1.2"] };
+  const other = "https://desk-1.tail.ts.net:8443";
+  const net = network({ [relay]: windows, "https://desk.tail.ts.net:9443": { environmentId: "other" } }, { [other]: "0.1.56" });
+  let online = false;
+  const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher,
+    tailscalePeers: async () => [{ ...first, online }, second],
+    listLinks: async () => [link("win", "Desk", "reachable", [relay])],
+  });
+  assert.equal((await machines.list()).machines[1].threebotUrl, null);
+  online = true;
+  assert.equal((await machines.list({ refreshHealth: true })).machines[1].threebotUrl, null);
+  assert.ok(!net.asked.includes(other + "/api/health"));
+});
+
 test("a direct route with conflicting T3 identity cannot regain its gateway URL via a verified Tailnet peer", async (t) => {
   const appDir = await mkdtemp(path.join(tmpdir(), "machines-direct-owner-"));
   t.after(() => rm(appDir, { recursive: true, force: true }));
@@ -571,6 +589,27 @@ test("a known gateway remains unreachable during a Serve metadata timeout", asyn
   assert.equal(unreachable.threebotStatus, "unreachable");
   assert.equal(unreachable.threebotUnreachableUrl, gateway);
   assert.equal(unreachable.threebotHttpStatus, undefined);
+});
+
+test("a first health timeout is unknown until health checks can finish", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-health-timeout-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const t3 = `https://${windowsHost}:9443`;
+  const gateway = `https://${windowsHost}:8443`;
+  const net = network({ [t3]: windows });
+  let timeout = true;
+  const machines = createMachines({ ...windowsDiscovery, appDir,
+    listLinks: async () => [link("win", "Windows", "reachable", [t3])],
+    fetcher: async (url, init) => {
+      if (timeout && url === gateway + "/api/health") await delay(5000, undefined, { signal: init.signal ?? undefined });
+      return net.fetcher(url, init);
+    },
+  });
+  const [, waiting] = (await machines.list()).machines;
+  assert.equal(waiting.status, "online");
+  assert.equal(waiting.threebotStatus, "unknown");
+  timeout = false;
+  assert.equal((await machines.list({ refreshHealth: true })).machines[1].threebotStatus, "not_detected");
 });
 
 test("referenced peer metadata starts alongside a full queue of linked addresses", async (t) => {

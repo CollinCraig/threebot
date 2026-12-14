@@ -1,5 +1,5 @@
 // Machines discovery and node sync deliberately allow private peers. Resolve once and connect
-// to the same address, keeping the original HTTPS name for certificate verification.
+// to a vetted address, keeping the original HTTPS name for certificate verification.
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { blockedAddress, requestPinned, type Pinned } from "./external-fetch.mts";
@@ -19,7 +19,7 @@ export function isPrivatePeerAddress(address: string) {
 
 const defaultLookup: Lookup = (host) => lookup(host, { all: true });
 
-export async function resolvePeerAddress(url: URL, { allowPublic, allowLoopback }: Policy = {}, resolve = defaultLookup): Promise<Pinned> {
+export async function resolvePeerAddresses(url: URL, { allowPublic, allowLoopback }: Policy = {}, resolve = defaultLookup): Promise<Pinned[]> {
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   const family = isIP(host);
   const loopback = allowLoopback && ["localhost", "127.0.0.1", "::1"].includes(host);
@@ -32,13 +32,13 @@ export async function resolvePeerAddress(url: URL, { allowPublic, allowLoopback 
   if (!addresses.length || !addresses.every(({ address }) => allowed(address))) {
     throw new Error("The peer must resolve to a private network address or use an explicitly configured origin.");
   }
-  return addresses.find(({ family }) => family === 4) ?? addresses[0];
+  return addresses;
 }
 
 /** No redirect may redirect a health probe or credential to a different address. */
-export async function fetchPinnedPeer(url: URL, init: RequestInit, address: Pinned) {
+export async function fetchPinnedPeer(url: URL, init: RequestInit, addresses: readonly Pinned[]) {
   init.signal?.throwIfAborted();
-  const response = await requestPinned(url, init, address);
+  const response = await requestPinned(url, init, addresses);
   if (response.status >= 300 && response.status < 400) {
     void response.body?.cancel().catch(() => {});
     throw new Error("Peer requests cannot follow redirects.");

@@ -11,7 +11,7 @@ import { isIP } from "node:net";
 import path from "node:path";
 import type { T3PairClientResult } from "./t3-adapter.mts";
 import { TAILSCALE_SERVE_HTTPS_PORTS, tailnetUrl, type TailscalePeer } from "./remote-access.mts";
-import { fetchPinnedPeer, isPrivatePeerAddress, resolvePeerAddress } from "./peer-network.mts";
+import { fetchPinnedPeer, isPrivatePeerAddress, resolvePeerAddresses } from "./peer-network.mts";
 import { withTimeout } from "./timeout.mts";
 
 export type MachineStatus = "online" | "asleep" | "unreachable" | "expired";
@@ -63,7 +63,7 @@ type Cached = {
   health?: { status: ThreebotStatus; url?: string; httpStatus?: number; checkedAt: number; candidates: string };
 };
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
-type HealthResult = { origin: string; version?: string; httpStatus?: number };
+type HealthResult = { origin: string; complete: boolean; version?: string; httpStatus?: number };
 type DiscoveryResponse = { complete: boolean; budgetExhausted: boolean; status?: number; data?: unknown };
 type DescriptorResult = Pick<DiscoveryResponse, "complete" | "budgetExhausted"> & { descriptor: Descriptor | null };
 
@@ -82,6 +82,12 @@ const isRelayHost = (host: string) => host === "t3coderelay.com" || host.endsWit
 const isTailnetHost = (host: string) => /^(?:[a-z0-9-]+\.)+ts\.net$/.test(host);
 const isLocalHost = (host: string) => host === "localhost" || host.endsWith(".localhost") || /^127\./.test(host) ||
   host === "::1" || host === "0.0.0.0" || host === "::" || host.startsWith("::ffff:");
+
+function connectionRefused(error: unknown) {
+  const cause = error instanceof Error ? error.cause ?? error : error;
+  const failures = cause instanceof AggregateError ? cause.errors : [cause];
+  return failures.length > 0 && failures.every((failure) => (failure as NodeJS.ErrnoException)?.code === "ECONNREFUSED");
+}
 
 function isPrivateHost(host: string) {
   return isIP(host) ? isPrivatePeerAddress(host)
@@ -235,7 +241,7 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       signal.throwIfAborted();
       const init: RequestInit = { redirect: "error", signal };
       const request = testFetch ? testFetch(url.href, init)
-        : resolvePeerAddress(url, policy).then((address) => fetchPinnedPeer(url, init, address));
+        : resolvePeerAddresses(url, policy).then((addresses) => fetchPinnedPeer(url, init, addresses));
       const read = request.then(async (response) => {
         if (signal.aborted || !response.ok) {
           await response.body?.cancel().catch(() => {});
@@ -270,8 +276,7 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       // A refused connection is a definitive absence of a listener. A deadline expiring (or a
       // DNS, TLS or transport failure) says nothing about the identity behind that address.
       return {
-        complete: !signal.aborted && ((error as NodeJS.ErrnoException)?.code === "ECONNREFUSED" ||
-          ((error as Error)?.cause as NodeJS.ErrnoException)?.code === "ECONNREFUSED"),
+        complete: !signal.aborted && connectionRefused(error),
         budgetExhausted: deadline.aborted,
       };
     } finally {
@@ -327,9 +332,9 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
 
     async function check(origin: string): Promise<HealthResult> {
       const response = await discoveryRequest(new URL("/api/health", origin), deadline, 2000);
-      if (response.status !== undefined && response.status >= 500) return { origin, httpStatus: response.status };
+      if (response.status !== undefined && response.status >= 500) return { origin, complete: response.complete, httpStatus: response.status };
       const health = response.data as { ok?: boolean; version?: string } | null | undefined;
-      return { origin, version: health?.ok === true && typeof health.version === "string" ? health.version : undefined };
+      return { origin, complete: response.complete, version: health?.ok === true && typeof health.version === "string" ? health.version : undefined };
     }
 
     const results = await Promise.all(https.map(check));
@@ -344,7 +349,8 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     const error = results.find((result) => result.origin === entry.threebotUrl && result.httpStatus !== undefined)
       ?? results.find((result) => result.httpStatus !== undefined);
     const known = previous?.status === "unreachable" || entry.threebotUrl || entry.threebotVersion;
-    const status = error || known ? "unreachable" : deadline.aborted || identityPending ? "unknown" : "not_detected";
+    const incomplete = deadline.aborted || identityPending || results.some((result) => !result.complete);
+    const status = error || known ? "unreachable" : incomplete ? "unknown" : "not_detected";
     entry.health = { status, url: error?.origin ?? previous?.url, httpStatus: error?.httpStatus, checkedAt, candidates };
   }
 
@@ -506,17 +512,17 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       requests.set(url.origin, request);
       return request;
     }
-    function peerFor(source: Source, options: TailscalePeer[]) {
+    function peerFor(source: Source) {
       const { entry, origins, link } = source;
       const cachedHost = entry.tailscaleHost ? normalizedHost(entry.tailscaleHost) : null;
-      return matchingPeer(options, origins, cachedHost, [link?.label, entry.descriptorLabel]);
+      return matchingPeer(peers, origins, cachedHost, [link?.label, entry.descriptorLabel]);
     }
 
     // Check named and explicitly linked peers before unrelated devices. Rotate past peers that got
     // their whole scan last time so each pass can make progress on a large tailnet.
     const referenced = new Set<string>();
     for (const source of sources) {
-      const match = peerFor(source, peers);
+      const match = peerFor(source);
       if (match) referenced.add(normalizedHost(match.dnsName));
       const hosts = new Set(source.origins.map((url) => normalizedHost(url.hostname)));
       for (const peer of peers) {
@@ -636,13 +642,13 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
 
     // A name or cached peer can fill in a relay-only link when neither the peer's descriptor nor
     // an exact link address gives its identity. Ambiguous names do not claim a peer.
-    const unclaimed = peers.filter((peer) => peer.online && !incompletePeers.has(normalizedHost(peer.dnsName)) && !owners.has(normalizedHost(peer.dnsName)));
     const claims = new Map<string, string[]>();
     for (const source of sources) {
       if ([...owners.values()].includes(source.id)) continue;
-      const peer = peerFor(source, unclaimed);
-      if (!peer) continue;
+      const peer = peerFor(source);
+      if (!peer?.online) continue;
       const host = normalizedHost(peer.dnsName);
+      if (incompletePeers.has(host) || owners.has(host)) continue;
       claims.set(host, [...(claims.get(host) ?? []), source.id]);
     }
     for (const [host, ids] of claims) owners.set(host, ids.length === 1 ? ids[0] : null);
@@ -712,7 +718,8 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
         tailscaleHost: entry.tailscaleHost && !waiting(normalizedHost(entry.tailscaleHost)) ? entry.tailscaleHost : null,
       };
       machines.push(machine);
-      const identityPending = origins.some(waitingForIdentity) || Boolean(peerFor(source, waitingPeers));
+      const peer = peerFor(source);
+      const identityPending = origins.some(waitingForIdentity) || Boolean(peer && incompletePeers.has(normalizedHost(peer.dnsName)));
       checkGateway(machine, entry, usable, routeUrl, tailnetHost, identityPending);
     }
 

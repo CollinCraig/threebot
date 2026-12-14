@@ -14,7 +14,7 @@ import { lstat, mkdir, readdir, readFile, rename, stat, unlink, utimes, writeFil
 import path from "node:path";
 import { withFileLock } from "./file-lock.mts";
 import { safeOrigin } from "./machines.mts";
-import { fetchPinnedPeer, resolvePeerAddress } from "./peer-network.mts";
+import { fetchPinnedPeer, resolvePeerAddresses } from "./peer-network.mts";
 
 export type ClusterPeer = {
   id: string;
@@ -205,7 +205,7 @@ export function createNodeSync({
   async function checkedPeer(origin: string, legacyOrPublic = false) {
     const url = new URL(origin);
     try {
-      return await resolvePeerAddress(url, { allowPublic: legacyOrPublic || configuredOrigins.has(origin), allowLoopback: true });
+      return await resolvePeerAddresses(url, { allowPublic: legacyOrPublic || configuredOrigins.has(origin), allowLoopback: true });
     } catch (error) {
       throw failure((error as Error).message);
     }
@@ -281,7 +281,7 @@ export function createNodeSync({
   async function joinPeer({ peerUrl, code, self }: { peerUrl: string; code: string; self: { id: string; label: string; url: string } }) {
     const origin = safeOrigin(peerUrl);
     if (!origin) throw failure("Peer URL must be HTTPS or loopback HTTP.");
-    const address = await checkedPeer(origin);
+    const addresses = await checkedPeer(origin);
     const target = `${origin}/api/cluster/redeem`;
     const init: RequestInit = {
       method: "POST",
@@ -290,7 +290,7 @@ export function createNodeSync({
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ code: code.trim(), ...self }),
     };
-    const res = await (fetcher ? fetcher(target, init) : fetchPinnedPeer(new URL(target), init, address));
+    const res = await (fetcher ? fetcher(target, init) : fetchPinnedPeer(new URL(target), init, addresses));
     const body = await res.json().catch(() => null);
     if (!res.ok || typeof body?.clusterToken !== "string") {
       throw failure(body?.error ?? `Peer refused join (HTTP ${res.status})`, res.status === 401 ? 401 : 502);
@@ -438,9 +438,9 @@ export function createNodeSync({
     const origin = safeOrigin(peer.url);
     if (!origin) throw failure("Peer URL must be HTTPS or loopback HTTP.");
     // Origins already paired before the private-destination check stay explicitly trusted.
-    const address = await checkedPeer(origin, !peer.requirePrivate);
+    const addresses = await checkedPeer(origin, !peer.requirePrivate);
     const request = (pathname: string, init: RequestInit) => fetcher
-      ? fetcher(origin + pathname, init) : fetchPinnedPeer(new URL(origin + pathname), init, address);
+      ? fetcher(origin + pathname, init) : fetchPinnedPeer(new URL(origin + pathname), init, addresses);
     const headers = { authorization: `Bearer ${cfg.clusterToken}` };
     const manifestRes = await request("/api/cluster/manifest", { redirect: "error", signal: AbortSignal.timeout(15_000), headers });
     if (!manifestRes.ok) throw new Error(`Peer manifest HTTP ${manifestRes.status}`);

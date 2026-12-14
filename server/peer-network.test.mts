@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { brotliCompressSync, deflateRawSync, deflateSync, gzipSync } from "node:zlib";
-import { fetchPinnedPeer, resolvePeerAddress } from "./peer-network.mts";
+import { fetchPinnedPeer, resolvePeerAddresses } from "./peer-network.mts";
 
 test("peer DNS permits private LAN and Tailscale addresses and rejects mixed or reserved results", async () => {
   const url = new URL("https://peer.home.arpa:8443");
@@ -13,14 +13,15 @@ test("peer DNS permits private LAN and Tailscale addresses and rejects mixed or 
     assert.equal(host, "peer.home.arpa");
     return addresses;
   };
-  assert.deepEqual(await resolvePeerAddress(url, {}, lookup([ip6, ip])), ip);
+  assert.deepEqual(await resolvePeerAddresses(url, {}, lookup([ip6, ip])), [ip6, ip]);
   for (const address of ["8.8.8.8", "127.0.0.1", "169.254.169.254", "100.100.100.200", "fd00:ec2::254", "::ffff:7f00:1"]) {
-    await assert.rejects(resolvePeerAddress(url, {}, lookup([ip, { address, family: address.includes(":") ? 6 : 4 }])), /private network/);
+    await assert.rejects(resolvePeerAddresses(url, {}, lookup([ip, { address, family: address.includes(":") ? 6 : 4 }])), /private network/);
   }
   for (const address of ["169.254.169.254", "100.100.100.200", "[fd00:ec2::254]"]) {
-    await assert.rejects(resolvePeerAddress(new URL(`https://${address}`), { allowPublic: true }), /reserved|private network/);
+    await assert.rejects(resolvePeerAddresses(new URL(`https://${address}`), { allowPublic: true }), /reserved|private network/);
   }
-  assert.deepEqual(await resolvePeerAddress(url, { allowPublic: true }, lookup([{ address: "8.8.8.8", family: 4 }])), { address: "8.8.8.8", family: 4 });
+  const publicAddresses = [{ address: "8.8.8.8", family: 4 }];
+  assert.deepEqual(await resolvePeerAddresses(url, { allowPublic: true }, lookup(publicAddresses)), publicAddresses);
 });
 
 test("pinned peer requests decode compressed responses through the validated address", async (t) => {
@@ -45,7 +46,7 @@ test("pinned peer requests decode compressed responses through the validated add
   assert.ok(address && typeof address === "object");
   for (const pathname of compressed.keys()) {
     const url = new URL(`http://peer.test:${address.port}${pathname}`);
-    const response = await fetchPinnedPeer(url, {}, { address: "127.0.0.1", family: 4 });
+    const response = await fetchPinnedPeer(url, {}, [{ address: "127.0.0.1", family: 4 }]);
     assert.deepEqual(await response.json(), { ok: true, version: "0.1.53" });
   }
 });
@@ -66,7 +67,7 @@ test("pinned response bodies settle after truncated compression or cancellation"
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const origin = `http://peer.test:${address.port}`;
-  const pin = { address: "127.0.0.1", family: 4 } as const;
+  const pin = [{ address: "127.0.0.1", family: 4 }];
   const truncated = await fetchPinnedPeer(new URL("/truncated", origin), {}, pin);
   // Fetch may accept the complete payload despite the missing checksum. Either way, the
   // body must settle without an uncaught decompressor error.
@@ -92,8 +93,28 @@ test("peer requests connect to the vetted IP, retain the original host and do no
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const host = `test-address.invalid:${address.port}`;
-  await assert.rejects(fetchPinnedPeer(new URL(`http://${host}/health`), {}, { address: "127.0.0.1", family: 4 }), /cannot follow redirects/);
+  const addresses = [{ address: "127.0.0.1", family: 4 }];
+  await assert.rejects(fetchPinnedPeer(new URL(`http://${host}/health`), {}, addresses), /cannot follow redirects/);
   assert.deepEqual(hosts, [host]);
   assert.deepEqual(paths, ["/health"]);
-  await assert.rejects(fetchPinnedPeer(new URL(`http://${host}/unsupported`), {}, { address: "127.0.0.1", family: 4 }), /unsupported HTTP status/);
+  await assert.rejects(fetchPinnedPeer(new URL(`http://${host}/unsupported`), {}, addresses), /unsupported HTTP status/);
+});
+
+test("pinned peer requests fall back to another vetted address family", { timeout: 5000 }, async (t) => {
+  const server = createServer((req, res) => res.end(req.headers.host)).listen(0, "::1");
+  try {
+    await once(server, "listening");
+  } catch (error) {
+    if (!["EAFNOSUPPORT", "EADDRNOTAVAIL"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    return t.skip("IPv6 loopback is unavailable");
+  }
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const url = new URL(`http://peer.test:${address.port}/health`);
+  const ipv4 = { address: "127.0.0.1", family: 4 };
+  const ipv6 = { address: "::1", family: 6 };
+  await assert.rejects(fetchPinnedPeer(url, {}, [ipv4]));
+  const response = await fetchPinnedPeer(url, {}, [ipv4, ipv6]);
+  assert.equal(await response.text(), url.host);
 });
