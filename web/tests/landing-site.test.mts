@@ -25,6 +25,7 @@ const PAGES: Record<string, string> = {
   'https://threebot.dev/vs/grok-bot/': 'vs/grok-bot/index.html',
   'https://threebot.dev/vs/openclaw/': 'vs/openclaw/index.html',
   'https://threebot.dev/hermes/': 'hermes/index.html',
+  'https://threebot.dev/stats/': 'stats/index.html',
 };
 const VS_PAGES = ['vs/grok-bot/index.html', 'vs/openclaw/index.html'];
 const RELEASES = 'https://github.com/swk-tools/threebot/releases/latest';
@@ -364,6 +365,7 @@ const NAV_PAGES: Record<string, string> = {
   'index.html': 'index.html', 'roadmap/index.html': 'roadmap/index.html', 'catalog/index.html': 'catalog/index.html',
   'vs/grok-bot/index.html': 'vs/vs.css', 'vs/openclaw/index.html': 'vs/vs.css', 'hermes/index.html': 'vs/vs.css',
   'docs/index.html': 'docs/index.html', 'docs/catalog-templates/index.html': 'docs/catalog-templates/index.html',
+  'stats/index.html': 'stats/index.html',
 };
 test('every page links Catalog, Roadmap and Docs in its nav and keeps them on phones (no hidden nav at 760px)', () => {
   for (const [page, cssFile] of Object.entries(NAV_PAGES)) {
@@ -437,6 +439,7 @@ test('the deploy workflow publishes the pages, the llms files and both installer
   for (const line of [
     'cp -R web/public/welcome/vs _site/vs',
     'cp -R web/public/welcome/hermes _site/hermes',
+    'cp -R web/public/welcome/stats _site/stats',
     'cp -R web/public/welcome/docs _site/docs',
     'cp -R web/public/welcome/roadmap _site/roadmap',
     'cp -R web/public/welcome/catalog _site/catalog',

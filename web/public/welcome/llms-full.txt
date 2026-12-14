@@ -5,6 +5,7 @@
 - Website: https://threebot.dev/
 - Catalog (MCP connectors & Bot templates): https://threebot.dev/catalog/ (source: https://github.com/swk-tools/threebot-catalog, index: https://threebot.dev/catalog/index.json)
 - Roadmap: https://threebot.dev/roadmap/
+- Public stats (opt-in usage stats, aggregates only): https://threebot.dev/stats/ (data: https://threebot.dev/stats/data.json)
 - Docs: https://threebot.dev/docs/
 - Short summary: https://threebot.dev/llms.txt
 - Repository: https://github.com/swk-tools/threebot

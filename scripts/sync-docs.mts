@@ -412,6 +412,7 @@ Threebot listens on \`http://127.0.0.1:3780\` by default.
 - [Landing page](${SITE_ORIGIN}/): Product overview, live demos, launch film and FAQ
 - [Catalog](${SITE_ORIGIN}/catalog/): Browseable directory of every curated MCP connector (Official Verified remote HTTP + OAuth, Reviewed Community stdio) and Bot template (\`threebot-template-v2\`) from [swk-tools/threebot-catalog](https://github.com/swk-tools/threebot-catalog), with copyable configs, downloadable templates, and a GitHub-native Submit to Catalog form (PR or issue). Machine-readable index: ${SITE_ORIGIN}/catalog/index.json (\`threebot-catalog-v1\`)
 - [Roadmap](${SITE_ORIGIN}/roadmap/): Upcoming features (Soon™) and chronological release history
+- [Public stats](${SITE_ORIGIN}/stats/): Daily AI lab share (Anthropic, OpenAI, Google, Z.ai, DeepSeek, xAI and other) and OS and CPU share from self-hosted installs that opted in to anonymous usage stats, refreshed every 4 hours. Aggregates only, never single installs; machine-readable at ${SITE_ORIGIN}/stats/data.json
 - [Documentation hub](${SITE_ORIGIN}/docs/): Overview, install steps, comparisons, FAQ, and all guides
 - [README](${REPO_BLOB_BASE}/README.md): Project overview, screenshots, and quick start
 ${guideLines.join("\n")}
@@ -440,6 +441,7 @@ export function renderLlmsFullTxt(docs: readonly DocDocument[], version: string)
 - Website: ${SITE_ORIGIN}/
 - Catalog (MCP connectors & Bot templates): ${SITE_ORIGIN}/catalog/ (source: https://github.com/swk-tools/threebot-catalog, index: ${SITE_ORIGIN}/catalog/index.json)
 - Roadmap: ${SITE_ORIGIN}/roadmap/
+- Public stats (opt-in usage stats, aggregates only): ${SITE_ORIGIN}/stats/ (data: ${SITE_ORIGIN}/stats/data.json)
 - Docs: ${SITE_ORIGIN}/docs/
 - Short summary: ${SITE_ORIGIN}/llms.txt
 - Repository: https://github.com/swk-tools/threebot
@@ -839,6 +841,7 @@ ${SHARED_DOCS_CSS}
     <div class="links">
       <a href="/#how">How it works</a>
       <a href="/catalog/">Catalog</a>
+      <a href="/stats/">Stats</a>
       <a href="/roadmap/">Roadmap</a>
       <a href="/docs/" aria-current="page">Docs</a>
       <a href="/vs/grok-bot/" class="opt">vs Grok Bot</a>
@@ -1045,7 +1048,7 @@ npm start</code></pre>
 
 <footer class="wrap">
   <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
-  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
+  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
 <script src="/welcome/img/count.js" defer></script>
 </body>
@@ -1104,6 +1107,7 @@ ${SHARED_DOCS_CSS}
     <div class="links">
       <a href="/#how">How it works</a>
       <a href="/catalog/">Catalog</a>
+      <a href="/stats/">Stats</a>
       <a href="/roadmap/">Roadmap</a>
       <a href="/docs/" aria-current="page">Docs</a>
       <a href="/vs/grok-bot/" class="opt">vs Grok Bot</a>
@@ -1143,7 +1147,7 @@ ${html}
 
 <footer class="wrap">
   <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
-  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
+  <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
 <script src="/welcome/img/count.js" defer></script>
 </body>
@@ -1157,6 +1161,7 @@ export function renderSitemapXml(docs: readonly DocDocument[]): string {
     { loc: `${SITE_ORIGIN}/`, changefreq: "weekly", priority: "1.0" },
     { loc: `${SITE_ORIGIN}/catalog/`, changefreq: "daily", priority: "0.9" },
     { loc: `${SITE_ORIGIN}/roadmap/`, changefreq: "weekly", priority: "0.9" },
+    { loc: `${SITE_ORIGIN}/stats/`, changefreq: "daily", priority: "0.7" },
     { loc: `${SITE_ORIGIN}/docs/`, changefreq: "weekly", priority: "0.9" },
     ...docs.map((doc) => ({ loc: `${SITE_ORIGIN}/docs/${doc.slug}/`, changefreq: "weekly", priority: "0.8" })),
     { loc: `${SITE_ORIGIN}/vs/grok-bot/`, changefreq: "monthly", priority: "0.8" },
@@ -1190,7 +1195,7 @@ ${entries}
 const RELEASE_TAG_BASE = "https://github.com/swk-tools/threebot/releases/tag";
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** Pages whose checked-in fallback release version follows `package.json` (the deploy rewrites them to the latest release). */
-export const VERSIONED_PAGES = ["index.html", "roadmap/index.html", "catalog/index.html", "hermes/index.html"] as const;
+export const VERSIONED_PAGES = ["index.html", "roadmap/index.html", "catalog/index.html", "hermes/index.html", "stats/index.html"] as const;
 /** Every comparison page, `vs/<slug>/index.html`: the deploy rewrites all of them, so all of them are checked. */
 async function comparisonPages(welcomeDir: string): Promise<string[]> {
   const entries = await readdir(path.join(welcomeDir, "vs"), { withFileTypes: true }).catch(() => []);

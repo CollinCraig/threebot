@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "generatedAt": "2026-12-14T00:00:00Z",
+  "note": "Aggregate opt-in telemetry only. Daily lab-level & platform-level percentages; no individual installs, prompts, IPs, or single-install models.",
+  "firstDay": null,
+  "latestDay": null,
+  "labs": [
+    "Anthropic",
+    "OpenAI",
+    "Google",
+    "Z.ai (GLM)",
+    "DeepSeek",
+    "xAI / Other"
+  ],
+  "days": [],
+  "platformDays": []
+}
