@@ -406,6 +406,9 @@ export function createPushNotifier({
   locale,
   retryMs = 5_000,
   maxRetryMs = 60_000,
+  firstRetryMs = 250,
+  random = Math.random,
+  onRetryWait,
   log = (line: string) => console.log(line),
   now = () => new Date(),
 }: {
@@ -421,9 +424,14 @@ export function createPushNotifier({
   maskText?: (text: string) => string;
   /** Optional locale resolver for localized push copy (defaults to `"en"`). */
   locale?: () => string | null | undefined | Promise<string | null | undefined>;
-  /** The first reconnects come every `retryMs`; while T3 stays away they slow down to this. */
+  /** The quick retries after a drop are capped here; while T3 stays away they slow down to `maxRetryMs`. */
   retryMs?: number;
   maxRetryMs?: number;
+  /** The first wait after a drop, before jitter (250 to 500 ms by default); it doubles per failed try. */
+  firstRetryMs?: number;
+  random?: () => number;
+  /** Told each reconnect wait, which the log no longer lists one by one. */
+  onRetryWait?: (ms: number) => void;
   log?: (line: string) => void;
   now?: () => Date;
 }) {
@@ -444,6 +452,16 @@ export function createPushNotifier({
   let timer: ReturnType<typeof setTimeout> | null = null;
   let wakeRetry: (() => void) | null = null;
   let started: Promise<void> | null = null;
+  /** When the streams last dropped; the next snapshot catches up on what changed since. Null on the first connection. */
+  let droppedAt: number | null = null;
+  /** A snapshot arrived since the process started (so there is a baseline to catch up against). */
+  let seeded = false;
+  /** What the first snapshot after a drop caught up on, for the line that says the streams are back. */
+  let gap: { ms: number; notices: number } | null = null;
+  /** Retries since a connection last delivered an event; the first after a drop waits the shortest. */
+  let retries = 0;
+  const QUICK_RETRIES = 6;
+  const stamp = () => now().toISOString();
 
   const sideChat = (thread: ShellThread) => thread.lineage?.sideChat === true;
   const childThread = (thread: ShellThread) => sideChat(thread) || !!thread.lineage?.parentThreadId || thread.lineage?.relationshipToParent === "subagent" || thread.lineage?.workflowStep === true;
@@ -699,14 +717,24 @@ export function createPushNotifier({
     // A project-only enrichment snapshot (no threads) is not the roster: it must not reset it.
     if (isProjectEnrichmentSnapshot(event)) return;
     if (event.kind === "snapshot") {
-      // After a reconnect: a request answered during the gap is resolved now. A thread missing from
-      // the snapshot may only be omitted, so only one that is present and no longer waits counts.
+      // After a reconnect, the snapshot is compared with what this process last saw, by the same
+      // rules as a live update: a request answered in the gap is resolved, and a request or a
+      // finished run that landed in the gap is announced once. What was already announced before
+      // the drop is in `previous`, so it doesn't fire again. A thread missing from the snapshot may
+      // only be omitted, so only threads that are present count.
+      const since = droppedAt;
+      droppedAt = null;
+      seeded = true;
+      let caughtUp = 0;
       for (const thread of event.snapshot?.threads ?? []) {
-        const before = typeof thread?.id === "string" ? previous.get(thread.id) : undefined;
-        if (before?.pendingRuntimeRequest && !before.archivedAt && (!thread.pendingRuntimeRequest || thread.archivedAt)) inOrder(thread.id, () => resolve(thread));
+        if (typeof thread?.id !== "string") continue;
+        const before = previous.get(thread.id);
+        if (before) caughtUp += transition(before, thread, undefined, since !== null);
+        else if (since !== null) caughtUp += arrived(thread, since);
       }
       previous.clear();
       for (const thread of event.snapshot?.threads ?? []) if (typeof thread?.id === "string") previous.set(thread.id, thread);
+      if (since !== null) gap = { ms: now().getTime() - since, notices: caughtUp };
       return;
     }
     if (event.kind === "thread.removed" && typeof event.threadId === "string") {
@@ -720,23 +748,62 @@ export function createPushNotifier({
     const before = previous.get(next.id);
     previous.set(next.id, next);
     if (!before) return;
-    const archived = event.location === "archive" || !!next.archivedAt;
+    transition(before, next, event.location);
+  }
+
+  /**
+   * What one thread's change means: resolve, waiting, finished or failed. `catchUp` is a snapshot
+   * after a reconnect, where a whole run may have started and finished in the gap: a newer run that
+   * has completed counts as finished even though no "running" state was seen. Returns how many
+   * notices it queued.
+   */
+  function transition(before: ShellThread, next: ShellThread, location?: string, catchUp = false): number {
+    let queued = 0;
+    const archived = location === "archive" || !!next.archivedAt;
+    // In a gap, one request can be answered and the next one asked: both are pending, with other ids.
+    const beforeId = pendingRequestId(before);
+    const replaced = catchUp && !!beforeId && !!next.pendingRuntimeRequest && beforeId !== pendingRequestId(next);
     // Before the archive and snooze guards: an answered (or archived) request's notice is stale either way.
-    if (before.pendingRuntimeRequest && !before.archivedAt && (!next.pendingRuntimeRequest || archived)) {
+    if (before.pendingRuntimeRequest && !before.archivedAt && (!next.pendingRuntimeRequest || archived || replaced)) {
       inOrder(next.id, () => resolve(next));
+      queued += 1;
     }
-    if (archived) return;
-    if (next.snoozedUntil && Date.parse(next.snoozedUntil) > now().getTime()) return;
-    const wasActive = ACTIVE.has(before.activityRunStatus ?? before.status);
+    if (archived) return queued;
+    if (next.snoozedUntil && Date.parse(next.snoozedUntil) > now().getTime()) return queued;
+    const ranAgain = catchUp && !!next.latestRunStartedAt && next.latestRunStartedAt !== before.latestRunStartedAt;
+    const wasActive = ACTIVE.has(before.activityRunStatus ?? before.status) || ranAgain;
     const nowStatus = next.activityRunStatus ?? next.status;
-    if (!before.pendingRuntimeRequest && next.pendingRuntimeRequest) {
+    if ((!before.pendingRuntimeRequest || replaced) && next.pendingRuntimeRequest) {
       inOrder(next.id, () => notify(next, "waiting"));
     } else if (wasActive && nowStatus === "completed" && !next.pendingRuntimeRequest) {
       // A side chat speaks only if it ended on a card (notify checks).
       inOrder(next.id, () => notify(next, "finished"));
     } else if (!sideChat(next) && wasActive && nowStatus === "failed") {
       inOrder(next.id, () => notifyFailed(next));
+    } else {
+      return queued;
     }
+    return queued + 1;
+  }
+
+  /**
+   * A thread this process had not seen, in the first snapshot after a drop: one created in the gap.
+   * It is announced only for what happened after the drop (a request, or a run that started and
+   * finished), so an old thread the snapshot merely hadn't listed before stays quiet.
+   */
+  function arrived(thread: ShellThread, since: number): number {
+    if (thread.archivedAt || (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > now().getTime())) return 0;
+    const after = (value: string | null | undefined) => !!value && Date.parse(value) >= since;
+    const nowStatus = thread.activityRunStatus ?? thread.status;
+    if (thread.pendingRuntimeRequest && after(thread.updatedAt)) {
+      inOrder(thread.id, () => notify(thread, "waiting"));
+      return 1;
+    }
+    if (nowStatus === "completed" && after(thread.latestRunStartedAt ?? thread.latestRunRequestedAt)) {
+      inOrder(thread.id, () => notify(thread, "finished"));
+      return 1;
+    }
+    return 0;
   }
 
   async function run() {
@@ -780,24 +847,29 @@ export function createPushNotifier({
             // streams: an alert attributed from the old snapshot could name the wrong routine.
             taskStream.done.then(() => {
               routineTasks = [];
-              if (!stopped && !settled) streamLog.warn("streams", "push: T3 task stream ended; reconnecting");
+              if (!stopped && !settled) streamLog.warn("streams", `push: T3 task stream ended; reconnecting [${stamp()}]`);
               try { stream?.cancel(); } catch {}
               wake();
             }, (error) => {
               routineTasks = [];
-              if (!stopped && !settled) streamLog.warn("streams", `push: T3 task stream ended: ${(error as Error).message}`);
+              if (!stopped && !settled) streamLog.warn("streams", `push: T3 task stream ended: ${(error as Error).message} [${stamp()}]`);
               try { stream?.cancel(); } catch {}
               fail(error);
             });
           }
           const onShellEvent = (event: unknown) => {
-            if (!delivered) {
-              delivered = true;
-              // A working stream again: say so once if the outage was reported, and reconnect promptly next time.
-              streamLog.recover("streams", `push: T3 streams back${failures ? ` after ${failures} failed reconnect${failures === 1 ? "" : "s"}` : ""}`);
-              failures = 0;
-            }
+            if (delivered) { handle(event as ShellEvent); return; }
+            delivered = true;
+            // The first event is the snapshot: catch up on the gap first, so the line below can say what it found.
+            gap = null;
             handle(event as ShellEvent);
+            const caught = gap as { ms: number; notices: number } | null;
+            const found = caught ? `; ${caught.notices} notice${caught.notices === 1 ? "" : "s"} from a ${caught.ms} ms gap` : "";
+            // A working stream again: say so once if the outage was reported, and reconnect promptly next time.
+            const reported = streamLog.failing("streams");
+            streamLog.recover("streams", `push: T3 streams back${failures ? ` after ${failures} failed reconnect${failures === 1 ? "" : "s"}` : ""}${found} [${stamp()}]`);
+            if (!reported && caught?.notices) log(`push: T3 streams back${found} [${stamp()}]`);
+            failures = 0;
           };
           stream = streams
             ? streams.subscribeShell(onShellEvent)
@@ -805,7 +877,7 @@ export function createPushNotifier({
           stream.done.then(wake, fail);
         });
       } catch (error) {
-        if (!stopped) streamLog.warn("streams", `push: T3 shell stream ended: ${(error as Error).message}`);
+        if (!stopped) streamLog.warn("streams", `push: T3 shell stream ended: ${(error as Error).message} [${stamp()}]`);
       } finally {
         routineTasks = [];
         try { stream?.cancel(); } catch {}
@@ -815,8 +887,18 @@ export function createPushNotifier({
       }
       if (stopped) break;
       if (!delivered) failures += 1;
-      // A T3 restart takes 5–15 s: the first retries stay quick, then a longer outage backs off.
-      const delay = failures <= 3 ? retryMs : Math.min(maxRetryMs, retryMs * 2 ** (failures - 3));
+      // The gap starts at the first drop; a failed retry doesn't move it. Before the first snapshot
+      // there is nothing to catch up against.
+      if (seeded && droppedAt === null) droppedAt = now().getTime();
+      // T3 drops idle sockets (about once a minute), so the first retry is quick: 250 to 500 ms,
+      // doubling per failed try up to retryMs, with jitter to keep several gateways off the same
+      // instant. A restart takes 5 to 15 s; past that, a longer outage backs off up to maxRetryMs.
+      if (delivered) retries = 0;
+      const delay = retries <= QUICK_RETRIES
+        ? Math.round(Math.min(retryMs, firstRetryMs * 2 ** retries * (1 + random())))
+        : Math.min(maxRetryMs, retryMs * 2 ** (retries - QUICK_RETRIES));
+      retries += 1;
+      onRetryWait?.(delay);
       await new Promise<void>((resolve) => {
         wakeRetry = resolve;
         timer = setTimeout(() => { timer = null; wakeRetry = null; resolve(); }, delay);
