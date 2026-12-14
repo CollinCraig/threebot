@@ -141,7 +141,7 @@ export function secretLink(item: TurnItem): { href: string; host: string } | nul
 }
 
 /** One input of a secret card. `key` is the field name, or "" for a card without fields. */
-export type SecretInput = { key: string; label: string; placeholder: string; secret: boolean };
+export type SecretInput = { key: string; label: string; placeholder: string; secret: boolean; optional: boolean };
 
 /**
  * A card's inputs, as T3 Code's card shows them: one per field when the agent asked for several
@@ -154,9 +154,42 @@ export function secretInputs(item: TurnItem): { multiple: boolean; inputs: Secre
       label: typeof field.label === "string" ? field.label : String(field.name),
       placeholder: typeof field.placeholder === "string" ? field.placeholder : "",
       secret: field.secret !== false,
+      optional: field.optional === true,
     })) };
   }
-  return { multiple: false, inputs: [{ key: "", label: item.label || "Secret", placeholder: item.placeholder || "Paste it here", secret: true }] };
+  return { multiple: false, inputs: [{ key: "", label: item.label || "Secret", placeholder: item.placeholder || "Paste it here", secret: true, optional: false }] };
+}
+
+/**
+ * Whether a secret card can be submitted: every non-optional input must be filled, and at least
+ * one input overall must be filled (even when every field is optional).
+ */
+export function canSubmitSecret(inputs: readonly SecretInput[], filled: ReadonlySet<string>): boolean {
+  if (inputs.length === 0) return false;
+  let anyFilled = false;
+  for (const input of inputs) {
+    if (filled.has(input.key)) anyFilled = true;
+    else if (!input.optional) return false;
+  }
+  return anyFilled;
+}
+
+/**
+ * Collects trimmed non-empty values for a multi-field secret card, omitting blank optional fields
+ * to match T3 Code's `secretRequestAnswerInput` (`Record<string, TrimmedNonEmptyString>`).
+ * Returns `null` when any required field is blank or no field has a value.
+ */
+export function secretValuesToSubmit(
+  inputs: readonly SecretInput[],
+  readValue: (key: string) => string | undefined,
+): Record<string, string> | null {
+  const values: Record<string, string> = {};
+  for (const input of inputs) {
+    const trimmed = readValue(input.key)?.trim() ?? "";
+    if (trimmed) values[input.key] = trimmed;
+    else if (!input.optional) return null;
+  }
+  return Object.keys(values).length > 0 ? values : null;
 }
 
 export function secretStatus(item: TurnItem): RequestStatus | "saved" | "declined" {

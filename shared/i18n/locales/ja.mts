@@ -658,6 +658,7 @@ export const catalog: MessageCatalog = {
   "cards.secret.decline": "辞退",
   "cards.secret.showField": "{label} を表示",
   "cards.secret.hideField": "{label} を隠す",
+  "cards.secret.optionalField": "{label}（任意）",
   "cards.secret.openHost": "{host} を開く",
   "cards.receipt.title": "実行レシート",
   "cards.receipt.summary": "{bot} が {count, plural, other {# 件のアクション}}を完了しました",

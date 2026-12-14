@@ -193,6 +193,8 @@ export type Subagent = {
   id: string;
   title: string | null;
   status: string;
+  /** True when an idle provider-native subagent (e.g. a parked swarm worker) is waiting to be woken. */
+  parked?: boolean;
   childThreadId: string | null;
   remoteChild?: { threadId: string; environmentId: string; label?: string; stoppedThere?: boolean };
   /** The harness and model T3 runs the task on; older servers may omit them. */
@@ -331,6 +333,8 @@ export type ScheduledTask = {
   lastRunAt?: string | null;
   lastRunStatus?: string | null;
   lastRunError?: string | null;
+  /** True when the last succeeded dispatch is still waiting in the thread queue unread by the agent. */
+  lastRunQueued?: boolean;
   runCount?: number;
   /** Why T3 won't run this task at all, such as an administrator's policy. */
   blockedByPolicy?: string;

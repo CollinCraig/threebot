@@ -65,7 +65,7 @@ export function supplementSubagents(items: TurnItem[], agents: unknown[], thread
     }
     let item = taskItems.get(value);
     if (!item || item.ordinal !== ordinal) {
-      item = { ...agent, id: `subagent-record:${agent.id}`, subagentId: agent.id, threadId, runId: typeof agent.runId === "string" ? agent.runId : null, ordinal, status: agent.status, title: typeof agent.title === "string" ? agent.title : null, type: "subagent", startedAt: typeof agent.startedAt === "string" ? agent.startedAt : null, completedAt: typeof agent.completedAt === "string" ? agent.completedAt : null, updatedAt: typeof agent.updatedAt === "string" ? agent.updatedAt : "", parentItemId: null };
+      item = { ...agent, id: `subagent-record:${agent.id}`, subagentId: agent.id, threadId, runId: typeof agent.runId === "string" ? agent.runId : null, ordinal, status: agent.status, ...(agent.parked === true ? { parked: true } : {}), title: typeof agent.title === "string" ? agent.title : null, type: "subagent", startedAt: typeof agent.startedAt === "string" ? agent.startedAt : null, completedAt: typeof agent.completedAt === "string" ? agent.completedAt : null, updatedAt: typeof agent.updatedAt === "string" ? agent.updatedAt : "", parentItemId: null };
       taskItems.set(value, item);
     }
     additions.push(item);
@@ -88,6 +88,11 @@ export function subagentTarget(item: TurnItem): ThreadTarget | null {
 
 export function threadLink(target: ThreadTarget) {
   return target.kind === "remote" ? `/api/thread-link?environmentId=${encodeURIComponent(target.environmentId)}&threadId=${encodeURIComponent(target.threadId)}` : `?thread=${encodeURIComponent(target.threadId)}`;
+}
+
+/** Display status for a subagent: parked `idle` subagents read as `"waiting"` without becoming live or cancellable. */
+export function subagentDisplayStatus(status: string, parked?: boolean): string {
+  return status === "idle" && parked === true ? "waiting" : status;
 }
 
 export function subagentStatus(status: string) {

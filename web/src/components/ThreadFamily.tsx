@@ -6,7 +6,7 @@ import clsx from "clsx";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { isSideChat } from "../lib/sideChats";
 import { botReferenceKey, botThreadStatus, conversationStatus, loadThreadFamily, selectThread, useApp } from "../store";
-import { agentStatus, localAncestors, sameTaskBot, subagentStatus, subagentTarget, supplementSubagents, threadIdentity, threadLink, variantShape, type ThreadTarget } from "../lib/threadFamily";
+import { agentStatus, localAncestors, sameTaskBot, subagentDisplayStatus, subagentStatus, subagentTarget, supplementSubagents, threadIdentity, threadLink, variantShape, type ThreadTarget } from "../lib/threadFamily";
 import type { Bot, TurnItem } from "../lib/types";
 import { useWorkCommand } from "../lib/runtimeApi";
 import { WorkFeedback } from "./QueuedWork";
@@ -17,10 +17,13 @@ const HANDBACK_NOTE = /^This agent's report was delivered to you as a message\b/
 
 export const SubagentRow = memo(function SubagentRow({ bot, parentThreadId, item }: { bot: Bot; parentThreadId: string; item: TurnItem }) {
   const update = useApp((s) => s.threadData[parentThreadId]?.subagents?.[item.subagentId]);
-  const agent = update && update.updatedAt >= item.updatedAt ? { ...item, ...update } : item;
+  const agent = update && update.updatedAt >= item.updatedAt
+    ? { ...item, ...update, parked: update.parked === true }
+    : item;
   const target = subagentTarget(agent);
   const childTitle = useApp(s => target?.kind === "local" ? s.threads[target.threadId]?.title : undefined);
   const status = useApp(s => agentStatus({ thread: target?.kind === "local" ? shellWithCard(s, target.threadId) : undefined, fallback: agent.status, updatedAt: agent.updatedAt }));
+  const displayStatus = subagentDisplayStatus(status, agent.parked === true);
   const threads = useApp.getState().threads;
   const archived = useApp(s => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId);
   const action = useWorkCommand(`${agent.id}:${agent.status}:${agent.updatedAt}`);
@@ -35,7 +38,7 @@ export const SubagentRow = memo(function SubagentRow({ bot, parentThreadId, item
   const description = typeof agent.progress === "string" && ["pending", "running", "waiting"].includes(status) ? agent.progress : result;
   // Only a thread's own identity carries the Bot's look; a variant row just gets its shape and colour.
   const look = "avatarImage" in identity ? { avatarImage: identity.avatarImage, avatarPetdex: identity.avatarPetdex, avatarAnimation: identity.avatarAnimation } : {};
-  return <div><ThreadRow bot={bot} target={target} shape={identity.shape} color={identity.color} {...look} title={agent.title || childTitle || "Subagent"} status={status} description={description} />
+  return <div><ThreadRow bot={bot} target={target} shape={identity.shape} color={identity.color} {...look} title={agent.title || childTitle || "Subagent"} status={displayStatus} description={description} />
     {cancellable && stopTarget && <div className="px-3 pb-1.5 text-[12px] text-muted"><button disabled={action.disabled} onClick={() => void action.send({ type: "subagent.stop", threadId: parentThreadId, ...stopTarget })}>Stop task</button></div>}
     {!target && result && <details className="px-3 pb-1.5 text-[12px] text-muted"><summary>Task result</summary><p className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{result}</p></details>}
     <div className="px-3 pb-1"><WorkFeedback action={action} /></div>

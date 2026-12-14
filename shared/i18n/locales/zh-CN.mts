@@ -658,6 +658,7 @@ export const catalog: MessageCatalog = {
   "cards.secret.decline": "拒绝",
   "cards.secret.showField": "显示 {label}",
   "cards.secret.hideField": "隐藏 {label}",
+  "cards.secret.optionalField": "{label}（可选）",
   "cards.secret.openHost": "打开 {host}",
   "cards.receipt.title": "操作回执",
   "cards.receipt.summary": "{bot} 完成了 {count, plural, other {# 项操作}}",

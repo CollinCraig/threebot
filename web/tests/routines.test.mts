@@ -145,6 +145,41 @@ test('a routine an administrator policy blocks says why',async()=>{
  await render(h(RoutineRow,{task,onOpen(){}}));assert.match(host.textContent,/Blocked · Weekdays/);
  await render(h(RoutineDetail,{bot,task,onBack(){},onEdit(){}}));assert.match(host.textContent,/This routine can’t run: Webhooks are turned off by Example Org\./);
 });
+
+test('queued routine runs parse optional lastRunQueued, omit sendMode/lastRunQueued on upsert and show Queued state with precedence',async()=>{
+ assert.equal('lastRunQueued' in r.parseRoutineTask(original),false,'older servers omitting lastRunQueued parse cleanly');
+ assert.equal(r.parseRoutineTask({...original,lastRunQueued:true}).lastRunQueued,true);
+ assert.equal(r.parseRoutineTask({...original,lastRunQueued:false}).lastRunQueued,false);
+ const queuedTask={...original,enabled:true,lastRunStatus:'succeeded',lastRunQueued:true};
+ const input=r.routineInput({task:queuedTask,bot,title:queuedTask.title,prompt:queuedTask.prompt,schedule:queuedTask.schedule,commandId:'queued-1'});
+ assert.equal('lastRunQueued' in input,false);
+ assert.equal('sendMode' in input,false);
+ const saved=r.routineSaveInput(r.parseRoutineTask(queuedTask),{title:'Renamed'});
+ assert.equal('lastRunQueued' in saved,false);
+ assert.equal('sendMode' in saved,false);
+
+ await render(h(RoutineRow,{task:queuedTask,onOpen(){}}));
+ assert.match(host.textContent,/Queued · Weekdays/);
+ assert.equal(host.querySelector('.text-danger'),null);
+ assert.equal(host.querySelector('.text-attention'),null);
+
+ // Not queued when lastRunQueued is false/omitted or lastRunStatus is not succeeded.
+ await render(h(RoutineRow,{task:{...queuedTask,lastRunQueued:false},onOpen(){}}));
+ assert.doesNotMatch(host.textContent,/Queued · /);
+ await render(h(RoutineRow,{task:{...queuedTask,lastRunStatus:'running'},onOpen(){}}));
+ assert.doesNotMatch(host.textContent,/Queued · /);
+
+ // Higher-precedence states win over Queued: paused, blocked, failed.
+ await render(h(RoutineRow,{task:{...queuedTask,enabled:false},onOpen(){}}));
+ assert.match(host.textContent,/Paused · Weekdays/);
+ assert.doesNotMatch(host.textContent,/Queued · /);
+ await render(h(RoutineRow,{task:{...queuedTask,blockedByPolicy:'Policy'},onOpen(){}}));
+ assert.match(host.textContent,/Blocked · Weekdays/);
+ assert.doesNotMatch(host.textContent,/Queued · /);
+ await render(h(RoutineRow,{task:{...queuedTask,lastRunStatus:'failed'},onOpen(){}}));
+ assert.match(host.textContent,/Failed · Weekdays/);
+ assert.doesNotMatch(host.textContent,/Queued · /);
+});
 test('a bound routine can start fresh each run where T3 supports thread modes, and keeps everything else',async()=>{
  const task={...original,threadId:'thread',threadMode:'continue',workspaceStrategy:{type:'root'}};
  assert.equal(r.parseRoutineTask(task).threadMode,'continue');assert.equal('threadMode' in r.parseRoutineTask(original),false);

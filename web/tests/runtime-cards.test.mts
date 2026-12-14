@@ -29,6 +29,7 @@ const bundle = await buildOnce({
       export { ApprovalCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard } from ${JSON.stringify(`${src}components/Cards.tsx`)};
       export { ModelPicker } from ${JSON.stringify(`${src}components/ModelPicker.tsx`)};
       export { buildEntries } from ${JSON.stringify(`${src}lib/transcript.ts`)};
+      export { secretInputs, canSubmitSecret, secretValuesToSubmit } from ${JSON.stringify(`${src}lib/runtimeRequests.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined }],
   ssr: { noExternal: true }, build: { ssr: "virtual:runtime-cards-tests", write: false },
@@ -38,7 +39,7 @@ assert.ok(entry);
 const testDir = await mkdtemp(join(tmpdir(), "bot-runtime-cards-"));
 const testEntry = join(testDir, "components.mjs");
 await writeFile(testEntry, entry.code);
-const { createElement: h, act, useState, createRoot, ApprovalCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ModelPicker, buildEntries, useApp, t3 } = await import(pathToFileURL(testEntry).href);
+const { createElement: h, act, useState, createRoot, ApprovalCard, QuestionCard, RoutineReportLine, SecretCard, SubagentCard, ModelPicker, buildEntries, secretInputs, canSubmitSecret, secretValuesToSubmit, useApp, t3 } = await import(pathToFileURL(testEntry).href);
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(testDir, { recursive: true }); });
 let root, host, calls, transport, questionViews;
 beforeEach(() => {
@@ -585,6 +586,113 @@ test("secret without fields keeps the single masked value, with a toggle, and se
 test("secret decline uses existing payload and cannot send twice", async () => {
   await render("secret"); const decline = button("Decline"); await act(async () => { decline.click(); decline.click(); });
   assert.equal(calls.length, 1); assert.deepEqual(calls[0], { tag: "secrets.answerRequest", payload: { threadId: "thread-1", turnItemId: "card-1", answer: { type: "decline" } } });
+});
+
+test("secret optional helpers validate required fields, all-optional cards and omit blank optionals", () => {
+  const single = secretInputs(fixtures.secret().item);
+  assert.equal(single.multiple, false);
+  assert.equal(single.inputs[0].optional, false);
+  assert.equal(canSubmitSecret(single.inputs, new Set()), false);
+  assert.equal(canSubmitSecret(single.inputs, new Set([""])), true);
+
+  const mixed = secretInputs(item("secret_request", {
+    fields: [
+      { name: "api_key", label: "API key" },
+      { name: "org_id", label: "Org ID", secret: false, optional: true },
+    ],
+  }));
+  assert.equal(mixed.multiple, true);
+  assert.deepEqual(mixed.inputs.map((i) => [i.key, i.optional]), [["api_key", false], ["org_id", true]]);
+  assert.equal(canSubmitSecret(mixed.inputs, new Set()), false);
+  assert.equal(canSubmitSecret(mixed.inputs, new Set(["org_id"])), false);
+  assert.equal(canSubmitSecret(mixed.inputs, new Set(["api_key"])), true);
+  assert.equal(canSubmitSecret(mixed.inputs, new Set(["api_key", "org_id"])), true);
+  assert.equal(secretValuesToSubmit(mixed.inputs, (key) => ({ api_key: "  ", org_id: "org-1" }[key])), null);
+  assert.deepEqual(secretValuesToSubmit(mixed.inputs, (key) => ({ api_key: "  key-1 ", org_id: "   " }[key])), { api_key: "key-1" });
+  assert.deepEqual(secretValuesToSubmit(mixed.inputs, (key) => ({ api_key: "key-1", org_id: " org-1 " }[key])), { api_key: "key-1", org_id: "org-1" });
+
+  const allOptional = secretInputs(item("secret_request", {
+    fields: [
+      { name: "token", label: "Token", optional: true },
+      { name: "cookie", label: "Cookie", optional: true },
+    ],
+  }));
+  assert.equal(canSubmitSecret(allOptional.inputs, new Set()), false);
+  assert.equal(canSubmitSecret(allOptional.inputs, new Set(["cookie"])), true);
+  assert.equal(secretValuesToSubmit(allOptional.inputs, () => "   "), null);
+  assert.deepEqual(secretValuesToSubmit(allOptional.inputs, (key) => ({ token: "", cookie: " c=1 " }[key])), { cookie: "c=1" });
+});
+
+test("secret card with optional fields labels them, omits blanks on submit and sends filled ones", async () => {
+  const value = fixtures.secret();
+  value.item.fields = [
+    { name: "api_key", label: "API key", secret: true },
+    { name: "org_id", label: "Organization", secret: false, optional: true },
+  ];
+  await render("secret", value);
+  assert.deepEqual([...document.querySelectorAll("input")].map((el) => el.getAttribute("aria-label")), ["API key", "Organization (optional)"]);
+  assert.match(document.body.textContent, /Organization \(optional\)/);
+  assert.doesNotMatch(document.body.textContent, /API key \(optional\)/);
+
+  const save = button("Save securely");
+  assert.ok(save.disabled, "empty required field blocks submit");
+  await input(field("Organization (optional)"), "acme");
+  assert.ok(save.disabled, "filling only optional field still blocks submit");
+  await submit();
+  assert.equal(calls.length, 0);
+
+  // Required filled + optional left blank -> allowed, blank optional omitted from payload.
+  const apiKey = globalThis.crypto.randomUUID();
+  await input(field("Organization (optional)"), "   ");
+  await input(field("API key"), `  ${apiKey}  `);
+  assert.ok(!save.disabled, "blank optional field does not block submit");
+  await submit();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], {
+    tag: "secrets.answerRequest",
+    payload: { threadId: "thread-1", turnItemId: "card-1", answer: { type: "save", values: { api_key: apiKey } } },
+  });
+
+  // Fresh card: both required and optional filled -> submits both trimmed values.
+  const value2 = fixtures.secret();
+  value2.id = "card-opt-2";
+  value2.item = item("secret_request", { id: "card-opt-2", secretStatus: "pending", label: "Credentials", fields: value.item.fields });
+  await render("secret", value2);
+  const apiKey2 = globalThis.crypto.randomUUID();
+  await input(field("API key"), apiKey2);
+  await input(field("Organization (optional)"), "  acme-corp  ");
+  assert.ok(!button("Save securely").disabled);
+  await submit();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], {
+    tag: "secrets.answerRequest",
+    payload: { threadId: "thread-1", turnItemId: "card-opt-2", answer: { type: "save", values: { api_key: apiKey2, org_id: "acme-corp" } } },
+  });
+});
+
+test("secret card where every field is optional requires at least one non-empty value", async () => {
+  const value = fixtures.secret();
+  value.item.fields = [
+    { name: "pat", label: "Personal token", secret: true, optional: true },
+    { name: "ssh", label: "SSH passphrase", secret: true, optional: true },
+  ];
+  await render("secret", value);
+  const save = button("Save securely");
+  assert.ok(save.disabled, "all-optional card with every input empty is blocked");
+  await input(field("Personal token (optional)"), "   ");
+  assert.ok(save.disabled, "whitespace-only optional input is blocked");
+  await submit();
+  assert.equal(calls.length, 0);
+
+  const token = globalThis.crypto.randomUUID();
+  await input(field("Personal token (optional)"), token);
+  assert.ok(!save.disabled, "filling one optional field enables save");
+  await submit();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], {
+    tag: "secrets.answerRequest",
+    payload: { threadId: "thread-1", turnItemId: "card-1", answer: { type: "save", values: { pat: token } } },
+  });
 });
 
 test("authoritative expiry while a live answer is in flight offers a follow-up without claiming the old answer", async () => {

@@ -658,6 +658,7 @@ export const en = {
   "cards.secret.decline": "Decline",
   "cards.secret.showField": "Show {label}",
   "cards.secret.hideField": "Hide {label}",
+  "cards.secret.optionalField": "{label} (optional)",
   "cards.secret.openHost": "Open {host}",
   "cards.receipt.title": "Action receipt",
   "cards.receipt.summary": "{bot} completed {count, plural, one {# action} other {# actions}}",

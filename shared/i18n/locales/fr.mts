@@ -658,6 +658,7 @@ export const catalog: MessageCatalog = {
   "cards.secret.decline": "Refuser",
   "cards.secret.showField": "Afficher {label}",
   "cards.secret.hideField": "Masquer {label}",
+  "cards.secret.optionalField": "{label} (facultatif)",
   "cards.secret.openHost": "Ouvrir {host}",
   "cards.receipt.title": "Reçu d’action",
   "cards.receipt.summary": "{bot} a effectué {count, plural, one {# action} other {# actions}}",
