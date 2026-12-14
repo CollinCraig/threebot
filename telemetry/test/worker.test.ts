@@ -156,7 +156,7 @@ test("percentages have two decimals and always add up to 100", () => {
 test("GET /v1/public publishes lab sums and platform percentages, cached for threebot.dev", async () => {
   const db = fakeD1();
   const today = new Date().toISOString().slice(0, 10);
-  // 4 installs on Claude, 3 on GPT, 1 on DeepSeek (too few: folds into Other), 2 on Grok (too few on its own).
+  // 4 installs that day: all on Claude, 3 on GPT, 1 on DeepSeek, 2 on Grok.
   await seed(db, today, 4, (i) => ({
     os: ["darwin", "linux", "win32", "linux"][i], arch: ["arm64", "x64", "x64", "arm64"][i],
     tokens: {
@@ -185,10 +185,11 @@ test("GET /v1/public publishes lab sums and platform percentages, cached for thr
   assert.equal(day.tokens.OpenAI, 3 * 550);
   assert.equal(day.output.OpenAI, 3 * 50);
   assert.equal(day.turns.Anthropic, 40);
-  // DeepSeek (1 install) and Grok (2) are each below the threshold; together they are 3 installs of Other.
-  assert.equal(day.tokens.DeepSeek, 0);
-  assert.equal(day.tokens["xAI / Other"], 220 + 2 * 110);
-  assert.equal(day.turns["xAI / Other"], 2 + 2);
+  // The threshold is per day, not per lab: labs are coarse enough to publish once the day has 3 installs.
+  assert.equal(day.tokens.DeepSeek, 220);
+  assert.equal(day.tokens["xAI / Other"], 2 * 110);
+  assert.equal(day.turns["xAI / Other"], 2);
+  assert.equal(day.tokens.Google, 0);
   assert.deepEqual(body.platformDays, [{ day: today, os: { macOS: 25, Linux: 50, Windows: 25 }, arch: { x64: 50, arm64: 50 } }]);
   // Nothing identifying: no install IDs, raw model ids, versions or install counts.
   assert.doesNotMatch(text, /install_?id|"installs"|claude-opus|gpt-5|deepseek-v|grok-code|0\.1\.5|22\.18|nightly/i);
@@ -196,21 +197,26 @@ test("GET /v1/public publishes lab sums and platform percentages, cached for thr
   assert.equal((await worker.fetch(new Request("https://collector.example/v1/public", { method: "POST" }), { DB: db })).status, 405);
 });
 
-test("GET /v1/public leaves out days and labs with fewer installs than the threshold", async () => {
+test("GET /v1/public leaves out days with fewer installs than the threshold", async () => {
   const db = fakeD1();
   assert.equal(PUBLIC_MIN_INSTALLS, 3);
   // Day 1: two installs only: nothing about it is published.
   await seed(db, "2026-12-01", 2, () => ({}));
-  // Day 2: three Claude installs, one Gemini install, and nothing else: Gemini can't hide in Other, so it is dropped.
+  // Day 2: three installs (one also on Gemini): published whole.
   await seed(db, "2026-12-02", 3, (i) => ({ tokens: { "claude-opus-5-5": usage(1, 10, 1), ...(i === 0 ? { "gemini-3-pro": usage(9, 900, 90) } : {}) } }));
   // Day 3: three installs, but only two on a named OS: the platform shares for it are left out.
   await seed(db, "2026-12-03", 3, (i) => ({ os: i === 0 ? "freebsd" : "linux" }));
   const body = await publicStats(db, "2026-12-03", Date.parse("2026-12-03T12:00:00Z"));
   assert.equal(body.generatedAt, "2026-12-03T12:00:00Z");
   assert.deepEqual(body.days.map((d) => d.day), ["2026-12-02", "2026-12-03"]);
-  assert.equal(body.days[0].tokens.Google, 0);
+  assert.equal(body.days[0].tokens.Google, 990);
   assert.equal(body.days[0].tokens["xAI / Other"], 0);
   assert.equal(body.days[0].tokens.Anthropic, 33);
+  // Day 4: only two installs sent tokens, though three pinged: no lab sums for it, but platform shares.
+  await seed(db, "2026-12-04", 3, (i) => (i === 2 ? { tokens: undefined } : {}));
+  const later = await publicStats(db, "2026-12-04");
+  assert.ok(!later.days.some((d) => d.day === "2026-12-04"));
+  assert.ok(later.platformDays.some((d) => d.day === "2026-12-04"));
   assert.deepEqual(body.platformDays.map((d) => d.day), ["2026-12-02"]);
   assert.equal(body.firstDay, "2026-12-02"); assert.equal(body.latestDay, "2026-12-03");
   // Older than 90 days is out of range; an empty database answers with empty lists.

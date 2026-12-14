@@ -7,7 +7,7 @@ A Cloudflare Worker with one D1 database that receives Threebot's opt-in usage p
 - `GET /v1/public`: the public aggregate that [threebot.dev/stats/](https://threebot.dev/stats/) shows. No token needed; answers with `cache-control: public, max-age=900` and `access-control-allow-origin: https://threebot.dev`. The site's deploy (`.github/workflows/landing.yml`, every 4 hours) copies it to `https://threebot.dev/stats/data.json`, so browsers never call the collector. It covers the last 90 days and publishes only:
   - `days`: per UTC day, `tokens` (input + output), `output` and `turns` summed per AI lab: `Anthropic`, `OpenAI`, `Google`, `Z.ai (GLM)`, `DeepSeek` and `xAI / Other` (every other model). Model ids are grouped server-side by `labOf` in [`src/worker.ts`](src/worker.ts).
   - `platformDays`: per UTC day, the share of installs on macOS, Linux and Windows and on x64 and arm64, as percentages with two decimals that add up to 100 (other systems are left out of both).
-  - Never install IDs, install counts, model ids or versions. A lab used by fewer than 3 installs that day is counted in `xAI / Other`, and left out if Other is still under 3; a day with fewer than 3 installs on a named OS or architecture gets no platform shares (`PUBLIC_MIN_INSTALLS`).
+  - Never install IDs, install counts, model ids or versions. A day that fewer than 3 installs reported tokens for is left out of `days`, and a day with fewer than 3 installs on a named OS or architecture is left out of `platformDays` (`PUBLIC_MIN_INSTALLS`). The threshold is per day, not per lab: the six lab groups are coarse, so a lab's sum on a day can come from a single install.
 - [`queries.sql`](queries.sql): the same and more for `wrangler d1 execute`.
 
 ## Deploy

@@ -76,18 +76,17 @@ export async function stats(db: D1Database, days: number, today: string) {
 // ---------------------------------------------------------------------------------------------------
 // The public aggregate (GET /v1/public). threebot.dev copies it into /stats/data.json when the site
 // deploys, so browsers never call this Worker. It publishes sums per AI lab and percentages per
-// platform, never install IDs, install counts, model names or versions, and nothing that describes
-// fewer than PUBLIC_MIN_INSTALLS installs.
+// platform, never install IDs, install counts, model names or versions, and no day that fewer than
+// PUBLIC_MIN_INSTALLS installs reported.
 // ---------------------------------------------------------------------------------------------------
 
 export const LABS = ["Anthropic", "OpenAI", "Google", "Z.ai (GLM)", "DeepSeek", "xAI / Other"] as const;
 export type Lab = (typeof LABS)[number];
-const OTHER_LAB: Lab = "xAI / Other";
 export const OS_LABELS = { darwin: "macOS", linux: "Linux", win32: "Windows" } as const;
 export const ARCH_LABELS = { x64: "x64", arm64: "arm64" } as const;
 type OsLabel = (typeof OS_LABELS)[keyof typeof OS_LABELS];
 type ArchLabel = (typeof ARCH_LABELS)[keyof typeof ARCH_LABELS];
-/** A lab's day, or a day of platform shares, is published only when at least this many installs are behind it. */
+/** A day is published only when at least this many installs reported it (token sums and platform shares separately). */
 export const PUBLIC_MIN_INSTALLS = 3;
 export const PUBLIC_DAYS = 90;
 const PUBLIC_NOTE = "Aggregate opt-in telemetry only. Daily lab-level & platform-level percentages; no individual installs, prompts, IPs, or single-install models.";
@@ -100,7 +99,7 @@ export function labOf(model: string): Lab {
   if (/glm|zhipu|z\.ai/.test(m)) return "Z.ai (GLM)";
   if (/deepseek/.test(m)) return "DeepSeek";
   if (/gpt|codex|openai|(?:^|[^a-z0-9])o[134](?:[^a-z0-9]|$)/.test(m)) return "OpenAI";
-  return OTHER_LAB;
+  return "xAI / Other";
 }
 
 /** Whole-number counts as percentages with two decimals that add up to exactly 100 (largest remainder). */
@@ -130,36 +129,18 @@ export async function publicStats(db: D1Database, today: string, now = Date.now(
       .all<{ day: string; os: string; arch: string; n: number }>(),
   ]);
 
-  type Cell = { installs: Set<string>; tokens: number; output: number; turns: number };
-  const byDay = new Map<string, Map<Lab, Cell>>();
+  const byDay = new Map<string, { installs: Set<string>; entry: LabDay }>();
   for (const row of tokenRows.results) {
-    const labs = byDay.get(row.day) ?? new Map<Lab, Cell>();
-    byDay.set(row.day, labs);
+    const at = byDay.get(row.day) ?? { installs: new Set<string>(), entry: { day: row.day, tokens: zeroLabs(), output: zeroLabs(), turns: zeroLabs() } };
+    byDay.set(row.day, at);
     const lab = labOf(row.model);
-    const cell = labs.get(lab) ?? { installs: new Set<string>(), tokens: 0, output: 0, turns: 0 };
-    labs.set(lab, cell);
-    cell.installs.add(row.install_id);
-    cell.tokens += row.input_tokens + row.output_tokens;
-    cell.output += row.output_tokens;
-    cell.turns += row.turns;
+    at.installs.add(row.install_id);
+    at.entry.tokens[lab] += row.input_tokens + row.output_tokens;
+    at.entry.output[lab] += row.output_tokens;
+    at.entry.turns[lab] += row.turns;
   }
-  const days: LabDay[] = [];
-  for (const [day, labs] of [...byDay].sort(([a], [b]) => a.localeCompare(b))) {
-    // A lab used by too few installs that day goes into "xAI / Other"; if Other is still too small, it is left out.
-    const other: Cell = labs.get(OTHER_LAB) ?? { installs: new Set<string>(), tokens: 0, output: 0, turns: 0 };
-    const shown = new Map<Lab, Cell>();
-    for (const [lab, cell] of labs) {
-      if (lab === OTHER_LAB) continue;
-      if (cell.installs.size >= PUBLIC_MIN_INSTALLS) { shown.set(lab, cell); continue; }
-      for (const id of cell.installs) other.installs.add(id);
-      other.tokens += cell.tokens; other.output += cell.output; other.turns += cell.turns;
-    }
-    if (other.installs.size >= PUBLIC_MIN_INSTALLS) shown.set(OTHER_LAB, other);
-    if (!shown.size) continue;
-    const entry: LabDay = { day, tokens: zeroLabs(), output: zeroLabs(), turns: zeroLabs() };
-    for (const [lab, cell] of shown) { entry.tokens[lab] = cell.tokens; entry.output[lab] = cell.output; entry.turns[lab] = cell.turns; }
-    days.push(entry);
-  }
+  // A day that too few installs reported is left out whole.
+  const days = [...byDay.values()].filter((at) => at.installs.size >= PUBLIC_MIN_INSTALLS).map((at) => at.entry).sort((a, b) => a.day.localeCompare(b.day));
 
   const osKeys = Object.values(OS_LABELS), archKeys = Object.values(ARCH_LABELS);
   const platforms = new Map<string, { os: Record<OsLabel, number>; arch: Record<ArchLabel, number> }>();

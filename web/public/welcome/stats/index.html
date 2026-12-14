@@ -46,7 +46,7 @@
       "@type": "Dataset",
       "@id": "https://threebot.dev/stats/#data",
       "name": "Threebot public usage stats",
-      "description": "Daily aggregates from self-hosted Threebot installs that opted in to anonymous usage stats: tokens, output tokens and turns summed per AI lab (Anthropic, OpenAI, Google, Z.ai, DeepSeek, xAI and other), and the share of installs per operating system and CPU architecture. No install IDs, install counts, model names or versions; labs and days with fewer than 3 installs are not shown on their own.",
+      "description": "Daily aggregates from self-hosted Threebot installs that opted in to anonymous usage stats: tokens, output tokens and turns summed per AI lab (Anthropic, OpenAI, Google, Z.ai, DeepSeek, xAI and other), and the share of installs per operating system and CPU architecture. No install IDs, install counts, model names or versions, and no day that fewer than 3 installs reported.",
       "url": "https://threebot.dev/stats/",
       "isAccessibleForFree": true,
       "creator": { "@type": "Organization", "name": "Threebot", "url": "https://threebot.dev/" },
@@ -215,7 +215,7 @@ footer span { max-width: 620px; }
     <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Threebot</a><span aria-hidden="true">/</span><span aria-current="page">Stats</span></nav>
     <span class="eyebrow"><i class="live-dot" aria-hidden="true"></i>Open Telemetry · Live Public Stats</span>
     <h1>Real usage, in the open. <span class="dim">Every lab welcome.</span></h1>
-    <p class="lede">Which AI labs and platforms self-hosted Threebot installs run on, from installs that opted in to anonymous usage stats. Refreshed every 4 hours at <a href="/stats/data.json"><code>threebot.dev/stats/data.json</code></a>: daily totals per AI lab and platform percentages only, never single installs, prompts or IP addresses, and no lab or day with fewer than 3 installs on its own.</p>
+    <p class="lede">Which AI labs and platforms self-hosted Threebot installs run on, from installs that opted in to anonymous usage stats. Refreshed every 4 hours at <a href="/stats/data.json"><code>threebot.dev/stats/data.json</code></a>: daily totals per AI lab and platform percentages only, never install IDs, model names, prompts or IP addresses, and no day that fewer than 3 installs reported.</p>
   </header>
 
   <section class="stat-section" id="labs" aria-labelledby="labs-title" data-stats-labs>
