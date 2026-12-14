@@ -699,7 +699,9 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
         const identity = result ? result.descriptor?.environmentId : entry.identities?.[url.origin];
         if (identity !== id || wrong.has(host) || pendingLinkedHosts.has(canonical) || (aliasCandidates.get(host)?.size ?? 0) > 1) continue;
         verifiedLinkedHosts.add(host);
-        if (currentIdentities.get(canonical)?.has(id)) verifiedLinkedHosts.add(canonical);
+        // The roster ties a unique Tailnet IP to its MagicDNS host. With only a cached alias
+        // or a short name that could resolve on the LAN, require a current MagicDNS descriptor.
+        if ((isIP(host) && rosterAliases.has(host)) || currentIdentities.get(canonical)?.has(id)) verifiedLinkedHosts.add(canonical);
       }
       const waitingForHost = (host: string) => waiting(host) && !verifiedLinkedHosts.has(host);
       const waitingForIdentity = (url: URL) => waitingForHost(normalizedHost(url.hostname));
@@ -711,7 +713,7 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
         if (isTailnetHost(host)) return host;
         const canonical = physicalHost(host);
         return isTailnetHost(canonical) && !waitingForHost(canonical) &&
-          (verified.has(canonical) || currentIdentities.get(canonical)?.has(id)) ? canonical : undefined;
+          (verifiedLinkedHosts.has(canonical) || verified.has(canonical) || currentIdentities.get(canonical)?.has(id)) ? canonical : undefined;
       }).find((host) => host !== undefined);
       const tailnetHost = linkedTailnet ?? (verified.size === 1 ? [...verified][0] : undefined);
       if (tailnetHost) entry.tailscaleHost = tailnetHost;
