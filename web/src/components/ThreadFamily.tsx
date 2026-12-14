@@ -23,7 +23,6 @@ export const SubagentRow = memo(function SubagentRow({ bot, parentThreadId, item
   const target = subagentTarget(agent);
   const childTitle = useApp(s => target?.kind === "local" ? s.threads[target.threadId]?.title : undefined);
   const status = useApp(s => agentStatus({ thread: target?.kind === "local" ? shellWithCard(s, target.threadId) : undefined, fallback: agent.status, updatedAt: agent.updatedAt }));
-  const displayStatus = subagentDisplayStatus(status, agent.parked === true);
   const threads = useApp.getState().threads;
   const archived = useApp(s => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId);
   const action = useWorkCommand(`${agent.id}:${agent.status}:${agent.updatedAt}`);
@@ -38,16 +37,17 @@ export const SubagentRow = memo(function SubagentRow({ bot, parentThreadId, item
   const description = typeof agent.progress === "string" && ["pending", "running", "waiting"].includes(status) ? agent.progress : result;
   // Only a thread's own identity carries the Bot's look; a variant row just gets its shape and colour.
   const look = "avatarImage" in identity ? { avatarImage: identity.avatarImage, avatarPetdex: identity.avatarPetdex, avatarAnimation: identity.avatarAnimation } : {};
-  return <div><ThreadRow bot={bot} target={target} shape={identity.shape} color={identity.color} {...look} title={agent.title || childTitle || "Subagent"} status={displayStatus} description={description} />
+  return <div><ThreadRow bot={bot} target={target} shape={identity.shape} color={identity.color} {...look} title={agent.title || childTitle || "Subagent"} status={status} parked={agent.parked === true} description={description} />
     {cancellable && stopTarget && <div className="px-3 pb-1.5 text-[12px] text-muted"><button disabled={action.disabled} onClick={() => void action.send({ type: "subagent.stop", threadId: parentThreadId, ...stopTarget })}>Stop task</button></div>}
     {!target && result && <details className="px-3 pb-1.5 text-[12px] text-muted"><summary>Task result</summary><p className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{result}</p></details>}
     <div className="px-3 pb-1"><WorkFeedback action={action} /></div>
   </div>;
 }, (previous, next) => previous.item === next.item && previous.parentThreadId === next.parentThreadId && sameTaskBot(previous.bot, next.bot));
 
-function ThreadRow({ bot, target, shape, color, avatarImage, avatarPetdex, avatarAnimation, title, status, current = false, description }: {
-  bot: Bot; target: ThreadTarget | null; shape: string; color: string; avatarImage?: string | null; avatarPetdex?: string | null; avatarAnimation?: string | null; title: string; status: string; current?: boolean; description?: string;
+function ThreadRow({ bot, target, shape, color, avatarImage, avatarPetdex, avatarAnimation, title, status, parked = false, current = false, description }: {
+  bot: Bot; target: ThreadTarget | null; shape: string; color: string; avatarImage?: string | null; avatarPetdex?: string | null; avatarAnimation?: string | null; title: string; status: string; parked?: boolean; current?: boolean; description?: string;
 }) {
+  const displayStatus = subagentDisplayStatus(status, parked);
   const working = ["pending", "preparing", "starting", "running", "queued"].includes(status);
   const machine = useApp((s) => target?.kind === "remote" ? s.machines?.find((candidate) => candidate.environmentId === target.environmentId) : undefined);
   const content = <>
@@ -57,7 +57,7 @@ function ThreadRow({ bot, target, shape, color, avatarImage, avatarPetdex, avata
       {description && <span className="block truncate text-[12px] leading-4 text-muted" title={description}>{description}</span>}
     </span>
     {target?.kind === "remote" && <MachineBadge environmentId={target.environmentId} fallback={target.label} />}
-    <span className={clsx("inline-flex shrink-0 items-center gap-1.5 text-[12px]", status === "completed" ? "text-success" : status === "failed" ? "text-danger" : status === "waiting" ? "text-attention" : "text-muted")}><span aria-hidden="true" className={clsx("size-1.5 shrink-0 rounded-full bg-current", working && "animate-pulse")} />{subagentStatus(status)}</span>
+    <span className={clsx("inline-flex shrink-0 items-center gap-1.5 text-[12px]", status === "completed" ? "text-success" : status === "failed" ? "text-danger" : status === "waiting" ? "text-attention" : "text-muted")}><span aria-hidden="true" className={clsx("size-1.5 shrink-0 rounded-full bg-current", working && "animate-pulse")} />{subagentStatus(displayStatus)}</span>
     {target && <ChevronRight size={14} className="shrink-0 text-muted" />}
   </>;
   const className = clsx("flex min-h-10 w-full min-w-0 items-center gap-2.5 rounded-[12px] px-2.5 py-1.5 text-left", current ? "bg-active" : target ? "hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent" : "");
@@ -68,8 +68,8 @@ function ThreadRow({ bot, target, shape, color, avatarImage, avatarPetdex, avata
     : target && inApp ? `?bot=${encodeURIComponent(botReferenceKey(bot))}&environment=${encodeURIComponent(target.environmentId)}&thread=${encodeURIComponent(target.threadId)}` : target ? threadLink(target) : undefined;
   return target ? <a className={className} href={href} target={inApp ? undefined : "_blank"} rel={inApp ? undefined : "noreferrer"} aria-current={current ? "page" : undefined} onClick={(e) => {
     if (inApp && key && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) { e.preventDefault(); selectThread(bot, key); }
-  }} title={target.kind === "remote" ? `Open ${title} on ${target.label}` : `Open ${title}`} data-thread-id={target.threadId} data-subagent-status={status} data-avatar-shape={shape} data-avatar-color={color}>{content}</a>
-    : <div className={className} data-subagent-status={status} data-avatar-shape={shape} data-avatar-color={color}>{content}</div>;
+  }} title={target.kind === "remote" ? `Open ${title} on ${target.label}` : `Open ${title}`} data-thread-id={target.threadId} data-subagent-status={displayStatus} data-avatar-shape={shape} data-avatar-color={color}>{content}</a>
+    : <div className={className} data-subagent-status={displayStatus} data-avatar-shape={shape} data-avatar-color={color}>{content}</div>;
 }
 
 export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) {

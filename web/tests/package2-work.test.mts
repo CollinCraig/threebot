@@ -676,12 +676,16 @@ test("parked idle subagent displays as Waiting without becoming cancellable or h
   await render(SubagentRow, { bot, parentThreadId: "work", item: baseItem });
   assert.equal(host.querySelector("[data-subagent-status]")?.getAttribute("data-subagent-status"), "waiting");
   assert.match(host.textContent, /Waiting/);
+  assert.equal(host.querySelector(".text-attention"), null, "parked idle subagent must use muted styling, not user-attention amber");
+  assert.notEqual(host.querySelector("[data-avatar-state]")?.getAttribute("data-avatar-state"), "waiting", "parked idle subagent must not trigger waiting user-attention avatar pose");
+  assert.equal(host.querySelector("[data-avatar-state]")?.getAttribute("data-avatar-state"), "idle");
   assert.equal(button("Stop task"), undefined, "parked idle subagent must not appear cancellable");
 
   // Unparked idle subagent displays as Idle and is not cancellable.
   await render(SubagentRow, { bot, parentThreadId: "work", item: { ...baseItem, id: "row-idle", subagentId: "swarm-2", parked: undefined } });
   assert.equal(host.querySelector("[data-subagent-status]")?.getAttribute("data-subagent-status"), "idle");
   assert.match(host.textContent, /Idle/);
+  assert.equal(host.querySelector(".text-attention"), null);
   assert.equal(button("Stop task"), undefined);
 
   // Live subagent update clearing parked flag reverts display to Idle.
@@ -702,12 +706,14 @@ test("parked idle subagent displays as Waiting without becoming cancellable or h
   assert.match(host.textContent, /Idle/);
   assert.equal(button("Stop task"), undefined);
 
-  // Genuinely waiting subagent displays Waiting AND remains cancellable.
+  // Genuinely waiting subagent displays Waiting with attention styling AND remains cancellable.
   await act(async () => {
     useApp.setState({ bots: { lab: bot }, threadData: {} });
   });
   await render(SubagentRow, { bot, parentThreadId: "work", item: { ...baseItem, id: "row-waiting", subagentId: "swarm-3", status: "waiting", parked: undefined } });
   assert.equal(host.querySelector("[data-subagent-status]")?.getAttribute("data-subagent-status"), "waiting");
+  assert.ok(host.querySelector(".text-attention"), "genuinely waiting subagent gets attention styling");
+  assert.equal(host.querySelector("[data-avatar-state]")?.getAttribute("data-avatar-state"), "waiting");
   assert.ok(button("Stop task"), "genuinely waiting subagent remains cancellable");
 
   // Projection decoding preserves parked while keeping background=false for parked idle children.
