@@ -106,7 +106,7 @@ test("Machines explains where to pair Threebot nodes and copies the generated ad
   gateway = ({ url }) => {
     if (url === "/api/machines?fresh=1") return { machines: [mac], linksSupported: true };
     if (url === "/api/cluster/status") return { enabled: true, primaryUrl, peers: [] };
-    if (url === "/api/cluster/join-code") return { code: inviteCode, expiresAt, primaryUrl };
+    if (url === "/api/cluster/join-code") return { code: inviteCode, expiresAt, primaryUrl, primaryUrlAccess: "private" };
     return {};
   };
   await render(h(MachinesPane, { save: async () => true }));
@@ -114,11 +114,27 @@ test("Machines explains where to pair Threebot nodes and copies the generated ad
   assert.match(host.textContent, /Sync Bot profiles, memory, context snapshots and encrypted Vault between Threebot installations/);
   assert.match(host.textContent, /Generate a code on your primary Threebot node\. On the other machine, open Join another node/);
   await click(byText("button", "Generate join code"));
+  assert.match(host.textContent, /This node’s private address/);
   assert.match(host.textContent, /primary\.tail\.ts\.net:9443/);
   assert.ok(host.textContent.includes(inviteCode));
   await click(byText("button", "Copy address"));
   await click(byText("button", "Copy code"));
   assert.deepEqual(writeText.mock.calls.map((call) => call.arguments), [[primaryUrl], [inviteCode]]);
+});
+
+test("Machines explains the required configuration when a join address is public", async () => {
+  gateway = ({ url }) => {
+    if (url === "/api/cluster/status") return { enabled: true, primaryUrl, peers: [] };
+    if (url === "/api/cluster/join-code") return { code: inviteCode, expiresAt, primaryUrl: "https://gateway.example", primaryUrlAccess: "public" };
+    if (url === "/api/machines?fresh=1") return { machines: [mac], linksSupported: true };
+    return {};
+  };
+  await render(h(MachinesPane, { save: async () => true }));
+  await click(byText("button", "Generate join code"));
+  assert.match(host.textContent, /This node’s public address/);
+  assert.match(host.textContent, /set THREEBOT_CLUSTER_PEER_ORIGINS on each node to the other node’s exact HTTPS origin/);
+  assert.ok(byText("button", "Copy address"));
+  assert.ok(byText("button", "Copy code"));
 });
 
 test("Machines keeps the join code visible when this node has no private address", async () => {

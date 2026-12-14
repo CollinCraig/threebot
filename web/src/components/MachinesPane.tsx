@@ -157,7 +157,7 @@ function ClusterSyncGroup({ machines }: { machines: Machine[] }) {
 
   if (!cluster?.enabled) return null;
 
-  const primaryUrl = joinCode?.primaryUrl === undefined ? cluster.primaryUrl : joinCode.primaryUrl;
+  const { primaryUrl, primaryUrlAccess } = joinCode?.primaryUrl === undefined ? cluster : joinCode;
   const candidates = machines.flatMap((machine) => {
     if (machine.local || machine.threebotStatus !== "detected" || !machine.threebotUrl) return [];
     try {
@@ -215,10 +215,12 @@ function ClusterSyncGroup({ machines }: { machines: Machine[] }) {
       <div className="space-y-2 border-t border-line px-5 py-3 text-[12.5px]">
         <div className="text-muted">On the other machine, use this address and one-time code within 10 minutes.</div>
         {primaryUrl ? <div className="flex flex-wrap items-center gap-2">
-          <span>This node’s address</span>
+          <span>{primaryUrlAccess === "private" ? "This node’s private address" : primaryUrlAccess === "public" ? "This node’s public address" : "This node’s address"}</span>
           <span className="select-all break-all font-mono">{primaryUrl}</span>
           <Pill variant="soft" onClick={() => copy(primaryUrl, "Address copied")}>Copy address</Pill>
         </div> : <div className="text-muted">No private HTTPS address is configured for this node. Set one up in Remote access before joining from another machine.</div>}
+        {primaryUrlAccess === "public" && <div className="text-muted">Before joining over public HTTPS, set <code>THREEBOT_CLUSTER_PEER_ORIGINS</code> on each node to the other node’s exact HTTPS origin.</div>}
+        {primaryUrlAccess === "unverified" && <div className="text-muted">This node could not verify the address. Use a private HTTPS address that the other machine can reach.</div>}
         <div className="flex flex-wrap items-center gap-2">
           <span className="select-all font-mono text-[14px] font-medium">{joinCode.code}</span>
           <Pill variant="soft" onClick={() => copy(joinCode.code, "Code copied")}>Copy code</Pill>

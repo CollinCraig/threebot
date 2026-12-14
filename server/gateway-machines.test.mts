@@ -144,26 +144,29 @@ test("a gateway without a local token reads and maintains Bots on their paired T
   }
 });
 
-test("cluster status and join-code advertise the configured Threebot HTTPS origin before any peer joins", async (t) => {
-  const root = await home(t);
-  const primaryUrl = "https://primary.tail.ts.net:9443";
-  const node = await start(root, { APP_URL: primaryUrl + "/app/" });
-  try {
-    const status = await node.request("/api/cluster/status");
-    assert.equal(status.enabled, true);
-    assert.deepEqual(status.peers, []);
-    assert.equal(status.primaryUrl, primaryUrl);
-    assert.equal(status.activeJoinCode, null);
-    const invite = await node.request("/api/cluster/join-code", "POST");
-    assert.equal(invite.primaryUrl, primaryUrl);
-    assert.equal(invite.clusterId, status.clusterId);
-    assert.match(invite.code, /^TB-(?:[A-F0-9]{6}-){2}[A-F0-9]{6}$/);
-    assert.deepEqual((await node.request("/api/cluster/status")).activeJoinCode, { expiresAt: invite.expiresAt });
-  } finally {
-    // Close SQLite and the child process before home() removes the fixture on Windows.
-    await node.stop();
-  }
-});
+for (const [access, primaryUrl] of [["private", "https://192.168.10.11:9443"], ["public", "https://1.1.1.1:9443"]]) {
+  test(`cluster status and join-code advertise the configured ${access} HTTPS origin`, async (t) => {
+    const root = await home(t);
+    const node = await start(root, { APP_URL: primaryUrl + "/app/" });
+    try {
+      const status = await node.request("/api/cluster/status");
+      assert.equal(status.enabled, true);
+      assert.deepEqual(status.peers, []);
+      assert.equal(status.primaryUrl, primaryUrl);
+      assert.equal(status.primaryUrlAccess, access);
+      assert.equal(status.activeJoinCode, null);
+      const invite = await node.request("/api/cluster/join-code", "POST");
+      assert.equal(invite.primaryUrl, primaryUrl);
+      assert.equal(invite.primaryUrlAccess, access);
+      assert.equal(invite.clusterId, status.clusterId);
+      assert.match(invite.code, /^TB-(?:[A-F0-9]{6}-){2}[A-F0-9]{6}$/);
+      assert.deepEqual((await node.request("/api/cluster/status")).activeJoinCode, { expiresAt: invite.expiresAt });
+    } finally {
+      // Close SQLite and the child process before home() removes the fixture on Windows.
+      await node.stop();
+    }
+  });
+}
 
 test("the node address uses active per-machine Serve and rejects a shared or inactive address", () => {
   const url = "https://primary.tail.ts.net:9443";

@@ -9,6 +9,7 @@ import type { AuditInput } from "../db.mts";
 import { remoteNodeOrigin, type Machine } from "../machines.mts";
 import type { HandoffService } from "../handoff.mts";
 import type { NodeSync } from "../node-sync.mts";
+import { isPrivatePeerAddress, resolvePeerAddresses } from "../peer-network.mts";
 import type { T3StreamHandle } from "../t3-adapter.mts";
 import { T3ToolError } from "../t3-mcp.mts";
 
@@ -212,21 +213,27 @@ export function createMachineRoutes({
   });
 
   // ---------- Threebot peer node cluster management ----------
-  async function primaryNodeUrl() {
+  async function primaryNodeAddress() {
     const self = await selfNodeInfo?.().catch(() => null);
-    return self ? remoteNodeOrigin(self.url) : null;
+    const primaryUrl = self ? remoteNodeOrigin(self.url) : null;
+    if (!primaryUrl) return { primaryUrl, primaryUrlAccess: null };
+    const addresses = await resolvePeerAddresses(new URL(primaryUrl), { allowPublic: true }).catch(() => null);
+    const primaryUrlAccess = addresses
+      ? addresses.every(({ address }) => isPrivatePeerAddress(address)) ? "private" : "public"
+      : "unverified";
+    return { primaryUrl, primaryUrlAccess };
   }
 
   router.get("/api/cluster/status", async ({ res }) => {
     if (!nodeSync) return send(res, 200, { enabled: false, peers: [] }, { "cache-control": "no-store" });
-    const [status, primaryUrl] = await Promise.all([nodeSync.status(), primaryNodeUrl()]);
-    return send(res, 200, { enabled: true, ...status, primaryUrl }, { "cache-control": "no-store" });
+    const [status, address] = await Promise.all([nodeSync.status(), primaryNodeAddress()]);
+    return send(res, 200, { enabled: true, ...status, ...address }, { "cache-control": "no-store" });
   });
 
   router.post("/api/cluster/join-code", async ({ res }) => {
     if (!nodeSync) return send(res, 409, { error: "Cluster sync is not enabled." });
-    const primaryUrl = await primaryNodeUrl();
-    return send(res, 200, { ...(await nodeSync.createJoinCode()), primaryUrl }, { "cache-control": "no-store" });
+    const address = await primaryNodeAddress();
+    return send(res, 200, { ...(await nodeSync.createJoinCode()), ...address }, { "cache-control": "no-store" });
   });
 
   router.post("/api/cluster/join", async ({ req, res }) => {

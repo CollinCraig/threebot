@@ -591,6 +591,27 @@ test("a known gateway remains unreachable during a Serve metadata timeout", asyn
   assert.equal(unreachable.threebotHttpStatus, undefined);
 });
 
+test("a confirmed linked host keeps its healthy gateway when an optional Serve port times out", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-optional-serve-timeout-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const t3 = `https://${windowsHost}:9443`;
+  const gateway = `https://${windowsHost}:8443`;
+  const pending = `https://${windowsHost}:8444`;
+  const net = network({ [t3]: windows }, { [gateway]: "0.1.53", [pending]: "0.1.56" });
+  const machines = createMachines({ ...windowsDiscovery, appDir,
+    tailscalePeers: async () => [windowsPeer], listLinks: async () => [link("win", "Windows", "reachable", [t3])],
+    fetcher: async (url, init) => {
+      if (url === pending + "/.well-known/t3/environment") await delay(5000, undefined, { signal: init.signal ?? undefined });
+      return net.fetcher(url, init);
+    },
+  });
+  const [, machine] = (await machines.list()).machines;
+  assert.equal(machine.threebotStatus, "detected");
+  assert.equal(machine.threebotUrl, gateway);
+  assert.ok(net.asked.includes(gateway + "/api/health"));
+  assert.ok(!net.asked.includes(pending + "/api/health"));
+});
+
 test("a first health timeout is unknown until health checks can finish", async (t) => {
   const appDir = await mkdtemp(path.join(tmpdir(), "machines-health-timeout-"));
   t.after(() => rm(appDir, { recursive: true, force: true }));
