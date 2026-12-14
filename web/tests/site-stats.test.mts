@@ -155,7 +155,7 @@ test('the bundled data.json is a valid, empty schema-1 aggregate, and the deploy
   assert.ok(workflow.includes('cp -R web/public/welcome/stats _site/stats'));
   assert.match(workflow, /curl -fsSL --max-time 15 "https:\/\/stats\.swk\.tools\/v1\/public" -o "\$live"/);
   assert.match(workflow, /d\.schema === 1 && Array\.isArray\(d\.days\) && d\.days\.length > 0/);
-  assert.match(workflow, /cp "\$live" _site\/stats\/data\.json\n\s*cp "\$live" _site\/welcome\/stats\/data\.json\n\s*else\n\s*echo "Live public stats unavailable or invalid; keeping the bundled snapshot\."/);
+  assert.match(workflow, /cp "\$live" _site\/stats\/data\.json\r?\n\s*cp "\$live" _site\/welcome\/stats\/data\.json\r?\n\s*else\r?\n\s*echo "Live public stats unavailable or invalid; keeping the bundled snapshot\."/);
   assert.match(workflow, /softwareVersion[^\n]*_site\/stats\/index\.html _site\/welcome\/stats\/index\.html/);
   // The public site lists it for search engines and agents.
   assert.ok(read('sitemap.xml').includes('<loc>https://threebot.dev/stats/</loc>'));
