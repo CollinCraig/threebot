@@ -464,7 +464,7 @@ function RunningNow({ items }: { items: BoardItem[] }) {
           const extra = helpers(thread.id);
           return (
             <li key={thread.id} className="projects-row">
-              {owner ? <ActivityAvatar threadId={thread.id} status={state === "waiting" ? "waiting" : "running"} shape={owner.shape} color={owner.color} picture={owner.avatarImage} petdex={owner.avatarPetdex} size={20} /> : <span className={clsx("projects-dot", state === "waiting" ? "projects-dot-wait" : "projects-dot-ok", "projects-live-dot")} aria-hidden="true" />}
+              {owner ? <ActivityAvatar threadId={thread.id} status={state === "waiting" ? "waiting" : "running"} shape={owner.shape} color={owner.color} picture={owner.avatarImage} petdex={owner.avatarPetdex} animation={owner.avatarAnimation} size={20} /> : <span className={clsx("projects-dot", state === "waiting" ? "projects-dot-wait" : "projects-dot-ok", "projects-live-dot")} aria-hidden="true" />}
               <button className="flex min-w-0 flex-1 flex-col text-left" disabled={!owner} onClick={() => owner && selectThread(owner, thread.id)}>
                 <span className="min-w-0 truncate text-[13.5px]">{thread.title || t("projects.untitledThread")}</span>
                 <span className="truncate text-[12px] text-muted">{[owner?.name ?? projects[thread.projectId]?.title, extra ? t("projects.helperCount", { count: extra }) : null, thread.latestRunStartedAt ? t("projects.startedAgo", { when: timeAgo(thread.latestRunStartedAt, now, t, format) }) : null].filter(Boolean).join(" · ")}</span>
@@ -588,7 +588,7 @@ function EmptyBoard({ onAdd }: { onAdd: (kind: Kind) => void }) {
   const main = Object.values(bots).find((bot) => bot.primary && !bot.hidden) ?? Object.values(bots).find((bot) => !bot.hidden);
   return (
     <div className="mx-auto flex max-w-[460px] flex-col items-center px-6 pt-16 pb-10 text-center">
-      {main ? <Avatar shape={main.shape} color={main.color} material={main.material} picture={main.avatarImage} petdex={main.avatarPetdex} size={64} state="happy" /> : <FolderKanban size={40} className="text-muted" />}
+      {main ? <Avatar shape={main.shape} color={main.color} material={main.material} picture={main.avatarImage} petdex={main.avatarPetdex} animation={main.avatarAnimation} size={64} state="happy" /> : <FolderKanban size={40} className="text-muted" />}
       <h2 className="mt-5 text-[20px] font-semibold tracking-tight">{t("projects.empty.title")}</h2>
       <p className="mt-2 text-[14px] text-muted">{t("projects.empty.body")}</p>
       {main && <Pill className="mt-6 h-10 px-5 text-[14px]" onClick={() => askBot(main, setupRequestText(t))}><Sparkles size={15} />{t("projects.empty.askBot", { name: main.name })}</Pill>}
@@ -661,7 +661,7 @@ function ItemPanel({ item, itemsById, narrow }: { item: BoardItem; itemsById: Re
     try { await navigator.clipboard.writeText(itemUrl(item.id)); toast(t("common.linkCopied")); } catch { toast(itemUrl(item.id)); }
   };
   const visibleBots = Object.values(bots).filter((bot) => !bot.hidden).sort((a, b) => Number(b.primary) - Number(a.primary) || a.name.localeCompare(b.name));
-  const askMenu = (x: number, y: number) => setMenu({ x, y, items: visibleBots.map((bot) => ({ label: bot.name, icon: <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={16} />, onSelect: () => askBot(bot, askAboutText(item, t)) })) });
+  const askMenu = (x: number, y: number) => setMenu({ x, y, items: visibleBots.map((bot) => ({ label: bot.name, icon: <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={16} />, onSelect: () => askBot(bot, askAboutText(item, t)) })) });
   const moreMenu = (x: number, y: number) => setMenu({ x, y, items: [
     { label: item.pinned ? t("common.unpin") : t("common.pinToTop"), icon: item.pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => void save({ id: item.id, pinned: !item.pinned }, t) },
     { label: t("common.copyLink"), icon: <Copy size={14} />, onSelect: () => void copy() },
@@ -944,7 +944,7 @@ function LinkRow({ link, itemsById, onRemove }: { link: BoardLink; itemsById: Re
     else if (link.environmentId) href = `/api/thread-link?environmentId=${encodeURIComponent(link.environmentId)}&threadId=${encodeURIComponent(link.threadId)}`;
   } else if (link.type === "bot") {
     const bot = bots[link.slug];
-    icon = bot ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={18} /> : <BotIcon size={14} className="text-muted" />;
+    icon = bot ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={18} /> : <BotIcon size={14} className="text-muted" />;
     label ||= bot?.name ?? link.slug;
     detail = t("nav.commandPalette.kindBot");
     if (bot) action = () => select(bot.slug);
@@ -966,7 +966,7 @@ function LinkRow({ link, itemsById, onRemove }: { link: BoardLink; itemsById: Re
     const bot = link.environmentId ? undefined : Object.values(bots).find((b) => b.projectId === link.projectId);
     label ||= bot?.name ?? projects[link.projectId]?.title ?? t("projects.links.t3Project");
     detail = link.environmentId ? t("projects.links.t3ProjectRemote") : bot ? t("nav.commandPalette.kindBot") : t("projects.links.t3Project");
-    icon = bot ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={18} /> : <FolderGit2 size={14} className="text-muted" />;
+    icon = bot ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={18} /> : <FolderGit2 size={14} className="text-muted" />;
     if (bot) action = () => select(bot.slug);
   }
   const content = <><span className="grid size-5 shrink-0 place-items-center">{icon}</span><span className="min-w-0 flex-1 truncate text-[13.5px]">{label}</span>{detail && <span className="max-w-[45%] shrink-0 truncate text-[12px] text-muted">{detail}</span>}</>;

@@ -31,7 +31,8 @@ import {
   type AdoptedFile,
 } from "./adopted-bots.mts";
 import { avatarColorPatch } from "../shared/avatar-color.mts";
-import { avatarImagePatch, decodeAvatarImage, storeAvatarImage } from "./avatar-images.mts";
+import { avatarImagePatch, decodeAvatarImage, storeAvatarImage, storeAvatarMedia } from "./avatar-images.mts";
+import { avatarAnimationPatch, decodeAvatarAnimation } from "./avatar-animation.mts";
 import { avatarPetdexPatch, decodePetdexSheet } from "./avatar-petdex.mts";
 import { ensureBotGitRepo } from "./bot-git.mts";
 import { clearBotMcpViaT3, syncBotMcpViaT3 } from "./bot-mcp-t3.mts";
@@ -100,6 +101,8 @@ export type NewBot = {
   avatarDefinition?: unknown;
   avatarImage?: unknown;
   avatarPetdex?: unknown;
+  avatarAnimation?: unknown;
+  avatarCrop?: unknown;
   section?: string | null;
   pinned?: unknown;
   primary?: unknown;
@@ -273,7 +276,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       await policyStore.set(slug, policyPatch);
     }
     const normalized = objectAvatarPatch(colorPatch(metadataPatch));
-    const saved = await mainBots.save(slug, await avatarPetdexPatch(bot, await avatarImagePatch(bot, normalized)));
+    const saved = await mainBots.save(slug, await avatarAnimationPatch(bot, await avatarPetdexPatch(bot, await avatarImagePatch(bot, normalized))));
     const effective = await withBotPolicy(saved);
     events.emit("bots", { action: "updated", slug });
     return effective;
@@ -757,7 +760,9 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     await getSettings();
     const picture = cleaned.avatarImage == null ? null : await decodeAvatarImage(cleaned.avatarImage);
     const petdex = cleaned.avatarPetdex == null ? null : await decodePetdexSheet(cleaned.avatarPetdex);
+    const animation = cleaned.avatarAnimation == null ? null : await decodeAvatarAnimation(cleaned.avatarAnimation, cleaned.avatarCrop);
     if (petdex && !picture) throw Object.assign(new Error("A Petdex pet needs its still picture"), { status: 400 });
+    if (animation && !picture) throw Object.assign(new Error("An animated avatar needs its still picture"), { status: 400 });
     const slug = await freeSlug(cleaned.name ?? "bot");
     const dir = botDir(slug);
     if (seed) {
@@ -782,6 +787,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
         ...(cleaned.avatarDefinition ? { avatarDefinition: cleaned.avatarDefinition } : {}),
         ...(petdex ? { avatarPetdex: await storeAvatarImage({ workspaceRoot: dir, slug }, petdex) } : {}),
         ...(picture ? { avatarImage: await storeAvatarImage({ workspaceRoot: dir, slug }, picture) } : {}),
+        ...(animation ? { avatarAnimation: await storeAvatarMedia({ workspaceRoot: dir, slug }, "webp", animation) } : {}),
         section: cleaned.section ?? null,
         pinned: Boolean(cleaned.pinned),
         hidden: false,

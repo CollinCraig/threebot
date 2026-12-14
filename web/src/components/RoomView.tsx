@@ -300,7 +300,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             <p className="fade-up mt-1.5 pl-9 text-[11.5px] text-faint">{t("rooms.memberPassed", { name: row.reply.member.name })}</p>
           ) : row.kind === "card" ? (
             <div id={`room-card:${row.id}`} className="fade-up mt-3 flex scroll-mt-24 items-start gap-2">
-              <Avatar shape={row.member.shape} color={row.member.color} picture={row.member.avatarImage} petdex={row.member.avatarPetdex} size={26} />
+              <Avatar shape={row.member.shape} color={row.member.color} picture={row.member.avatarImage} petdex={row.member.avatarPetdex} animation={row.member.avatarAnimation} size={26} />
               <div className="min-w-0 w-full max-w-[85%]">
                 <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
                   <span className="text-[12.5px] font-medium" style={{ color: botTextColor(row.member.color) }}>{row.member.name}</span>
@@ -317,7 +317,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             </div>
           ) : row.kind === "delegated" ? (
             <div className="fade-up mt-2 flex items-start gap-2">
-              <Avatar shape={row.row.member.shape} color={row.row.member.color} picture={row.row.member.avatarImage} petdex={row.row.member.avatarPetdex} size={26} />
+              <Avatar shape={row.row.member.shape} color={row.row.member.color} picture={row.row.member.avatarImage} petdex={row.row.member.avatarPetdex} animation={row.row.member.avatarAnimation} size={26} />
               <div className="min-w-0 flex-1">
                 <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
                   <span className="text-[12.5px] font-medium" style={{ color: botTextColor(row.row.member.color) }}>{row.row.member.name}</span>
@@ -354,7 +354,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             </div>
           ) : (
             <div className="fade-up mt-3 flex items-start gap-2">
-              <Avatar shape={row.reply.member.shape} color={row.reply.member.color} picture={row.reply.member.avatarImage} petdex={row.reply.member.avatarPetdex} size={26} />
+              <Avatar shape={row.reply.member.shape} color={row.reply.member.color} picture={row.reply.member.avatarImage} petdex={row.reply.member.avatarPetdex} animation={row.reply.member.avatarAnimation} size={26} />
               <div className="min-w-0 flex-1">
                 <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
                   <span className="text-[12.5px] font-medium" style={{ color: botTextColor(row.reply.member.color) }}>{row.reply.member.name}</span>
@@ -370,7 +370,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
 
           {answering.map((member) => (
             <div key={`answering:${member.slug}`} className="fade-up flex items-center gap-2 py-2 pl-1 text-[13px]">
-              <Avatar shape={member.shape} color={member.color} picture={member.avatarImage} petdex={member.avatarPetdex} size={20} />
+              <Avatar shape={member.shape} color={member.color} picture={member.avatarImage} petdex={member.avatarPetdex} animation={member.avatarAnimation} size={20} />
               <span className="shimmer-text">{waiting.has(member.slug) ? t("rooms.memberWaiting", { name: member.name }) : t("rooms.memberAnswering", { name: member.name })}</span>
             </div>
           ))}
@@ -631,7 +631,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
                       className="inline-flex items-center gap-1 rounded-full border border-line bg-card px-1.5 py-0.5 hover:bg-hover"
                     >
                       {item.member
-                        ? <Avatar shape={item.member.shape} color={item.member.color} picture={item.member.avatarImage} petdex={item.member.avatarPetdex} size={13} />
+                        ? <Avatar shape={item.member.shape} color={item.member.color} picture={item.member.avatarImage} petdex={item.member.avatarPetdex} animation={item.member.avatarAnimation} size={13} />
                         : <Users size={12} className="text-muted" />}
                       <span style={item.member ? { color: botTextColor(item.member.color) } : undefined}>{item.name}</span>
                       <X size={11} className="text-faint" />

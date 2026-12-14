@@ -13,6 +13,8 @@ export type Bot = {
   material?: AvatarMaterialName;
   avatarImage?: string | null;
   avatarPetdex?: string | null;
+  /** The animated WebP the still was cropped from; stored and served by the gateway. */
+  avatarAnimation?: string | null;
   /** The Bot's own object look, for `shape: "object:<its id>"`. Unvalidated until read through objectAvatars. */
   avatarDefinition?: unknown;
   section: string | null;

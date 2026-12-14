@@ -135,8 +135,8 @@ export function ComputerView({ bot, threadId, variant, actions }: { bot: Bot; th
   const detail = tab ? pinned ? t("computer.pinned") : t("computer.following", { name: bot.name }) : null;
   const linked = !!threadTarget(threadId).environmentId;
   const avatar = controlling
-    ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={full ? 28 : 22} state="waiting" />
-    : <ActivityAvatar threadId={threadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={full ? 28 : 22} />;
+    ? <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={full ? 28 : 22} state="waiting" />
+    : <ActivityAvatar threadId={threadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={full ? 28 : 22} />;
   const button = clsx("inline-flex shrink-0 items-center gap-2 rounded-full border border-white/15 bg-white/10 text-white disabled:opacity-40", full ? "min-h-11 px-4 text-[15px]" : "min-h-9 px-3 text-[13px]");
   const label = full ? t("computer.dialogLabel", { name: bot.name }) : t("computer.panelLabel", { name: bot.name });
   return <div ref={root} role={full ? "dialog" : "region"} aria-modal={full || undefined} aria-label={label}
@@ -199,7 +199,7 @@ function DesktopView({ bot, url }: { bot: Bot; url: string }) {
   return <div role="dialog" aria-modal="true" aria-label={t("computer.desktopLabel", { name: bot.name })} className="computer-fullscreen fixed inset-0 z-50 flex flex-col bg-black text-white" style={{ paddingTop: "env(safe-area-inset-top)", paddingRight: "env(safe-area-inset-right)", paddingBottom: "env(safe-area-inset-bottom)", paddingLeft: "env(safe-area-inset-left)" }}>
     <header className="flex min-h-16 shrink-0 items-center gap-3 px-4 py-3">
       <button type="button" aria-label={t("computer.backToChat")} onClick={close} className="grid size-11 shrink-0 place-items-center rounded-full border border-white/15 bg-white/10"><ArrowLeft size={23} /></button>
-      <ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} size={28} />
+      <ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={28} />
       <span className="min-w-0 flex-1 truncate text-[18px]">{bot.name}</span>
       <a href={url} target="_blank" rel="noreferrer" className="shrink-0 rounded-full border border-white/15 bg-white/10 px-4 py-2 text-[13px]">{t("computer.openInNewTab")}</a>
     </header>

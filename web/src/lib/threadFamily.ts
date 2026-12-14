@@ -136,7 +136,7 @@ export function variantShape(parent: string, id: string) {
   return shapes[hash % shapes.length];
 }
 
-export function threadIdentity(bot: Bot, threadId: string, threads: Record<string, ThreadShell>): Pick<Bot, "name" | "shape" | "color" | "avatarImage" | "avatarPetdex" | "material"> {
+export function threadIdentity(bot: Bot, threadId: string, threads: Record<string, ThreadShell>): Pick<Bot, "name" | "shape" | "color" | "avatarImage" | "avatarPetdex" | "avatarAnimation" | "material"> {
   const ancestors: string[] = [];
   const seen = new Set<string>();
   let current: string | null = threadId;
@@ -147,7 +147,7 @@ export function threadIdentity(bot: Bot, threadId: string, threads: Record<strin
   }
   let shape = bot.shape;
   for (const id of ancestors) shape = variantShape(shape, id);
-  return { name: threadId === bot.mainThreadId ? bot.name : threads[threadId]?.title || "Subagent", shape, color: bot.color, material: bot.material, ...(threadId === bot.mainThreadId && bot.avatarImage ? { avatarImage: bot.avatarImage } : {}), ...(threadId === bot.mainThreadId && bot.avatarPetdex ? { avatarPetdex: bot.avatarPetdex } : {}) };
+  return { name: threadId === bot.mainThreadId ? bot.name : threads[threadId]?.title || "Subagent", shape, color: bot.color, material: bot.material, ...(threadId === bot.mainThreadId && bot.avatarImage ? { avatarImage: bot.avatarImage } : {}), ...(threadId === bot.mainThreadId && bot.avatarPetdex ? { avatarPetdex: bot.avatarPetdex } : {}), ...(threadId === bot.mainThreadId && bot.avatarAnimation ? { avatarAnimation: bot.avatarAnimation } : {}) };
 }
 
 export function localAncestors(threadId: string, threads: Record<string, ThreadShell>) {

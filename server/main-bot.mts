@@ -333,6 +333,8 @@ export function createMainBotRegistry({
       // A new still without a new sheet means the pet is gone, or the animation would disagree with the picture.
       const stored: Record<string, unknown> = { ...current };
       if (stored.avatarPetdex && "avatarImage" in clean && !("avatarPetdex" in clean) && clean.avatarImage !== stored.avatarImage) Object.assign(next, { avatarPetdex: null });
+      // The same for the animation: a new still without a new animation would play over the wrong picture.
+      if (stored.avatarAnimation && "avatarImage" in clean && !("avatarAnimation" in clean) && clean.avatarImage !== stored.avatarImage) Object.assign(next, { avatarAnimation: null });
       // The loader skips a record with the wrong field types, so never write one.
       const problem = metadataProblem(withoutDerived(next));
       if (problem) throw failure(problem, 400);
