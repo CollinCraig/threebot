@@ -46,7 +46,7 @@ public final class GatewayClient: @unchecked Sendable {
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 15
-        session = URLSession(configuration: configuration, delegate: RedirectRefuser(), delegateQueue: nil)
+        session = URLSession(configuration: configuration, delegate: RedirectRefuser(origin: origin), delegateQueue: nil)
     }
 
     deinit { session.finishTasksAndInvalidate() }
@@ -116,6 +116,16 @@ public final class GatewayClient: @unchecked Sendable {
 
 /// Hands every redirect back as the response itself.
 private final class RedirectRefuser: NSObject, URLSessionTaskDelegate {
+    let origin: GatewayOrigin
+    init(origin: GatewayOrigin) { self.origin = origin }
+
+    #if canImport(Security) && canImport(CryptoKit)
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        origin.answer(challenge, completion: completionHandler)
+    }
+    #endif
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)

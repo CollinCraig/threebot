@@ -959,11 +959,15 @@ setTimeout(() => void projectLocalBotSkills(), 3_000).unref();
 await auth.bootTailnet();
 if (!secondaryProfile) auth.remoteAccess.boot().catch((e) => console.error("remote access", e));
 
+const closeMacWiFi = !secondaryProfile && process.platform === "darwin" && process.env.THREEBOT_MAC_HOST === "1"
+  ? (await import("./mac-wifi.mts")).macHostControl(server, dataRoot, auth.passwordRequired, stopGateway)
+  : undefined;
 const pidFile = path.join(dataRoot, "gateway.pid");
 let stopping = false;
 function stopGateway() {
   if (stopping) return;
   stopping = true;
+  closeMacWiFi?.();
   server.close();
   server.closeAllConnections();
   for (const socket of auth.upgraded) socket.destroy();

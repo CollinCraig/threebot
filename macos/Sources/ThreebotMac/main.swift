@@ -1,6 +1,9 @@
 import AppKit
 import UserNotifications
 import WebKit
+#if SWIFT_PACKAGE
+import ThreebotCore
+#endif
 
 /// An IPv6 host without URL brackets, so `[::1]` and `::1` compare equal.
 func unbracketed(_ host: String) -> String {
@@ -103,14 +106,21 @@ private let notificationScript = """
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate,
     WKScriptMessageHandlerWithReply, UNUserNotificationCenterDelegate, NSWindowDelegate {
-    private let gateway = gatewayURL()
+    var gateway = gatewayURL()
+    let host = LocalHost()
+    var remote: GatewayOrigin?
+    var statusItem: NSStatusItem?
+    var busy = false
+    var signingIn = false
+
+    func applicationWillTerminate(_ notification: Notification) { host.stop() }
     private var notificationPermission = "default"
     // Page notification id -> macOS request identifier. A reused tag replaces the earlier entry.
-    private var notificationRequests: [String: String] = [:]
-    private var window: NSWindow!
-    private var webView: WKWebView!
-    private var popupViews: [ObjectIdentifier: WKWebView] = [:]
-    private var documentWindows: [NSWindow] = []
+    var notificationRequests: [String: String] = [:]
+    var window: NSWindow!
+    var webView: WKWebView!
+    var popupViews: [ObjectIdentifier: WKWebView] = [:]
+    var documentWindows: [NSWindow] = []
     private var downloads: [ObjectIdentifier: WKDownload] = [:]
     private var downloadDestinations: [ObjectIdentifier: (temporary: URL, chosen: URL)] = [:]
     private var userNavigation = false
@@ -118,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         createMenus()
+        installStatusItem()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         // The Connect Apps popup must start from a user gesture.
@@ -148,14 +159,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.activate(ignoringOtherApps: true)
         // UserNotifications needs an app bundle; a bare `swift run` binary loads without it.
         guard Bundle.main.bundleIdentifier != nil else {
-            webView.load(URLRequest(url: gateway))
+            Task { await startup() }
             return
         }
         UNUserNotificationCenter.current().delegate = self
         webView.configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "threebotNotifications")
         Task {
             await refreshNotificationPermission()
-            webView.load(URLRequest(url: gateway))
+            await startup()
         }
     }
 
@@ -194,7 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard message.frameInfo.isMainFrame, message.webView === webView,
               origin.protocol == gateway.scheme, unbracketed(origin.host) == unbracketed(gateway.host ?? ""),
               // WebKit reports the scheme's default port as 0.
-              (origin.port == 0 ? 80 : origin.port) == (gateway.port ?? 80),
+              (origin.port == 0 ? (origin.protocol == "https" ? 443 : 80) : origin.port) == (gateway.port ?? (gateway.scheme == "https" ? 443 : 80)),
               let body = message.body as? [String: Any], let action = body["action"] as? String else {
             replyHandler(nil, "Not allowed")
             return
@@ -271,6 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About Threebot", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
+        addHostMenu(to: appMenu)
         appMenu.addItem(withTitle: "Hide Threebot", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
@@ -330,8 +342,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc private func zoomOut() { webView.pageZoom = max(0.5, webView.pageZoom - 0.1) }
     @objc private func actualSize() { webView.pageZoom = 1 }
 
-    private func isSameOrigin(_ url: URL) -> Bool {
-        url.scheme == gateway.scheme && url.host == gateway.host && url.port == gateway.port
+    func isSameOrigin(_ url: URL) -> Bool {
+        remote?.matches(url) ?? (url.scheme == gateway.scheme && url.host == gateway.host && url.port == gateway.port)
     }
 
     private func isLocalBlob(_ url: URL) -> Bool {
@@ -339,7 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return isSameOrigin(inner)
     }
 
-    private func disposePopup(_ view: WKWebView) {
+    func disposePopup(_ view: WKWebView) {
         guard popupViews.removeValue(forKey: ObjectIdentifier(view)) != nil else { return }
         view.stopLoading()
         view.navigationDelegate = nil
@@ -355,7 +367,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         let blankPopup = url.absoluteString == "about:blank" && (popup || action.targetFrame == nil)
         let inlineDocument = !topLevel && ["about:blank", "about:srcdoc"].contains(url.absoluteString)
-        if blankPopup || inlineDocument {
+        if let remote, view === webView, topLevel, WebPolicy(origin: remote).isSignInPage(url) { signingIn = true }
+        if view === webView && signingIn && url.scheme == "https" && !isSameOrigin(url) && action.targetFrame != nil {
+            decisionHandler(.allow)
+        } else if blankPopup || inlineDocument {
             decisionHandler(.allow)
         } else if isSameOrigin(url) || isLocalBlob(url) {
             // Same-site popup destinations reuse the visible app window.
@@ -438,7 +453,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if response.isForMainFrame, view === webView, let url = response.response.url, isSameOrigin(url) { signingIn = false }
         if response.isForMainFrame, let url = response.response.url,
+           !(view === webView && signingIn && url.scheme == "https"),
            !isSameOrigin(url), !isLocalBlob(url), url.absoluteString != "about:blank" {
             decisionHandler(.cancel)
             if userNavigation && ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
@@ -465,13 +482,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         showingLoadError = true
         let alert = NSAlert()
         alert.messageText = "Threebot could not load"
-        alert.informativeText = "The local Threebot service must be running at \(gateway.absoluteString)."
+        alert.informativeText = "Check the connection to \(gateway.absoluteString)."
         alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: "Choose Server…")
         alert.addButton(withTitle: "Cancel")
         alert.beginSheetModal(for: window) { [weak self] result in
             guard let self else { return }
             self.showingLoadError = false
-            if result == .alertFirstButtonReturn { self.webView.load(URLRequest(url: self.gateway)) }
+            if result == .alertFirstButtonReturn { Task { await self.launch(self.remote) } }
+            else if result == .alertSecondButtonReturn { self.chooseServer() }
         }
     }
 

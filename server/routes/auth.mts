@@ -1,4 +1,5 @@
 // Authentication routes: /api/login, /api/logout, /api/session.
+import { TLSSocket } from "node:tls";
 import type { IncomingMessage } from "node:http";
 import { randomBytes } from "node:crypto";
 import { createLoginLimiter, type LoginLimiter } from "../auth-limiter.mts";
@@ -84,7 +85,7 @@ export function createAuthRoutes({
       );
     }
     const { password } = await readBody(req, 4096);
-    const ok = !(await passwordRequired()) || (await passwordMatches(password));
+    const ok = (!(req.socket instanceof TLSSocket) && !(await passwordRequired())) || (await passwordMatches(password));
     if (!ok) {
       const failure = limiter.recordFailure(key);
       console.warn(`failed login from ${ip}${device ? " (known device)" : ""}`);

@@ -149,6 +149,11 @@ final class WebController: NSObject {
 }
 
 extension WebController: WKNavigationDelegate {
+    func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
+                 completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        policy.origin.answer(challenge, completion: completionHandler)
+    }
+
     func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
         let popup = popups[ObjectIdentifier(view)] != nil

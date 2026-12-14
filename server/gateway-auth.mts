@@ -2,6 +2,7 @@
 // exponential login backoff limiter, and THREEBOT_TRUST_LOCAL helpers.
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, promises as fs, readFileSync } from "node:fs";
+import { TLSSocket } from "node:tls";
 import http, { type IncomingMessage } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import path from "node:path";
@@ -180,6 +181,8 @@ export async function createGatewayAuth({
   const publicPortClosed = (req: IncomingMessage) => exposure.landingOnly && !onTailnet(req, exposure);
 
   async function authed(req: IncomingMessage) {
+    // A direct Wi-Fi client must always have a current password session, even during a settings change.
+    if (req.socket instanceof TLSSocket) return (await passwordRequired()) && validSession(cookies(req)[COOKIE]);
     // Tailscale identity is the only way in on this port, and it counts nowhere else.
     if (onTailnet(req, exposure)) return tailnetUserAllowed(req, exposure);
     // Explicit THREEBOT_TRUST_LOCAL opt-in: only unproxied direct loopback requests with a loopback Host.
