@@ -112,17 +112,19 @@ final class LocalHost {
 
     func enableWiFi() async throws -> GatewayOrigin {
         guard running, let control else { throw HostError("Local Wi-Fi requires the bundled Mac host.") }
-        if let sharedOrigin, let data = try? Data(contentsOf: reply),
-           let current = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-           current["url"] == sharedOrigin.pairingAddress { return sharedOrigin }
         try? FileManager.default.removeItem(at: reply)
         try control.fileHandleForWriting.write(contentsOf: Data("wifi-on\n".utf8))
         for _ in 0..<80 {
             try await Task.sleep(for: .milliseconds(125))
             guard let data = try? Data(contentsOf: reply), let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
-            if let message = result["error"] as? String { throw HostError(message) }
+            if let message = result["error"] as? String {
+                stopAdvertising()
+                throw HostError(message)
+            }
             guard let address = result["url"] as? String, let origin = try? GatewayOrigin.pairing(address),
                   origin.certificateHash != nil else { continue }
+            if sharedOrigin == origin { return origin }
+            stopAdvertising()
             let ad = NetService(domain: "local.", type: "_threebot._tcp.", name: "Threebot · " + origin.host, port: Int32(origin.effectivePort))
             ad.setTXTRecord(NetService.data(fromTXTRecord: ["url": Data(address.utf8)]))
             ad.publish()
@@ -134,17 +136,19 @@ final class LocalHost {
         throw HostError("Could not start Wi-Fi sharing. Check your network and try again.")
     }
 
-    func disableWiFi() {
+    private func stopAdvertising() {
         service?.stop()
         sharedOrigin = nil
         service = nil
+    }
+
+    func disableWiFi() {
+        stopAdvertising()
         try? control?.fileHandleForWriting.write(contentsOf: Data("wifi-off\n".utf8))
     }
 
     func stop() {
-        service?.stop()
-        sharedOrigin = nil
-        service = nil
+        stopAdvertising()
         if let child, child.isRunning { child.terminate() }
         try? control?.fileHandleForWriting.close()
         if child != nil { try? FileManager.default.removeItem(at: reply) }
