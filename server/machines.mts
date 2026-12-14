@@ -62,6 +62,7 @@ type Cached = {
   tailnetAliases?: Record<string, string>;
   tailnetPeerIds?: Record<string, string>;
   pendingTailnetAliases?: string[];
+  selectedTailnetPeer?: { host: string; id: string };
   health?: { status: ThreebotStatus; url?: string; httpStatus?: number; checkedAt: number; candidates: string };
 };
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -444,6 +445,12 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       for (const alias of peerHosts(peer)) registerAlias(alias, normalizedHost(peer.dnsName));
     }
     const peerIds = new Map(peers.map((peer) => [normalizedHost(peer.dnsName), peer.id]));
+    function rememberTailnetHost(entry: Cached, host: string) {
+      entry.tailscaleHost = host;
+      const peerId = peerIds.get(host);
+      if (peerId) entry.selectedTailnetPeer = { host, id: peerId };
+      else if (entry.selectedTailnetPeer?.host !== host) delete entry.selectedTailnetPeer;
+    }
     const rosterAliases = new Set(aliasCandidates.keys());
     for (const { origins, entry } of sources) {
       for (const url of origins) {
@@ -456,6 +463,13 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       const { entry, origins, aliases, pendingAliases } = source;
       const peerIdsByAlias: Record<string, string> = {};
       const invalidateIdentities = new Set<string>();
+      const selectedPeer = entry.selectedTailnetPeer;
+      if (selectedPeer && peerIds.has(selectedPeer.host) && peerIds.get(selectedPeer.host) !== selectedPeer.id) {
+        // Relay-only links have no direct Tailnet URL. Keep the former peer ID until the
+        // replacement identifies itself, even when both peers used the same MagicDNS name.
+        pendingAliases.add(selectedPeer.host);
+        invalidateIdentities.add(selectedPeer.host);
+      }
       for (const url of origins) {
         const host = normalizedHost(url.hostname);
         const reported = aliasCandidates.get(host);
@@ -543,7 +557,8 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
     }
     function peerFor(source: Source) {
       const { entry, origins, link } = source;
-      const cachedHost = entry.tailscaleHost ? normalizedHost(entry.tailscaleHost) : null;
+      const host = entry.selectedTailnetPeer?.host ?? entry.tailscaleHost;
+      const cachedHost = host ? normalizedHost(host) : null;
       return matchingPeer(peers, origins, cachedHost, [link?.label, entry.descriptorLabel]);
     }
 
@@ -629,7 +644,13 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       const confirmed = new Set<string>();
       const remembered: Record<string, string> = {};
       for (const url of origins) {
-        if (resultsByOrigin.get(url.origin)?.descriptor?.environmentId === id) pendingAliases.delete(normalizedHost(url.hostname));
+        if (resultsByOrigin.get(url.origin)?.descriptor?.environmentId !== id) continue;
+        const host = normalizedHost(url.hostname);
+        pendingAliases.delete(host);
+        if (isIP(host) && rosterAliases.has(host)) pendingAliases.delete(physicalHost(host));
+      }
+      for (const host of pendingAliases) {
+        if (currentIdentities.get(host)?.has(id)) pendingAliases.delete(host);
       }
       entry.pendingTailnetAliases = pendingAliases.size ? [...pendingAliases] : undefined;
       for (const url of [...origins, ...extraOrigins, ...(configured ? [configured] : [])]) {
@@ -683,6 +704,7 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       if (source.pendingAliases.size || [...owners.values()].includes(source.id)) continue;
       const peer = peerFor(source);
       if (!peer?.online) continue;
+      if (source.entry.selectedTailnetPeer && source.entry.selectedTailnetPeer.id !== peer.id) continue;
       const host = normalizedHost(peer.dnsName);
       if (incompletePeers.has(host) || owners.has(host)) continue;
       claims.set(host, [...(claims.get(host) ?? []), source.id]);
@@ -750,7 +772,7 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
           (verifiedLinkedHosts.has(canonical) || verified.has(canonical) || currentIdentities.get(canonical)?.has(id)) ? canonical : undefined;
       }).find((host) => host !== undefined);
       const tailnetHost = linkedTailnet ?? (verified.size === 1 ? [...verified][0] : undefined);
-      if (tailnetHost) entry.tailscaleHost = tailnetHost;
+      if (tailnetHost) rememberTailnetHost(entry, tailnetHost);
       // The peer scan can supply metadata even when the link URL only reaches the relay.
       const peerDescriptor = tailnetHost && peerIdentities.get(tailnetHost)?.get(id);
       if (peerDescriptor && (!link || !entry.t3Version)) rememberDescriptor(entry, peerDescriptor);
@@ -793,7 +815,7 @@ export function createMachines({ appDir, t3Url, version, localDescriptor, listLi
       entry.label = remote.label ?? peer.hostName;
       entry.alwaysOn ??= !entry.laptop;
       entry.lastSeenAt = new Date(now()).toISOString();
-      entry.tailscaleHost = host;
+      rememberTailnetHost(entry, host);
       const machine: Machine = {
         environmentId: id, label: entry.label, local: false,
         status: "online", lastSeenAt: entry.lastSeenAt, t3Version: entry.t3Version ?? null,
