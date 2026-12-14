@@ -1695,3 +1695,53 @@ test("GitHub issue feedback lives in General, not Labs, and Updates names the us
   assert.match(note.textContent, /Includes your report #359/);
   assert.equal(note.querySelector("a")?.getAttribute("href"), "https://github.com/swk-tools/threebot/issues/359");
 });
+
+test("Settings Bots, New Bot and Settings search expose the Hermes / agents importer directly on the Hermes tab", async () => {
+  window.happyDOM.setWindowSize({ width: 1200, height: 900 });
+  const base = handleRequest;
+  handleRequest = async (url, init) => {
+    if (url === "/api/bots") return Response.json({ bots: [] });
+    if (url === "/api/bot-identities") return Response.json({ bots: [] });
+    if (url.startsWith("/api/t3/features")) return Response.json({ features: { agentMcpServers: "supported", agentSessions: "supported" } });
+    if (url === "/api/import/workspace/preview") return Response.json({ preview: { source: "hermes", root: "/home/me/.hermes", bots: [], skipped: [] } });
+    return base(url, init);
+  };
+
+  // Searching "hermes" in Settings surfaces Bots and Apps panes.
+  useApp.setState({ settingsPane: "general", bots: {}, settings });
+  await render();
+  const search = document.querySelector<HTMLInputElement>(".settings-nav input");
+  assert.ok(search, "Settings sidebar search input");
+  await input(search, "hermes");
+  const navText = document.querySelector(".settings-nav")?.textContent ?? "";
+  assert.match(navText, /Bots/);
+  assert.match(navText, /Apps/);
+
+  // Settings → Bots offers Import from Hermes & other agents, opens on Hermes, and restores focus on close.
+  useApp.setState({ settingsPane: "bots", bots: {}, settings });
+  await render();
+  const botsImport = document.querySelector<HTMLButtonElement>(".settings-import-agents");
+  assert.ok(botsImport, "Settings → Bots exposes the agents importer row");
+  assert.match(botsImport.textContent ?? "", /Import from Hermes & other agents/);
+  await click(botsImport);
+  await act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(document.querySelector('[role="tab"][data-tab="hermes"]')?.getAttribute("aria-selected"), "true", "opens straight on the Hermes tab");
+  const closeImport = [...document.querySelectorAll<HTMLButtonElement>(".import-workspace-modal button")].find((el) => el.getAttribute("aria-label") === "Close");
+  assert.ok(closeImport);
+  await click(closeImport);
+  await act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(document.activeElement === botsImport, true, "closing returns focus to the Settings → Bots row");
+
+  // NewBotDialog also exposes From Hermes / agents beside Import Bot… and opens on Hermes.
+  await render(h(NewBotDialog));
+  const newBotImport = button("From Hermes / agents");
+  assert.ok(newBotImport, "NewBotDialog exposes From Hermes / agents");
+  await click(newBotImport);
+  await act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(document.querySelector('[role="tab"][data-tab="hermes"]')?.getAttribute("aria-selected"), "true", "NewBotDialog opens straight on the Hermes tab");
+  const closeNewBotImport = [...document.querySelectorAll<HTMLButtonElement>(".import-workspace-modal button")].find((el) => el.getAttribute("aria-label") === "Close");
+  assert.ok(closeNewBotImport);
+  await click(closeNewBotImport);
+  await act(async () => { for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+  assert.equal(document.activeElement === newBotImport, true, "closing returns focus to NewBotDialog's From Hermes / agents button");
+});

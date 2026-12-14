@@ -1,8 +1,8 @@
-import { useContext, useEffect, useId, useRef, useState } from "react";
-import { ChevronRight, FolderGit2, Upload } from "lucide-react";
+import { lazy, Suspense, useContext, useEffect, useId, useRef, useState } from "react";
+import { ChevronRight, Download, FolderGit2, Upload } from "lucide-react";
 import { fastDrawingModel } from "../../lib/avatarDrawing";
 import { useT } from "../../i18n";
-import { defaultModel, openDialog, saveFallbackModel, toast, useApp } from "../../store";
+import { defaultModel, openDialog, openImportedBot, openSettingsPane, refreshBots, saveFallbackModel, toast, useApp } from "../../store";
 import { Avatar } from "../Avatar";
 import { BotImportPreview } from "../BotArchive";
 import { ModelPicker } from "../ModelPicker";
@@ -10,6 +10,8 @@ import { Group, Row } from "../SettingsParts";
 import { Pill } from "../ui";
 import { SettingsSave } from "./SettingsContext";
 import type { ModelSelection, Settings } from "../../lib/types";
+
+const ImportWorkspaceDialog = lazy(() => import("../ImportWorkspaceDialog").then((module) => ({ default: module.ImportWorkspaceDialog })));
 
 /** The Models pane: the default, backup and avatar drawing models. */
 export function ModelRows({ s }: { s: Settings }) {
@@ -68,15 +70,24 @@ export function BotsPane() {
   const bots = useApp((s) => s.bots);
   const list = Object.values(bots).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const [importing, setImporting] = useState(false);
-  // The ZIP dialog is a sibling modal; bring focus back to the row that opened it.
+  const [importingAgents, setImportingAgents] = useState(false);
+  // Sibling modals share this pane; bring focus back to the row that opened them unless navigating away.
   const importTrigger = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
   const importDescription = useId();
+  const importAgentsTrigger = useRef<HTMLButtonElement>(null);
+  const returnAgentsFocus = useRef(false);
+  const importAgentsDescription = useId();
   useEffect(() => {
     if (importing || !returnFocus.current) return;
     returnFocus.current = false;
     importTrigger.current?.focus({ preventScroll: true });
   }, [importing]);
+  useEffect(() => {
+    if (importingAgents || !returnAgentsFocus.current) return;
+    returnAgentsFocus.current = false;
+    importAgentsTrigger.current?.focus({ preventScroll: true });
+  }, [importingAgents]);
   return (
     <>
       <Group>
@@ -98,6 +109,17 @@ export function BotsPane() {
           <span className="min-w-0 flex-1"><span className="block text-[14.5px]">{t("bots.archive.importButton")}</span><span id={importDescription} className="mt-0.5 block text-[13px] leading-5 text-muted">{t("bots.archive.importDesc")}</span></span>
           <ChevronRight size={18} aria-hidden="true" className="shrink-0 text-muted" />
         </button>
+        <button
+          ref={importAgentsTrigger}
+          type="button"
+          aria-describedby={importAgentsDescription}
+          onClick={() => { returnAgentsFocus.current = true; setImportingAgents(true); }}
+          className="settings-import-agents flex min-h-11 w-full items-center gap-3 border-t border-line px-5 py-3.5 text-left hover:bg-hover"
+        >
+          <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-xl bg-active"><Download size={17} /></span>
+          <span className="min-w-0 flex-1"><span className="block text-[14.5px]">{t("settings.bots.importAgentsTitle")}</span><span id={importAgentsDescription} className="mt-0.5 block text-[13px] leading-5 text-muted">{t("settings.bots.importAgentsDesc")}</span></span>
+          <ChevronRight size={18} aria-hidden="true" className="shrink-0 text-muted" />
+        </button>
       </Group>
       <Group title={t("settings.bots.yourBots")}>
         {list.length === 0 ? <Row title="No Bots yet" /> : list.map((bot) => (
@@ -112,6 +134,20 @@ export function BotsPane() {
         ))}
       </Group>
       {importing && <BotImportPreview onClose={() => setImporting(false)} onComplete={() => setImporting(false)} />}
+      {importingAgents && (
+        <Suspense fallback={null}>
+          <ImportWorkspaceDialog
+            initialTab="hermes"
+            onClose={() => { setImportingAgents(false); void refreshBots().catch(() => {}); }}
+            onOpenBot={async (slug) => {
+              const opened = await openImportedBot(slug, refreshBots);
+              if (opened) { returnAgentsFocus.current = false; setImportingAgents(false); }
+              return opened;
+            }}
+            onOpenSettings={(pane) => { returnAgentsFocus.current = false; setImportingAgents(false); void refreshBots().catch(() => {}); openSettingsPane(pane); }}
+          />
+        </Suspense>
+      )}
     </>
   );
 }

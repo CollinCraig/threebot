@@ -1,7 +1,7 @@
 // Settings → Apps: everything a Bot can use, in one place. Connected lists the MCP servers in T3 Code's
 // settings and the hosted apps (Executor) side by side; Browse is one catalog across both, with one card per
 // app (lib/apps.ts picks the source). "MCP" is named only where the user adds or edits a server by hand.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { Copy, Download, MoreHorizontal, Plus, RefreshCw, Search, X } from "lucide-react";
@@ -15,7 +15,7 @@ import { ExecutorAppSheet } from "./ExecutorAppSheet";
 import { useMcpIcons } from "./McpServerIcon";
 import { CopyFromMachine, GatewaySignInDialog, MachineSwitcher, ServerEditor, ServerRow, SignInBanners, Unsupported, exceptions, useMcpList, useMcpMachines, useSignInNotices } from "./McpServers";
 import { Menu, Modal, Pill, Spinner, Switch, type MenuItem } from "./ui";
-import { saveSettings, toast, useApp, useExecutorOn } from "../store";
+import { openImportedBot, openSettingsPane, refreshBots, saveSettings, toast, useApp, useExecutorOn } from "../store";
 import { useT } from "../i18n";
 import { threadKey } from "../lib/t3";
 import { asInput, botsOnMachine, gatewaySignIn, mcpApi, notifyMcpChange, serverSummary, type McpServer, type McpSignInNotice } from "../lib/mcp";
@@ -98,6 +98,8 @@ export function AppsPane() {
   const connectors = useConnectors(browsed);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [importingAgents, setImportingAgents] = useState(false);
+  const moreTrigger = useRef<HTMLButtonElement>(null);
+  const returnMoreFocus = useRef(false);
   const [copying, setCopying] = useState(false);
   const [reviewing, setReviewing] = useState<CatalogStdioConnector | null>(null);
   const [sheet, setSheet] = useState<Sheet | null>(null);
@@ -105,6 +107,11 @@ export function AppsPane() {
   const adding = useRef(false); // A second click before the first add settles is ignored.
   const [syncing, setSyncing] = useState(false);
   const [signingIn, setSigningIn] = useState<string | null>(null);
+  useEffect(() => {
+    if (importingAgents || !returnMoreFocus.current) return;
+    returnMoreFocus.current = false;
+    moreTrigger.current?.focus({ preventScroll: true });
+  }, [importingAgents]);
   const targets = useMemo(() => botsOnMachine(Object.values(bots), environmentId, localId), [bots, environmentId, localId]);
   const providers = useApp((s) => s.providers);
   const threads = useApp((s) => s.threads);
@@ -200,7 +207,7 @@ export function AppsPane() {
   };
 
   const moreItems: MenuItem[] = [
-    ...(!remote ? [{ label: t("apps.importFromAgents"), icon: <Download size={14} />, onSelect: () => setImportingAgents(true) }] : []),
+    ...(!remote ? [{ label: t("apps.importFromAgents"), icon: <Download size={14} />, onSelect: () => { returnMoreFocus.current = true; setImportingAgents(true); } }] : []),
     ...(!remote && machines.some((machine) => !machine.local && machine.route !== "none") ? [{ label: t("apps.copyFromMachine"), icon: <Copy size={14} />, onSelect: () => setCopying(true) }] : []),
     ...(!remote && directPeers.length > 0 && names.length > 0 ? [{ label: syncing ? "Syncing…" : t("apps.syncToMachines", { count: directPeers.length }), icon: <RefreshCw size={14} />, disabled: syncing, onSelect: () => void syncFleet() }] : []),
   ];
@@ -236,7 +243,7 @@ export function AppsPane() {
       {piBots.length > 0 && <p className="mt-3 mb-3 px-1 text-[13px] leading-5 text-fg">{PI_PANE_NOTE}</p>}
       {list.supported ? <div className="flex flex-wrap items-center gap-2">
         <Pill onClick={() => setEditing({ name: null })}><Plus size={14} /> {t("apps.addCustom")}</Pill>
-        {moreItems.length > 0 && <MoreMenu label={t("apps.more")} items={moreItems} />}
+        {moreItems.length > 0 && <MoreMenu label={t("apps.more")} items={moreItems} triggerRef={moreTrigger} />}
       </div> : <Unsupported />}
       <p className="mt-4 px-1 text-[12.5px] leading-5 text-muted">{remote ? `Bots on ${remote.label} get changes when their next session starts.` : piBots.length ? PI_PANE_HINT : t("apps.nextSession")}</p>
     </> : <Browse apps={merged} busy={busy} onConnect={(item) => void connect(item)} hostedSwitch={hostedHere} />}
@@ -252,7 +259,18 @@ export function AppsPane() {
       }} />}
     {sheet && <ExecutorAppSheet app={sheet.app} logo={sheet.logo} description={sheet.description} twin={twinLink(sheet)} onChange={(app) => { hosted.publish(app); setSheet((current) => current && current.app.id === app.id ? { ...current, app } : current); }} onClose={() => setSheet(null)} />}
     {signingIn && <GatewaySignInDialog key={`${environmentId ?? ""}:${signingIn}`} server={signingIn} icon={icons[signingIn]} environmentId={environmentId} onClose={() => setSigningIn(null)} />}
-    {importingAgents && <ImportWorkspaceDialog initialTab="mcp" onClose={() => { setImportingAgents(false); void reload(); }} />}
+    {importingAgents && (
+      <ImportWorkspaceDialog
+        initialTab="mcp"
+        onClose={() => { setImportingAgents(false); void reload(); void refreshBots().catch(() => {}); }}
+        onOpenBot={async (slug) => {
+          const opened = await openImportedBot(slug, refreshBots);
+          if (opened) { returnMoreFocus.current = false; setImportingAgents(false); }
+          return opened;
+        }}
+        onOpenSettings={(pane) => { returnMoreFocus.current = false; setImportingAgents(false); void reload(); void refreshBots().catch(() => {}); openSettingsPane(pane); }}
+      />
+    )}
     {copying && <Modal onClose={() => setCopying(false)} title={t("apps.copyFromMachine")} className="w-[min(520px,94vw)]">
       <div className="dialog-body p-4 sm:p-5"><CopyFromMachine taken={names} onCopy={(copy) => { setCopying(false); setEditing({ name: null, copy }); }} /></div>
     </Modal>}
@@ -337,8 +355,9 @@ function HostedAppsSwitch() {
 }
 
 /** The footer's quiet extras, in one menu. */
-function MoreMenu({ label, items }: { label: string; items: MenuItem[] }) {
-  const button = useRef<HTMLButtonElement>(null);
+function MoreMenu({ label, items, triggerRef }: { label: string; items: MenuItem[]; triggerRef?: RefObject<HTMLButtonElement | null> }) {
+  const localRef = useRef<HTMLButtonElement>(null);
+  const button = triggerRef ?? localRef;
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null);
   const open = () => { const rect = button.current?.getBoundingClientRect(); if (rect) setPoint({ x: rect.left, y: rect.bottom + 6 }); };
   return <>

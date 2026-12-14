@@ -9,10 +9,10 @@ import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Pill, Spinner } from "./components/ui";
-import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, useApp, useExecutorOn, useProjectsOn } from "./store";
+import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, useApp, useExecutorOn, useProjectsOn } from "./store";
 import { t3 } from "./lib/t3";
 import { appendPrompt } from "./lib/chatDrafts";
-import { firstRunDone } from "./lib/firstRun";
+import { firstRunDone, rememberFirstRunDone } from "./lib/firstRun";
 import { appBadgeCount, syncAppBadge } from "./lib/notification";
 import { threadDot } from "./lib/notificationDots";
 import { api } from "./lib/api";
@@ -361,7 +361,25 @@ function Shell() {
           <ImportWorkspaceDialog
             onClose={() => {
               setImporting(false);
-              void refreshBots();
+              void refreshBots().catch(() => {});
+            }}
+            onOpenBot={async (slug) => {
+              const opened = await openImportedBot(slug, refreshBots);
+              if (opened) {
+                rememberFirstRunDone();
+                setImporting(false);
+                setWizardOpen(false);
+                setWizardDismissed(true);
+              }
+              return opened;
+            }}
+            onOpenSettings={(pane) => {
+              rememberFirstRunDone();
+              setImporting(false);
+              setWizardOpen(false);
+              setWizardDismissed(true);
+              void refreshBots().catch(() => {});
+              openSettingsPane(pane);
             }}
           />
         </Suspense>
