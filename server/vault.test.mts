@@ -213,7 +213,7 @@ test("vault_fill_password fills only on the saved site and never returns the pas
     assert.equal(ok.isError, undefined);
     assert.ok(!textOf(ok).includes(PASSWORD));
     assert.deepEqual(JSON.parse(textOf(ok)), { filled: true, field: "password", site: "google.com", tabId: "tab-1" });
-    assert.deepEqual(good.typed, [{ threadId: "thread-1", tabId: "tab-1", text: PASSWORD }]);
+    assert.deepEqual(good.typed, [{ threadId: "thread-1", tabId: "tab-1", text: PASSWORD, via: "thread-1" }]);
 
     const user = await good.tools.callTool("vault_fill_username", { loginId: login.id, threadId: "thread-1" });
     assert.equal(JSON.parse(textOf(user)).filled, true);

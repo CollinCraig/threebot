@@ -11,10 +11,14 @@ export function createPreviewBroker({ environmentForThread, environmentPool, res
   environmentPool: Pick<EnvironmentPool, "call">;
   resolveEnvironment: (environmentId: string | null) => Promise<EnvironmentTarget>;
 }) {
-  async function listServerTabs(threadId: string) {
+  /**
+   * A delegated or side thread has no placement of its own: it runs where the Bot that started it
+   * runs. `via` is that Bot's main thread, so the call goes to the Bot's machine.
+   */
+  async function listServerTabs(threadId: string, via?: string) {
     let r: { sessions?: PreviewSession[] } | null = null;
     try {
-      const envId = await environmentForThread(threadId);
+      const envId = await environmentForThread(via ?? threadId);
       r = await environmentPool.call<{ sessions?: PreviewSession[] }>(envId, "preview.list", { threadId }, 10_000);
     } catch {
       throw new Error("Couldn't reach your browser on T3 right now. Try again in a moment.");
@@ -27,8 +31,8 @@ export function createPreviewBroker({ environmentForThread, environmentPool, res
    * person using Take control: take control, insert the text, wait until it's applied, release.
    * Errors never include the text.
    */
-  async function typeIntoTab({ threadId, tabId, text }: { threadId: string; tabId: string; text: string }) {
-    const envId = await environmentForThread(threadId);
+  async function typeIntoTab({ threadId, tabId, text, via }: { threadId: string; tabId: string; text: string; via?: string }) {
+    const envId = await environmentForThread(via ?? threadId);
     const envTarget = await resolveEnvironment(envId && envId !== "local" ? envId : null);
     return new Promise<void>((resolve, reject) => {
       const target = new URL(envTarget.baseUrl.replace(/^http/, "ws") + "/api/preview-stream/ws");
@@ -81,5 +85,14 @@ export function createPreviewBroker({ environmentForThread, environmentPool, res
     });
   }
 
-  return { listServerTabs, typeIntoTab };
+  /** A thread's parent and root as T3 records them; null when T3 doesn't know the thread. */
+  async function threadLineage(threadId: string, via?: string) {
+    const envId = await environmentForThread(via ?? threadId);
+    const r = await environmentPool.call<{ thread?: { lineage?: { parentThreadId?: unknown; rootThreadId?: unknown } | null } | null } | null>(envId, "orchestration.getThreadProjection", { threadId }, 10_000);
+    if (!r?.thread) return null;
+    const text = (value: unknown) => (typeof value === "string" && value ? value : null);
+    return { parentThreadId: text(r.thread.lineage?.parentThreadId), rootThreadId: text(r.thread.lineage?.rootThreadId) };
+  }
+
+  return { listServerTabs, typeIntoTab, threadLineage };
 }

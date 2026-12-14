@@ -385,7 +385,7 @@ const botEnvs = createBotEnvironments({
 });
 
 const environmentForThread = (threadId: string) => botEnvs.environmentForRoomPayload({ threadId });
-const { listServerTabs, typeIntoTab } = createPreviewBroker({ environmentForThread, environmentPool, resolveEnvironment });
+const { listServerTabs, typeIntoTab, threadLineage } = createPreviewBroker({ environmentForThread, environmentPool, resolveEnvironment });
 
 const cluster = createGatewayCluster({
   appDir, t3Url: cfg.t3Url, port: cfg.port, version, appUrl, landingOnly: auth.exposure.landingOnly, secondaryProfile, remoteOnly,
@@ -453,7 +453,7 @@ const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson }
 
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
   appDir, openTasksDir, appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
-  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, feedbackTools, draftTools: reviewTools(actions), recordAudit,
+  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, threadLineage, feedbackTools, draftTools: reviewTools(actions), recordAudit,
 });
 
 const serveStatic = createStaticServer(cfg.staticDir);
