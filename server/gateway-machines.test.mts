@@ -12,6 +12,7 @@ import { createDatabase } from "./db.mts";
 import { primaryNodeAddress } from "./gateway-cluster.mts";
 import { createRooms } from "./rooms.mts";
 import { T3Client } from "./t3rpc.mts";
+import { withTimeout } from "./timeout.mts";
 import { createVault } from "./vault.mts";
 
 async function home(t: TestContext) {
@@ -27,24 +28,44 @@ async function start(root: string, extra: Record<string, string> = {}) {
   const child = spawn(command, args, { env: { ...env, T3_TOKEN: "", ...extra }, stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
   child.stderr.on("data", (chunk) => { log += chunk; });
-  const exited = once(child, "exit");
+  const closed = once(child, "close");
   const stop = async () => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    child.kill();
-    await exited;
+    const running = () => child.pid !== undefined && child.exitCode === null && child.signalCode === null;
+    try {
+      if (running()) child.kill();
+      try {
+        await withTimeout(closed, 5000, "Gateway fixture did not close");
+      } catch (error) {
+        if (!running()) throw error;
+        child.kill("SIGKILL");
+        await withTimeout(closed, 5000, "Gateway fixture did not close after SIGKILL");
+      }
+    } finally {
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
+    }
   };
-  const url = await new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(() => { child.kill(); reject(new Error(log)); }, 10_000);
-    exited.then(() => { clearTimeout(timer); reject(new Error(log)); }, reject);
+  const listening = new Promise<string>((resolve) => {
     child.stdout.on("data", (chunk) => {
       log += chunk;
       const match = /bot gateway on (http:\/\/[^ ]+)/.exec(log);
-      if (match) { clearTimeout(timer); resolve(match[1]); }
+      if (match) resolve(match[1]);
     });
   });
+  let url: string;
+  try {
+    url = await withTimeout(Promise.race([
+      listening, closed.then(() => { throw new Error("Gateway fixture exited before listening"); }),
+    ]), 10_000, "Gateway fixture did not start listening");
+  } catch (error) {
+    // Even startup failures must release the pipes and filesystem handles before home() runs.
+    await stop().catch(() => {});
+    throw new Error(log || "Could not start the gateway fixture", { cause: error });
+  }
   async function request(route: string, method = "GET", data?: unknown) {
     const response = await fetch(url + route, {
-      method, headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(10_000),
+      method, headers: { "content-type": "application/json", connection: "close" }, signal: AbortSignal.timeout(10_000),
       body: data === undefined ? undefined : JSON.stringify(data),
     });
     const body = await response.json();
@@ -127,17 +148,21 @@ test("cluster status and join-code advertise the configured Threebot HTTPS origi
   const root = await home(t);
   const primaryUrl = "https://primary.tail.ts.net:9443";
   const node = await start(root, { APP_URL: primaryUrl + "/app/" });
-  t.after(node.stop);
-  const status = await node.request("/api/cluster/status");
-  assert.equal(status.enabled, true);
-  assert.deepEqual(status.peers, []);
-  assert.equal(status.primaryUrl, primaryUrl);
-  assert.equal(status.activeJoinCode, null);
-  const invite = await node.request("/api/cluster/join-code", "POST");
-  assert.equal(invite.primaryUrl, primaryUrl);
-  assert.equal(invite.clusterId, status.clusterId);
-  assert.match(invite.code, /^TB-(?:[A-F0-9]{6}-){2}[A-F0-9]{6}$/);
-  assert.deepEqual((await node.request("/api/cluster/status")).activeJoinCode, { expiresAt: invite.expiresAt });
+  try {
+    const status = await node.request("/api/cluster/status");
+    assert.equal(status.enabled, true);
+    assert.deepEqual(status.peers, []);
+    assert.equal(status.primaryUrl, primaryUrl);
+    assert.equal(status.activeJoinCode, null);
+    const invite = await node.request("/api/cluster/join-code", "POST");
+    assert.equal(invite.primaryUrl, primaryUrl);
+    assert.equal(invite.clusterId, status.clusterId);
+    assert.match(invite.code, /^TB-(?:[A-F0-9]{6}-){2}[A-F0-9]{6}$/);
+    assert.deepEqual((await node.request("/api/cluster/status")).activeJoinCode, { expiresAt: invite.expiresAt });
+  } finally {
+    // Close SQLite and the child process before home() removes the fixture on Windows.
+    await node.stop();
+  }
 });
 
 test("the node address uses active per-machine Serve and rejects a shared or inactive address", () => {
