@@ -217,6 +217,11 @@ test("a saved Tailscale route needs a live listener, HTTPS certificates and an H
   const config = await tailscale.serveConfig();
   config.TCP = { 443: {} };
   assert.equal((await access.status()).tailscale.serving, false);
+
+  tsStatus.running = false;
+  const stopped = await access.status();
+  assert.equal(stopped.tailscale.serving, false);
+  assert.equal(stopped.tailscale.url, "https://box.tail1.ts.net");
 });
 
 test("a public Cloudflare link needs a password, and its address is left for `threebot tunnel status`", async () => {

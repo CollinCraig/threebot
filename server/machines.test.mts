@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { createMachines, machineStatus, pairedRoutesFile, safeOrigin, type PeerLink } from "./machines.mts";
 import { createEnvironmentRouter } from "./environment-routes.mts";
 
@@ -33,7 +34,9 @@ test("linked machines come from T3 with status, versions and how the gateway rea
   const root = await mkdtemp(path.join(tmpdir(), "machines-"));
   try {
     const net = network({ "https://nas.ts.net": { environmentId: "nas", serverVersion: "0.1.9-nas", platform: { machine: "server" } } }, { "nas.ts.net": "0.1.6" });
-    let links = [link("nas", "truenas", "reachable"), link("m4", "Pro M4", "unreachable"), link("old", "Old box", "expired")];
+    let links = [link("nas", "truenas", "reachable"), link("m4", "Pro M4", "unreachable", [
+      "https://m4.t3coderelay.com", "https://m4.ts.net",
+    ]), link("old", "Old box", "expired")];
     let now = Date.parse("2026-11-11T12:00:00.000Z");
     const machines = createMachines({ appDir: root, t3Url: "http://127.0.0.1:3773", version: "0.1.7", fetcher: net.fetcher, now: () => now,
       localDescriptor: async () => LOCAL, listLinks: async () => links, routeFiles: async () => ({}) });
@@ -45,8 +48,8 @@ test("linked machines come from T3 with status, versions and how the gateway rea
     assert.equal(nas.threebotVersion, "0.1.6");
     assert.equal(nas.lastSeenAt, "2026-11-11T12:00:00.000Z");
     assert.equal(first.machines[0].threebotVersion, "0.1.7");
-    // T3 metadata is probed for reachable links. Gateway health is independent of T3.
-    assert.ok(!net.asked.some((url) => url.includes("m4") && url.includes("/.well-known/")));
+    // The failed relay is skipped. Its alternate private address can still host Threebot.
+    assert.ok(!net.asked.some((url) => url.includes("m4.t3coderelay.com")));
     // A laptop T3 has seen answer, then stop answering, reads as asleep; the last-seen time stays.
     links = [link("m5", "Air M5 (2)", "reachable", ["https://m5.ts.net"])];
     const laptop = network({ "https://m5.ts.net": { environmentId: "m5", serverVersion: "0.1.9", platform: { machine: "laptop" } } });
@@ -349,12 +352,74 @@ test("a direct route with conflicting T3 identity cannot regain its gateway URL 
   const correct = `https://${windowsHost}:9443`;
   const net = network({ [wrong]: { environmentId: "other" }, [`https://${windowsHost}:8445`]: windows }, { [wrong]: "0.1.56", [correct]: "0.1.53" });
   const machines = createMachines({ ...windowsDiscovery, appDir, fetcher: net.fetcher,
-    tailscalePeers: async () => [windowsPeer], listLinks: async () => [], routeFiles: async () => ({ win: { baseUrl: wrong } }),
+    tailscalePeers: async () => [windowsPeer], listLinks: async () => [link("win", "Windows", "unreachable", [relay])],
+    routeFiles: async () => ({ win: { baseUrl: wrong } }),
   });
   const [, win] = (await machines.list()).machines;
   assert.equal(win.route, "direct");
   assert.equal(win.threebotUrl, correct);
+  assert.ok(net.asked.includes(wrong + "/.well-known/t3/environment"));
   assert.ok(!net.asked.includes(wrong + "/api/health"));
+});
+
+test("incomplete peer metadata preserves completed matches and defers ambiguous addresses", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-metadata-budget-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const slowPeers = Array.from({ length: 8 }, (_, index) => ({
+    ...windowsPeer, id: `p-slow-${index}`, hostName: `slow-${index}`, dnsName: `slow-${index}.tail.ts.net`, ips: [`100.64.1.${index + 10}`],
+  }));
+  const late = { ...windowsPeer, id: "p-late", hostName: "late", dnsName: "late.tail.ts.net", ips: ["100.64.0.70"] };
+  const lateT3 = `https://${late.dnsName}:9443`;
+  const lateGateway = `https://${late.dnsName}:8443`;
+  const windowsGateway = `https://${windowsHost}:8443`;
+  const net = network({ [lateT3]: { environmentId: "real" }, [relay]: windows }, { [lateGateway]: "0.1.55", [windowsGateway]: "0.1.53" });
+  const links = [
+    link("win", "Windows", "reachable", [relay]),
+    ...slowPeers.map((peer) => link(peer.hostName, peer.hostName, "reachable", [`https://${peer.dnsName}`])),
+    link("lookalike", "Unrelated link", "reachable", [`http://${late.ips[0]}:3773`]),
+    link("real", "Actual late peer", "reachable", ["https://real.t3coderelay.com"]),
+  ];
+  const machines = createMachines({ ...windowsDiscovery, appDir, listLinks: async () => links,
+    tailscalePeers: async () => [windowsPeer, ...slowPeers, late],
+    fetcher: async (url, init) => {
+      if (url.endsWith("/.well-known/t3/environment")) {
+        if (new URL(url).hostname.startsWith("slow-")) await delay(5000, undefined, { signal: init.signal ?? undefined });
+        if (url.startsWith(lateT3 + "/")) await delay(1000, undefined, { signal: init.signal ?? undefined });
+      }
+      return net.fetcher(url, init);
+    },
+  });
+  const first = (await machines.list()).machines;
+  assert.equal(first.find((machine) => machine.environmentId === "win")?.threebotUrl, windowsGateway);
+  assert.equal(first.find((machine) => machine.environmentId === "lookalike")?.threebotStatus, "unknown");
+  assert.ok(!net.asked.includes(lateGateway + "/api/health"));
+  const next = (await machines.list({ refreshHealth: true })).machines;
+  assert.equal(next.find((machine) => machine.environmentId === "lookalike")?.threebotUrl, null);
+  assert.equal(next.find((machine) => machine.environmentId === "real")?.threebotUrl, lateGateway);
+});
+
+test("discovery holds request slots until health response bodies finish", async (t) => {
+  const appDir = await mkdtemp(path.join(tmpdir(), "machines-probe-body-"));
+  t.after(() => rm(appDir, { recursive: true, force: true }));
+  const links = Array.from({ length: 10 }, (_, index) => link(`peer-${index}`, `Peer ${index}`, "reachable"));
+  let activeBodies = 0;
+  let peakBodies = 0;
+  const body = new TextEncoder().encode(JSON.stringify({ ok: true, version: "0.1.53" }));
+  const machines = createMachines({ ...windowsDiscovery, appDir, listLinks: async () => links, fetcher: async (address) => {
+    if (!address.endsWith("/api/health")) return new Response(null, { status: 404 });
+    let timer: ReturnType<typeof setTimeout>;
+    return new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        activeBodies++;
+        peakBodies = Math.max(peakBodies, activeBodies);
+        timer = setTimeout(() => { activeBodies--; controller.enqueue(body); controller.close(); }, 20);
+      },
+      cancel() { clearTimeout(timer); activeBodies--; },
+    }));
+  } });
+  assert.ok((await machines.list()).machines.every((machine) => machine.threebotStatus === "detected"));
+  assert.ok(peakBodies <= 32, `saw ${peakBodies} concurrent response bodies`);
+  assert.equal(activeBodies, 0);
 });
 
 test("slow linked gateways cannot serialize all health checks ahead of a healthy later row", async (t) => {

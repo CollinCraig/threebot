@@ -40,6 +40,10 @@ export interface ClusterNodeSyncDeps {
 type NodeRemoteAccess = { tailscale?: {
   url?: string | null;
   serving?: boolean;
+  dnsName?: string | null;
+  enabled?: boolean;
+  fromEnv?: boolean;
+  running?: boolean;
   service?: { url?: string | null; name?: string; enabled?: boolean };
 } } | null;
 
@@ -59,6 +63,13 @@ export function primaryNodeAddress(access: NodeRemoteAccess, appUrl: string) {
     return url.hostname.replace(/\.$/, "") === host && url.port === port;
   };
   if (sameAddress(tailscale?.url)) return null; // Serve reports this exact route as inactive.
+  if ((tailscale?.enabled || tailscale?.fromEnv) && host.endsWith(".ts.net")) {
+    const localHost = tailscale.dnsName?.toLowerCase().replace(/\.$/, "");
+    // A stopped daemon may report neither its name nor a Serve URL. The configured tailnet
+    // address still cannot be used to redeem tickets on this node.
+    if (tailscale.running !== true && (!localHost || localHost === host)) return null;
+    if (tailscale.fromEnv && host === localHost && !tailscale.url) return null;
+  }
   // A shared Service can send redemption to a gateway other than the one that minted the ticket.
   const service = tailscale?.service;
   const sharedName = service?.enabled && service.name?.replace(/^svc:/, "");

@@ -431,8 +431,8 @@ export function createRemoteAccess({ store, home, localPort, urlFile = null, exp
     // Asked once, and only when a saved route needs checking.
     const config = up && (envTailnet || savedPort || savedService?.enabled) ? await tailscale.serveConfig() : null;
     const listenerPort = exposure.tailnetPort;
-    if (config && ts.dnsName && (envTailnet || savedPort)) {
-      const activePort = listenerPort > 0 && ts.https !== false ? findHttpsServePort(config, ts.dnsName, listenerPort, savedPort) : null;
+    if (ts.dnsName && (envTailnet || savedPort)) {
+      const activePort = config && listenerPort > 0 && ts.https !== false ? findHttpsServePort(config, ts.dnsName, listenerPort, savedPort) : null;
       const httpsPort = savedPort ?? activePort;
       if (httpsPort) tailnet = { url: tailnetUrl(ts.dnsName, httpsPort), serving: activePort !== null };
     }
