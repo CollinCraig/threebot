@@ -328,6 +328,8 @@ export function createExternalMemoryWorker({
     }
     const token = await tokenFor(settings_);
     for (const payload of collectRetainedTurns({ projection, bot, config, threadId: thread.id, now })) {
+      // Stopped (or switched off) mid-thread: send nothing more. What already went out is still marked.
+      if (stopped || connection !== active) break;
       if (retained.has(payload.turnId) || sending.has(payload.turnId) || payload.occurredAt < watermark || payload.occurredAt < lowerBound) continue;
       // Claimed before the send, in the same tick as the check: two workers reading one thread can't
       // both send a turn while the first send is still out.

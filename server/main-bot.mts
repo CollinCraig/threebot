@@ -138,7 +138,10 @@ export function createMainBotRegistry({
       // A file changed this recently can change again within the same timestamp tick (Windows
       // stamps from a clock that moves every ~16 ms) and keep this exact stamp at the same size. Such a stamp
       // never matches, so the file is read again until it has been still for a while.
-      if (Date.now() - Number(stat.mtimeNs / 1_000_000n) < RACY_STAMP_MS) return `racy:${++racy}`;
+      // A file dated well ahead (a synced copy from a machine whose clock runs fast) is judged by its stamp
+      // alone, or it would never be cached until this clock caught up.
+      const age = Date.now() - Number(stat.mtimeNs / 1_000_000n);
+      if (age > -RACY_STAMP_MS && age < RACY_STAMP_MS) return `racy:${++racy}`;
       return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : `error:${(error as NodeJS.ErrnoException).code}`;

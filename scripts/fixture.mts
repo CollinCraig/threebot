@@ -146,7 +146,7 @@ async function seed(root: string, scenario = 'basic') {
 }
 
 /** How long one fixture API request may take before it fails (see request()). */
-const REQUEST_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 20_000;
 
 export async function createFixture({ port = 0, scenario = 'basic', links, allowGlobalConfig = false }: { port?: number; scenario?: string; links?: FixtureLink[]; allowGlobalConfig?: boolean } = {}) {
   validateScenario(scenario);
