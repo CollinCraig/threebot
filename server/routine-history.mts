@@ -249,7 +249,7 @@ export function createRoutineHistoryRoutes({
   const history = createRoutineHistory({ file, db });
   let connection: RoutineRpcClient | null | undefined; let starting: Promise<void> | null | undefined; let taskStream: RpcStream | null | undefined; let shellStream: RpcStream | null | undefined; let tasks: RoutineTask[] = [];
   let healthy = false; let pending: Promise<unknown> = Promise.resolve(); const stamps = new Map<string, string | null | undefined>(); const threads = new Map<string, ShellThread>();
-  const generations = new Map<string, number>(); const forceFresh = new Set<string>(); const inFlight = new Map<string, Promise<void>>();
+  const generations = new Map<string, number>(); const forceFresh = new Set<string>(); const inFlight = new Map<string, { promise: Promise<void>; fresh: boolean }>();
   const work = new Map<string, ShellThread>(); let workers = 0;
   let session = 0;
   let closeCount = 0;
@@ -277,7 +277,7 @@ export function createRoutineHistoryRoutes({
   const readThread = (thread: ShellThread): Promise<void> => {
     const key = thread.id;
     const existing = inFlight.get(key);
-    if (existing) return existing;
+    if (existing) return existing.promise;
     const active = connection;
     if (!active) return Promise.resolve();
     const activeSession = session;
@@ -286,6 +286,7 @@ export function createRoutineHistoryRoutes({
     const readGen = generations.get(key) ?? 0;
     work.delete(key);
     workers++;
+    const entry: { promise: Promise<void>; fresh: boolean } = { promise: Promise.resolve(), fresh };
     const promise = bounded(fetchProjection(active, key, fresh)).then(async (projection) => {
       if (session !== activeSession || connection !== active || (generations.get(key) ?? 0) !== readGen) return;
       await history.consumeProjection(projection as RoutineProjection, new Set(tasks.map((task) => task.id)));
@@ -293,11 +294,12 @@ export function createRoutineHistoryRoutes({
         stamps.set(key, thread.updatedAt);
       }
     }).catch(() => { healthy = false; }).finally(() => {
-      if (inFlight.get(key) === promise) inFlight.delete(key);
+      if (inFlight.get(key) === entry) inFlight.delete(key);
       workers--;
       pump();
     });
-    inFlight.set(key, promise);
+    entry.promise = promise;
+    inFlight.set(key, entry);
     return promise;
   };
   const pump = () => {
@@ -316,10 +318,10 @@ export function createRoutineHistoryRoutes({
     }
   };
   const settleThread = async (threadId: string): Promise<void> => {
-    for (let pass = 0; pass < 4 && connection; pass += 1) {
+    for (let pass = 0; pass < 64 && connection; pass += 1) {
       const active = inFlight.get(threadId);
       if (active) {
-        await active;
+        await active.promise;
         continue;
       }
       const thread = threads.get(threadId);
@@ -330,6 +332,28 @@ export function createRoutineHistoryRoutes({
       }
       break;
     }
+    // Never exit while a fresh completion read is still queued or in flight.
+    while (connection && (inFlight.get(threadId)?.fresh || forceFresh.has(threadId))) {
+      const active = inFlight.get(threadId);
+      if (active) {
+        await active.promise;
+        continue;
+      }
+      const thread = threads.get(threadId);
+      if (!connection || !thread) break;
+      await readThread(thread);
+    }
+  };
+  const ensureFreshIfActive = async (taskId: string, threadId: string): Promise<void> => {
+    await settleThread(threadId);
+    if (!connection || !threads.has(threadId)) return;
+    const latest = (await history.latest([taskId]))[taskId];
+    if (!latest || !ACTIVE_EXECUTION.has(latest.status)) return;
+    // Coalesce onto an already-running or queued fresh read instead of invalidating it.
+    if (!inFlight.get(threadId)?.fresh && !forceFresh.has(threadId)) {
+      invalidateThread(threadId);
+    }
+    await settleThread(threadId);
   };
   // A new-thread routine has no stored thread id. When its page is opened, read only the handful of
   // threads that changed around its last dispatch, newest first, and stop at the first execution it
@@ -362,26 +386,14 @@ export function createRoutineHistoryRoutes({
     const reported = reportedRoutineRunStatus(task);
     const expectsTerminal = reported === 'succeeded' || reported === 'failed';
     if (task.threadId) {
-      await settleThread(task.threadId);
-      if (expectsTerminal && connection && threads.has(task.threadId)) {
-        const latest = (await history.latest([task.id]))[task.id];
-        if (latest && ACTIVE_EXECUTION.has(latest.status)) {
-          invalidateThread(task.threadId);
-          await settleThread(task.threadId);
-        }
-      }
+      if (expectsTerminal) await ensureFreshIfActive(task.id, task.threadId);
+      else await settleThread(task.threadId);
       return;
     }
     const latest = (await history.latest([task.id]))[task.id];
     if (latest?.threadId) {
-      await settleThread(latest.threadId);
-      if (expectsTerminal && connection && threads.has(latest.threadId)) {
-        const after = (await history.latest([task.id]))[task.id];
-        if (after && ACTIVE_EXECUTION.has(after.status)) {
-          invalidateThread(latest.threadId);
-          await settleThread(latest.threadId);
-        }
-      }
+      if (expectsTerminal) await ensureFreshIfActive(task.id, latest.threadId);
+      else await settleThread(latest.threadId);
     }
     await findRunThread(task);
   };
@@ -516,7 +528,25 @@ export function createRoutineHistoryRoutes({
         if (!ids.length || ids.length > 50 || ids.some((taskId) => !ID.test(taskId))) {
           res.writeHead(400); res.end(JSON.stringify({ error: 'Invalid routine IDs' })); return true;
         }
-        try { const tasks = await history.latest(ids); res.writeHead(200); res.end(safeJson({ tasks })); }
+        try {
+          if (connection) await pending;
+          let latest = await history.latest(ids);
+          if (connection) {
+            const staleTargets = ids
+              .map((taskId) => tasks.find((entry) => entry.id === taskId))
+              .filter((target): target is RoutineTask => {
+                if (!target) return false;
+                const reported = reportedRoutineRunStatus(target);
+                const row = latest[target.id];
+                return Boolean((reported === 'succeeded' || reported === 'failed') && row && ACTIVE_EXECUTION.has(row.status));
+              });
+            if (staleTargets.length) {
+              await Promise.all(staleTargets.map((target) => refreshTaskThreads(target)));
+              latest = await history.latest(ids);
+            }
+          }
+          res.writeHead(200); res.end(safeJson({ tasks: latest }));
+        }
         catch { res.writeHead(503); res.end(JSON.stringify({ error: 'Routine history is temporarily unavailable' })); }
         return true;
       }
