@@ -1,4 +1,5 @@
 import { validateAvatar, type AvatarDefinition, type AvatarMood, type AvatarState as ObjectState } from "open-bot-avatar";
+import type { CanvasMaterial } from "open-bot-avatar/dom";
 import type { AvatarMotion as LegacyMood, validateAvatar as ValidateLegacyAvatar } from "open-bot-avatar-legacy";
 import gallery from "../../../server/object-avatars.json";
 import type { AvatarState } from "./character";
@@ -129,4 +130,42 @@ export function objectColors(element: HTMLElement, css: string, eye: string) {
     return parts?.length === 3 ? `#${parts.map((part) => Math.round(part).toString(16).padStart(2, "0")).join("")}` : fallback;
   };
   return { color: resolve(css, css), eyeColor: resolve(eye, "#151515") };
+}
+
+/**
+ * Open Bot Avatar's WebGL2 materials (`fluffy`, `glass`) reuse one growing canvas across sizes
+ * and clear only the active lower-left sub-rect with `gl.scissor`. When a smaller avatar is
+ * drawn after a larger one, bilinear `drawImage` samples past the sub-rect's top/right border
+ * into stale pixels (amplified into a corner seam by low-contrast `drop-shadow` outlines).
+ * Copying strict sub-rects 1:1 into an exact-sized scratch canvas keeps all four edges clean.
+ */
+export function isolateMaterialSubrect(
+  material: CanvasMaterial,
+  createCanvas: () => HTMLCanvasElement = () => document.createElement("canvas"),
+): CanvasMaterial {
+  let scratch: HTMLCanvasElement | null = null;
+  let scratchCtx: CanvasRenderingContext2D | null = null;
+  return {
+    ...material,
+    render(shape, view, look, scale) {
+      const image = material.render(shape, view, look, scale);
+      if (!image) return image;
+      const { canvas, x, y, size } = image;
+      if (size <= 0 || (x === 0 && y === 0 && size === canvas.width && size === canvas.height)) return image;
+      if (!scratch) {
+        scratch = createCanvas();
+        scratchCtx = scratch.getContext("2d");
+      }
+      if (!scratchCtx) return image;
+      if (scratch.width !== size || scratch.height !== size) {
+        scratch.width = size;
+        scratch.height = size;
+      } else {
+        scratchCtx.clearRect(0, 0, size, size);
+      }
+      scratchCtx.imageSmoothingEnabled = false;
+      scratchCtx.drawImage(canvas, x, y, size, size, 0, 0, size, size);
+      return { ...image, canvas: scratch, x: 0, y: 0 };
+    },
+  };
 }
