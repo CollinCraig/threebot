@@ -125,6 +125,15 @@
   border: 1px solid var(--border-strong); border-radius: 999px;
   font-size: 13px; line-height: 18px; white-space: nowrap; text-overflow: ellipsis; color: var(--fg-muted);
 }
+/* A passage quoted from T3 Code inside a user's bubble: a quiet inset, then the comment as text. */
+.chat-citation-group, .chat-citation-text { display: block; }
+.chat-citation-group + .chat-citation-group, .chat-citation-text + .chat-citation-group, .chat-citation-group + .chat-citation-text { margin-top: 6px; }
+.chat-citation {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden;
+  margin: 2px 0 4px; padding: 1px 0 1px 10px;
+  border-left: 2px solid currentColor; opacity: 0.78;
+  font-size: 0.93em; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .composer-reply { display: flex; align-items: center; gap: 8px; margin: 10px 10px 0; padding: 4px 8px 4px 12px; border: 1px solid var(--border-strong); border-radius: 999px; font-size: 14px; line-height: 20px; color: var(--fg-muted); }
 .composer-reply > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .composer-reply > button { display: grid; flex: none; width: 24px; height: 24px; place-items: center; }
