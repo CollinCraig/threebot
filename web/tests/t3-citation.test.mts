@@ -7,9 +7,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildOnce, entryChunk } from "./support.mts";
 import { parseCitationUrl, splitCitations } from "../src/lib/t3Citation.ts";
 
-/** A citation link as T3 Code writes it: every field through encodeURIComponent. */
-const cite = (fields: Record<string, string | number>, label = "Assistant quote", path = "env-1/thread-9/msg%3A42") =>
-  `[${label}](t3-citation://v1/${path}?${Object.entries(fields).map(([key, value]) => `${key}=${encodeURIComponent(String(value))}`).join("&")})`;
+/** T3 Code's path encoder: encodeURIComponent plus `!'()*`, so no literal `)` reaches the link. */
+const encodeSegment = (value: string) => encodeURIComponent(value).replace(/[!'()*]/gu, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+
+/** A citation link as T3 Code writes it: the query through URLSearchParams, the path segments escaped. */
+const cite = (fields: Record<string, string | number>, label = "Assistant quote", path = ["env-1", "thread-9", "msg:42"]) =>
+  `[${label}](t3-citation://v1/${path.map(encodeSegment).join("/")}?${new URLSearchParams(Object.entries(fields).map(([key, value]) => [key, String(value)]))})`;
 
 test("a single citation becomes the quoted passage and the user's comment", () => {
   const text = cite({ text: "Use a jittered backoff.", start: 10, end: 33, prefix: "So ", suffix: " Then", comment: "Why 250 ms?" });
@@ -41,6 +44,32 @@ test("special characters, parentheses and markup survive as text", () => {
   assert.equal(part.kind === "citation" && part.comment, comment);
   // A literal + in the URL (not T3's encoding) still reads as URLSearchParams decodes it.
   assert.equal(parseCitationUrl("t3-citation://v1/e/t/m?text=a+b")?.text, "a b");
+});
+
+test("text glued right after a citation, even a ), stays text", () => {
+  const link = "[Assistant quote](t3-citation://v1/e/t/m?text=hi)";
+  assert.deepEqual(splitCitations(`${link}:)`), [
+    { kind: "citation", text: "hi", comment: "", threadId: "t" },
+    { kind: "text", text: ":)" },
+  ]);
+  assert.deepEqual(splitCitations(`${cite({ text: "f(x)", comment: "(really?)" })}) and (more)`), [
+    { kind: "citation", text: "f(x)", comment: "(really?)", threadId: "thread-9" },
+    { kind: "text", text: ") and (more)" },
+  ]);
+});
+
+test("links built the way T3 Code builds them decode cleanly", () => {
+  const passage = "Retry (with jitter) after 250 ms!";
+  const comment = "Why not 'exponential'*? (asking)";
+  const link = cite({ text: passage, start: 4, end: 37, comment }, "Assistant quote", ["env (1)", "thread's 9", "msg*42"]);
+  // URLSearchParams writes spaces as + and parentheses as %28/%29; the path escapes !'()* too.
+  assert.match(link, /text=Retry\+%28with\+jitter%29\+after\+250\+ms%21/u);
+  assert.doesNotMatch(link.slice("[Assistant quote](".length, -1), /[()\s]/u);
+  assert.deepEqual(splitCitations(`See ${link} thanks`), [
+    { kind: "text", text: "See" },
+    { kind: "citation", text: passage, comment, threadId: "thread's 9" },
+    { kind: "text", text: "thanks" },
+  ]);
 });
 
 test("malformed links stay as the text they were", () => {

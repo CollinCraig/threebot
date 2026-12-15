@@ -12,22 +12,13 @@ export type CitationPart =
 
 /** The quoted passage is clamped in the bubble; this only bounds what a pathological link can carry. */
 const MAX_FIELD = 4_000;
-const OPENER = /\[([^\]\n]{1,80})\]\(t3-citation:\/\//g;
 
 /**
- * The URL of a citation link that starts at `from` (just after `](`), and where the link ends.
- * T3 encodes its fields with encodeURIComponent, which leaves `(`, `)` and `'` as they are but
- * always encodes whitespace, `[` and `]`. So the URL runs to the first whitespace; inside that run
- * it ends at the `)` before the next link's `[`, or at the last `)`.
+ * A citation link. T3 builds the query with URLSearchParams and escapes `!'()*` in the path, so a
+ * literal `)` or whitespace never appears inside the URL: the link ends at the first `)`, and any
+ * text glued to it (like `:)`) stays text.
  */
-function linkEnd(text: string, from: number): { url: string; end: number } | null {
-  const space = text.slice(from).search(/\s/);
-  const run = space < 0 ? text.slice(from) : text.slice(from, from + space);
-  const next = run.indexOf(")[");
-  const close = next >= 0 ? next : run.lastIndexOf(")");
-  if (close <= 0) return null;
-  return { url: run.slice(0, close), end: from + close + 1 };
-}
+const LINK = /\[[^\]\n]{1,80}\]\((t3-citation:\/\/[^\s)]+)\)/g;
 
 /** One citation's fields, or null when the URL isn't a well-formed v1 citation with a passage. */
 export function parseCitationUrl(raw: string): Extract<CitationPart, { kind: "citation" }> | null {
@@ -58,17 +49,14 @@ export function splitCitations(text: string): CitationPart[] {
     if (last?.kind === "text") last.text += value;
     else parts.push({ kind: "text", text: value });
   };
-  OPENER.lastIndex = 0;
-  for (let match = OPENER.exec(text); match; match = OPENER.exec(text)) {
-    const urlStart = match.index + match[0].length - "t3-citation://".length;
-    const link = linkEnd(text, urlStart);
-    const citation = link && parseCitationUrl(link.url);
-    if (!link || !citation) continue;
-    pushText(text.slice(cursor, match.index).replace(/\s+$/u, ""));
+  LINK.lastIndex = 0;
+  for (let match = LINK.exec(text); match; match = LINK.exec(text)) {
+    const citation = parseCitationUrl(match[1]);
+    if (!citation) continue;
+    pushText(text.slice(cursor, match.index).trimEnd());
     parts.push(citation);
-    cursor = link.end;
-    OPENER.lastIndex = link.end;
+    cursor = match.index + match[0].length;
   }
-  pushText(text.slice(cursor).replace(/^\s+/u, ""));
+  pushText(text.slice(cursor).trimStart());
   return parts.length ? parts : [{ kind: "text", text }];
 }
