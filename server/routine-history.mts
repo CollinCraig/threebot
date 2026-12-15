@@ -5,11 +5,21 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ThreebotDb } from './db.mts';
 import { isSilentRoutinePass } from '../shared/routine-pass.mts';
+import { isRoutineRunning, reportedRoutineRunStatus } from '../shared/routine-status.mts';
 import { isProjectEnrichmentSnapshot, type SharedT3Streams } from './t3-observations.mts';
 import { scheduledTaskIdFromMessageId } from './thread-meta.mts';
 
 /** A scheduled task from T3's `scheduledTasks.subscribe`, as far as this file reads it. */
-export type RoutineTask = { id: string; projectId?: string | null; threadId?: string | null; lastRunAt?: string | null; lastRunStatus?: string | null; runCount?: number };
+export type RoutineTask = {
+  id: string;
+  projectId?: string | null;
+  threadId?: string | null;
+  lastRunAt?: string | null;
+  lastRunStatus?: string | null;
+  lastRunQueued?: boolean;
+  lastRunInProgress?: boolean;
+  runCount?: number;
+};
 /** A message of T3's thread projection; `scheduledTaskId` is absent on ordinary messages. */
 type ProjectionMessage = { id: string; scheduledTaskId?: string | null };
 type ProjectionRun = { id: string; threadId: string; userMessageId: string; requestedAt: string; startedAt?: string | null; status: unknown };
@@ -54,7 +64,7 @@ const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'ro
 const stamp = (value: unknown): string | null => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
 const id = (value: unknown): string | null => typeof value === 'string' && ID.test(value) ? value : null;
 const cancel = (stream: RpcStream | null | undefined) => { try { stream?.cancel(); } catch { /* A closed transport has already ended its reads. */ } };
-const dispatchStatus = (value: string | null | undefined): string => ({ succeeded: 'dispatched', failed: 'dispatch_failed', running: 'dispatching' } as Partial<Record<string, string>>)[value as string] ?? 'unknown';
+const dispatchStatus = (value: string | null | undefined): string => ({ succeeded: 'dispatched', failed: 'dispatch_failed', running: 'dispatching', queued: 'queued' } as Partial<Record<string, string>>)[value as string] ?? 'unknown';
 function triggerFromMessage(messageId: string | null | undefined, taskId: string): RoutineHistoryRow['trigger'] {
   const prefix = `scheduled-task-message:${taskId}:`;
   if (!messageId?.startsWith(prefix)) return 'unknown';
@@ -145,7 +155,7 @@ export function createRoutineHistory({ file, now = () => new Date().toISOString(
       const rows: RoutineHistoryRow[] = [];
       for (const task of tasks) {
         const taskId = id(task.id); if (!taskId) continue;
-        const current = { lastRunAt: stamp(task.lastRunAt), status: task.lastRunStatus, count: task.runCount };
+        const current = { lastRunAt: stamp(task.lastRunAt), status: reportedRoutineRunStatus(task), count: task.runCount };
         const old = previous.get(taskId);
         // A reconnect's initial summary is not an observed run. Leave it in
         // the task summary, and recover actual executions from projections.
@@ -224,27 +234,62 @@ export function createRoutineHistoryRoutes({
     let timer: ReturnType<typeof setTimeout> | undefined;
     return Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Routine read timed out')), timeoutMs); })]).finally(() => clearTimeout(timer));
   };
-  const fetchProjection = (active: RoutineRpcClient, threadId: string) =>
-    readProjection ? readProjection(active, threadId, timeoutMs) : active.call('orchestration.getThreadProjection', { threadId }, timeoutMs);
+  const fetchProjection = (active: RoutineRpcClient, threadId: string, fresh = false) =>
+    !fresh && readProjection ? readProjection(active, threadId, timeoutMs) : active.call('orchestration.getThreadProjection', { threadId }, timeoutMs);
   const history = createRoutineHistory({ file, db });
   let connection: RoutineRpcClient | null | undefined; let starting: Promise<void> | null | undefined; let taskStream: RpcStream | null | undefined; let shellStream: RpcStream | null | undefined; let tasks: RoutineTask[] = [];
   let healthy = false; let pending: Promise<unknown> = Promise.resolve(); const stamps = new Map<string, string | null | undefined>(); const threads = new Map<string, ShellThread>();
+  const generations = new Map<string, number>(); const forceFresh = new Set<string>(); const inFlight = new Set<string>();
   const work = new Map<string, ShellThread>(); let workers = 0;
   let session = 0;
   let closeCount = 0;
   const enqueue = (thread: ShellThread) => {
-    if (!tasks.some((task) => task.projectId === thread.projectId) || stamps.get(thread.id) === thread.updatedAt) return;
+    if (!tasks.some((task) => task.projectId === thread.projectId)) return;
+    if (!forceFresh.has(thread.id) && stamps.get(thread.id) === thread.updatedAt) return;
     work.set(thread.id, thread);
     pump();
   };
+  const invalidateThread = (threadId: string) => {
+    generations.set(threadId, (generations.get(threadId) ?? 0) + 1);
+    stamps.delete(threadId);
+    forceFresh.add(threadId);
+    const thread = threads.get(threadId);
+    if (thread) enqueue(thread);
+  };
+  const recentProjectThreads = (task: RoutineTask) => {
+    if (!task.projectId) return [];
+    const since = task.lastRunAt ? Date.parse(task.lastRunAt) - 5 * 60_000 : 0;
+    return [...threads.values()]
+      .filter((thread) => thread.projectId === task.projectId && (!since || (Date.parse(thread.updatedAt ?? "") || 0) >= since))
+      .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""))
+      .slice(0, 8);
+  };
   const pump = () => {
     while (connection && workers < 2 && work.size) { // Reads wait for the next connection, which re-queues every thread.
+      let picked: [string, ShellThread] | undefined;
+      for (const entry of work.entries()) {
+        if (!inFlight.has(entry[0])) { picked = entry; break; }
+      }
+      if (!picked) break;
       const active = connection;
-      const [key, thread] = work.entries().next().value!; work.delete(key); workers++;
-      void bounded(fetchProjection(active, key)).then(async (projection) => {
+      const activeSession = session;
+      const [key, thread] = picked;
+      work.delete(key);
+      inFlight.add(key);
+      workers++;
+      const readGen = generations.get(key) ?? 0;
+      const fresh = forceFresh.delete(key);
+      void bounded(fetchProjection(active, key, fresh)).then(async (projection) => {
+        if (session !== activeSession || connection !== active || (generations.get(key) ?? 0) !== readGen) return;
         await history.consumeProjection(projection as RoutineProjection, new Set(tasks.map((task) => task.id)));
-        if (connection === active && threads.get(key) === thread) stamps.set(key, thread.updatedAt);
-      }).catch(() => { healthy = false; }).finally(() => { workers--; pump(); });
+        if (session === activeSession && connection === active && threads.get(key) === thread && (generations.get(key) ?? 0) === readGen) {
+          stamps.set(key, thread.updatedAt);
+        }
+      }).catch(() => { healthy = false; }).finally(() => {
+        inFlight.delete(key);
+        workers--;
+        pump();
+      });
     }
   };
   // A new-thread routine has no stored thread id. When its page is opened, read only the handful of
@@ -255,19 +300,26 @@ export function createRoutineHistoryRoutes({
     if (!connection || task.threadId || !task.projectId || scanning.has(task.id)) return;
     scanning.add(task.id);
     try {
-      const since = task.lastRunAt ? Date.parse(task.lastRunAt) - 5 * 60_000 : 0;
-      const candidates = [...threads.values()]
-        .filter((thread) => thread.projectId === task.projectId && (!since || (Date.parse(thread.updatedAt ?? "") || 0) >= since))
-        .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""))
-        .slice(0, 8);
+      const candidates = recentProjectThreads(task);
+      const dispatchSince = task.lastRunAt ? Date.parse(task.lastRunAt) - 5_000 : NaN;
       for (const thread of candidates) {
-        if (!connection || stamps.get(thread.id) === thread.updatedAt) continue;
+        if (!connection || (!forceFresh.has(thread.id) && stamps.get(thread.id) === thread.updatedAt)) continue;
         const active = connection;
-        await bounded(fetchProjection(active, thread.id)).then(async (projection) => {
+        const activeSession = session;
+        const readGen = generations.get(thread.id) ?? 0;
+        const fresh = forceFresh.delete(thread.id);
+        await bounded(fetchProjection(active, thread.id, fresh)).then(async (projection) => {
+          if (session !== activeSession || connection !== active || (generations.get(thread.id) ?? 0) !== readGen) return;
           await history.consumeProjection(projection as RoutineProjection, new Set(tasks.map((entry) => entry.id)));
-          if (connection === active && threads.get(thread.id) === thread) stamps.set(thread.id, thread.updatedAt);
+          if (session === activeSession && connection === active && threads.get(thread.id) === thread && (generations.get(thread.id) ?? 0) === readGen) {
+            stamps.set(thread.id, thread.updatedAt);
+          }
         }).catch(() => { healthy = false; });
-        if ((await history.get(task.id)).rows.some((row) => row.source === 'execution')) break;
+        const rows = (await history.get(task.id)).rows.filter((row) => row.source === 'execution');
+        const matched = Number.isFinite(dispatchSince)
+          ? rows.some((row) => Date.parse(row.at) >= dispatchSince && (isRoutineRunning(task) || TERMINAL.has(row.status) || row.status === 'passed'))
+          : rows.length > 0;
+        if (matched) break;
       }
     } finally {
       scanning.delete(task.id);
@@ -283,13 +335,38 @@ export function createRoutineHistoryRoutes({
     const startSession = ++session;
     starting = (async () => {
       cancel(taskStream); cancel(shellStream); taskStream = null; shellStream = null;
-      stamps.clear(); threads.clear(); work.clear();
+      stamps.clear(); threads.clear(); work.clear(); generations.clear(); forceFresh.clear();
       let resolveTasks!: () => void; const first = new Promise<void>((resolve) => { resolveTasks = resolve; });
       const onTaskEvent = (event: TaskEvent) => {
         if (session !== startSession || !Array.isArray(event?.tasks)) return;
+        const previousTasks = new Map(tasks.map((task) => [task.id, task]));
         const snapshot = event.tasks;
+        const completedUnbound: RoutineTask[] = [];
         tasks = snapshot;
-        pending = pending.catch(() => {}).then(() => history.consumeTasks(snapshot));
+        for (const task of snapshot) {
+          const before = previousTasks.get(task.id);
+          if (before && isRoutineRunning(before) && !isRoutineRunning(task)) {
+            if (task.threadId) invalidateThread(task.threadId);
+            else completedUnbound.push(task);
+          }
+        }
+        pending = pending.catch(() => {}).then(async () => {
+          await history.consumeTasks(snapshot);
+          if (session !== startSession || !completedUnbound.length) return;
+          const latestMap = await history.latest(completedUnbound.map((task) => task.id));
+          if (session !== startSession) return;
+          for (const task of completedUnbound) {
+            const known = latestMap[task.id];
+            const dispatchAt = task.lastRunAt ? Date.parse(task.lastRunAt) : NaN;
+            const knownCurrent = Boolean(known?.threadId && threads.has(known.threadId)
+              && (!Number.isFinite(dispatchAt) || Date.parse(known.at) >= dispatchAt - 5_000));
+            if (knownCurrent && known?.threadId) {
+              invalidateThread(known.threadId);
+            } else {
+              for (const thread of recentProjectThreads(task)) invalidateThread(thread.id);
+            }
+          }
+        });
         pending.then(() => { if (session === startSession) healthy = true; resolveTasks(); }, () => { if (session === startSession) healthy = false; resolveTasks(); });
         for (const thread of threads.values()) enqueue(thread);
       };
@@ -327,6 +404,8 @@ export function createRoutineHistoryRoutes({
           threads.delete(event.threadId);
           stamps.delete(event.threadId);
           work.delete(event.threadId);
+          generations.delete(event.threadId);
+          forceFresh.delete(event.threadId);
           return;
         }
         if (event.kind === 'snapshot') {
@@ -336,6 +415,8 @@ export function createRoutineHistoryRoutes({
           for (const key of threads.keys()) if (!nextIds.has(key)) threads.delete(key);
           for (const key of stamps.keys()) if (!nextIds.has(key)) stamps.delete(key);
           for (const key of work.keys()) if (!nextIds.has(key)) work.delete(key);
+          for (const key of generations.keys()) if (!nextIds.has(key)) generations.delete(key);
+          for (const key of forceFresh.keys()) if (!nextIds.has(key)) forceFresh.delete(key);
           for (const thread of list) { threads.set(thread.id, thread); enqueue(thread); }
           return;
         }
@@ -398,6 +479,8 @@ export function createRoutineHistoryRoutes({
       taskStream = null;
       shellStream = null;
       work.clear();
+      generations.clear();
+      forceFresh.clear();
       cancel(oldTasks);
       cancel(oldShell);
     },

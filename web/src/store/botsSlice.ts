@@ -7,6 +7,7 @@ import { DRAWING_OPTIONS, drawingModel, drawingPrompt, drawingResult, drawingTit
 import { rememberColor } from "../lib/recentColors";
 import { availableSections } from "../lib/sections";
 import { isLocalRoutineTask, loadRoutineAlerts, loadRoutineRuns, saveRoutineAlerts, type RoutineRecord, type RoutineRunRef } from "../lib/routineAlerts";
+import { isRoutineRunning, reportedRoutineRunStatus } from "../../../shared/routine-status.mts";
 import { keepTasksOf, mergeTasks } from "../lib/remoteTasks";
 import { dispatchThread, environmentT3, t3, threadClient, threadTarget, uuid, type StreamHandle } from "../lib/t3";
 import type { Bot, Machine, ModelSelection, ProjectShell, Run, ScheduledTask, Settings, ThreadPreview, ThreadShell, TurnItem } from "../lib/types";
@@ -32,6 +33,9 @@ export async function updateRoutineAlerts(taskId: string, patch: { bot?: string 
 const routineRunReads = new Map<string, Promise<void>>();
 /** A request that started later owns the result: an older answer arriving late never wins. */
 const routineRunSequences = new Map<string, number>();
+/** Tracks the lastRunAt of a routine we observed running, so a completion flip keeps lagging active refs stale. */
+const seenRunningDispatch = new Map<string, string>();
+const ACTIVE_ROUTINE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 let routineRunSequence = 0;
 /** Newest observed run per routine, from the gateway's persisted refs; no T3 projection is opened. */
 export async function refreshRoutineRuns(taskIds: string[]): Promise<void> {
@@ -44,7 +48,14 @@ export async function refreshRoutineRuns(taskIds: string[]): Promise<void> {
   // one, would be answered with that other machine's runs, so it is never asked here.
   const localIds = ids.filter((id) => Boolean(localTaskOf(state.tasks, id)) || !state.tasks.some((entry) => entry.id === id));
   if (!localIds.length) return;
-  const generation = localIds.map((id) => `${id}:${localTaskOf(state.tasks, id)?.lastRunAt ?? ""}`).join("|");
+  for (const id of localIds) {
+    const task = localTaskOf(state.tasks, id);
+    if (task?.lastRunAt && isRoutineRunning(task)) seenRunningDispatch.set(id, task.lastRunAt);
+  }
+  const generation = localIds.map((id) => {
+    const task = localTaskOf(state.tasks, id);
+    return `${id}:${task?.lastRunAt ?? ""}:${task ? reportedRoutineRunStatus(task) ?? "" : ""}`;
+  }).join("|");
   const key = `${generation}|${localIds.join("|")}`;
   const pending = routineRunReads.get(key);
   if (pending) return pending;
@@ -61,14 +72,26 @@ export async function refreshRoutineRuns(taskIds: string[]): Promise<void> {
         if ((routineRunSequences.get(id) ?? 0) > sequence) continue;
         routineRunSequences.set(id, sequence);
         const run = returned[id];
-        const lastRunAt = localTaskOf(current.tasks, id)?.lastRunAt;
+        const task = localTaskOf(current.tasks, id);
+        const lastRunAt = task?.lastRunAt;
+        if (lastRunAt && task && isRoutineRunning(task)) seenRunningDispatch.set(id, lastRunAt);
         const since = lastRunAt ? Date.parse(lastRunAt) - 5_000 : null;
         const known = routineRuns[id];
+        const completedDispatch = Boolean(
+          task
+          && reportedRoutineRunStatus(task) === "succeeded"
+          && (task.lastRunInProgress === false || (!!lastRunAt && seenRunningDispatch.get(id) === lastRunAt)),
+        );
         if (run && (since === null || Date.parse(run.at) >= since)) {
           // The whole ref is replaced at once, including the failure count: same instant is still a
           // different observation when the run, its outcome or its streak changed.
           if (!known || run.at > known.at || (run.at === known.at && (run.runId !== known.runId || run.status !== known.status || run.consecutiveFailures !== known.consecutiveFailures))) routineRuns[id] = run;
-          delete routineRunsStale[id];
+          if (completedDispatch && ACTIVE_ROUTINE_RUN_STATUSES.has(run.status)) {
+            routineRunsStale[id] = true;
+          } else {
+            delete routineRunsStale[id];
+            if (completedDispatch) seenRunningDispatch.delete(id);
+          }
         } else if (known) {
           routineRunsStale[id] = true;
         }

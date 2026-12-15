@@ -8,7 +8,7 @@ import type { Bot, ModelSelection, ScheduledTask } from "../../lib/types";
 import { pushDeviceStatus, type PushDeviceStatus } from "../../lib/push";
 import "../routines.css";
 import { anyAlert, effectiveAlerts, isLocalRoutineTask, observedFailureStreak, REPEATED_FAILURE_THRESHOLD, routineOwner, routinePlace } from "../../lib/routineAlerts";
-import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isLocalBot, localDateTime, moveRoutineToChat, forgetRoutineChain, loadRoutineChains, readRoutineProgress, removeRoutine, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
+import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isLocalBot, isRoutineRunning, localDateTime, moveRoutineToChat, forgetRoutineChain, loadRoutineChains, readRoutineProgress, removeRoutine, reportedRoutineRunStatus, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
 import { shellWithCard } from "../../lib/t3Cards";
 import { threadKey } from "../../lib/t3";
 import { useScopedModelLabelData } from "../../lib/useModelPickerData";
@@ -87,26 +87,34 @@ export function RoutineRow({ task, onOpen }: { task: ScheduledTask; onOpen: () =
   // The conversation that produced the verified run wins over a task that was just moved to
   // another thread: a waiting run A must still be visible while task.threadId already points at B.
   const thread = useApp((s) => shellWithCard(s, knownRun?.threadId ?? task.threadId));
-  // Only the run we observed for this routine counts: a manual turn in the same conversation has
-  // its own latestRunId and must not be labelled as routine attention or failure.
-  const currentRun = local && !stale && !!knownRun && !!thread?.latestRunId && thread.latestRunId === knownRun.runId;
+  // Only the run we observed for this dispatch counts: a manual turn or an earlier dispatch in the
+  // same conversation must not be labelled as this run's attention or failure.
+  const knownAt = knownRun ? Date.parse(knownRun.at) : NaN;
+  const dispatchAt = task.lastRunAt ? Date.parse(task.lastRunAt) : NaN;
+  const knownRunCurrent = !!knownRun && (!Number.isFinite(dispatchAt) || !Number.isFinite(knownAt) || knownAt >= dispatchAt - 5_000);
+  const currentRun = local && !stale && knownRunCurrent && !!thread?.latestRunId && thread.latestRunId === knownRun.runId;
   const needsAttention = currentRun && !!thread?.pendingRuntimeRequest && !thread.archivedAt;
   const streak = observedFailureStreak({ task, runRef: knownRun, stale, local, thread });
   // T3's own dispatch record travels with the task, wherever it lives; the live run and the streak do not.
-  const failed = task.lastRunStatus === "failed" || (currentRun && (thread?.activityRunStatus ?? thread?.status) === "failed");
-  const queued = task.lastRunStatus === "succeeded" && task.lastRunQueued === true;
-  // One line, most specific first: a run state this gateway cannot vouch for comes before anything
-  // that would present an old run as current, then what the user decided (policy, pause), then a
-  // verified streak, and only then T3's dispatch status, which says nothing about the outcome.
+  const reportedStatus = reportedRoutineRunStatus(task);
+  const queued = reportedStatus === "queued";
+  const running = reportedStatus === "running";
+  const active = queued || running;
+  const dispatchFailed = task.lastRunStatus === "failed";
+  const failed = dispatchFailed || (!active && currentRun && (thread?.activityRunStatus ?? thread?.status) === "failed");
+  // Stale execution evidence does not hide a live active state or a direct T3 dispatch failure.
+  const showStale = stale && !!knownRun && !active && !dispatchFailed;
+  // One line, most specific first: a verified wait on the current run comes first, then stale
+  // run evidence when idle, then policy/pause, then live queued/running state, then failures.
   const stateText = needsAttention ? "Needs attention · "
-    : stale && !!knownRun ? "Run state unavailable · "
+    : showStale ? "Run state unavailable · "
       : task.blockedByPolicy ? "Blocked · "
         : !task.enabled ? "Paused · "
-          : streak >= REPEATED_FAILURE_THRESHOLD ? `${streak} observed failures · `
-            : failed ? "Failed · "
-              : queued ? "Queued · "
+          : active ? (queued ? "Queued · " : "Running · ")
+            : streak >= REPEATED_FAILURE_THRESHOLD ? `${streak} observed failures · `
+              : failed ? "Failed · "
                 : "";
-  const showingFailure = !needsAttention && !(stale && !!knownRun) && !task.blockedByPolicy && task.enabled && (streak >= REPEATED_FAILURE_THRESHOLD || failed);
+  const showingFailure = !needsAttention && !showStale && !task.blockedByPolicy && task.enabled && !active && (streak >= REPEATED_FAILURE_THRESHOLD || failed);
   const stateTone = needsAttention ? "text-attention" : showingFailure ? "text-danger" : "text-muted";
   const toggle = async (enabled: boolean) => {
     if (busy.current) return;
@@ -280,14 +288,17 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const nameOf = (selection: ModelSelection | null | undefined) => modelDisplayName(selection, providers) || "its model";
   const model = destination === "own" ? ownThread?.modelSelection ?? task.modelSelection ?? null : destination === "chat" ? chatModel : task.modelSelection ?? null;
   // A run in progress owns the thread until it ends; moving the routine then is a change nobody asked for.
-  const running = task.lastRunStatus === "running";
+  const running = isRoutineRunning(task);
   const runRef = useApp((s) => s.routineRuns[task.id]);
   const runStale = useApp((s) => s.routineRunsStale[task.id] === true);
   const knownRun = local ? runRef : undefined;
   const runThread = useApp((s) => shellWithCard(s, knownRun ? knownRun.threadId : null));
   const streak = observedFailureStreak({ task, runRef: knownRun, stale: runStale, local, thread: runThread });
   const lastRunError = task.lastRunError?.trim() ?? "";
-  const runFailed = task.lastRunStatus === "failed" || (!!knownRun && !runStale && !!runThread?.latestRunId && runThread.latestRunId === knownRun.runId && (runThread.activityRunStatus ?? runThread.status) === "failed");
+  const knownAt = knownRun ? Date.parse(knownRun.at) : NaN;
+  const dispatchAt = task.lastRunAt ? Date.parse(task.lastRunAt) : NaN;
+  const knownRunCurrent = !!knownRun && (!Number.isFinite(dispatchAt) || !Number.isFinite(knownAt) || knownAt >= dispatchAt - 5_000);
+  const runFailed = task.lastRunStatus === "failed" || (knownRunCurrent && !runStale && !!runThread?.latestRunId && runThread.latestRunId === knownRun.runId && (runThread.activityRunStatus ?? runThread.status) === "failed");
   const repeated = streak >= REPEATED_FAILURE_THRESHOLD;
   const showFailure = repeated || (!!lastRunError && (runFailed || running));
   // The conversation that produced the observed run, else the routine's own once it has run.
@@ -627,7 +638,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
     <div className="mb-5 flex flex-wrap justify-center gap-2">
       <Pill variant="soft" disabled={!!pending || savingEdit} onClick={() => void action("state", () => changeRoutineEnabled(task, !task.enabled))}>{pending === "state" ? "Saving…" : task.enabled ? "Pause" : "Resume"}</Pill>
       <Pill variant="soft" disabled={!!pending || savingEdit} onClick={() => requestClose(onEdit)}>Edit in chat</Pill>
-      {task.schedule.type !== "webhook" && <Pill disabled={!!pending || savingEdit || task.lastRunStatus === "running"} onClick={() => void runTest()}><Play size={12} fill="currentColor" />{pending === "test" || task.lastRunStatus === "running" ? "Running…" : "Test"}</Pill>}
+      {task.schedule.type !== "webhook" && <Pill disabled={!!pending || savingEdit || running} onClick={() => void runTest()}><Play size={12} fill="currentColor" />{pending === "test" || running ? "Running…" : "Test"}</Pill>}
     </div>
     {error && errorAt === "page" && <p role="alert" id="routine-error" className="mb-4 break-words text-[13px] text-danger">{error}</p>}
     {task.blockedByPolicy && <p role="status" className="mb-4 break-words rounded-2xl bg-card px-3.5 py-3 text-[13px]">This routine can’t run: {task.blockedByPolicy}</p>}
@@ -832,7 +843,8 @@ function RoutineProgress({ bot, task, fresh, ambiguous, announce }: { bot: Bot; 
   const refocusClear = useRef(false);
   const readController = useRef<AbortController | null>(null);
   const questionId = useId();
-  const running = task.lastRunStatus === "running";
+  const reportedStatus = reportedRoutineRunStatus(task);
+  const running = reportedStatus === "running";
 
   useEffect(() => {
     if (ambiguous) return;
@@ -855,7 +867,7 @@ function RoutineProgress({ bot, task, fresh, ambiguous, announce }: { bot: Bot; 
       })
       .catch(() => { if (!controller.signal.aborted) { setLoading(false); setFailed(true); } });
     return () => { controller.abort(); if (readController.current === controller) readController.current = null; };
-  }, [ambiguous, bot.slug, task.id, task.lastRunAt, task.lastRunStatus, local, revision]);
+  }, [ambiguous, bot.slug, task.id, task.lastRunAt, reportedStatus, local, revision]);
 
   // A different routine or Bot starts clean, never showing the previous one's note or confirmation.
   useEffect(() => {
@@ -1004,13 +1016,14 @@ function RoutineNotifications({ bot, task }: { bot: Bot; task: ScheduledTask }) 
 function RoutineHistory({ task, timezone, bot, local, headingRef }: { task: ScheduledTask; timezone: string; bot: Bot; local: boolean; headingRef?: React.Ref<HTMLDivElement> }) {
   const [result, setResult] = useState<Awaited<ReturnType<typeof routineHistory>> | null>(null);
   const [error, setError] = useState(""); const [revision, refresh] = useState(0);
+  const reportedStatus = reportedRoutineRunStatus(task);
   useEffect(() => {
     // This gateway's history only covers this machine's T3; another machine's routine is not asked here.
     if (!local) { setResult(null); setError(""); return; }
     const controller = new AbortController(); setError("");
     routineHistory(task.id, controller.signal).then(setResult).catch((cause: unknown) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Couldn't read history"); });
     return () => controller.abort();
-  }, [task.id, task.lastRunAt, task.lastRunStatus, task.runCount, revision, local]);
+  }, [task.id, task.lastRunAt, reportedStatus, task.runCount, revision, local]);
   // Opening the history also proves the newest run for the list's attention state, with the gateway's own count.
   useEffect(() => {
     if (!result || !local) return;

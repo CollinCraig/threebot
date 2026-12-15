@@ -48,7 +48,7 @@ import { buildEntries, describeActivity, isActiveRun, modelSwitches, stableEntri
 import { ChatActivityLine } from "./ChatActivity";
 import { markdownBlocks } from "../lib/streamingMarkdown";
 import { ownConversationRoutines, readRoutineReports, reportKey, routineThreadKey, type RoutineReport } from "../lib/routineReports";
-import { threadMode } from "../lib/routines";
+import { isRoutineRunning, threadMode } from "../lib/routines";
 import { getTriggerDisplayModelName } from "../lib/modelTraits";
 import { SideChatPill, SideChatSheet, SideChatsButton } from "./SideChat";
 import { ContextMeter, type ContextUsage } from "./ContextMeter";
@@ -237,14 +237,19 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     readRoutineReports(bot, tasks, threads, Object.values(bots), routineRecords).then((reports) => { if (live) setRoutineReports(reports); }).catch(() => { if (live) setRoutineReports([]); });
     return () => { live = false; };
   }, [bot.slug, bot.mainThreadId, threadId, ownRoutineKey, routineRetry]);
-  const unresolvedNewThread = routineReports.some((report) => report.threadId === null && report.state === "unavailable"
-    && report.summary === "A run was dispatched, but its conversation could not be found."
-    && ownRoutines.some((task) => task.id === report.id && threadMode(task) === "new_thread"));
+  const laggingRoutineReport = routineReports.some((report) => {
+    const task = ownRoutines.find((entry) => entry.id === report.id);
+    if (!task) return false;
+    if (report.threadId === null && report.state === "unavailable"
+      && report.summary === "A run was dispatched, but its conversation could not be found."
+      && threadMode(task) === "new_thread") return true;
+    return report.state === "running" && !isRoutineRunning(task);
+  });
   useEffect(() => {
-    if (!unresolvedNewThread || routineRetry >= 10) return;
+    if (!laggingRoutineReport || routineRetry >= 10) return;
     const timer = window.setTimeout(() => setRoutineRetry((count) => count + 1), 6_000);
     return () => window.clearTimeout(timer);
-  }, [unresolvedNewThread, routineRetry, ownRoutineKey]);
+  }, [laggingRoutineReport, routineRetry, ownRoutineKey]);
   const detailsOpen = useApp((s) => s.detailsOpen);
   const dialog = useApp((s) => s.dialog);
   const exchangeBotSlug = useApp((s) => s.exchangeBotSlug);

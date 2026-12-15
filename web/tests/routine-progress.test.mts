@@ -136,6 +136,30 @@ test('a run in progress disables clearing and says why',async()=>{
  assert.equal(clear.disabled,true);
  assert.match(host.textContent,/A run is in progress\. You can clear the note when it finishes\./);
 });
+test('succeeded with lastRunInProgress=true disables clearing, reloads when it finishes, and yields to lastRunQueued',async()=>{
+ let current=note({progress:'Handled up to #40.'});
+ progressReply=async()=>reply(current);
+ const running={...original,lastRunStatus:'succeeded',lastRunInProgress:true};
+ await render(running as typeof original);
+ assert.equal(progressFetches().length,1);
+ assert.equal(button('Clear progress note')?.disabled,true);
+ assert.match(host.textContent,/A run is in progress\. You can clear the note when it finishes\./);
+
+ // Queued takes precedence over lastRunInProgress: not treated as running.
+ await render({ ...running, lastRunQueued: true } as typeof original);
+ assert.equal(button('Clear progress note')?.disabled,false);
+ assert.equal(progressFetches().length,2);
+
+ // Back to running, then turn finishes (lastRunInProgress flips true -> false) with same lastRunAt/lastRunStatus:
+ // progress note automatically reloads and clearing re-enables.
+ await render(running as typeof original);
+ assert.equal(progressFetches().length,3);
+ current=note({progress:'Handled up to #60.',updatedAt:'2026-10-30T08:10:00Z'});
+ await render({ ...running, lastRunInProgress: false } as typeof original);
+ assert.equal(progressFetches().length,4);
+ assert.equal(button('Clear progress note')?.disabled,false);
+ assert.match(host.textContent,/Handled up to #60\./);
+});
 test('clearing asks first, opens on Cancel, restores focus on Cancel, then moves focus and announces',async()=>{
  progressReply=async()=>reply(note());
  await render();

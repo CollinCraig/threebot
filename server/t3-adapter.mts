@@ -106,6 +106,8 @@ export type T3ScheduledTask = {
   threadId?: string | null;
   lastRunAt?: string | null;
   lastRunStatus?: string | null;
+  lastRunQueued?: boolean;
+  lastRunInProgress?: boolean;
   runCount?: number;
   [key: string]: unknown;
 };

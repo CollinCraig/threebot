@@ -358,7 +358,7 @@ type ShellThread = {
 export type PushPreview = { role: string; text: string; at: string | null; routine?: { taskId: string; runId: string }; pass?: true; pendingCard?: { id: string; type: string } };
 
 /** What the gateway's task subscription says about a routine, as far as alerts read it. */
-type RoutineTask = { id: string; title: string; projectId?: string | null; threadId?: string | null; threadMode?: string | null; lastRunAt?: string | null; lastRunStatus?: string | null };
+type RoutineTask = { id: string; title: string; projectId?: string | null; threadId?: string | null; threadMode?: string | null; lastRunAt?: string | null; lastRunStatus?: string | null; lastRunQueued?: boolean; lastRunInProgress?: boolean };
 type RoutineMatch = { task: RoutineTask; bot: Bot; place: "chat" | "own" | "new"; alerts: ReturnType<typeof effectiveAlerts> };
 type TaskEvent = { tasks?: RoutineTask[] };
 

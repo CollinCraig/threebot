@@ -338,6 +338,8 @@ export type ScheduledTask = {
   lastRunError?: string | null;
   /** True when the last succeeded dispatch is still waiting in the thread queue unread by the agent. */
   lastRunQueued?: boolean;
+  /** True while the turn triggered by the last succeeded dispatch is still in progress. */
+  lastRunInProgress?: boolean;
   runCount?: number;
   /** Why T3 won't run this task at all, such as an administrator's policy. */
   blockedByPolicy?: string;

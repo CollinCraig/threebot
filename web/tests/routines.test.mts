@@ -1230,3 +1230,201 @@ test("a routine on another machine reads that machine's projection and opens the
   assert.deepEqual(remoteReads, [["orchestration.getThreadProjection", "same"]]);
   assert.deepEqual(calls, []);
 });
+
+test('in-progress routine runs parse optional lastRunInProgress, follow T3 precedence, disable Test/moves and reload history & reports on completion', async () => {
+  assert.equal('lastRunInProgress' in r.parseRoutineTask(original), false, 'older servers omitting lastRunInProgress parse cleanly');
+  assert.equal(r.parseRoutineTask({ ...original, lastRunInProgress: true }).lastRunInProgress, true);
+  assert.equal(r.parseRoutineTask({ ...original, lastRunInProgress: false }).lastRunInProgress, false);
+  assert.equal('lastRunInProgress' in r.parseRoutineTask({ ...original, lastRunInProgress: 'yes' }), false, 'non-boolean values are ignored');
+
+  // Precedence matching T3 reportedScheduledRunStatus.
+  assert.equal(r.reportedRoutineRunStatus({ lastRunStatus: 'succeeded', lastRunInProgress: true }), 'running');
+  assert.equal(r.isRoutineRunning({ lastRunStatus: 'succeeded', lastRunInProgress: true }), true);
+  assert.equal(r.reportedRoutineRunStatus({ lastRunStatus: 'succeeded', lastRunQueued: true, lastRunInProgress: true }), 'queued');
+  assert.equal(r.isRoutineRunning({ lastRunStatus: 'succeeded', lastRunQueued: true, lastRunInProgress: true }), false);
+  assert.equal(r.reportedRoutineRunStatus({ lastRunStatus: 'succeeded', lastRunInProgress: false }), 'succeeded');
+  assert.equal(r.reportedRoutineRunStatus({ lastRunStatus: 'failed', lastRunInProgress: true }), 'failed');
+  assert.equal(r.reportedRoutineRunStatus({ lastRunStatus: 'never', lastRunInProgress: true }), 'never');
+  assert.equal(r.reportedRoutineRunStatus({ lastRunStatus: 'running', lastRunQueued: true }), 'running');
+
+  const inProgressTask = { ...original, id: 'routine-in-progress', enabled: true, threadId: 'thread', threadMode: 'continue', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  const input = r.routineInput({ task: inProgressTask, bot, title: inProgressTask.title, prompt: inProgressTask.prompt, schedule: inProgressTask.schedule, commandId: 'inprog-1' });
+  assert.equal('lastRunInProgress' in input, false);
+  const saved = r.routineSaveInput(r.parseRoutineTask(inProgressTask), { title: 'Renamed' });
+  assert.equal('lastRunInProgress' in saved, false);
+
+  // RoutineRow displays "Running · " for succeeded+lastRunInProgress, "Queued · " when queued also set, and higher-precedence states win.
+  await render(h(RoutineRow, { task: inProgressTask, onOpen() {} }));
+  assert.match(host.textContent, /Running · Weekdays/);
+  assert.equal(host.querySelector('.text-danger'), null);
+  assert.equal(host.querySelector('.text-attention'), null);
+
+  await render(h(RoutineRow, { task: { ...inProgressTask, lastRunQueued: true }, onOpen() {} }));
+  assert.match(host.textContent, /Queued · Weekdays/);
+  assert.doesNotMatch(host.textContent, /Running · /);
+
+  await render(h(RoutineRow, { task: { ...inProgressTask, lastRunInProgress: false }, onOpen() {} }));
+  assert.doesNotMatch(host.textContent, /Running · /);
+  assert.doesNotMatch(host.textContent, /Queued · /);
+
+  await render(h(RoutineRow, { task: { ...inProgressTask, enabled: false }, onOpen() {} }));
+  assert.match(host.textContent, /Paused · Weekdays/);
+  assert.doesNotMatch(host.textContent, /Running · /);
+
+  // RoutineDetail disables Test ("Running…") and move controls while lastRunInProgress=true, and reloads History when it flips false.
+  let historyReads = 0;
+  let historyRows = [{ id: 'execution:thread:run-ip', taskId: inProgressTask.id, at: '2026-10-30T08:00:00Z', status: 'running', trigger: 'scheduled', threadId: 'thread', runId: 'run-ip', source: 'execution' }];
+  globalThis.fetch = async (url) => {
+    if (String(url).startsWith('/api/routine-history?task=')) {
+      historyReads += 1;
+      return new Response(JSON.stringify({ rows: historyRows, observingSince: '2026-01-01T00:00:00Z', incomplete: false, observing: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  await render(h(RoutineDetail, { bot, task: inProgressTask, onBack() {}, onEdit() {} }));
+  const runningTestBtn = [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Running…');
+  assert.ok(runningTestBtn && runningTestBtn.disabled, 'Test button shows Running… and is disabled while lastRunInProgress=true');
+  assert.match(host.textContent, /A run is in progress\. You can move it when the run finishes\./);
+  assert.equal(historyReads, 1);
+
+  // When queued takes precedence, it is not treated as running.
+  await render(h(RoutineDetail, { bot, task: { ...inProgressTask, lastRunQueued: true }, onBack() {}, onEdit() {} }));
+  const queuedTestBtn = [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Test');
+  assert.ok(queuedTestBtn && !queuedTestBtn.disabled, 'queued precedence does not disable Test as running');
+  assert.equal(historyReads, 2);
+
+  // Flipping back to in-progress then false reloads history without any change to lastRunAt/lastRunStatus/runCount.
+  await render(h(RoutineDetail, { bot, task: inProgressTask, onBack() {}, onEdit() {} }));
+  assert.equal(historyReads, 3);
+  historyRows = [{ id: 'execution:thread:run-ip', taskId: inProgressTask.id, at: '2026-10-30T08:00:00Z', status: 'completed', trigger: 'scheduled', threadId: 'thread', runId: 'run-ip', source: 'execution' }];
+  await render(h(RoutineDetail, { bot, task: { ...inProgressTask, lastRunInProgress: false }, onBack() {}, onEdit() {} }));
+  assert.equal(historyReads, 4, 'flipping lastRunInProgress true -> false reloads routine history');
+  const finishedTestBtn = [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === 'Test');
+  assert.ok(finishedTestBtn && !finishedTestBtn.disabled);
+
+  // routineReports: cache key tracks lastRunInProgress, reports running before thread resolves, and refreshes when it flips false.
+  const newThreadTask = { ...original, id: 'routine-new-inprog', threadId: null, threadMode: 'new_thread', runCount: 1, lastRunAt: '2026-11-21T03:30:00Z', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  assert.notEqual(
+    r.reportKey(newThreadTask, undefined),
+    r.reportKey({ ...newThreadTask, lastRunInProgress: false }, undefined),
+    'reportKey changes when lastRunInProgress flips true -> false',
+  );
+  assert.notEqual(
+    r.reportKey(newThreadTask, undefined),
+    r.reportKey({ ...newThreadTask, lastRunQueued: true }, undefined),
+    'reportKey distinguishes queued vs running',
+  );
+  globalThis.fetch = async () => new Response(JSON.stringify({ rows: [], observingSince: '2026-11-01T00:00:00Z', incomplete: true, observing: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+  const runningReports = await r.readRoutineReports(bot, [newThreadTask], {});
+  assert.deepEqual(runningReports.map((item) => [item.state, item.summary]), [['running', 'Running in a new conversation.']]);
+
+  globalThis.fetch = async () => new Response(JSON.stringify({ rows: [{ id: 'execution:new-ip:run-ip', taskId: newThreadTask.id, at: '2026-11-21T03:30:01Z', status: 'completed', trigger: 'scheduled', threadId: 'new-ip', runId: 'run-ip', source: 'execution' }], observingSince: '2026-11-01T00:00:00Z', incomplete: true, observing: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+  transport = async (tag) => tag === 'orchestration.getThreadProjection'
+    ? { messages: [{ id: 'msg-ip', runId: 'run-ip', scheduledTaskId: newThreadTask.id }], runs: [{ id: 'run-ip', status: 'completed', completedAt: '2026-11-21T03:30:20Z' }], turnItems: [{ type: 'assistant_message', runId: 'run-ip', text: 'Done after in-progress.' }] }
+    : {};
+  const finishedReports = await r.readRoutineReports(bot, [{ ...newThreadTask, lastRunInProgress: false }], {});
+  assert.deepEqual(finishedReports.map((item) => [item.threadId, item.state, item.summary]), [['new-ip', 'finished', 'Done after in-progress.']]);
+  globalThis.fetch = async () => new Response('{}', { status: 404 });
+});
+
+test('chat reports and RoutineRow never misclassify lagging post-completion or previous-turn states as final', async () => {
+  // 1. Bound routine whose previous turn failed: while a new run is in progress, report shows running (not old failure),
+  //    unless the current dispatch itself is waiting for user input.
+  const boundTask = { ...original, id: 'routine-bound-retry', enabled: true, threadId: R + 'retry', threadMode: 'continue', runCount: 2, lastRunAt: '2026-11-22T04:00:00Z', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  transport = async (tag) => tag === 'orchestration.getThreadProjection'
+    ? {
+        messages: [{ id: 'msg-prev', runId: 'run-prev', scheduledTaskId: boundTask.id }],
+        runs: [{ id: 'run-prev', status: 'failed', requestedAt: '2026-11-22T03:00:00Z', completedAt: '2026-11-22T03:00:20Z' }],
+        turnItems: [],
+      }
+    : {};
+  const failedShell = own(boundTask.threadId, { status: 'failed', latestRunId: 'run-prev', latestRunCompletedAt: '2026-11-22T03:00:20Z' });
+  const runningOverOldFailure = await r.readRoutineReport(boundTask, failedShell);
+  assert.equal(runningOverOldFailure?.state, 'running');
+  assert.equal(runningOverOldFailure?.summary, 'Running now, in its conversation.');
+
+  // Waiting for input on the current dispatch still wins over generic running.
+  transport = async (tag) => tag === 'orchestration.getThreadProjection'
+    ? {
+        messages: [{ id: 'msg-cur', runId: 'run-cur', scheduledTaskId: boundTask.id }],
+        runs: [{ id: 'run-cur', status: 'waiting', requestedAt: '2026-11-22T04:00:00Z', startedAt: '2026-11-22T04:00:01Z' }],
+        turnItems: [],
+      }
+    : {};
+  const waitingShell = own(boundTask.threadId, { status: 'waiting', latestRunId: 'run-cur', pendingRuntimeRequest: { id: 'req-cur', kind: 'approval', blocking: true } });
+  const waitingCurrent = await r.readRoutineReport(boundTask, waitingShell);
+  assert.equal(waitingCurrent?.state, 'waiting');
+
+  // 2. New-thread task already resolved in latestThreads while running: when lastRunInProgress flips false,
+  //    a lagging 'running' projection must NOT be cached as final so the subsequent retry picks up 'finished'.
+  const lagNew = { ...original, id: 'routine-lag-complete', threadId: null, threadMode: 'new_thread', runCount: 1, lastRunAt: '2026-11-22T05:00:00Z', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  let historyPhase: 'running' | 'completed' = 'running';
+  let projPhase: 'running' | 'completed' = 'running';
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    rows: [{ id: 'execution:new-lag:run-lag', taskId: lagNew.id, at: '2026-11-22T05:00:01Z', status: historyPhase, trigger: 'scheduled', threadId: 'new-lag', runId: 'run-lag', source: 'execution' }],
+    observingSince: '2026-11-01T00:00:00Z', incomplete: true, observing: true,
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  transport = async (tag) => tag === 'orchestration.getThreadProjection'
+    ? {
+        messages: [{ id: 'msg-lag', runId: 'run-lag', scheduledTaskId: lagNew.id }],
+        runs: [{ id: 'run-lag', status: projPhase, requestedAt: '2026-11-22T05:00:00Z', startedAt: '2026-11-22T05:00:01Z' }],
+        turnItems: projPhase === 'completed' ? [{ type: 'assistant_message', runId: 'run-lag', text: 'Caught up report.' }] : [],
+      }
+    : {};
+  const whileRunning = await r.readRoutineReport(lagNew);
+  assert.equal(whileRunning?.state, 'running');
+  // Task flips to lastRunInProgress: false before projection settles.
+  const afterFlip = { ...lagNew, lastRunInProgress: false };
+  const laggingRead = await r.readRoutineReport(afterFlip);
+  assert.equal(laggingRead?.state, 'running');
+  // Both history and projection settle: the next read must NOT return a cached 'running' report.
+  historyPhase = 'completed';
+  projPhase = 'completed';
+  const settledRead = await r.readRoutineReport(afterFlip);
+  assert.equal(settledRead?.state, 'finished');
+  assert.equal(settledRead?.summary, 'Caught up report.');
+
+  // 3. refreshRoutineRuns keeps routineRunsStale=true when /latest lags completion with an active status,
+  //    then clears it once a terminal status arrives.
+  const lagTask = { ...original, id: 'task-latest-lag', enabled: true, lastRunAt: '2026-11-22T06:00:00Z', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  useApp.setState({ tasks: [lagTask], routineRuns: {}, routineRunsStale: {} });
+  let latestStatus = 'running';
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    tasks: { 'task-latest-lag': { threadId: 't-lag', runId: 'r-lag', at: '2026-11-22T06:00:01Z', status: latestStatus, consecutiveFailures: latestStatus === 'failed' ? 3 : 0 } },
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  await r.refreshRoutineRuns(['task-latest-lag']);
+  assert.equal(useApp.getState().routineRunsStale['task-latest-lag'], undefined);
+  useApp.setState({ tasks: [{ ...lagTask, lastRunInProgress: false }] });
+  await r.refreshRoutineRuns(['task-latest-lag']);
+  assert.equal(useApp.getState().routineRunsStale['task-latest-lag'], true, 'lagging active ref stays stale after completion so Details keeps retrying');
+  latestStatus = 'failed';
+  await r.refreshRoutineRuns(['task-latest-lag']);
+  assert.equal(useApp.getState().routineRunsStale['task-latest-lag'], undefined);
+  assert.equal(useApp.getState().routineRuns['task-latest-lag']?.status, 'failed');
+  assert.equal(useApp.getState().routineRuns['task-latest-lag']?.consecutiveFailures, 3);
+
+  // 4. RoutineRow prioritizes Running over stale/old failed refs, and preserves direct dispatch failure when stale.
+  useApp.setState({
+    tasks: [boundTask],
+    routineRuns: { [boundTask.id]: { threadId: boundTask.threadId, runId: 'run-prev', at: '2026-11-22T03:00:00Z', status: 'failed', consecutiveFailures: 3 } },
+    routineRunsStale: { [boundTask.id]: true },
+    threads: { [boundTask.threadId]: failedShell },
+  } as any);
+  await render(h(RoutineRow, { task: boundTask, onOpen() {} }));
+  assert.match(host.textContent, /Running · Weekdays/);
+  assert.doesNotMatch(host.textContent, /Run state unavailable|Failed/);
+
+  // Even before stale flips true, an older knownRun must not paint Failed during a new running dispatch.
+  useApp.setState({ routineRunsStale: {} });
+  await render(h(RoutineRow, { task: boundTask, onOpen() {} }));
+  assert.match(host.textContent, /Running · Weekdays/);
+  assert.doesNotMatch(host.textContent, /Failed/);
+
+  // A direct dispatch failure stays visible even when the old execution ref is marked stale.
+  const dispatchFailedTask = { ...boundTask, lastRunStatus: 'failed', lastRunInProgress: false };
+  useApp.setState({ tasks: [dispatchFailedTask], routineRunsStale: { [boundTask.id]: true } });
+  await render(h(RoutineRow, { task: dispatchFailedTask, onOpen() {} }));
+  assert.match(host.textContent, /Failed · Weekdays/);
+  assert.doesNotMatch(host.textContent, /Run state unavailable/);
+  globalThis.fetch = async () => new Response('{}', { status: 404 });
+});

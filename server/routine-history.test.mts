@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import http from 'node:http';
 import { once } from 'node:events';
 import { consecutiveObservedFailures, createRoutineHistory, createRoutineHistoryRoutes, type RoutineHistoryRow } from './routine-history.mts';
+import { isRoutineRunning, reportedRoutineRunStatus } from '../shared/routine-status.mts';
 import { createDatabase } from './db.mts';
 const task = { id: 'task-1', projectId: 'project', threadId: 'thread', lastRunAt: '2026-10-31T12:00:00Z', lastRunStatus: 'succeeded', runCount: 12 };
 const projection = (status = 'completed') => ({ messages: [{ id: 'scheduled-task-message:task-1:123:manual', scheduledTaskId: 'task-1', text: 'PRIVATE PROMPT AND TOKEN' }], runs: [{ id: 'run-1', threadId: 'thread', userMessageId: 'scheduled-task-message:task-1:123:manual', requestedAt: '2026-10-31T12:00:00Z', startedAt: '2026-10-31T12:00:01Z', status }] });
@@ -366,4 +367,158 @@ test('long runs whose triggering message fell out of projection.messages still r
     ['run-hook', 'webhook', 'completed'],
     ['run-sched', 'scheduled', 'passed'],
   ]);
+});
+
+test('reportedRoutineRunStatus and isRoutineRunning match T3 reportedScheduledRunStatus precedence', () => {
+  assert.equal(reportedRoutineRunStatus({ lastRunStatus: 'succeeded', lastRunInProgress: true }), 'running');
+  assert.equal(isRoutineRunning({ lastRunStatus: 'succeeded', lastRunInProgress: true }), true);
+  assert.equal(reportedRoutineRunStatus({ lastRunStatus: 'succeeded', lastRunQueued: true, lastRunInProgress: true }), 'queued');
+  assert.equal(isRoutineRunning({ lastRunStatus: 'succeeded', lastRunQueued: true, lastRunInProgress: true }), false);
+  assert.equal(reportedRoutineRunStatus({ lastRunStatus: 'succeeded', lastRunQueued: false, lastRunInProgress: true }), 'running');
+  assert.equal(reportedRoutineRunStatus({ lastRunStatus: 'succeeded', lastRunInProgress: false }), 'succeeded');
+  assert.equal(isRoutineRunning({ lastRunStatus: 'succeeded', lastRunInProgress: false }), false);
+  assert.equal(reportedRoutineRunStatus({ lastRunStatus: 'succeeded' }), 'succeeded');
+  assert.equal(reportedRoutineRunStatus({ lastRunStatus: 'running', lastRunQueued: true }), 'running');
+  assert.equal(isRoutineRunning({ lastRunStatus: 'running', lastRunQueued: true }), true);
+  assert.equal(reportedRoutineRunStatus({ lastRunStatus: null, lastRunInProgress: true, lastRunQueued: true }), null);
+  assert.equal(reportedRoutineRunStatus({ lastRunInProgress: true, lastRunQueued: true }), undefined);
+  for (const status of ['failed', 'never'] as const) {
+    assert.equal(reportedRoutineRunStatus({ lastRunStatus: status, lastRunInProgress: true, lastRunQueued: true }), status);
+    assert.equal(isRoutineRunning({ lastRunStatus: status, lastRunInProgress: true }), false);
+  }
+});
+
+test('consumeTasks records lastRunInProgress and lastRunQueued transitions without duplicating rows', async (t) => {
+  const { history } = await fixture(t);
+  await history.consumeTasks([{ ...task, lastRunInProgress: false }]);
+  assert.deepEqual((await history.get(task.id)).rows, []);
+
+  // Queued dispatch -> running turn -> finished turn on the same lastRunAt updates one dispatch row in place.
+  const at = '2026-10-31T13:00:00Z';
+  await history.consumeTasks([{ ...task, lastRunAt: at, lastRunStatus: 'succeeded', lastRunQueued: true, lastRunInProgress: true, runCount: 13 }]);
+  let rows = (await history.get(task.id)).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, 'queued');
+
+  await history.consumeTasks([{ ...task, lastRunAt: at, lastRunStatus: 'succeeded', lastRunQueued: false, lastRunInProgress: true, runCount: 13 }]);
+  rows = (await history.get(task.id)).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, 'dispatching');
+
+  await history.consumeTasks([{ ...task, lastRunAt: at, lastRunStatus: 'succeeded', lastRunQueued: false, lastRunInProgress: false, runCount: 13 }]);
+  rows = (await history.get(task.id)).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, 'dispatched');
+});
+
+test('routine history routes re-read a bound thread projection when lastRunInProgress flips true -> false', async (t) => {
+  const { file } = await fixture(t);
+  const listeners = new Map<string, (event: unknown) => void>();
+  let phase: 'running' | 'completed' = 'running';
+  let reads = 0;
+  const inProgressTask = { ...task, lastRunStatus: 'succeeded', lastRunInProgress: true };
+  const client = {
+    stream(tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      listeners.set(tag, onItem);
+      queueMicrotask(() => onItem(
+        tag === 'scheduledTasks.subscribe'
+          ? { tasks: [inProgressTask] }
+          : { kind: 'snapshot', snapshot: { threads: [{ id: 'thread', projectId: 'project', updatedAt: 'same-stamp' }] } },
+      ));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    async call() {
+      reads += 1;
+      return projection(phase);
+    },
+  };
+  const routes = createRoutineHistoryRoutes({ rpc: async () => client, file });
+  const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { routes.close(); server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  await fetch(`${base}/api/routine-history?task=task-1`);
+  await t.waitFor(() => assert.equal(reads, 1));
+  let res = await (await fetch(`${base}/api/routine-history?task=task-1`)).json();
+  assert.equal(res.rows.find((row: RoutineHistoryRow) => row.source === 'execution')?.status, 'running');
+
+  // Turn completes and lastRunInProgress flips false without changing thread.updatedAt.
+  phase = 'completed';
+  listeners.get('scheduledTasks.subscribe')!({ tasks: [{ ...inProgressTask, lastRunInProgress: false }] });
+  await t.waitFor(() => assert.equal(reads, 2));
+  await routes.history.get(task.id);
+  res = await (await fetch(`${base}/api/routine-history?task=task-1`)).json();
+  assert.equal(res.rows.find((row: RoutineHistoryRow) => row.source === 'execution')?.status, 'completed');
+});
+
+test('in-flight pre-completion projection read is discarded and bypassed on completion, and new_thread executions refresh too', async (t) => {
+  const { file } = await fixture(t);
+  const listeners = new Map<string, (event: unknown) => void>();
+  let resolveCoalesced!: (value: unknown) => void;
+  let coalescedCalls = 0;
+  let directCalls = 0;
+  let newThreadPhase: 'running' | 'completed' = 'running';
+  const boundTask = { ...task, id: 'task-bound', threadId: 'thread-bound', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  const newTask = { ...task, id: 'task-new-ip', threadId: null, lastRunStatus: 'succeeded', lastRunInProgress: true };
+
+  const projFor = (taskId: string, threadId: string, status: string) => ({
+    messages: [{ id: `scheduled-task-message:${taskId}:1:scheduled`, scheduledTaskId: taskId }],
+    runs: [{ id: `run-${taskId}`, threadId, userMessageId: `scheduled-task-message:${taskId}:1:scheduled`, requestedAt: '2026-10-31T12:00:00Z', startedAt: '2026-10-31T12:00:01Z', status }],
+  });
+
+  const client = {
+    stream(tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      listeners.set(tag, onItem);
+      queueMicrotask(() => onItem(
+        tag === 'scheduledTasks.subscribe'
+          ? { tasks: [boundTask, newTask] }
+          : { kind: 'snapshot', snapshot: { threads: [
+            { id: 'thread-bound', projectId: 'project', updatedAt: 'same-stamp' },
+            { id: 'thread-new-ip', projectId: 'project', updatedAt: 'same-stamp' },
+          ] } },
+      ));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    async call(_tag: string, payload: Record<string, unknown>) {
+      directCalls += 1;
+      if (payload.threadId === 'thread-bound') return projFor('task-bound', 'thread-bound', 'completed');
+      return projFor('task-new-ip', 'thread-new-ip', newThreadPhase);
+    },
+  };
+  const readProjection = (_c: unknown, threadId: string) => {
+    if (threadId === 'thread-bound') {
+      coalescedCalls += 1;
+      return new Promise((resolve) => { resolveCoalesced = resolve; });
+    }
+    return Promise.resolve(projFor('task-new-ip', 'thread-new-ip', newThreadPhase));
+  };
+
+  const routes = createRoutineHistoryRoutes({ rpc: async () => client, readProjection, file });
+  const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { routes.close(); server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  await fetch(`${base}/api/routine-history?task=task-new-ip`);
+  await t.waitFor(() => assert.equal(coalescedCalls, 1));
+  assert.equal((await routes.history.latest(['task-new-ip']))['task-new-ip']?.status, 'running');
+
+  // Both tasks flip lastRunInProgress true -> false while thread-bound's pre-completion coalesced read is still in flight.
+  newThreadPhase = 'completed';
+  listeners.get('scheduledTasks.subscribe')!({
+    tasks: [
+      { ...boundTask, lastRunInProgress: false },
+      { ...newTask, lastRunInProgress: false },
+    ],
+  });
+
+  // Resolve the stale pre-completion coalesced read with 'running': it must be discarded, and a fresh direct read must run.
+  resolveCoalesced(projFor('task-bound', 'thread-bound', 'running'));
+  await t.waitFor(async () => {
+    const latest = await routes.history.latest(['task-bound', 'task-new-ip']);
+    assert.equal(latest['task-bound']?.status, 'completed');
+    assert.equal(latest['task-new-ip']?.status, 'completed');
+  });
+  assert.ok(directCalls >= 2, 'completion invalidation must bypass coalescer with fresh direct projection reads');
 });

@@ -251,6 +251,18 @@ test('a routine in a project shared by two Bots, with no owner on record, is not
   assert.ok(!titles().some((title) => title.startsWith('Run routine')));
 });
 
+test('a routine whose triggered turn is still in progress is skipped from quick run, while queued or finished ones remain', async () => {
+  const inProgress = { ...routine, id: 'routine-ip', title: 'In progress job', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  const queued = { ...routine, id: 'routine-q', title: 'Queued job', lastRunStatus: 'succeeded', lastRunQueued: true, lastRunInProgress: true };
+  const finished = { ...routine, id: 'routine-done', title: 'Finished job', lastRunStatus: 'succeeded', lastRunInProgress: false };
+  useApp.setState({ tasks: [inProgress, queued, finished] });
+  await open();
+  await type('>run routine');
+  assert.ok(!titles().includes('Run routine: In progress job'));
+  assert.ok(titles().includes('Run routine: Queued job'));
+  assert.ok(titles().includes('Run routine: Finished job'));
+});
+
 test('arrows move the active option, wrap at the ends, and drive aria-activedescendant', async () => {
   await open();
   const field = input();
