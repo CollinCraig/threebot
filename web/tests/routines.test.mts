@@ -444,6 +444,7 @@ test('the line follows the run in its conversation, not only T3\u2019s dispatch 
  const done={[id]:own(id,{status:'completed',latestRunId:'run-3',latestRunCompletedAt:'2026-11-20T03:31:00Z'})};
  assert.notEqual(r.reportKey(task,running[id]),r.reportKey(task,done[id]),'the reply landing is a new key');
  assert.equal((await r.readRoutineReports(bot,[task],done))[0].summary,'Today\u2019s report.');
+ status='waiting';
  const asking={[id]:own(id,{status:'running',latestRunId:'run-3',latestRunCompletedAt:null,pendingRuntimeRequest:{id:'req',kind:'approval',blocking:true}})};
  assert.equal((await r.readRoutineReports(bot,[task],asking))[0].summary,'Waiting for you in its conversation.');
  status='failed';
@@ -1426,5 +1427,54 @@ test('chat reports and RoutineRow never misclassify lagging post-completion or p
   await render(h(RoutineRow, { task: dispatchFailedTask, onOpen() {} }));
   assert.match(host.textContent, /Failed · Weekdays/);
   assert.doesNotMatch(host.textContent, /Run state unavailable/);
+
+  // 5. Fresh terminal projection overrides a lagging shell's running status or blocking approval request,
+  //    while a non-blocking post-run card still reports waiting.
+  const settledTask = { ...original, id: 'routine-shell-lag', enabled: true, threadId: R + 'shell-lag', threadMode: 'continue', runCount: 1, lastRunAt: '2026-11-22T07:00:00Z', lastRunStatus: 'succeeded' };
+  transport = async (tag) => tag === 'orchestration.getThreadProjection'
+    ? {
+        messages: [{ id: 'msg-sl', runId: 'run-sl', scheduledTaskId: settledTask.id }],
+        runs: [{ id: 'run-sl', status: 'completed', requestedAt: '2026-11-22T07:00:00Z', completedAt: '2026-11-22T07:00:20Z' }],
+        turnItems: [{ type: 'assistant_message', runId: 'run-sl', text: 'Finished despite lagging shell.' }],
+      }
+    : {};
+  const laggingWaitingShell = own(settledTask.threadId, { status: 'waiting', latestRunId: 'run-sl', pendingRuntimeRequest: { id: 'req-old', kind: 'approval', blocking: true } });
+  const fromLaggingWaiting = await r.readRoutineReport(settledTask, laggingWaitingShell);
+  assert.equal(fromLaggingWaiting?.state, 'finished');
+  assert.equal(fromLaggingWaiting?.summary, 'Finished despite lagging shell.');
+
+  const laggingRunningShell = own(settledTask.threadId, { status: 'running', latestRunId: 'run-sl', latestRunCompletedAt: null });
+  const fromLaggingRunning = await r.readRoutineReport(settledTask, laggingRunningShell);
+  assert.equal(fromLaggingRunning?.state, 'finished');
+  assert.equal(fromLaggingRunning?.summary, 'Finished despite lagging shell.');
+
+  const postRunCardShell = own(settledTask.threadId, { status: 'completed', latestRunId: 'run-sl', pendingRuntimeRequest: { id: 'card-1', kind: 'user_input', blocking: false } });
+  const fromPostRunCard = await r.readRoutineReport(settledTask, postRunCardShell);
+  assert.equal(fromPostRunCard?.state, 'waiting');
+
+  // 6. refreshRoutineRuns marks lagging active refs stale for BOTH omitted lastRunInProgress (succeeded)
+  //    when never observed running AND failed tasks, then clears once terminal.
+  const omittedDone = { ...original, id: 'task-omitted-done', enabled: true, lastRunAt: '2026-11-22T08:00:00Z', lastRunStatus: 'succeeded' };
+  const failedDone = { ...original, id: 'task-failed-done', enabled: true, lastRunAt: '2026-11-22T08:00:00Z', lastRunStatus: 'failed' };
+  useApp.setState({ tasks: [omittedDone, failedDone], routineRuns: {}, routineRunsStale: {} });
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    tasks: {
+      'task-omitted-done': { threadId: 't-o', runId: 'r-o', at: '2026-11-22T08:00:01Z', status: 'waiting', consecutiveFailures: 0 },
+      'task-failed-done': { threadId: 't-f', runId: 'r-f', at: '2026-11-22T08:00:01Z', status: 'running', consecutiveFailures: 0 },
+    },
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  await r.refreshRoutineRuns(['task-omitted-done', 'task-failed-done']);
+  assert.equal(useApp.getState().routineRunsStale['task-omitted-done'], true, 'omitted lastRunInProgress after completion keeps active ref stale');
+  assert.equal(useApp.getState().routineRunsStale['task-failed-done'], true, 'failed reported status keeps active ref stale');
+
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    tasks: {
+      'task-omitted-done': { threadId: 't-o', runId: 'r-o', at: '2026-11-22T08:00:01Z', status: 'completed', consecutiveFailures: 0 },
+      'task-failed-done': { threadId: 't-f', runId: 'r-f', at: '2026-11-22T08:00:01Z', status: 'failed', consecutiveFailures: 1 },
+    },
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+  await r.refreshRoutineRuns(['task-omitted-done', 'task-failed-done']);
+  assert.equal(useApp.getState().routineRunsStale['task-omitted-done'], undefined);
+  assert.equal(useApp.getState().routineRunsStale['task-failed-done'], undefined);
   globalThis.fetch = async () => new Response('{}', { status: 404 });
 });

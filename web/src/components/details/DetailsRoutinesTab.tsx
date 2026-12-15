@@ -1013,17 +1013,30 @@ function RoutineNotifications({ bot, task }: { bot: Bot; task: ScheduledTask }) 
   </div>;
 }
 
+const ACTIVE_HISTORY_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+
 function RoutineHistory({ task, timezone, bot, local, headingRef }: { task: ScheduledTask; timezone: string; bot: Bot; local: boolean; headingRef?: React.Ref<HTMLDivElement> }) {
   const [result, setResult] = useState<Awaited<ReturnType<typeof routineHistory>> | null>(null);
   const [error, setError] = useState(""); const [revision, refresh] = useState(0);
+  const [lagRetry, setLagRetry] = useState(0);
   const reportedStatus = reportedRoutineRunStatus(task);
+  const expectsTerminal = reportedStatus === "succeeded" || reportedStatus === "failed";
+  useEffect(() => { setLagRetry(0); }, [task.id, task.lastRunAt, reportedStatus, task.runCount, revision, local]);
   useEffect(() => {
     // This gateway's history only covers this machine's T3; another machine's routine is not asked here.
     if (!local) { setResult(null); setError(""); return; }
     const controller = new AbortController(); setError("");
     routineHistory(task.id, controller.signal).then(setResult).catch((cause: unknown) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Couldn't read history"); });
     return () => controller.abort();
-  }, [task.id, task.lastRunAt, reportedStatus, task.runCount, revision, local]);
+  }, [task.id, task.lastRunAt, reportedStatus, task.runCount, revision, lagRetry, local]);
+  const latestExecution = result?.rows.filter((row) => row.source === "execution").sort((left, right) => right.at.localeCompare(left.at))[0];
+  const historyLagging = Boolean(local && expectsTerminal && latestExecution && ACTIVE_HISTORY_STATUSES.has(latestExecution.status));
+  // If the task is already terminal but history returned a lagging active execution, retry boundedly.
+  useEffect(() => {
+    if (!historyLagging || lagRetry >= 10) return;
+    const timer = window.setTimeout(() => setLagRetry((count) => count + 1), 2_000);
+    return () => window.clearTimeout(timer);
+  }, [historyLagging, lagRetry, task.id, task.lastRunAt, reportedStatus]);
   // Opening the history also proves the newest run for the list's attention state, with the gateway's own count.
   useEffect(() => {
     if (!result || !local) return;
@@ -1035,7 +1048,10 @@ function RoutineHistory({ task, timezone, bot, local, headingRef }: { task: Sche
       const current = state.routineRuns[task.id];
       // Same instant is still a new observation when the run, its outcome or its streak changed; an older one never wins.
       const newer = !current || next.at > current.at || (next.at === current.at && (next.runId !== current.runId || next.status !== current.status || next.consecutiveFailures !== current.consecutiveFailures));
-      return newer ? { routineRuns: { ...state.routineRuns, [task.id]: next } } : {};
+      if (!newer) return {};
+      const routineRunsStale = { ...state.routineRunsStale };
+      if (!ACTIVE_HISTORY_STATUSES.has(next.status)) delete routineRunsStale[task.id];
+      return { routineRuns: { ...state.routineRuns, [task.id]: next }, routineRunsStale };
     });
   }, [result, task.id, local]);
   return <DetailsSection title="History" headingRef={headingRef} headingTabIndex={-1} action={local ? <button className="min-h-9 hover:text-fg" onClick={() => refresh((r) => r + 1)}>Refresh</button> : undefined}>

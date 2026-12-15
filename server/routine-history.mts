@@ -140,12 +140,21 @@ export function createRoutineHistory({ file, now = () => new Date().toISOString(
     await fs.rename(file + '.tmp', file);
   };
   const serial = <T,>(work: () => T | Promise<T>): Promise<T> => { const result = queue.catch(() => {}).then(async () => { await load(); return work(); }); queue = result; return result; };
+  const isTerminalExecution = (row: RoutineHistoryRow | undefined) =>
+    row?.source === 'execution' && (TERMINAL.has(row.status) || row.status === 'passed');
   const merge = (rows: RoutineHistoryRow[]) => {
     const all = new Map(state.rows.map((row) => [row.id, row]));
     for (const row of rows) {
       const prior = all.get(row.id);
-      // A later read without the reply must not erase a pass already observed for the same run.
-      all.set(row.id, prior?.status === 'passed' && row.status === 'completed' ? prior : row);
+      // A later read without the reply must not erase a pass already observed for the same run,
+      // and a lagging active projection read must not regress a terminal execution back to active.
+      if (prior?.status === 'passed' && row.status === 'completed') {
+        all.set(row.id, prior);
+      } else if (isTerminalExecution(prior) && !isTerminalExecution(row)) {
+        all.set(row.id, prior!);
+      } else {
+        all.set(row.id, row);
+      }
     }
     const counts = new Map<string, number>();
     state.rows = [...all.values()].sort((a,b) => b.at.localeCompare(a.at)).filter((row) => { const n = (counts.get(row.taskId) ?? 0) + 1; counts.set(row.taskId, n); return n <= limit; });
@@ -239,7 +248,7 @@ export function createRoutineHistoryRoutes({
   const history = createRoutineHistory({ file, db });
   let connection: RoutineRpcClient | null | undefined; let starting: Promise<void> | null | undefined; let taskStream: RpcStream | null | undefined; let shellStream: RpcStream | null | undefined; let tasks: RoutineTask[] = [];
   let healthy = false; let pending: Promise<unknown> = Promise.resolve(); const stamps = new Map<string, string | null | undefined>(); const threads = new Map<string, ShellThread>();
-  const generations = new Map<string, number>(); const forceFresh = new Set<string>(); const inFlight = new Set<string>();
+  const generations = new Map<string, number>(); const forceFresh = new Set<string>(); const inFlight = new Map<string, Promise<void>>();
   const work = new Map<string, ShellThread>(); let workers = 0;
   let session = 0;
   let closeCount = 0;
@@ -264,6 +273,32 @@ export function createRoutineHistoryRoutes({
       .sort((left, right) => (right.updatedAt ?? "").localeCompare(left.updatedAt ?? ""))
       .slice(0, 8);
   };
+  const readThread = (thread: ShellThread): Promise<void> => {
+    const key = thread.id;
+    const existing = inFlight.get(key);
+    if (existing) return existing;
+    const active = connection;
+    if (!active) return Promise.resolve();
+    const activeSession = session;
+    const fresh = forceFresh.delete(key);
+    if (fresh) generations.set(key, (generations.get(key) ?? 0) + 1);
+    const readGen = generations.get(key) ?? 0;
+    work.delete(key);
+    workers++;
+    const promise = bounded(fetchProjection(active, key, fresh)).then(async (projection) => {
+      if (session !== activeSession || connection !== active || (generations.get(key) ?? 0) !== readGen) return;
+      await history.consumeProjection(projection as RoutineProjection, new Set(tasks.map((task) => task.id)));
+      if (session === activeSession && connection === active && threads.get(key) === thread && (generations.get(key) ?? 0) === readGen) {
+        stamps.set(key, thread.updatedAt);
+      }
+    }).catch(() => { healthy = false; }).finally(() => {
+      if (inFlight.get(key) === promise) inFlight.delete(key);
+      workers--;
+      pump();
+    });
+    inFlight.set(key, promise);
+    return promise;
+  };
   const pump = () => {
     while (connection && workers < 2 && work.size) { // Reads wait for the next connection, which re-queues every thread.
       let picked: [string, ShellThread] | undefined;
@@ -271,25 +306,20 @@ export function createRoutineHistoryRoutes({
         if (!inFlight.has(entry[0])) { picked = entry; break; }
       }
       if (!picked) break;
-      const active = connection;
-      const activeSession = session;
-      const [key, thread] = picked;
-      work.delete(key);
-      inFlight.add(key);
-      workers++;
-      const readGen = generations.get(key) ?? 0;
-      const fresh = forceFresh.delete(key);
-      void bounded(fetchProjection(active, key, fresh)).then(async (projection) => {
-        if (session !== activeSession || connection !== active || (generations.get(key) ?? 0) !== readGen) return;
-        await history.consumeProjection(projection as RoutineProjection, new Set(tasks.map((task) => task.id)));
-        if (session === activeSession && connection === active && threads.get(key) === thread && (generations.get(key) ?? 0) === readGen) {
-          stamps.set(key, thread.updatedAt);
-        }
-      }).catch(() => { healthy = false; }).finally(() => {
-        inFlight.delete(key);
-        workers--;
-        pump();
-      });
+      void readThread(picked[1]);
+    }
+  };
+  const settleThread = async (threadId: string): Promise<void> => {
+    for (let pass = 0; pass < 2 && connection; pass += 1) {
+      const active = inFlight.get(threadId);
+      if (active) await active;
+      const thread = threads.get(threadId);
+      if (!connection || !thread) break;
+      if (forceFresh.has(threadId) || work.has(threadId)) {
+        await readThread(thread);
+      } else {
+        break;
+      }
     }
   };
   // A new-thread routine has no stored thread id. When its page is opened, read only the handful of
@@ -303,18 +333,13 @@ export function createRoutineHistoryRoutes({
       const candidates = recentProjectThreads(task);
       const dispatchSince = task.lastRunAt ? Date.parse(task.lastRunAt) - 5_000 : NaN;
       for (const thread of candidates) {
-        if (!connection || (!forceFresh.has(thread.id) && stamps.get(thread.id) === thread.updatedAt)) continue;
-        const active = connection;
-        const activeSession = session;
-        const readGen = generations.get(thread.id) ?? 0;
-        const fresh = forceFresh.delete(thread.id);
-        await bounded(fetchProjection(active, thread.id, fresh)).then(async (projection) => {
-          if (session !== activeSession || connection !== active || (generations.get(thread.id) ?? 0) !== readGen) return;
-          await history.consumeProjection(projection as RoutineProjection, new Set(tasks.map((entry) => entry.id)));
-          if (session === activeSession && connection === active && threads.get(thread.id) === thread && (generations.get(thread.id) ?? 0) === readGen) {
-            stamps.set(thread.id, thread.updatedAt);
-          }
-        }).catch(() => { healthy = false; });
+        if (!connection) break;
+        const active = inFlight.get(thread.id);
+        if (active) await active;
+        if (!connection) break;
+        if (forceFresh.has(thread.id) || stamps.get(thread.id) !== thread.updatedAt) {
+          await readThread(thread);
+        }
         const rows = (await history.get(task.id)).rows.filter((row) => row.source === 'execution');
         const matched = Number.isFinite(dispatchSince)
           ? rows.some((row) => Date.parse(row.at) >= dispatchSince && (isRoutineRunning(task) || TERMINAL.has(row.status) || row.status === 'passed'))
@@ -324,6 +349,15 @@ export function createRoutineHistoryRoutes({
     } finally {
       scanning.delete(task.id);
     }
+  };
+  const refreshTaskThreads = async (task: RoutineTask): Promise<void> => {
+    if (task.threadId) {
+      await settleThread(task.threadId);
+      return;
+    }
+    const latest = (await history.latest([task.id]))[task.id];
+    if (latest?.threadId) await settleThread(latest.threadId);
+    await findRunThread(task);
   };
   const ready = async (): Promise<void> => {
     const closeToken = closeCount;
@@ -335,7 +369,7 @@ export function createRoutineHistoryRoutes({
     const startSession = ++session;
     starting = (async () => {
       cancel(taskStream); cancel(shellStream); taskStream = null; shellStream = null;
-      stamps.clear(); threads.clear(); work.clear(); generations.clear(); forceFresh.clear();
+      stamps.clear(); threads.clear(); work.clear(); generations.clear(); forceFresh.clear(); inFlight.clear();
       let resolveTasks!: () => void; const first = new Promise<void>((resolve) => { resolveTasks = resolve; });
       const onTaskEvent = (event: TaskEvent) => {
         if (session !== startSession || !Array.isArray(event?.tasks)) return;
@@ -404,8 +438,9 @@ export function createRoutineHistoryRoutes({
           threads.delete(event.threadId);
           stamps.delete(event.threadId);
           work.delete(event.threadId);
-          generations.delete(event.threadId);
+          generations.set(event.threadId, (generations.get(event.threadId) ?? 0) + 1);
           forceFresh.delete(event.threadId);
+          inFlight.delete(event.threadId);
           return;
         }
         if (event.kind === 'snapshot') {
@@ -417,6 +452,7 @@ export function createRoutineHistoryRoutes({
           for (const key of work.keys()) if (!nextIds.has(key)) work.delete(key);
           for (const key of generations.keys()) if (!nextIds.has(key)) generations.delete(key);
           for (const key of forceFresh.keys()) if (!nextIds.has(key)) forceFresh.delete(key);
+          for (const key of inFlight.keys()) if (!nextIds.has(key)) inFlight.delete(key);
           for (const thread of list) { threads.set(thread.id, thread); enqueue(thread); }
           return;
         }
@@ -462,8 +498,8 @@ export function createRoutineHistoryRoutes({
         await ready(); await pending;
         const target = tasks.find((task) => task.id === taskId);
         if (!target) { res.writeHead(404); res.end(JSON.stringify({ error: 'Routine not found' })); return true; }
-        // New-thread runs: find the conversation from this task's last dispatch, once per open.
-        await findRunThread(target);
+        // Await any in-flight/queued completion refresh for this task (and backfill new-thread runs).
+        await refreshTaskThreads(target);
         const result = await history.get(taskId);
         res.writeHead(200); res.end(safeJson({ ...result, observing: healthy }));
       } catch { res.writeHead(503); res.end(JSON.stringify({ error: 'Routine history is temporarily unavailable' })); }
@@ -481,6 +517,7 @@ export function createRoutineHistoryRoutes({
       work.clear();
       generations.clear();
       forceFresh.clear();
+      inFlight.clear();
       cancel(oldTasks);
       cancel(oldShell);
     },

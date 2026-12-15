@@ -522,3 +522,106 @@ test('in-flight pre-completion projection read is discarded and bypassed on comp
   });
   assert.ok(directCalls >= 2, 'completion invalidation must bypass coalescer with fresh direct projection reads');
 });
+
+test('concurrent history backfill shares in-flight fresh read and never regresses terminal rows to running', async (t) => {
+  const { file, history } = await fixture(t);
+  // Direct history merge guard: an older active projection must never regress a terminal execution.
+  await history.consumeProjection(projection('completed'), new Set([task.id]));
+  await history.consumeProjection(projection('running'), new Set([task.id]));
+  assert.equal((await history.get(task.id)).rows[0].status, 'completed');
+
+  const listeners = new Map<string, (event: unknown) => void>();
+  let resolveFresh!: (value: unknown) => void;
+  let coalescedCalls = 0;
+  let directCalls = 0;
+  const newTask = { ...task, id: 'task-race', threadId: null, lastRunStatus: 'succeeded', lastRunInProgress: true };
+  const proj = (status: string) => ({
+    messages: [{ id: 'scheduled-task-message:task-race:1:scheduled', scheduledTaskId: 'task-race' }],
+    runs: [{ id: 'run-race', threadId: 'thread-race', userMessageId: 'scheduled-task-message:task-race:1:scheduled', requestedAt: '2026-10-31T12:00:00Z', startedAt: '2026-10-31T12:00:01Z', status }],
+  });
+  const client = {
+    stream(tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      listeners.set(tag, onItem);
+      queueMicrotask(() => onItem(
+        tag === 'scheduledTasks.subscribe'
+          ? { tasks: [newTask] }
+          : { kind: 'snapshot', snapshot: { threads: [{ id: 'thread-race', projectId: 'project', updatedAt: 'same-stamp' }] } },
+      ));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    call() {
+      directCalls += 1;
+      return new Promise((resolve) => { resolveFresh = resolve; });
+    },
+  };
+  const readProjection = () => {
+    coalescedCalls += 1;
+    return Promise.resolve(proj('running'));
+  };
+
+  const routes = createRoutineHistoryRoutes({ rpc: async () => client, readProjection, file });
+  const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { routes.close(); server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  await fetch(`${base}/api/routine-history?task=task-race`);
+  await t.waitFor(() => assert.equal(coalescedCalls, 1));
+  assert.equal((await routes.history.latest(['task-race']))['task-race']?.status, 'running');
+
+  // Completion starts a direct fresh read on thread-race; while it is in flight, GET /api/routine-history arrives.
+  listeners.get('scheduledTasks.subscribe')!({ tasks: [{ ...newTask, lastRunInProgress: false }] });
+  await t.waitFor(() => assert.equal(directCalls, 1));
+  const pendingHttp = fetch(`${base}/api/routine-history?task=task-race`);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(coalescedCalls, 1, 'findRunThread must await the in-flight fresh read instead of starting a coalesced read');
+
+  resolveFresh(proj('completed'));
+  const body = await (await pendingHttp).json();
+  assert.equal(body.rows.find((row: RoutineHistoryRow) => row.source === 'execution')?.status, 'completed');
+});
+
+test('GET /api/routine-history for a bound routine awaits its pending completion refresh instead of returning stale running', async (t) => {
+  const { file } = await fixture(t);
+  const listeners = new Map<string, (event: unknown) => void>();
+  let resolveCompletionRead!: (value: unknown) => void;
+  let calls = 0;
+  const boundTask = { ...task, id: 'task-bound-await', threadId: 'thread-bound-await', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  const proj = (status: string) => ({
+    messages: [{ id: 'scheduled-task-message:task-bound-await:1:scheduled', scheduledTaskId: 'task-bound-await' }],
+    runs: [{ id: 'run-bound-await', threadId: 'thread-bound-await', userMessageId: 'scheduled-task-message:task-bound-await:1:scheduled', requestedAt: '2026-10-31T12:00:00Z', startedAt: '2026-10-31T12:00:01Z', status }],
+  });
+  const client = {
+    stream(tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      listeners.set(tag, onItem);
+      queueMicrotask(() => onItem(
+        tag === 'scheduledTasks.subscribe'
+          ? { tasks: [boundTask] }
+          : { kind: 'snapshot', snapshot: { threads: [{ id: 'thread-bound-await', projectId: 'project', updatedAt: 'same-stamp' }] } },
+      ));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    call() {
+      calls += 1;
+      if (calls === 1) return Promise.resolve(proj('running'));
+      return new Promise((resolve) => { resolveCompletionRead = resolve; });
+    },
+  };
+  const routes = createRoutineHistoryRoutes({ rpc: async () => client, file });
+  const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { routes.close(); server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const initial = await (await fetch(`${base}/api/routine-history?task=task-bound-await`)).json();
+  assert.equal(initial.rows.find((row: RoutineHistoryRow) => row.source === 'execution')?.status, 'running');
+
+  // Flip lastRunInProgress -> false: refresh starts in background, and GET /api/routine-history arrives immediately.
+  listeners.get('scheduledTasks.subscribe')!({ tasks: [{ ...boundTask, lastRunInProgress: false }] });
+  await t.waitFor(() => assert.equal(calls, 2));
+  const responsePromise = fetch(`${base}/api/routine-history?task=task-bound-await`);
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  resolveCompletionRead(proj('completed'));
+  const afterComplete = await (await responsePromise).json();
+  assert.equal(afterComplete.rows.find((row: RoutineHistoryRow) => row.source === 'execution')?.status, 'completed');
+});

@@ -29,6 +29,7 @@ export function routineThreadKey(task: ScheduledTask, id = task.threadId) {
 }
 
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const TERMINAL = new Set(["completed", "failed", "cancelled", "interrupted", "rolled_back", "passed"]);
 
 const firstParagraph = (text: string) => {
   const first = text.trim().split(/\n{2,}/u)[0].replace(/\s+/gu, " ").trim();
@@ -181,13 +182,16 @@ export async function readRoutineReport(task: ScheduledTask, thread?: ThreadShel
     return Number.isFinite(started) && started >= dispatchAt - DISPATCH_SKEW_MS;
   };
   const taskRunning = isRoutineRunning(task);
-  if (thread?.pendingRuntimeRequest) {
+  const currentRunTerminal = typeof currentRun?.status === "string" && TERMINAL.has(currentRun.status);
+  // A fresh projection proving this run is already terminal beats a lagging shell's running status
+  // or blocking approval request (non-blocking post-run cards still remain waiting).
+  if (thread?.pendingRuntimeRequest && (!currentRunTerminal || thread.pendingRuntimeRequest.blocking === false)) {
     if (currentMessage && (!taskRunning || runMatchesDispatch(currentRun))) {
       return remember(key, { ...base, at: currentAt, threadId: target, state: "waiting", summary: "Waiting for you in its conversation." });
     }
     if (!taskRunning) return null;
   }
-  if (ACTIVE.has(thread?.activityRunStatus ?? thread?.status ?? "")) {
+  if (ACTIVE.has(thread?.activityRunStatus ?? thread?.status ?? "") && !currentRunTerminal) {
     if (currentMessage) {
       const report = { ...base, at: currentAt, threadId: target, state: "running" as const, summary: "Running now, in its conversation." };
       // Only cache a running report while the task itself still reports running; otherwise let retries observe completion.
