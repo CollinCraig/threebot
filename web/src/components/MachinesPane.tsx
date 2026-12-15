@@ -105,27 +105,21 @@ function MachineRow({ machine }: { machine: Machine }) {
   </div>;
 }
 
-function ClusterSyncGroup({ machines, cluster, reload, bumpClusterGen }: {
+type JoinCodeState = Awaited<ReturnType<typeof api.clusterCreateJoinCode>>;
+
+function ClusterSyncGroup({ machines, cluster, joinCode, setJoinCode, reload, bumpClusterGen }: {
   machines: Machine[];
   cluster: ClusterState | null;
+  joinCode: JoinCodeState | null;
+  setJoinCode: (value: JoinCodeState | null) => void;
   reload: () => void;
   bumpClusterGen: () => number;
 }) {
-  const [joinCode, setJoinCode] = useState<Awaited<ReturnType<typeof api.clusterCreateJoinCode>> | null>(null);
   const [joining, setJoining] = useState(false);
   const [peerUrl, setPeerUrl] = useState("");
   const [codeInput, setCodeInput] = useState("");
   const [busy, setBusy] = useState(false);
   const makeCodeGenRef = useRef(0);
-
-  // Clear any locally displayed join code once a reloaded clusterStatus shows it was redeemed, expired, or replaced.
-  useEffect(() => {
-    setJoinCode((current) => {
-      if (!current) return null;
-      if (!cluster?.enabled || !cluster.activeJoinCode || cluster.activeJoinCode.expiresAt !== current.expiresAt) return null;
-      return current;
-    });
-  }, [cluster]);
 
   if (!cluster?.enabled) return null;
 
@@ -245,6 +239,7 @@ export function MachinesPane({ save }: { save: (patch: { codingWork: CodingWork 
   const settings = useApp((s) => s.settings);
   const [state, setState] = useState<{ loading: boolean; linksSupported: boolean }>({ loading: true, linksSupported: true });
   const [cluster, setCluster] = useState<ClusterState | null>(null);
+  const [joinCode, setJoinCode] = useState<JoinCodeState | null>(null);
   const [access, setAccess] = useState<AccessState | null>(null);
   const [wizard, setWizard] = useState<{ goal: ConnectionKind | null } | null>(null);
   const clusterGenRef = useRef(0);
@@ -252,7 +247,13 @@ export function MachinesPane({ save }: { save: (patch: { codingWork: CodingWork 
   const reloadCluster = () => {
     const gen = ++clusterGenRef.current;
     void api.clusterStatus().then((next) => {
-      if (gen === clusterGenRef.current) setCluster(next);
+      if (gen !== clusterGenRef.current) return;
+      setCluster(next);
+      setJoinCode((current) => {
+        if (!current) return null;
+        if (!next.enabled || !next.activeJoinCode || next.activeJoinCode.expiresAt !== current.expiresAt) return null;
+        return current;
+      });
     }).catch(() => {});
   };
   const reloadAccess = () => void api.access().then(setAccess).catch(() => setAccess(null));
@@ -277,7 +278,7 @@ export function MachinesPane({ save }: { save: (patch: { codingWork: CodingWork 
     <Group title={<TitleWithHelp topic="codingWork">Where coding work runs</TitleWithHelp>}>
       <CodingWorkRows inSettings value={settings?.codingWork ?? null} machines={list} onChange={(codingWork) => void save({ codingWork })} />
     </Group>
-    <ClusterSyncGroup machines={list} cluster={cluster} reload={reloadCluster} bumpClusterGen={bumpClusterGen} />
+    <ClusterSyncGroup machines={list} cluster={cluster} joinCode={joinCode} setJoinCode={setJoinCode} reload={reloadCluster} bumpClusterGen={bumpClusterGen} />
     <p className="text-[12.5px] text-muted">Each Bot can choose differently in its details. Full-access T3 links connect directly in one click; manual pairing codes from <code>t3 auth pairing create</code> still work too.<HelpTip topic="pairingCode" /></p>
     {wizard && <RemoteSetupWizard initialGoal={wizard.goal} onClose={() => { setWizard(null); reloadCluster(); reloadAccess(); void loadMachines(true); }} />}
   </>;

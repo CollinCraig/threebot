@@ -250,6 +250,8 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
         accessAppliedGen.current += 1;
         setAccess(next);
         setAccessError("");
+        if (next.tailscale?.enabled && next.tailscale.serving !== false) setTailscaleActionError("");
+        if (next.tunnel?.enabled && next.tunnel.url) setTunnelActionError("");
         setAccessChecking(false);
       }
     } catch (error) {
@@ -317,6 +319,7 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
     || Boolean(access?.tunnel?.error)
     || (!accessError && Boolean(access?.password?.set && access.tunnel?.enabled && !access.tunnel.url))
   );
+  const showTunnelTurnOn = !accessError && !access?.landingOnly && Boolean(access?.password?.set && access.tunnel && !access.tunnel.enabled) && !showTunnelRetry;
   const remoteSteps: Step[] = localOnly ? [
     {
       id: "remote-local-only", title: "Switch to the Personal profile", device: "this", docs: REMOTE_DOCS.remote, checks: tsChecks,
@@ -369,15 +372,28 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
               : via === "cloudflare" && access?.landingOnly
                 ? { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "PUBLIC_LANDING_ONLY is enabled, so public Cloudflare links only serve the landing page and cannot open the Threebot app.", fix: "Switch to Tailscale, or unset PUBLIC_LANDING_ONLY in ~/.threebot/.env and restart Threebot.", docs: REMOTE_DOCS.cloudflare }
                 : via === "cloudflare"
-                  ? { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "No Cloudflare link is running yet, so your phone has nothing to open.", fix: "Go back a step and turn on the Cloudflare link, or choose Retry Cloudflare link below.", docs: REMOTE_DOCS.cloudflare }
+                  ? {
+                    id: "phone-address",
+                    label: "There's an address your phone can open",
+                    status: "fail",
+                    problem: "No Cloudflare link is running yet, so your phone has nothing to open.",
+                    fix: showTunnelRetry
+                      ? "Choose Retry Cloudflare link below, or go back a step."
+                      : showTunnelTurnOn
+                        ? "Choose Turn on Cloudflare link below, or go back a step."
+                        : "Go back a step to set a password and turn on the Cloudflare link.",
+                    docs: REMOTE_DOCS.cloudflare,
+                  }
                   : { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "This Threebot has no remote address yet, so your phone has nothing to open.", fix: "Go back a step and finish Tailscale or switch to a Cloudflare link.", docs: REMOTE_DOCS.remote }],
       body: <>
         {address && <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
           <QrCode url={address.url} className="size-36" />
           <div className="w-full min-w-0 flex-1"><CopyValue label="Address to open on your phone" value={address.url} device="phone" /></div>
         </div>}
-        {!accessChecking && !address && showTunnelRetry && via === "cloudflare" && (
-          <div><Pill variant="soft" disabled={busy !== null} onClick={() => void accessAction("tunnel", () => api.tunnel(true))}>{busy === "tunnel" ? "Retrying…" : "Retry Cloudflare link"}</Pill></div>
+        {!accessChecking && !address && via === "cloudflare" && (showTunnelRetry || showTunnelTurnOn) && (
+          <div><Pill variant={showTunnelRetry ? "soft" : "primary"} disabled={busy !== null} onClick={() => void accessAction("tunnel", () => api.tunnel(true))}>
+            {busy === "tunnel" ? (showTunnelRetry ? "Retrying…" : "Starting…") : (showTunnelRetry ? "Retry Cloudflare link" : "Turn on Cloudflare link")}
+          </Pill></div>
         )}
         <Steps items={[
           ...(address?.kind === "tailscale" ? ["Install Tailscale on your phone and sign in with the same account as this computer."] : []),
