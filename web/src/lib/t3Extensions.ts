@@ -94,9 +94,13 @@ async function tracked<T>(id: T3FeatureId, work: () => Promise<T>): Promise<T> {
 
 // ---------- shapes (as the gateway answers them) ----------
 
-/** `auto`: T3 finishes the step by itself (no "I've signed in" button). `consent`: accept before opening the page. */
+/**
+ * `auto`: T3 finishes the step by itself (no "I've signed in" button). `consent`: accept before opening the page.
+ * `callbackKind`: what a `pasteCallback` step takes back, the final address (`"url"`, the default) or a one-time code.
+ * `interactionId`: T3's id for the browser interaction; a replacement with the same page is still a new step.
+ */
 export type ProviderAuthStep =
-  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; consent?: boolean; auto?: true }
+  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; callbackKind?: "url" | "code"; interactionId?: string; consent?: boolean; auto?: true }
   | { kind: "device-code"; userCode: string; verificationUri: string; expiresAt: string | null; auto?: true }
   | { kind: "api-key"; label: string; helpUrl: string | null }
   | { kind: "credentials"; fields: Array<{ name: string; label: string; secret: boolean }> }
@@ -225,7 +229,8 @@ export const t3Extensions = {
   authRespond: (id: string, answer: string | Record<string, string>) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/respond`, json("POST", typeof answer === "string" ? { value: answer } : { values: answer })),
   /** Accept (or decline) T3's browser step before the sign-in page opens. */
   authConsent: (id: string, action: "accept" | "decline" = "accept") => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/respond`, json("POST", { action })),
-  authComplete: (id: string, callbackUrl?: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/complete`, json("POST", callbackUrl ? { callbackUrl } : {})),
+  /** `interactionId`: the step the paste was for, so the gateway refuses (409) a paste for a step T3 has replaced. */
+  authComplete: (id: string, callbackUrl?: string, interactionId?: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/complete`, json("POST", { ...(callbackUrl ? { callbackUrl } : {}), ...(interactionId ? { interactionId } : {}) })),
   authCancel: (id: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/cancel`, json("POST", {})),
   mcpGateway: () => tracked("mcpGateway", () => extensionRequest<{ supported: boolean; enabled: boolean }>("/api/t3/mcp-gateway")),
   setMcpGateway: (enabled: boolean) => extensionRequest<{ enabled: boolean }>("/api/t3/mcp-gateway", json("PUT", { enabled })),
