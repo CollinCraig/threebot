@@ -148,9 +148,10 @@ function readInteraction(raw: unknown, expiresAt: string | null): { ref: Provide
   if (raw.type === "browser") {
     const authorizationUrl = safeUrl(raw.url);
     if (!authorizationUrl) return null;
-    const acceptsCallback = raw.acceptsCallback === true;
     // T3 Code 0.1.17+: what the user pastes back. Older builds send nothing, and the step stays as it was.
     const callbackKind = raw.callbackKind === "code" ? "code" : raw.callbackKind === "url" ? "url" : undefined;
+    // A kind this Threebot doesn't know could be any credential: it never lands in a plain address field.
+    const acceptsCallback = raw.acceptsCallback === true && (raw.callbackKind === undefined || callbackKind !== undefined);
     return {
       ref: { id, type: "browser", fields: [], acceptsCallback },
       step: { kind: "oauth", authorizationUrl, pasteCallback: acceptsCallback, ...(callbackKind ? { callbackKind } : {}), consent: raw.requiresConsent === true, auto: true },
@@ -696,6 +697,8 @@ export type ProviderAuthUserAnswer = string | { value?: unknown; values?: unknow
 const INSTANCE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const METHOD_ID = /^[\w.:@-]{1,128}$/;
 const MANUAL_SETUP = /does not support sign-in|no longer available/i;
+/** What the app shows when a pasted one-time code didn't work: fixed, so it can never repeat the code. */
+const CODE_REJECTED = "T3 Code didn't accept that. Check it and try again.";
 
 /**
  * In-browser provider sign-ins the gateway is relaying. Each session follows `providerAuthTransition`;
@@ -717,7 +720,11 @@ export function createProviderAuthSessions(input: {
   const now = input.now ?? Date.now;
   const ttlMs = input.ttlMs ?? 15 * 60_000;
   const maxSessions = input.maxSessions ?? 20;
-  type Entry = { session: ProviderAuthSession; target: ProviderAuthTarget | null; listeners: Set<ProviderAuthListener>; stream: T3StreamHandle | null };
+  /**
+   * `codeSubmitted`: a one-time code went to T3 for this flow. Until another kind of interaction arrives,
+   * T3's failure and progress words are replaced with fixed text, since they could repeat the code.
+   */
+  type Entry = { session: ProviderAuthSession; target: ProviderAuthTarget | null; listeners: Set<ProviderAuthListener>; stream: T3StreamHandle | null; codeSubmitted?: boolean };
   const sessions = new Map<string, Entry>();
 
   function sweep() {
@@ -761,13 +768,16 @@ export function createProviderAuthSessions(input: {
       entry.session = { ...entry.session, methods: state.methods };
     }
     if (state.phase === "cancelled") return apply(id, { type: "cancel" });
-    return state.step ? apply(id, { type: "step", step: state.step }) : entry.session;
+    let step = state.step;
+    if (state.phase === "waiting" && state.interaction && !(step?.kind === "oauth" && step.callbackKind === "code")) entry.codeSubmitted = false;
+    if (entry.codeSubmitted) {
+      if (state.phase === "failed" || step?.kind === "error") step = { kind: "error", message: CODE_REJECTED };
+      else if (step?.kind === "progress") step = { kind: "progress", message: "Checking the sign-in…" };
+    }
+    return step ? apply(id, { type: "step", step }) : entry.session;
   }
 
   /** Text for a failed call: T3's setup detail when it is safe to show, else `fallback`. */
-  /** Whether a message repeats a pasted value, or any 4+ character run of it. */
-  const echoesPaste = (message: string, pasted: string) =>
-    message.includes(pasted) || pasted.split(/[^A-Za-z0-9]+/).some((part) => part.length >= 4 && message.includes(part));
   const failText = (error: unknown, fallback: string) =>
     error instanceof T3FeatureUnsupportedError ? error.message : providerSetupErrorDetail(error) ?? fallback;
 
@@ -902,15 +912,17 @@ export function createProviderAuthSessions(input: {
       if (entry.session.status !== "waiting" || current?.kind !== "oauth" || !current.pasteCallback) throw failure("This sign-in finishes on its own once you're done on the provider's page.", 409);
       if (!callbackUrl?.trim()) throw failure(pasteHint);
     }
+    // Marked before anything reaches T3, so a failure streamed in while the call is open is covered too.
+    if (codeKind) entry.codeSubmitted = true;
     const before = entry.session;
     if (apply(id, { type: "complete" }) === before) throw failure("This sign-in isn't waiting.", 409);
     const pasted = callbackUrl?.trim() || undefined;
     try {
       return applyReply(id, await rpc.providerAuth.complete(entry.target ?? target, pasted));
     } catch (error) {
-      const message = failText(error, "The sign-in didn't finish. Try again.");
-      // A short one-time code survives safeAuthMessage, so T3's words are dropped if they repeat any of it.
-      return apply(id, { type: "fail", message: pasted && codeKind && echoesPaste(message, pasted) ? "T3 Code didn't accept that. Check it and try again." : message });
+      // A one-time code can survive safeAuthMessage (short, or cut by T3), so T3's words never follow one.
+      const message = codeKind && !(error instanceof T3FeatureUnsupportedError) ? CODE_REJECTED : failText(error, "The sign-in didn't finish. Try again.");
+      return apply(id, { type: "fail", message });
     }
   }
 

@@ -209,6 +209,44 @@ test("a pasted one-time code (callbackKind \"code\") is a masked input sent as c
   } finally { await act(async () => root.unmount()); }
 });
 
+test("a pasted code never lingers: cleared on submit, a rejected submit shows fixed text, and a new step or cancel starts empty", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const CANCEL = "/api/t3/providers/auth/auth-1/cancel";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  const poll = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); await flush(); });
+  script[START] = [
+    { body: { supported: true, session: session("waiting", oauth({ callbackKind: "code" })) } },
+    { body: { supported: true, session: session("waiting", oauth({ callbackKind: "code" })) } },
+  ];
+  script[COMPLETE] = [{ status: 400, body: { error: "Invalid code Zq81x#st4te" } }];
+  script[CANCEL] = [{ body: { session: session("cancelled", null) } }];
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    await type(input("Paste the code"), "Zq81x#st4te");
+    await submit(input("Paste the code"));
+    assert.deepEqual(bodyOf(COMPLETE), { callbackUrl: "Zq81x#st4te" });
+    assert.equal(document.querySelector("[role=alert]")?.textContent, "That didn't work. Check the code and try again.");
+    assert.doesNotMatch(document.body.innerHTML, /Zq81x|st4te/, "neither the code nor the gateway's words about it");
+    await poll(); // the sign-in is still waiting at T3: its step comes back, empty
+    assert.equal(input("Paste the code").value, "");
+
+    // T3 moves on to an address while a code is half typed: the address field starts empty.
+    await type(input("Paste the code"), "Zq81x");
+    current = session("waiting", oauth({ callbackKind: "url" }));
+    await poll();
+    const address = input("Address the sign-in page ended on");
+    assert.deepEqual([address.type, address.value], ["text", ""]);
+    assert.equal(document.querySelector('input[aria-label="Paste the code"]'), null);
+
+    // Cancelling drops what was typed; the next sign-in starts empty.
+    await type(address, "http://localhost:1/cb?code=abc");
+    await click(button("Cancel"));
+    await click(button(/Try again/));
+    assert.equal(input("Paste the code").value, "");
+  } finally { await act(async () => root.unmount()); }
+});
+
 test("a failed sign-in offers T3's other methods, and a provider T3 can't sign in to shows the manual steps", async () => {
   const methods = [{ id: "chatgpt", name: "ChatGPT", type: "agent" }, { id: "apiKey", name: "API key", type: "credentials" }];
   script[START] = [

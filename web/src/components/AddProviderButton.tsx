@@ -138,11 +138,12 @@ export function ProviderConnect({
     if (session.status === "signed-in" && !announced.current) { announced.current = true; onConnected?.(provider.id); }
     if (finished(session)) { stopWatching.current?.(); stopWatching.current = null; }
   };
-  const run = async (work: () => Promise<{ session: ProviderAuthSession }>) => {
+  const run = async (work: () => Promise<{ session: ProviderAuthSession }>, fixedError?: string) => {
     try { show((await work()).session); setAnswer(""); }
-    catch (error) { setState({ kind: "error", message: error instanceof Error ? error.message : "That didn't work. Try again." }); }
+    catch (error) { setState({ kind: "error", message: fixedError ?? (error instanceof Error ? error.message : "That didn't work. Try again.") }); }
   };
   const start = async (methodId?: string) => {
+    setAnswer("");
     setState({ kind: "busy" });
     announced.current = false;
     try {
@@ -174,6 +175,10 @@ export function ProviderConnect({
   const methods = session?.methods ?? [];
   const signedIn = alreadyConnected || session?.status === "signed-in";
   const detail = readySummary(matchedProviders);
+  // Whatever was typed belongs to one step: a new session, step or paste kind starts empty, so a pasted
+  // code can never reappear in a plain address field.
+  const callbackKind = step?.kind === "oauth" ? step.callbackKind : undefined;
+  useEffect(() => { setAnswer(""); }, [session?.id, step?.kind, callbackKind]);
 
   return (
     <div
@@ -254,13 +259,19 @@ export function ProviderConnect({
                 </a>
               )}
               {step.pasteCallback ? (
-                <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); void run(() => t3Extensions.authComplete(session.id, answer.trim())); }}>
+                <form className="flex gap-2" onSubmit={(event) => {
+                  event.preventDefault();
+                  // Taken out of the field before the call: a failed or cancelled sign-in leaves nothing behind.
+                  const value = answer.trim();
+                  setAnswer("");
+                  void run(() => t3Extensions.authComplete(session.id, value), step.callbackKind === "code" ? "That didn't work. Check the code and try again." : undefined);
+                }}>
                   {step.callbackKind === "code" ? (
                     // A one-time code (T3 Code 0.1.17+, e.g. Claude signed in remotely): masked, never autofilled.
-                    <input type="password" autoComplete="off" spellCheck={false} aria-label="Paste the code" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Paste the code"
+                    <input key={`${session.id}:${step.callbackKind ?? "url"}`} type="password" autoComplete="off" spellCheck={false} aria-label="Paste the code" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Paste the code"
                       className={inputClass} />
                   ) : (
-                    <input aria-label="Address the sign-in page ended on" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Paste the address you ended on"
+                    <input key={`${session.id}:${step.callbackKind ?? "url"}`} aria-label="Address the sign-in page ended on" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Paste the address you ended on"
                       className={inputClass} />
                   )}
                   <Pill type="submit" disabled={!answer.trim()}>Finish</Pill>
@@ -290,7 +301,7 @@ export function ProviderConnect({
             </form>
           )}
           {step.kind === "progress" && <p className="flex items-center gap-2 text-[12.5px] text-muted" role="status"><Spinner size={12} />{step.message}</p>}
-          <button type="button" className="text-[12px] text-muted underline" onClick={() => void run(() => t3Extensions.authCancel(session.id))}>Cancel</button>
+          <button type="button" className="text-[12px] text-muted underline" onClick={() => { setAnswer(""); void run(() => t3Extensions.authCancel(session.id)); }}>Cancel</button>
         </div>
       )}
     </div>
