@@ -1,7 +1,7 @@
 // Per-Bot open-tasks tools on the Bots' own MCP server ("bot").
 // Requires a Bot's own scoped MCP credentials (mirroring `server/memory-search-mcp.mts`) and
 // resolves the caller via `context.botFor(args.threadId)` so one credential can never read or
-// mutate another Bot's `.bot/open-tasks.json`.
+// mutate another Bot's gateway-owned open-tasks store.
 import {
   OPEN_TASK_FIELD_MAX,
   OPEN_TASK_STATUSES,
@@ -84,7 +84,13 @@ const toolJson = (value: unknown): ToolResult => ({ content: [{ type: "text", te
 const toolError = (text: string): ToolResult => ({ content: [{ type: "text", text }], isError: true });
 
 /** `context.botFor` and `context.auth` come from the bot MCP server and strictly scope open tasks to the caller's Bot. */
-export function createOpenTasksTools({ log = (_line: string) => {} }: { log?: (line: string) => void } = {}) {
+export function createOpenTasksTools({
+  stateDir,
+  log = (_line: string) => {},
+}: {
+  stateDir: string;
+  log?: (line: string) => void;
+}) {
   return async function callOpenTasksTool(
     name: string,
     args: ToolArgs = {},
@@ -103,17 +109,16 @@ export function createOpenTasksTools({ log = (_line: string) => {} }: { log?: (l
       if (bot.slug !== context.auth.botSlug) {
         return toolError("That threadId belongs to another Bot. Use your own main thread id from AGENTS.md.");
       }
-      if (!bot.workspaceRoot) return toolError("This Bot has no folder to keep open tasks in.");
       switch (name) {
         case "open_tasks_list": {
           if (args.includeClosed !== undefined && typeof args.includeClosed !== "boolean") {
             return toolError("includeClosed must be a boolean.");
           }
-          const tasks = await readOpenTasks(bot.workspaceRoot, { includeClosed: args.includeClosed === true });
+          const tasks = await readOpenTasks(stateDir, bot.slug, { includeClosed: args.includeClosed === true });
           return toolJson({ tasks });
         }
         case "open_tasks_save": {
-          const saved = await upsertOpenTask(bot.workspaceRoot, {
+          const saved = await upsertOpenTask(stateDir, bot.slug, {
             id: args.id,
             title: args.title,
             status: args.status,

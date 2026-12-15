@@ -23,11 +23,13 @@ function decodeSegment(raw: string): string | null {
 }
 
 export function createOpenTasksRoutes({
+  stateDir,
   getBot,
   localEnvironmentId,
   readBody,
   requireJson,
 }: {
+  stateDir: string;
   getBot: (slug: string) => Promise<Bot | null>;
   localEnvironmentId: () => Promise<string | null>;
   readBody: ReadBody;
@@ -60,7 +62,7 @@ export function createOpenTasksRoutes({
         }
         const includeClosed = url.searchParams.get("includeClosed") === "1" || url.searchParams.get("includeClosed") === "true";
         try {
-          const tasks = await readOpenTasks(bot.workspaceRoot, { includeClosed });
+          const tasks = await readOpenTasks(stateDir, bot.slug, { includeClosed });
           return answer(res, 200, { tasks });
         } catch {
           return answer(res, 500, { error: "Open tasks couldn't be read." });
@@ -104,7 +106,7 @@ export function createOpenTasksRoutes({
       }
 
       try {
-        const updated = await patchOpenTask(bot.workspaceRoot, taskId, {
+        const updated = await patchOpenTask(stateDir, bot.slug, taskId, {
           status: body.status,
           title: body.title,
           lastVerified: body.lastVerified,

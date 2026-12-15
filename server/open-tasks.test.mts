@@ -3,11 +3,14 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { isPathInside } from "./fs-safe.mts";
 import {
+  generateOpenTaskId,
   OPEN_TASK_FIELD_MAX,
   OPEN_TASK_TITLE_MAX,
   OPEN_TASKS_CLOSED_MAX_AGE_MS,
   OPEN_TASKS_MAX_CLOSED,
+  OPEN_TASKS_MAX_CLOSED_IDS,
   OPEN_TASKS_MAX_FILE_BYTES,
   OPEN_TASKS_MAX_OPEN,
   OpenTaskConflictError,
@@ -15,77 +18,143 @@ import {
   OpenTaskValidationError,
   openTasksFile,
   patchOpenTask,
+  pruneClosedIds,
   pruneOldClosedTasks,
   readOpenTasks,
+  resolveOpenTasksDir,
   safeOpenTaskId,
+  safeOpenTasksBotSlug,
   updateOpenTaskStatus,
   upsertOpenTask,
 } from "./open-tasks.mts";
 
-async function makeBotDir(t: import("node:test").TestContext): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), "threebot-open-tasks-"));
+async function makeStateDir(t: import("node:test").TestContext): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), "threebot-open-tasks-state-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
 
-test("readOpenTasks returns empty list for missing, corrupt, or oversized files while writes refuse to overwrite unreadable files", async (t) => {
-  const botDir = await makeBotDir(t);
-  assert.deepEqual(await readOpenTasks(botDir), []);
+test("resolveOpenTasksDir chooses a gateway-owned directory strictly outside botsRoot", () => {
+  const dataRoot = path.resolve("/tmp/threebot-home");
+  const botsRoot = path.join(dataRoot, "bots");
+  const vaultKeyFile = path.join(dataRoot, ".vault-key");
 
-  const file = openTasksFile(botDir);
+  const resolved = resolveOpenTasksDir(botsRoot, vaultKeyFile, dataRoot);
+  assert.equal(resolved, path.join(dataRoot, "open-tasks"));
+  assert.equal(isPathInside(botsRoot, resolved, { allowRoot: true }), false);
+
+  // Even if vaultKeyFile were inside botsRoot, falls back to dataRoot outside botsRoot
+  const fallback = resolveOpenTasksDir(botsRoot, path.join(botsRoot, ".vault-key"), dataRoot);
+  assert.equal(fallback, path.join(dataRoot, "open-tasks"));
+  assert.equal(isPathInside(botsRoot, fallback, { allowRoot: true }), false);
+});
+
+test("readOpenTasks returns empty list for missing, corrupt, or oversized files while writes refuse to overwrite unreadable or malformed stores", async (t) => {
+  const stateDir = await makeStateDir(t);
+  const slug = "atlas";
+  assert.deepEqual(await readOpenTasks(stateDir, slug), []);
+
+  const file = openTasksFile(stateDir, slug);
   await mkdir(path.dirname(file), { recursive: true });
 
   // Corrupt JSON: readOpenTasks returns [], but upsert/patch refuse to wipe the file
   await writeFile(file, "{not valid json");
-  assert.deepEqual(await readOpenTasks(botDir), []);
+  assert.deepEqual(await readOpenTasks(stateDir, slug), []);
   await assert.rejects(
-    () => upsertOpenTask(botDir, { title: "Must not wipe" }),
+    () => upsertOpenTask(stateDir, slug, { title: "Must not wipe" }),
     (error: unknown) => error instanceof OpenTaskStorageError && /invalid JSON/u.test(error.message),
   );
   assert.equal(await readFile(file, "utf8"), "{not valid json");
 
   // Unrecognized shape
   await writeFile(file, JSON.stringify({ version: 1, tasks: "wrong" }));
-  assert.deepEqual(await readOpenTasks(botDir), []);
+  assert.deepEqual(await readOpenTasks(stateDir, slug), []);
   await assert.rejects(
-    () => patchOpenTask(botDir, "any", { status: "done" }),
+    () => patchOpenTask(stateDir, slug, "any", { status: "done" }),
     (error: unknown) => error instanceof OpenTaskStorageError && /unrecognized structure/u.test(error.message),
   );
 
-  // Oversized file: readOpenTasks returns [], write refuses to overwrite
+  // Oversized file (bounded FileHandle read cap): readOpenTasks returns [], write refuses to overwrite
   const oversized = " ".repeat(OPEN_TASKS_MAX_FILE_BYTES + 10);
   await writeFile(file, oversized);
-  assert.deepEqual(await readOpenTasks(botDir), []);
+  assert.deepEqual(await readOpenTasks(stateDir, slug), []);
   await assert.rejects(
-    () => upsertOpenTask(botDir, { title: "Must not wipe oversized" }),
+    () => upsertOpenTask(stateDir, slug, { title: "Must not wipe oversized" }),
     (error: unknown) => error instanceof OpenTaskStorageError && /exceeds/u.test(error.message),
   );
   assert.equal((await readFile(file, "utf8")).length, oversized.length);
+
+  // Malformed stored task record (invalid status) MUST be rejected on write path without discarding data
+  const withBadRecord = JSON.stringify({
+    version: 1,
+    tasks: [
+      {
+        id: "valid-task",
+        title: "Valid task",
+        status: "active",
+        createdAt: "2026-12-15T10:00:00.000Z",
+        updatedAt: "2026-12-15T10:00:00.000Z",
+      },
+      {
+        id: "broken-task",
+        title: "Has bogus status",
+        status: "in_limbo",
+        createdAt: "2026-12-15T10:01:00.000Z",
+        updatedAt: "2026-12-15T10:01:00.000Z",
+      },
+    ],
+  });
+  await writeFile(file, withBadRecord);
+  await assert.rejects(
+    () => upsertOpenTask(stateDir, slug, { id: "new-task", title: "Should refuse" }),
+    (error: unknown) => error instanceof OpenTaskStorageError && /malformed task records/u.test(error.message),
+  );
+  await assert.rejects(
+    () => patchOpenTask(stateDir, slug, "valid-task", { status: "done" }),
+    (error: unknown) => error instanceof OpenTaskStorageError && /malformed task records/u.test(error.message),
+  );
+  assert.equal(await readFile(file, "utf8"), withBadRecord, "malformed store file must remain untouched");
+
+  // Malformed closedIds tombstone map MUST also be rejected on write path
+  const withBadTombstones = JSON.stringify({
+    version: 1,
+    tasks: [],
+    closedIds: { "bad-ts": "not-a-date" },
+  });
+  await writeFile(file, withBadTombstones);
+  await assert.rejects(
+    () => upsertOpenTask(stateDir, slug, { title: "Should refuse bad tombstones" }),
+    (error: unknown) => error instanceof OpenTaskStorageError && /malformed closed-task tombstones/u.test(error.message),
+  );
+  assert.equal(await readFile(file, "utf8"), withBadTombstones);
 });
 
 test("CRUD lifecycle: create, update, pause, close, sort order, and serialized byte limit check before commit", async (t) => {
-  const botDir = await makeBotDir(t);
+  const stateDir = await makeStateDir(t);
+  const slug = "atlas";
   let clock = Date.parse("2026-12-15T10:00:00.000Z");
   const now = () => {
     clock += 1000;
     return clock;
   };
 
-  // Auto-generated id on create
+  // Auto-generated id on create always carries the `task-` prefix
   const created = await upsertOpenTask(
-    botDir,
+    stateDir,
+    slug,
     { title: "Migrate OAuth clients", lastVerified: "Audited 3 apps", nextStep: "Update redirect URIs" },
     { now },
   );
   assert.equal(created.created, true);
-  assert.match(created.task.id, /^migrate-oauth-clients-[0-9a-f]{8}$/u);
+  assert.match(created.task.id, /^task-migrate-oauth-clients-[0-9a-f]{8}$/u);
   assert.equal(created.task.status, "active");
   assert.equal(created.task.lastVerified, "Audited 3 apps");
   assert.equal(created.task.nextStep, "Update redirect URIs");
 
   // Explicit id + paused status
   const paused = await upsertOpenTask(
-    botDir,
+    stateDir,
+    slug,
     { id: "release-notes", title: "Draft v0.2 release notes", status: "paused", nextStep: "Summarize PR #400" },
     { now },
   );
@@ -94,12 +163,13 @@ test("CRUD lifecycle: create, update, pause, close, sort order, and serialized b
   assert.equal(paused.task.status, "paused");
 
   // Sorting: active before paused
-  const list1 = await readOpenTasks(botDir);
+  const list1 = await readOpenTasks(stateDir, slug);
   assert.deepEqual(list1.map((x) => x.id), [created.task.id, "release-notes"]);
 
   // Update existing task preserves createdAt, advances updatedAt, allows clearing note with empty string
   const updated = await upsertOpenTask(
-    botDir,
+    stateDir,
+    slug,
     { id: created.task.id, status: "paused", lastVerified: "", nextStep: "Deploy staging build" },
     { now },
   );
@@ -112,75 +182,141 @@ test("CRUD lifecycle: create, update, pause, close, sort order, and serialized b
   assert.equal(updated.task.nextStep, "Deploy staging build");
 
   // Both paused: newest updatedAt first
-  const list2 = await readOpenTasks(botDir);
+  const list2 = await readOpenTasks(stateDir, slug);
   assert.deepEqual(list2.map((x) => x.id), [created.task.id, "release-notes"]);
 
   // Serialized byte cap checked before commit, leaving existing file intact
-  const beforeBytes = await readFile(openTasksFile(botDir), "utf8");
+  const beforeBytes = await readFile(openTasksFile(stateDir, slug), "utf8");
   await assert.rejects(
-    () => upsertOpenTask(botDir, { id: "too-big", title: "Exceeds tight byte cap" }, { now, maxFileBytes: beforeBytes.length + 10 }),
+    () => upsertOpenTask(stateDir, slug, { id: "too-big", title: "Exceeds tight byte cap" }, { now, maxFileBytes: beforeBytes.length + 10 }),
     (error: unknown) => error instanceof OpenTaskValidationError && /limit is/u.test(error.message),
   );
-  assert.equal(await readFile(openTasksFile(botDir), "utf8"), beforeBytes);
+  assert.equal(await readFile(openTasksFile(stateDir, slug), "utf8"), beforeBytes);
 
   // updateOpenTaskStatus marks task done and removes it from default open list
-  const done = await updateOpenTaskStatus(botDir, "release-notes", "done", { now });
+  const done = await updateOpenTaskStatus(stateDir, slug, "release-notes", "done", { now });
   assert.equal(done?.status, "done");
-  assert.deepEqual((await readOpenTasks(botDir)).map((x) => x.id), [created.task.id]);
-  assert.deepEqual((await readOpenTasks(botDir, { includeClosed: true, now: clock })).map((x) => x.id), [created.task.id, "release-notes"]);
+  assert.deepEqual((await readOpenTasks(stateDir, slug)).map((x) => x.id), [created.task.id]);
+  assert.deepEqual((await readOpenTasks(stateDir, slug, { includeClosed: true, now: clock })).map((x) => x.id), [created.task.id, "release-notes"]);
 
   // patchOpenTask returns null for missing id
-  assert.equal(await patchOpenTask(botDir, "nonexistent", { status: "cancelled" }), null);
+  assert.equal(await patchOpenTask(stateDir, slug, "nonexistent", { status: "cancelled" }), null);
 
-  // Atomic writes leave no .tmp debris
-  const dotEntries = await readdir(path.join(botDir, ".bot"));
-  assert.deepEqual(dotEntries, ["open-tasks.json"]);
-  const raw = JSON.parse(await readFile(openTasksFile(botDir), "utf8"));
+  // Atomic writes leave no .tmp debris in gateway stateDir
+  const stateEntries = await readdir(stateDir);
+  assert.deepEqual(stateEntries, ["atlas.json"]);
+  const raw = JSON.parse(await readFile(openTasksFile(stateDir, slug), "utf8"));
   assert.equal(raw.version, 1);
   assert.equal(raw.tasks.length, 2);
+  assert.equal(typeof raw.closedIds?.["release-notes"], "string");
 });
 
-test("prevents stale updates from silently reopening done or cancelled tasks unless reopen: true is passed", async (t) => {
-  const botDir = await makeBotDir(t);
+test("generated task IDs never trip the secret guard, including titles like 'SK project deployment checklist'", async (t) => {
+  const stateDir = await makeStateDir(t);
+  const slug = "atlas";
+
+  const riskyTitles = [
+    "SK project deployment checklist",
+    "Deploy SK project deployment checklist now",
+    "Audit xoxb slack integration migration plan",
+    "AKIA key rotation checklist for staging",
+  ];
+
+  for (const title of riskyTitles) {
+    const generated = generateOpenTaskId(title);
+    assert.ok(generated.startsWith("task-"), `expected task- prefix for "${title}", got "${generated}"`);
+    assert.equal(safeOpenTaskId(generated), generated, `generated id "${generated}" must pass safeOpenTaskId`);
+
+    const created = await upsertOpenTask(stateDir, slug, { title });
+    assert.ok(created.task.id.startsWith("task-"));
+    assert.equal(safeOpenTaskId(created.task.id), created.task.id);
+
+    // Updating and patching the auto-generated id must succeed without tripping the secret guard
+    const paused = await upsertOpenTask(stateDir, slug, { id: created.task.id, status: "paused", nextStep: "Verify step 2" });
+    assert.equal(paused.created, false);
+    assert.equal(paused.task.status, "paused");
+
+    const done = await patchOpenTask(stateDir, slug, created.task.id, { status: "done" });
+    assert.equal(done?.task.status, "done");
+  }
+});
+
+test("prevents stale updates from silently reopening done, cancelled, or pruned closed tasks unless reopen: true is passed", async (t) => {
+  const stateDir = await makeStateDir(t);
+  const slug = "atlas";
   let clock = Date.parse("2026-12-15T10:00:00.000Z");
   const now = () => {
     clock += 1000;
     return clock;
   };
 
-  await upsertOpenTask(botDir, { id: "ship-pr", title: "Ship PR #405", status: "paused" }, { now });
-  await updateOpenTaskStatus(botDir, "ship-pr", "done", { now });
+  await upsertOpenTask(stateDir, slug, { id: "ship-pr", title: "Ship PR #405", status: "paused" }, { now });
+  await updateOpenTaskStatus(stateDir, slug, "ship-pr", "done", { now });
 
   // Stale upsert attempting to set active or paused without reopen: true throws OpenTaskConflictError
   await assert.rejects(
-    () => upsertOpenTask(botDir, { id: "ship-pr", title: "Ship PR #405", status: "active" }, { now }),
+    () => upsertOpenTask(stateDir, slug, { id: "ship-pr", title: "Ship PR #405", status: "active" }, { now }),
     (error: unknown) => error instanceof OpenTaskConflictError && error.status === 409 && /reopen: true/u.test(error.message),
   );
   await assert.rejects(
-    () => patchOpenTask(botDir, "ship-pr", { status: "paused" }, { now }),
+    () => patchOpenTask(stateDir, slug, "ship-pr", { status: "paused" }, { now }),
     (error: unknown) => error instanceof OpenTaskConflictError && error.code === "closed_task",
   );
 
   // Explicit reopen: true succeeds
   const reopened = await upsertOpenTask(
-    botDir,
+    stateDir,
+    slug,
     { id: "ship-pr", title: "Ship PR #405", status: "active", reopen: true },
     { now },
   );
   assert.equal(reopened.task.status, "active");
 
   // Same protection for cancelled tasks
-  await updateOpenTaskStatus(botDir, "ship-pr", "cancelled", { now });
+  await updateOpenTaskStatus(stateDir, slug, "ship-pr", "cancelled", { now });
   await assert.rejects(
-    () => patchOpenTask(botDir, "ship-pr", { status: "active" }, { now }),
+    () => patchOpenTask(stateDir, slug, "ship-pr", { status: "active" }, { now }),
     (error: unknown) => error instanceof OpenTaskConflictError,
   );
-  const reopenedCancelled = await patchOpenTask(botDir, "ship-pr", { status: "paused", reopen: true }, { now });
+  const reopenedCancelled = await patchOpenTask(stateDir, slug, "ship-pr", { status: "paused", reopen: true }, { now });
   assert.equal(reopenedCancelled?.task.status, "paused");
+
+  // Tombstone protection: close "ship-pr", then close OPEN_TASKS_MAX_CLOSED + 2 newer tasks so "ship-pr" body is pruned
+  await updateOpenTaskStatus(stateDir, slug, "ship-pr", "done", { now });
+  for (let i = 0; i < OPEN_TASKS_MAX_CLOSED + 2; i++) {
+    const id = `later-closed-${i}`;
+    await upsertOpenTask(stateDir, slug, { id, title: `Later task ${i}`, status: "done" }, { now });
+  }
+
+  const stored = JSON.parse(await readFile(openTasksFile(stateDir, slug), "utf8"));
+  assert.equal(stored.tasks.some((x: { id: string }) => x.id === "ship-pr"), false, "closed body should be pruned past display cap");
+  assert.equal(typeof stored.closedIds?.["ship-pr"], "string", "tombstone must remain in closedIds");
+
+  // Stale upsert with the pruned closed id MUST still be refused without reopen: true
+  await assert.rejects(
+    () => upsertOpenTask(stateDir, slug, { id: "ship-pr", title: "Stale recreation attempt" }, { now }),
+    (error: unknown) => error instanceof OpenTaskConflictError && error.code === "closed_task" && /reopen: true/u.test(error.message),
+  );
+  await assert.rejects(
+    () => patchOpenTask(stateDir, slug, "ship-pr", { status: "active" }, { now }),
+    (error: unknown) => error instanceof OpenTaskConflictError && error.code === "closed_task",
+  );
+
+  // Explicit reopen: true recreates it and clears the tombstone
+  const resurrected = await upsertOpenTask(
+    stateDir,
+    slug,
+    { id: "ship-pr", title: "Explicitly reopened", status: "active", reopen: true },
+    { now },
+  );
+  assert.equal(resurrected.task.status, "active");
+  const afterReopen = JSON.parse(await readFile(openTasksFile(stateDir, slug), "utf8"));
+  assert.equal(afterReopen.closedIds?.["ship-pr"], undefined, "reopening must clear tombstone");
 });
 
-test("enforces max 20 open tasks, prunes closed tasks on write, and applies 14-day closed retention on read", async (t) => {
-  const botDir = await makeBotDir(t);
+test("enforces max 20 open tasks, prunes closed tasks + tombstones by age/count, and applies 14-day retention on read", async (t) => {
+  const stateDir = await makeStateDir(t);
+  const slug = "atlas";
   let clock = Date.parse("2026-12-15T10:00:00.000Z");
   const now = () => {
     clock += 1000;
@@ -188,27 +324,27 @@ test("enforces max 20 open tasks, prunes closed tasks on write, and applies 14-d
   };
 
   for (let i = 1; i <= OPEN_TASKS_MAX_OPEN; i++) {
-    await upsertOpenTask(botDir, { id: `task-${i}`, title: `Task ${i}` }, { now });
+    await upsertOpenTask(stateDir, slug, { id: `task-${i}`, title: `Task ${i}` }, { now });
   }
-  assert.equal((await readOpenTasks(botDir)).length, OPEN_TASKS_MAX_OPEN);
+  assert.equal((await readOpenTasks(stateDir, slug)).length, OPEN_TASKS_MAX_OPEN);
 
   // 21st open task is refused
   await assert.rejects(
-    () => upsertOpenTask(botDir, { id: "task-21", title: "One too many" }, { now }),
+    () => upsertOpenTask(stateDir, slug, { id: "task-21", title: "One too many" }, { now }),
     /Too many open tasks/u,
   );
 
   // Updating an existing open task at the cap still succeeds
-  const edited = await upsertOpenTask(botDir, { id: "task-1", status: "paused", nextStep: "Wait for CI" }, { now });
+  const edited = await upsertOpenTask(stateDir, slug, { id: "task-1", status: "paused", nextStep: "Wait for CI" }, { now });
   assert.equal(edited.task.status, "paused");
 
   // Closing one frees a slot
-  await updateOpenTaskStatus(botDir, "task-1", "done", { now });
-  const added = await upsertOpenTask(botDir, { id: "task-21", title: "Now fits" }, { now });
+  await updateOpenTaskStatus(stateDir, slug, "task-1", "done", { now });
+  const added = await upsertOpenTask(stateDir, slug, { id: "task-21", title: "Now fits" }, { now });
   assert.equal(added.task.id, "task-21");
 
   // Read-time 14-day retention filter drops expired closed entries without waiting for the next write
-  const readDir = await makeBotDir(t);
+  const readDir = await makeStateDir(t);
   const baseTime = Date.parse("2026-12-15T12:00:00.000Z");
   const freshClosed = {
     id: "recent-done",
@@ -231,9 +367,8 @@ test("enforces max 20 open tasks, prunes closed tasks on write, and applies 14-d
     createdAt: new Date(baseTime - 60 * 86_400_000).toISOString(),
     updatedAt: new Date(baseTime - 60 * 86_400_000).toISOString(),
   };
-  await mkdir(path.join(readDir, ".bot"), { recursive: true });
-  await writeFile(openTasksFile(readDir), JSON.stringify({ version: 1, tasks: [oldPaused, freshClosed, expiredClosed] }));
-  const included = await readOpenTasks(readDir, { includeClosed: true, now: baseTime });
+  await writeFile(openTasksFile(readDir, slug), JSON.stringify({ version: 1, tasks: [oldPaused, freshClosed, expiredClosed] }));
+  const included = await readOpenTasks(readDir, slug, { includeClosed: true, now: baseTime });
   assert.deepEqual(included.map((x) => x.id), ["old-paused", "recent-done"]);
 
   // Direct pruneOldClosedTasks check
@@ -248,10 +383,28 @@ test("enforces max 20 open tasks, prunes closed tasks on write, and applies 14-d
   assert.equal(pruned.filter((x) => x.status === "paused").length, 1);
   assert.equal(pruned.filter((x) => x.status === "done" || x.status === "cancelled").length, OPEN_TASKS_MAX_CLOSED);
   assert.ok(!pruned.some((x) => x.id === "expired-done"));
+
+  // Direct pruneClosedIds check: respects both 14-day retention and OPEN_TASKS_MAX_CLOSED_IDS cap
+  const rawClosedIds: Record<string, string> = {
+    "expired-tombstone": new Date(baseTime - OPEN_TASKS_CLOSED_MAX_AGE_MS - 1_000).toISOString(),
+  };
+  for (let i = 0; i < OPEN_TASKS_MAX_CLOSED_IDS + 25; i++) {
+    rawClosedIds[`tomb-${i}`] = new Date(baseTime - i * 1_000).toISOString();
+  }
+  const prunedIds = pruneClosedIds(rawClosedIds, { now: baseTime });
+  assert.equal(Object.keys(prunedIds).length, OPEN_TASKS_MAX_CLOSED_IDS);
+  assert.equal(prunedIds["expired-tombstone"], undefined);
+  assert.ok("tomb-0" in prunedIds);
 });
 
-test("rejects invalid ids, secret-shaped raw ids, field bounds, control chars, secrets, and symlinks on both dir and file", async (t) => {
-  const botDir = await makeBotDir(t);
+test("rejects invalid slugs, invalid ids, secret-shaped raw ids, field bounds, control chars, secrets, and symlinks", async (t) => {
+  const stateDir = await makeStateDir(t);
+  const slug = "atlas";
+
+  assert.throws(() => safeOpenTasksBotSlug("../escape"), /Invalid bot slug/u);
+  assert.throws(() => safeOpenTasksBotSlug("BadSlug"), /Invalid bot slug/u);
+  assert.throws(() => safeOpenTasksBotSlug("a/b"), /Invalid bot slug/u);
+  assert.throws(() => safeOpenTasksBotSlug(""), /Invalid bot slug/u);
 
   assert.throws(() => safeOpenTaskId("../escape"), /Task id/u);
   assert.throws(() => safeOpenTaskId(""), /Task id/u);
@@ -262,48 +415,58 @@ test("rejects invalid ids, secret-shaped raw ids, field bounds, control chars, s
   assert.throws(() => safeOpenTaskId("sk-proj-abcdefghijklmnopqrstuvwxyz123456"), /Vault/u);
   assert.throws(() => safeOpenTaskId("bad\u0007id"), /control character/u);
 
-  await assert.rejects(() => upsertOpenTask(botDir, { title: "   " }), /title is required/u);
-  await assert.rejects(() => upsertOpenTask(botDir, { title: "x".repeat(OPEN_TASK_TITLE_MAX + 1) }), /limit is/u);
-  await assert.rejects(() => upsertOpenTask(botDir, { title: "Ok", nextStep: "x".repeat(OPEN_TASK_FIELD_MAX + 1) }), /limit is/u);
-  await assert.rejects(() => upsertOpenTask(botDir, { title: "Bad\u0007bell" }), /control character/u);
-  await assert.rejects(() => upsertOpenTask(botDir, { title: "Bad\u000bvtab" }), /control character/u);
+  await assert.rejects(() => upsertOpenTask(stateDir, slug, { title: "   " }), /title is required/u);
+  await assert.rejects(() => upsertOpenTask(stateDir, slug, { title: "x".repeat(OPEN_TASK_TITLE_MAX + 1) }), /limit is/u);
+  await assert.rejects(() => upsertOpenTask(stateDir, slug, { title: "Ok", nextStep: "x".repeat(OPEN_TASK_FIELD_MAX + 1) }), /limit is/u);
+  await assert.rejects(() => upsertOpenTask(stateDir, slug, { title: "Bad\u0007bell" }), /control character/u);
+  await assert.rejects(() => upsertOpenTask(stateDir, slug, { title: "Bad\u000bvtab" }), /control character/u);
   await assert.rejects(
-    () => upsertOpenTask(botDir, { title: "Use token", lastVerified: "ghp_abcdefghijklmnopqrstuvwxyz0123456789" }),
+    () => upsertOpenTask(stateDir, slug, { title: "Use token", lastVerified: "ghp_abcdefghijklmnopqrstuvwxyz0123456789" }),
     /Vault/u,
   );
   await assert.rejects(
-    () => upsertOpenTask(botDir, { title: "Key", nextStep: "sk-proj-abcdefghijklmnopqrstuvwxyz123456" }),
+    () => upsertOpenTask(stateDir, slug, { title: "Key", nextStep: "sk-proj-abcdefghijklmnopqrstuvwxyz123456" }),
     /Vault/u,
   );
   await assert.rejects(
-    () => upsertOpenTask(botDir, { title: "Auth", lastVerified: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0In0.sig1234567890" }),
+    () => upsertOpenTask(stateDir, slug, { title: "Auth", lastVerified: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0In0.sig1234567890" }),
     /Vault/u,
   );
 
-  // Symlink directly at .bot/open-tasks.json is refused on both read and write (O_NOFOLLOW / lstat)
+  // Symlink/junction at stateDir itself is refused on read and write (works on Windows via junction too)
   const outside = await mkdtemp(path.join(tmpdir(), "threebot-outside-"));
   t.after(() => rm(outside, { recursive: true, force: true }));
+  const parentDir = await makeStateDir(t);
+  const linkedStateDir = path.join(parentDir, "linked-open-tasks");
+  await symlink(outside, linkedStateDir, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(() => readOpenTasks(linkedStateDir, slug), /regular directory/u);
+  await assert.rejects(() => upsertOpenTask(linkedStateDir, slug, { title: "Should fail" }), /regular directory/u);
+
+  // Symlink directly at <stateDir>/<slug>.json is refused on both read and write (O_NOFOLLOW / lstat)
   const outsideFile = path.join(outside, "target.json");
   await writeFile(outsideFile, JSON.stringify({ version: 1, tasks: [] }));
-  await mkdir(path.join(botDir, ".bot"), { recursive: true });
-  await symlink(outsideFile, openTasksFile(botDir));
-  await assert.rejects(() => readOpenTasks(botDir), /regular file/u);
-  await assert.rejects(() => upsertOpenTask(botDir, { title: "Must not follow file symlink" }), /regular file/u);
-
-  // Symlink at .bot directory is also refused on read and write
-  const botDir2 = await makeBotDir(t);
-  await symlink(outside, path.join(botDir2, ".bot"));
-  await assert.rejects(() => readOpenTasks(botDir2), /links outside/u);
-  await assert.rejects(() => upsertOpenTask(botDir2, { title: "Should fail" }), /links outside/u);
+  let fileLinkCreated = false;
+  try {
+    await symlink(outsideFile, openTasksFile(stateDir, slug), "file");
+    fileLinkCreated = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+    t.diagnostic("File symlinks require elevated privileges on this Windows host; directory junction guard verified.");
+  }
+  if (fileLinkCreated) {
+    await assert.rejects(() => readOpenTasks(stateDir, slug), /regular file/u);
+    await assert.rejects(() => upsertOpenTask(stateDir, slug, { title: "Must not follow file symlink" }), /regular file/u);
+  }
 });
 
 test("serializes concurrent upserts without losing entries", async (t) => {
-  const botDir = await makeBotDir(t);
+  const stateDir = await makeStateDir(t);
+  const slug = "atlas";
   await Promise.all(
     Array.from({ length: 8 }, (_, i) =>
-      upsertOpenTask(botDir, { id: `concurrent-${i}`, title: `Concurrent task ${i}` }),
+      upsertOpenTask(stateDir, slug, { id: `concurrent-${i}`, title: `Concurrent task ${i}` }),
     ),
   );
-  const tasks = await readOpenTasks(botDir);
+  const tasks = await readOpenTasks(stateDir, slug);
   assert.equal(tasks.length, 8);
 });

@@ -43,6 +43,7 @@ function combineExtras(...sources: (ExtraTools | null)[]): ExtraTools | null {
 
 export function createGatewayMcpServices({
   appDir,
+  openTasksDir,
   appUrl,
   version,
   t3SecretsDir,
@@ -60,6 +61,7 @@ export function createGatewayMcpServices({
   recordAudit,
 }: {
   appDir: string;
+  openTasksDir: string;
   appUrl: string;
   version: string;
   t3SecretsDir: string;
@@ -91,7 +93,7 @@ export function createGatewayMcpServices({
   };
   const openTasksTools: ExtraTools = {
     tools: OPEN_TASKS_TOOLS,
-    call: createOpenTasksTools({ log: (line) => console.log(line) }),
+    call: createOpenTasksTools({ stateDir: openTasksDir, log: (line) => console.log(line) }),
     instructions: "Also your lightweight open-tasks list (open_tasks_list, open_tasks_save): track multi-step work, pause it on topic changes with lastVerified and nextStep, and resume it after detours.",
   };
   const memorySearchTools: ExtraTools = {

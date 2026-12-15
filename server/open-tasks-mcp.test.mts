@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { Bot } from "./main-bot.mts";
-import { upsertOpenTask } from "./open-tasks.mts";
+import { OPEN_TASKS_MAX_CLOSED, openTasksFile, upsertOpenTask } from "./open-tasks.mts";
 import { createOpenTasksTools, OPEN_TASKS_TOOLS } from "./open-tasks-mcp.mts";
 import { createOpenTasksRoutes, REMOTE_OPEN_TASKS } from "./routes/open-tasks.mts";
 import { createBotTools } from "./vault-mcp.mts";
@@ -20,22 +20,23 @@ async function makeDir(t: import("node:test").TestContext, prefix = "open-tasks-
   return root;
 }
 
-test("bot MCP server lists open_tasks_list and open_tasks_save, requires Bot-scoped auth, enforces reopen, and omits caller IDs from logs", async (t) => {
-  const alphaDir = await makeDir(t, "open-tasks-alpha-");
-  const betaDir = await makeDir(t, "open-tasks-beta-");
+test("bot MCP server lists open_tasks_list and open_tasks_save, stores in gateway stateDir (not workspace), requires Bot-scoped auth, enforces reopen, and omits caller IDs from logs", async (t) => {
+  const stateDir = await makeDir(t, "open-tasks-state-");
+  const alphaWorkspace = await makeDir(t, "open-tasks-alpha-ws-");
+  const betaWorkspace = await makeDir(t, "open-tasks-beta-ws-");
   const logs: string[] = [];
   const tools = createBotTools({
     vault: {} as Parameters<typeof createBotTools>[0]["vault"],
     findBotByThread: async (threadId) => {
-      if (threadId === "thread-alpha") return { slug: "alpha", workspaceRoot: alphaDir };
-      if (threadId === "thread-beta") return { slug: "beta", workspaceRoot: betaDir };
+      if (threadId === "thread-alpha") return { slug: "alpha", workspaceRoot: alphaWorkspace };
+      if (threadId === "thread-beta") return { slug: "beta", workspaceRoot: betaWorkspace };
       return null;
     },
     listTabs: async () => [],
     typeIntoTab: async () => {},
     extra: {
       tools: OPEN_TASKS_TOOLS,
-      call: createOpenTasksTools({ log: (line) => logs.push(line) }),
+      call: createOpenTasksTools({ stateDir, log: (line) => logs.push(line) }),
       instructions: "Open tasks list too.",
     },
   });
@@ -88,6 +89,10 @@ test("bot MCP server lists open_tasks_list and open_tasks_save, requires Bot-sco
   assert.equal(saved.task.status, "paused");
   assert.equal(saved.openCount, 1);
 
+  // Verify persisted in gateway stateDir, NEVER in the Bot-writable workspace `.bot/` folder
+  await stat(openTasksFile(stateDir, "alpha"));
+  await assert.rejects(() => stat(path.join(alphaWorkspace, ".bot", "open-tasks.json")));
+
   // Gateway log must NOT include the caller-provided task id
   assert.equal(logs.length, 1);
   assert.ok(!logs[0]!.includes("audit-dns-sensitive-slug"), "caller-provided task id must not appear in gateway logs");
@@ -117,7 +122,10 @@ test("bot MCP server lists open_tasks_list and open_tasks_save, requires Bot-sco
   assert.equal(withClosed.tasks.length, 1);
   assert.equal(withClosed.tasks[0].status, "done");
 
-  // Stale save attempting to reopen a done task without reopen: true is refused
+  // Even after pruning beyond OPEN_TASKS_MAX_CLOSED, stale save without reopen: true is still refused
+  for (let i = 0; i < OPEN_TASKS_MAX_CLOSED + 1; i++) {
+    await call("open_tasks_save", { threadId: "thread-alpha", id: `other-done-${i}`, title: `Done ${i}`, status: "done" });
+  }
   const staleReopen = await call("open_tasks_save", {
     threadId: "thread-alpha",
     id: "audit-dns-sensitive-slug",
@@ -142,14 +150,14 @@ test("bot MCP server lists open_tasks_list and open_tasks_save, requires Bot-sco
   assert.equal(explicitReopen.task.status, "active");
 });
 
-test("open_tasks MCP tools refuse unscoped auth, unknown threads, bad args, secrets, and missing workspace", async (t) => {
-  const botDir = await makeDir(t);
-  const call = createOpenTasksTools();
+test("open_tasks MCP tools refuse unscoped auth, unknown threads, bad args, and secrets", async (t) => {
+  const stateDir = await makeDir(t);
+  const call = createOpenTasksTools({ stateDir });
   const scopedAuth = { botSlug: "alpha", legacy: false } as const;
   const context = {
     botFor: async (threadId: unknown) => {
       if (threadId !== "main") throw new Error("That threadId isn't a Bot's main conversation.");
-      return { slug: "alpha", workspaceRoot: botDir };
+      return { slug: "alpha" };
     },
     auth: scopedAuth,
   };
@@ -167,10 +175,6 @@ test("open_tasks MCP tools refuse unscoped auth, unknown threads, bad args, secr
   const noContext = await call("open_tasks_list", { threadId: "main" }, {});
   assert.equal(noContext.isError, true);
   assert.match(textOf(noContext), /threadId/u);
-
-  const noFolder = await call("open_tasks_list", { threadId: "main" }, { botFor: async () => ({ slug: "alpha" }), auth: scopedAuth });
-  assert.equal(noFolder.isError, true);
-  assert.match(textOf(noFolder), /no folder/u);
 
   const badInclude = await call("open_tasks_list", { threadId: "main", includeClosed: "yes" }, context);
   assert.equal(badInclude.isError, true);
@@ -198,8 +202,8 @@ test("open_tasks MCP tools refuse unscoped auth, unknown threads, bad args, secr
 });
 
 test("HTTP open-tasks routes support GET/PATCH, 409 reopen conflicts, and enforce slug, id, JSON, and remote guards", async (t) => {
-  const botDir = await makeDir(t, "open-tasks-route-");
-  await upsertOpenTask(botDir, {
+  const stateDir = await makeDir(t, "open-tasks-route-");
+  await upsertOpenTask(stateDir, "atlas", {
     id: "sync-docs",
     title: "Sync docs",
     status: "paused",
@@ -207,9 +211,10 @@ test("HTTP open-tasks routes support GET/PATCH, 409 reopen conflicts, and enforc
     nextStep: "Run sync-docs check",
   });
 
-  const localBot = { slug: "atlas", workspaceRoot: botDir, environmentId: "local" } as Bot;
+  const localBot = { slug: "atlas", workspaceRoot: "/unused/workspace", environmentId: "local" } as Bot;
   const remoteBot = { slug: "remote-bot", workspaceRoot: "/remote/path", environmentId: "env-other" } as Bot;
   const routes = createOpenTasksRoutes({
+    stateDir,
     getBot: async (slug) => (slug === "atlas" ? localBot : slug === "remote-bot" ? remoteBot : null),
     localEnvironmentId: async () => "env-local",
     readBody: async (req) => {

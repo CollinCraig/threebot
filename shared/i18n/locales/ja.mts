@@ -364,6 +364,7 @@ export const catalog: MessageCatalog = {
   "chat.openTasks.showFewer": "未完了タスクを折りたたむ",
   "chat.openTasks.updateError": "「{title}」を更新できませんでした。",
   "chat.openTasks.resumeError": "「{title}」を再開できませんでした。",
+  "chat.openTasks.alreadyClosed": "「{title}」はすでに完了しています。",
   "chat.attachments.count": "{count, plural, other {添付ファイル # 件}}",
   "chat.attachments.uploading": "アップロード中…",
   "chat.attachments.failed": "アップロードに失敗しました",

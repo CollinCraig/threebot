@@ -48,7 +48,7 @@ const bundle = await buildOnce({
       resolveId: (id) => (id.endsWith("virtual:open-tasks-bar") ? "\0open-tasks-bar" : undefined),
       load: (id) =>
         id === "\0open-tasks-bar"
-          ? `export { createElement, act } from 'react';
+          ? `export { createElement, act, StrictMode } from 'react';
              export { createRoot } from 'react-dom/client';
              export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
              export { default as esCatalog } from ${JSON.stringify(join(webRoot, "../shared/i18n/locales/es.mts"))};
@@ -67,7 +67,7 @@ const bundle = await buildOnce({
 const temp = await mkdtemp(join(tmpdir(), "bot-open-tasks-bar-tests-"));
 const file = join(temp, "test.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, I18nProvider, esCatalog, OpenTasksBar, buildResumePrompt, openTasksSaveSignature } = await import(
+const { createElement: h, act, StrictMode, createRoot, I18nProvider, esCatalog, OpenTasksBar, buildResumePrompt, openTasksSaveSignature } = await import(
   pathToFileURL(file).href
 );
 
@@ -99,8 +99,10 @@ let serverTasks: MockTask[];
 let requests: Array<{ url: string; method: string; body?: unknown }>;
 let events: string[];
 let resumed: Array<{ prompt: string; taskId: string; messageId: string }>;
+let notices: string[];
 let onResumeImpl: (prompt: string, task: MockTask, messageId: string) => Promise<void>;
-let getInterceptor: ((url: string) => Promise<Response> | null) | null;
+let getInterceptor: ((url: string, init: RequestInit) => Promise<Response> | null) | null;
+let patchInterceptor: ((id: string, body: Record<string, unknown> | undefined) => Promise<Response> | null) | null;
 
 const samplePaused: MockTask = {
   id: "migrate-auth",
@@ -127,7 +129,9 @@ beforeEach(() => {
   requests = [];
   events = [];
   resumed = [];
+  notices = [];
   getInterceptor = null;
+  patchInterceptor = null;
   onResumeImpl = async (prompt, task, messageId) => {
     events.push(`send:${task.id}`);
     resumed.push({ prompt, taskId: task.id, messageId });
@@ -140,7 +144,7 @@ beforeEach(() => {
 
     if (url === "/api/bots/atlas/open-tasks" && method === "GET") {
       if (getInterceptor) {
-        const custom = getInterceptor(url);
+        const custom = getInterceptor(url, init);
         if (custom) return custom;
       }
       return json({ tasks: serverTasks.filter((t) => t.status === "active" || t.status === "paused") });
@@ -149,6 +153,10 @@ beforeEach(() => {
     if (patchMatch && method === "PATCH") {
       const id = decodeURIComponent(patchMatch[1]!);
       events.push(`patch:${id}:${body?.status ?? ""}`);
+      if (patchInterceptor) {
+        const custom = patchInterceptor(id, body);
+        if (custom) return custom;
+      }
       const index = serverTasks.findIndex((t) => t.id === id);
       if (index === -1) return json({ error: "Task not found" }, 404);
       const updated: MockTask = { ...serverTasks[index]!, ...body, updatedAt: "2026-12-15T10:00:00.000Z" };
@@ -168,32 +176,33 @@ afterEach(async () => {
 });
 
 const render = async (
-  props: Partial<{ botSlug: string; working: boolean; offline: boolean; saveSignal: string }> = {},
-  i18n?: { locale: string; catalog: Record<string, string> },
+  props: Partial<{ botSlug: string; working: boolean; offline: boolean; queued: boolean; saveSignal: string }> = {},
+  options?: { i18n?: { locale: string; catalog: Record<string, string> }; strict?: boolean },
 ) =>
   act(async () => {
     const bar = h(OpenTasksBar, {
       botSlug: "atlas",
       working: false,
       offline: false,
+      queued: false,
       saveSignal: "",
       onResume: (prompt: string, task: MockTask, messageId: string) => onResumeImpl(prompt, task, messageId),
+      onNotify: (msg: string) => notices.push(msg),
       ...props,
     });
-    root.render(
-      i18n
-        ? h(
-            I18nProvider,
-            {
-              initialLocale: i18n.locale,
-              loaders: { [i18n.locale]: async () => ({ default: i18n.catalog }) },
-              persist: false,
-              syncDocument: false,
-            },
-            bar,
-          )
-        : bar,
-    );
+    const wrappedI18n = options?.i18n
+      ? h(
+          I18nProvider,
+          {
+            initialLocale: options.i18n.locale,
+            loaders: { [options.i18n.locale]: async () => ({ default: options.i18n!.catalog }) },
+            persist: false,
+            syncDocument: false,
+          },
+          bar,
+        )
+      : bar;
+    root.render(options?.strict ? h(StrictMode, null, wrappedI18n) : wrappedI18n);
   });
 
 const buttons = (label: string) =>
@@ -204,6 +213,39 @@ test("renders nothing when the Bot has no open tasks", async () => {
   await render({ working: false });
   assert.equal(host.querySelector("[data-open-tasks-bar]"), null);
   assert.equal(host.textContent?.trim(), "");
+});
+
+test("loads tasks reliably under React Strict Mode even after initial mount cleanup aborts the first GET", async () => {
+  serverTasks = [samplePaused];
+  let abortedCount = 0;
+  let completedCount = 0;
+  getInterceptor = (_url, init) =>
+    new Promise<Response>((resolve, reject) => {
+      const signal = init.signal;
+      const finish = () => {
+        if (signal?.aborted) {
+          abortedCount += 1;
+          reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+          return;
+        }
+        completedCount += 1;
+        resolve(json({ tasks: serverTasks }));
+      };
+      if (signal) {
+        signal.addEventListener("abort", () => {
+          abortedCount += 1;
+          reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+        });
+      }
+      queueMicrotask(finish);
+    });
+
+  await render({ working: false }, { strict: true });
+
+  assert.ok(abortedCount >= 1, "Strict Mode cleanup should abort mount 1's in-flight GET");
+  assert.ok(completedCount >= 1, "remount effect must still issue and complete the initial GET");
+  assert.ok(host.querySelector("[data-open-tasks-bar]"), "OpenTasksBar must render tasks under Strict Mode");
+  assert.match(host.textContent ?? "", /Migrate OAuth callback/);
 });
 
 test("does not refetch when a turn starts, collapses while working, and refreshes + expands when the turn finishes", async () => {
@@ -249,11 +291,11 @@ test("refreshes when open_tasks_save completes in transcript (saveSignal changes
   assert.equal(sig, "b:t2");
 });
 
-test("Resume sends the chat message first, reuses a stable messageId on retry, and only persists active after send succeeds", async () => {
+test("Resume pre-checks fresh status, reuses messageId on send retry, and skips re-sending if chat succeeded but PATCH failed", async () => {
   serverTasks = [samplePaused];
   await render({ working: false });
 
-  // First attempt fails during chat send -> no PATCH, task stays paused, error shown
+  // 1. First attempt fails during chat send -> no PATCH, task stays paused, error shown
   const seenIds: string[] = [];
   onResumeImpl = async (_prompt, _task, messageId) => {
     seenIds.push(messageId);
@@ -267,29 +309,74 @@ test("Resume sends the chat message first, reuses a stable messageId on retry, a
   assert.match(host.querySelector('[role="alert"]')?.textContent ?? "", /Gateway timeout/);
   assert.match(host.textContent ?? "", /Paused/);
 
-  // Retry succeeds -> reuses exact same messageId and persists active AFTER send completes
+  // 2. Second attempt: chat send SUCCEEDS with same messageId, but PATCH fails (500) -> receipt kept with delivered: true!
   onResumeImpl = async (prompt, task, messageId) => {
     seenIds.push(messageId);
     events.push(`send:${task.id}`);
     resumed.push({ prompt, taskId: task.id, messageId });
   };
+  patchInterceptor = () => Promise.resolve(json({ error: "Temporary storage glitch" }, 500));
   await act(async () => {
     buttons("Resume")[0]!.click();
   });
 
   assert.equal(seenIds.length, 2);
-  assert.equal(seenIds[0], seenIds[1], "retry must reuse the exact same idempotency messageId");
-  assert.deepEqual(events, ["send:migrate-auth", "patch:migrate-auth:active"]);
+  assert.equal(seenIds[0], seenIds[1], "retry after send failure must reuse exact same idempotency messageId");
+  assert.equal(resumed.length, 1);
+  assert.match(host.querySelector('[role="alert"]')?.textContent ?? "", /Temporary storage glitch/);
+  assert.match(host.textContent ?? "", /Paused/);
+
+  // 3. Third attempt: PATCH succeeds -> MUST NOT re-send chat prompt, only retries PATCH!
+  patchInterceptor = null;
+  await act(async () => {
+    buttons("Resume")[0]!.click();
+  });
+
+  assert.equal(resumed.length, 1, "must NOT double-send chat prompt when delivery receipt is already marked delivered");
+  assert.deepEqual(events, ["send:migrate-auth", "patch:migrate-auth:active", "patch:migrate-auth:active"]);
   assert.equal(resumed[0]?.prompt, buildResumePrompt(samplePaused));
   assert.match(host.textContent ?? "", /In progress/);
 });
 
-test("discards a late in-flight GET so it never overwrites a newer PATCH", async () => {
+test("Resume aborts without dispatching chat work if fresh pre-check shows the task was already closed", async () => {
   serverTasks = [samplePaused];
   await render({ working: false });
   assert.ok(host.querySelector("[data-open-tasks-bar]"));
 
-  // Kick off a slow GET (e.g. from saveSignal) that resolves AFTER Done PATCH finishes
+  // Another client / Bot marks the task done on the server before user clicks Resume
+  serverTasks = [{ ...samplePaused, status: "done" }];
+
+  await act(async () => {
+    buttons("Resume")[0]!.click();
+  });
+
+  assert.equal(resumed.length, 0, "must not dispatch chat prompt for an already-closed task");
+  assert.equal(requests.filter((r) => r.method === "PATCH").length, 0, "must not PATCH an already-closed task");
+  assert.equal(host.querySelector("[data-open-tasks-bar]"), null, "local list must refresh to drop closed task");
+  assert.equal(notices.length, 1);
+  assert.match(notices[0]!, /Migrate OAuth callback.*already closed/u);
+});
+
+test("disables Resume while the thread has pending outbox messages (queued: true)", async () => {
+  serverTasks = [samplePaused];
+  await render({ working: false, queued: true });
+
+  const resumeBtn = buttons("Resume")[0] as HTMLButtonElement | undefined;
+  assert.ok(resumeBtn);
+  assert.equal(resumeBtn!.disabled, true, "Resume must be disabled while thread has queued outbox messages");
+  await act(async () => {
+    resumeBtn!.click();
+  });
+  assert.equal(resumed.length, 0);
+  assert.equal(requests.filter((r) => r.method === "PATCH").length, 0);
+});
+
+test("discards late GETs started before OR during an in-flight PATCH so stale GETs never overwrite newer PATCHes", async () => {
+  serverTasks = [samplePaused];
+  await render({ working: false });
+  assert.ok(host.querySelector("[data-open-tasks-bar]"));
+
+  // Case A: GET starts BEFORE PATCH and resolves AFTER PATCH
   let resolveSlowGet!: (res: Response) => void;
   getInterceptor = () =>
     new Promise<Response>((resolve) => {
@@ -298,18 +385,57 @@ test("discards a late in-flight GET so it never overwrites a newer PATCH", async
   await render({ working: false, saveSignal: "item-slow:t1" });
   getInterceptor = null;
 
-  // User clicks Done while slow GET is still in flight
   await act(async () => {
     buttons("Done")[0]!.click();
   });
   assert.equal(host.querySelector("[data-open-tasks-bar]"), null);
 
-  // Now the stale GET resolves with the old paused task -> must be ignored!
   await act(async () => {
     resolveSlowGet(json({ tasks: [samplePaused] }));
     await Promise.resolve();
   });
-  assert.equal(host.querySelector("[data-open-tasks-bar]"), null, "stale GET must not resurrect completed task");
+  assert.equal(host.querySelector("[data-open-tasks-bar]"), null, "GET started before PATCH must not resurrect completed task");
+
+  // Case B: GET starts DURING an in-flight PATCH and resolves AFTER PATCH succeeds
+  serverTasks = [samplePaused];
+  await render({ working: false, saveSignal: "item-reset:t2" });
+  assert.ok(host.querySelector("[data-open-tasks-bar]"));
+
+  let resolvePatch!: (res: Response) => void;
+  patchInterceptor = () =>
+    new Promise<Response>((resolve) => {
+      resolvePatch = resolve;
+    });
+
+  // Start Done PATCH (stays pending)
+  await act(async () => {
+    buttons("Done")[0]!.click();
+  });
+
+  // While PATCH is in flight, trigger a GET via saveSignal that returns stale pre-PATCH list
+  let resolveDuringGet!: (res: Response) => void;
+  getInterceptor = () =>
+    new Promise<Response>((resolve) => {
+      resolveDuringGet = resolve;
+    });
+  await render({ working: false, saveSignal: "item-during-patch:t3" });
+  getInterceptor = null;
+
+  // PATCH finishes first, removing the task
+  patchInterceptor = null;
+  serverTasks = [{ ...samplePaused, status: "done" }];
+  await act(async () => {
+    resolvePatch(json({ task: { ...samplePaused, status: "done" }, tasks: [] }));
+    await Promise.resolve();
+  });
+  assert.equal(host.querySelector("[data-open-tasks-bar]"), null);
+
+  // Now the GET that started DURING the PATCH resolves with stale pre-PATCH data -> MUST be ignored!
+  await act(async () => {
+    resolveDuringGet(json({ tasks: [samplePaused] }));
+    await Promise.resolve();
+  });
+  assert.equal(host.querySelector("[data-open-tasks-bar]"), null, "GET started during PATCH must not overwrite PATCH result");
 });
 
 test("Done and Dismiss update via PATCH immediately without sending a chat message", async () => {
@@ -366,7 +492,7 @@ test("supports multiple open tasks with paused-first priority, bounded scroll co
   assert.equal(host.querySelector("[data-open-tasks-extra]"), null);
 
   // Verify i18n wiring renders localized labels via useT()
-  await render({ working: false }, { locale: "es", catalog: esCatalog });
+  await render({ working: false }, { i18n: { locale: "es", catalog: esCatalog } });
   assert.equal(host.querySelector("[data-open-tasks-bar]")?.getAttribute("aria-label"), "Tareas abiertas");
   assert.match(host.textContent ?? "", /En pausa/);
   assert.equal(buttons("Reanudar").length, 1);

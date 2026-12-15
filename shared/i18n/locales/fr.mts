@@ -364,6 +364,7 @@ export const catalog: MessageCatalog = {
   "chat.openTasks.showFewer": "Afficher moins de tâches ouvertes",
   "chat.openTasks.updateError": "Impossible de mettre à jour « {title} ».",
   "chat.openTasks.resumeError": "Impossible de reprendre « {title} ».",
+  "chat.openTasks.alreadyClosed": "« {title} » est déjà terminée.",
   "chat.attachments.count": "{count, plural, one {# pièce jointe} other {# pièces jointes}}",
   "chat.attachments.uploading": "Envoi…",
   "chat.attachments.failed": "Échec de l’envoi",

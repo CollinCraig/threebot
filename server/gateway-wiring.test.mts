@@ -374,6 +374,30 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     });
     assert.equal(crossSitePatch.status, 403);
 
+    // Ensure open-tasks storage is gateway-owned under THREEBOT_HOME/open-tasks, never in bot workspace `.bot/`
+    const gatewayOpenTasksFile = path.join(rootDir, "open-tasks", `${slug}.json`);
+    await fs.mkdir(path.dirname(gatewayOpenTasksFile), { recursive: true });
+    await fs.writeFile(
+      gatewayOpenTasksFile,
+      JSON.stringify({
+        version: 1,
+        tasks: [
+          {
+            id: "task-wired-check-a1b2c3d4",
+            title: "Wired gateway task",
+            status: "paused",
+            createdAt: "2026-12-15T10:00:00.000Z",
+            updatedAt: "2026-12-15T10:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    const openTasksLoaded = await api(`/api/bots/${slug}/open-tasks`);
+    assert.equal(openTasksLoaded.status, 200);
+    assert.equal(openTasksLoaded.json.tasks.length, 1);
+    assert.equal(openTasksLoaded.json.tasks[0].id, "task-wired-check-a1b2c3d4");
+    await assert.rejects(() => fs.stat(path.join(botsRoot, slug, ".bot", "open-tasks.json")));
+
     const mcpDocsCall = await fetch(`${gateway.url}/mcp/bot`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json", authorization: botAuthHeader },

@@ -73,6 +73,7 @@ import { createImportRoutes } from "./routes/importers.mts";
 import { createClusterPeerRoutes, createMachineRoutes } from "./routes/machines.mts";
 import { createMcpRoutes } from "./routes/mcp.mts";
 import { createOAuthProxyRoutes } from "./routes/oauth-proxy.mts";
+import { resolveOpenTasksDir } from "./open-tasks.mts";
 import { createOpenTasksRoutes } from "./routes/open-tasks.mts";
 import { createProfileRoutes } from "./routes/profiles.mts";
 import { createReviewedActions } from "./reviewed-actions.mts";
@@ -447,8 +448,9 @@ const actions = createReviewedActions({
 });
 const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson });
 
+const openTasksDir = resolveOpenTasksDir(cfg.botsRoot, cfg.vaultKeyFile, dataRoot);
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
-  appDir, appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
+  appDir, openTasksDir, appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
   settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, feedbackTools, draftTools: reviewTools(actions), recordAudit,
 });
 
@@ -690,7 +692,7 @@ const routineProgressRoutes = createRoutineProgressRoutes({
   localEnvironmentId, readBody,
 });
 const openTasksRoutes = createOpenTasksRoutes({
-  getBot: botWorkspace.getBot, localEnvironmentId, readBody, requireJson,
+  stateDir: openTasksDir, getBot: botWorkspace.getBot, localEnvironmentId, readBody, requireJson,
 });
 const catalogRoutes = createCatalogRoutes({ catalog: createCatalogService(), send, readBody, requireJson });
 const themeRoutes = createThemeRoutes({ send, readBody, requireJson });

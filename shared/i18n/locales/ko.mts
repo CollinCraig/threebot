@@ -364,6 +364,7 @@ export const catalog: MessageCatalog = {
   "chat.openTasks.showFewer": "열린 작업 접기",
   "chat.openTasks.updateError": "\"{title}\" 작업을 업데이트하지 못했어요.",
   "chat.openTasks.resumeError": "\"{title}\" 작업을 재개하지 못했어요.",
+  "chat.openTasks.alreadyClosed": "\"{title}\" 작업은 이미 종료되었어요.",
   "chat.attachments.count": "{count, plural, other {첨부 파일 #개}}",
   "chat.attachments.uploading": "업로드 중…",
   "chat.attachments.failed": "업로드 실패",

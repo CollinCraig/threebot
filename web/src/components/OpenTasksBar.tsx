@@ -11,11 +11,20 @@ export type OpenTasksBarProps = {
   botSlug: string;
   working: boolean;
   offline?: boolean;
+  /** True when the thread already has locally queued/pending outbox messages. */
+  queued?: boolean;
   /** Changes whenever an `open_tasks_save` tool call completes in the transcript. */
   saveSignal?: string;
   /** Sends a concise message to the Bot to continue a task, with a stable idempotency `messageId`. */
   onResume: (prompt: string, task: OpenTask, messageId: string) => Promise<void> | void;
+  /** Optional notification callback (e.g. toast) when a task was already closed before Resume. */
+  onNotify?: (message: string) => void;
   className?: string;
+};
+
+type ResumeReceipt = {
+  messageId: string;
+  delivered: boolean;
 };
 
 function makeResumeMessageId(): string {
@@ -162,8 +171,10 @@ export function OpenTasksBar({
   botSlug,
   working,
   offline = false,
+  queued = false,
   saveSignal = "",
   onResume,
+  onNotify,
   className,
 }: OpenTasksBarProps) {
   const t = useT();
@@ -174,11 +185,17 @@ export function OpenTasksBar({
   const [error, setError] = useState<string | null>(null);
 
   const inFlight = useRef(false);
-  // Monotonic generation bumped on every mutation or bot switch so late GETs never overwrite newer PATCHes.
+  const botSlugRef = useRef(botSlug);
+  botSlugRef.current = botSlug;
+  // Monotonic generation bumped before and after every mutation and on bot switch so late GETs never overwrite newer PATCHes.
   const generationRef = useRef(0);
+  // Count of active PATCH mutations so any GET started before or during a mutation is dropped.
+  const pendingMutationsRef = useRef(0);
   const activeFetchRef = useRef<AbortController | null>(null);
-  // Stable per-task-attempt messageIds so retrying a failed/timed-out Resume won't double-dispatch.
-  const resumeIdsRef = useRef(new Map<string, string>());
+  // Remains true until a non-aborted initial fetch is issued (re-armed if Strict Mode cleanup aborts mount 1's GET).
+  const needsFetchRef = useRef(true);
+  // Per-task-attempt delivery receipts kept until PATCH to `active` also succeeds so retries never double-send.
+  const resumeReceiptsRef = useRef(new Map<string, ResumeReceipt>());
   const prevWorkingRef = useRef(working);
   const prevSaveSignalRef = useRef(saveSignal);
   const prevBotRef = useRef<string | null>(null);
@@ -190,21 +207,37 @@ export function OpenTasksBar({
     const controller = new AbortController();
     activeFetchRef.current = controller;
     const startGen = generationRef.current;
+    const startedDuringMutation = pendingMutationsRef.current > 0;
     void api
       .openTasks(botSlug, controller.signal)
       .then((res) => {
-        if (controller.signal.aborted || startGen !== generationRef.current) return;
+        if (
+          controller.signal.aborted ||
+          startedDuringMutation ||
+          pendingMutationsRef.current > 0 ||
+          startGen !== generationRef.current
+        ) {
+          return;
+        }
         if (Array.isArray(res?.tasks)) setTasks(orderForDisplay(res.tasks));
       })
       .catch(() => {
         // Older gateways or offline/mocked environments without /open-tasks silently skip.
+      })
+      .finally(() => {
+        if (activeFetchRef.current === controller) activeFetchRef.current = null;
       });
   }, [botSlug, offline]);
 
-  // Abort any in-flight GET on unmount.
+  // Abort any in-flight GET on unmount; if cleanup aborts an unsettled GET (e.g. React Strict Mode
+  // double-invocation), re-arm `needsFetchRef` so the remount effect still performs the initial GET.
   useEffect(() => {
     return () => {
-      activeFetchRef.current?.abort();
+      if (activeFetchRef.current) {
+        activeFetchRef.current.abort();
+        activeFetchRef.current = null;
+        needsFetchRef.current = true;
+      }
     };
   }, []);
 
@@ -225,7 +258,9 @@ export function OpenTasksBar({
     if (botChanged) {
       generationRef.current += 1;
       activeFetchRef.current?.abort();
-      resumeIdsRef.current.clear();
+      activeFetchRef.current = null;
+      resumeReceiptsRef.current.clear();
+      needsFetchRef.current = true;
       setTasks([]);
       setListExpanded(false);
       setPeekWhileWorking(false);
@@ -236,7 +271,8 @@ export function OpenTasksBar({
     }
 
     if (offline) return;
-    if (botChanged || cameOnline || turnFinished || saveChanged) {
+    if (botChanged || cameOnline || turnFinished || saveChanged || needsFetchRef.current) {
+      needsFetchRef.current = false;
       fetchTasks();
     }
   }, [botSlug, working, offline, saveSignal, fetchTasks]);
@@ -248,62 +284,120 @@ export function OpenTasksBar({
   const top = openTasks[0]!;
   const rest = openTasks.slice(1);
   const collapsed = working && !peekWhileWorking;
+  const resumeDisabled = working || offline || queued;
 
   const updateStatus = async (task: OpenTask, status: "done" | "cancelled", action: "done" | "dismiss") => {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy({ id: task.id, action });
     setError(null);
+    const targetBot = botSlug;
+    pendingMutationsRef.current += 1;
     activeFetchRef.current?.abort();
     const patchGen = ++generationRef.current;
     try {
-      const res = await api.updateOpenTask(botSlug, task.id, { status });
+      const res = await api.updateOpenTask(targetBot, task.id, { status });
       if (patchGen === generationRef.current) {
+        generationRef.current += 1;
+        activeFetchRef.current?.abort();
         setTasks(orderForDisplay(res.tasks));
       }
     } catch (cause) {
-      setError(
-        cause instanceof Error && cause.message
-          ? cause.message
-          : t("chat.openTasks.updateError", { title: task.title }),
-      );
+      if (botSlugRef.current === targetBot) {
+        setError(
+          cause instanceof Error && cause.message
+            ? cause.message
+            : t("chat.openTasks.updateError", { title: task.title }),
+        );
+      }
     } finally {
+      pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
       inFlight.current = false;
       setBusy(null);
     }
   };
 
   const handleResume = async (task: OpenTask) => {
-    if (inFlight.current || working || offline) return;
+    const browserOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+    if (inFlight.current || working || offline || queued || browserOffline) return;
     inFlight.current = true;
     setBusy({ id: task.id, action: "resume" });
     setError(null);
+    const targetBot = botSlug;
     const attemptKey = `${task.id}:${task.updatedAt}`;
-    let messageId = resumeIdsRef.current.get(attemptKey);
-    if (!messageId) {
-      messageId = makeResumeMessageId();
-      resumeIdsRef.current.set(attemptKey, messageId);
+    let receipt = resumeReceiptsRef.current.get(attemptKey);
+    if (!receipt) {
+      receipt = { messageId: makeResumeMessageId(), delivered: false };
+      resumeReceiptsRef.current.set(attemptKey, receipt);
     }
+    let shouldRefresh = false;
     try {
-      // Send the resume message FIRST so a failed send never prematurely flips the task to active.
-      await onResume(buildResumePrompt(task), task, messageId);
-      resumeIdsRef.current.delete(attemptKey);
-      // Persist status: "active" only after the send succeeds.
+      let latestTask = task;
+      if (!receipt.delivered) {
+        // Fresh pre-check before dispatching chat work so already-closed/missing tasks are not resumed.
+        const precheckGen = generationRef.current;
+        const fresh = await api.openTasks(targetBot);
+        if (botSlugRef.current !== targetBot) return;
+        const freshTasks = Array.isArray(fresh?.tasks) ? fresh.tasks : [];
+        const liveTask = freshTasks.find(
+          (item) => item.id === task.id && (item.status === "active" || item.status === "paused"),
+        );
+        if (!liveTask) {
+          resumeReceiptsRef.current.delete(attemptKey);
+          if (precheckGen === generationRef.current && pendingMutationsRef.current === 0) {
+            generationRef.current += 1;
+            activeFetchRef.current?.abort();
+            setTasks(orderForDisplay(freshTasks));
+          }
+          const notice = t("chat.openTasks.alreadyClosed", { title: task.title });
+          if (onNotify) onNotify(notice);
+          else setError(notice);
+          return;
+        }
+        latestTask = liveTask;
+
+        // Send the resume message FIRST so a failed send never prematurely flips the task to active.
+        await onResume(buildResumePrompt(latestTask), latestTask, receipt.messageId);
+        receipt.delivered = true;
+        if (botSlugRef.current !== targetBot) return;
+      }
+
+      // Persist status: "active" only after the send succeeds; keep the delivery receipt until PATCH also succeeds.
+      pendingMutationsRef.current += 1;
       activeFetchRef.current?.abort();
       const patchGen = ++generationRef.current;
-      const res = await api.updateOpenTask(botSlug, task.id, { status: "active" });
-      if (patchGen === generationRef.current) {
-        setTasks(orderForDisplay(res.tasks));
+      try {
+        const res = await api.updateOpenTask(targetBot, task.id, { status: "active" });
+        resumeReceiptsRef.current.delete(attemptKey);
+        if (patchGen === generationRef.current) {
+          generationRef.current += 1;
+          activeFetchRef.current?.abort();
+          setTasks(orderForDisplay(res.tasks));
+        }
+      } catch (patchError) {
+        const status = (patchError as { status?: number } | null | undefined)?.status;
+        if (status === 404 || status === 409) {
+          resumeReceiptsRef.current.delete(attemptKey);
+          shouldRefresh = true;
+        }
+        throw patchError;
+      } finally {
+        pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
       }
     } catch (cause) {
-      setError(
-        cause instanceof Error && cause.message
-          ? cause.message
-          : t("chat.openTasks.resumeError", { title: task.title }),
-      );
+      if (botSlugRef.current === targetBot) {
+        setError(
+          cause instanceof Error && cause.message
+            ? cause.message
+            : t("chat.openTasks.resumeError", { title: task.title }),
+        );
+      }
     } finally {
       inFlight.current = false;
       setBusy(null);
+      if (shouldRefresh && botSlugRef.current === targetBot) {
+        fetchTasks();
+      }
     }
   };
 
@@ -344,7 +438,7 @@ export function OpenTasksBar({
               task={top}
               busyAction={busy?.id === top.id ? busy.action : null}
               disabled={busy !== null}
-              resumeDisabled={working || offline}
+              resumeDisabled={resumeDisabled}
               onResume={(item) => void handleResume(item)}
               onDone={(item) => void updateStatus(item, "done", "done")}
               onDismiss={(item) => void updateStatus(item, "cancelled", "dismiss")}
@@ -363,7 +457,7 @@ export function OpenTasksBar({
                         task={task}
                         busyAction={busy?.id === task.id ? busy.action : null}
                         disabled={busy !== null}
-                        resumeDisabled={working || offline}
+                        resumeDisabled={resumeDisabled}
                         onResume={(item) => void handleResume(item)}
                         onDone={(item) => void updateStatus(item, "done", "done")}
                         onDismiss={(item) => void updateStatus(item, "cancelled", "dismiss")}
