@@ -5,7 +5,7 @@ import { MessageCircle, MessageCirclePlus, Plus, Trash2, X } from "lucide-react"
 import { useShallow } from "zustand/react/shallow";
 import { IconButton } from "./ui";
 import { bringBackSideChat, closeSideChat, deleteSideChat, openSideChat, startSideChat, toast, useApp } from "../store";
-import { bringBackRun, canStartSideChat, sideChatSignals, sideChatState, sideChatsOf, threadBusy, type SideChatState } from "../lib/sideChats";
+import { bringBackRun, canStartSideChat, DEFAULT_SIDE_CHAT_TITLE, isArchivedBot, sideChatSignals, sideChatState, sideChatsOf, threadBusy, type SideChatState } from "../lib/sideChats";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT, type MessageKey, type TranslateFn } from "../i18n";
 import "./SideChat.css";
@@ -23,9 +23,45 @@ const stateLabel = (t: TranslateFn, thread: ThreadShell) => {
   return state ? t(STATE_KEYS[state]) : null;
 };
 
-/** Whether this conversation can start side chats: a local, top-level, live thread on a server that has them. */
-export function useSideChatsOn(threadId: string | null | undefined) {
+/** Localizes the stored default `"Side chat"` title while leaving custom titles untouched. */
+const displayTitle = (t: TranslateFn, title?: string | null) => {
+  const trimmed = title?.trim();
+  return !trimmed || trimmed === DEFAULT_SIDE_CHAT_TITLE ? t("chat.composer.sideChat") : title!;
+};
+
+const POPOVER_MARGIN = 8;
+const POPOVER_GAP = 6;
+const POPOVER_MAX_WIDTH = 320;
+const POPOVER_MAX_HEIGHT = 420;
+
+/** Places a popover above or below its anchor and clamps `maxHeight` to the available viewport space. */
+export function computePopoverPlacement(
+  rect: Pick<DOMRect, "top" | "bottom" | "right"> | null | undefined,
+  viewport: { width: number; height: number },
+  naturalHeight: number,
+): { left: number; top: number; width: number; maxHeight: number } {
+  const width = Math.max(0, Math.min(POPOVER_MAX_WIDTH, viewport.width - POPOVER_MARGIN * 2));
+  const viewportCap = Math.max(0, Math.min(POPOVER_MAX_HEIGHT, viewport.height - POPOVER_MARGIN * 2));
+  if (!rect) return { left: POPOVER_MARGIN, top: POPOVER_MARGIN, width, maxHeight: viewportCap };
+  const left = Math.max(POPOVER_MARGIN, Math.min(rect.right - width, viewport.width - width - POPOVER_MARGIN));
+  const spaceBelow = Math.max(0, viewport.height - rect.bottom - POPOVER_GAP - POPOVER_MARGIN);
+  const spaceAbove = Math.max(0, rect.top - POPOVER_GAP - POPOVER_MARGIN);
+  const desired = naturalHeight > 0 ? Math.min(naturalHeight, viewportCap) : viewportCap;
+  // Prefer below when it fits; otherwise above when it fits; when neither fits fully, pick the roomier side.
+  const openAbove = desired > spaceBelow && (desired <= spaceAbove || spaceAbove > spaceBelow);
+  const maxHeight = Math.min(viewportCap, openAbove ? spaceAbove : spaceBelow);
+  const renderedHeight = naturalHeight > 0 ? Math.min(naturalHeight, maxHeight) : maxHeight;
+  const top = openAbove
+    ? Math.max(POPOVER_MARGIN, rect.top - POPOVER_GAP - renderedHeight)
+    : Math.min(rect.bottom + POPOVER_GAP, Math.max(POPOVER_MARGIN, viewport.height - POPOVER_MARGIN - renderedHeight));
+  return { left, top, width, maxHeight };
+}
+
+/** Whether this conversation can start side chats: a local, top-level, live thread on a live Bot. */
+export function useSideChatsOn(threadId: string | null | undefined, bot?: Pick<Bot, "slug" | "mainThreadId">, archived = false) {
   return useApp((s) => {
+    if (archived) return false;
+    if (bot && isArchivedBot(s.bots, bot)) return false;
     const thread = threadId ? s.threads[threadId] : null;
     return !!s.runtimeFeatures.sideChats && canStartSideChat(thread) && !thread?.archivedAt;
   });
@@ -40,7 +76,10 @@ export function useSideChats(parentThreadId: string) {
 function useNewSideChat(bot: Bot, parentThreadId: string, onStarted?: () => void) {
   const [starting, setStarting] = useState(false);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const start = async () => {
     if (starting) return;
     setStarting(true);
@@ -66,12 +105,12 @@ function SideChatHint({ className }: { className?: string }) {
 
 function SideChatRows({ chats, current, onOpen }: { chats: ThreadShell[]; current?: string | null; onOpen: (thread: ThreadShell) => void }) {
   const t = useT();
-  return <ul className="side-chat-rows">
+  return <ul className="side-chat-rows scroll-thin">
     {chats.map((chat) => {
       const state = stateLabel(t, chat);
       return <li key={chat.id}>
         <button type="button" className="side-chat-row" aria-current={chat.id === current ? "true" : undefined} onClick={() => onOpen(chat)}>
-          <MessageCircle size={14} aria-hidden="true" /><span className="truncate">{chat.title}</span>{state && <span className="side-chat-pill-state" data-state={sideChatState(chat) ?? undefined}>{state}</span>}
+          <MessageCircle size={14} aria-hidden="true" /><span className="truncate">{displayTitle(t, chat.title)}</span>{state && <span className="side-chat-pill-state" data-state={sideChatState(chat) ?? undefined}>{state}</span>}
         </button>
       </li>;
     })}
@@ -86,24 +125,22 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose }: {
   const t = useT();
   const chats = useSideChats(parentThreadId);
   const open = useApp((s) => s.sideChat);
-  const on = useSideChatsOn(parentThreadId);
+  const on = useSideChatsOn(parentThreadId, bot);
   const box = useRef<HTMLDivElement>(null);
   const headingId = useId();
-  const [placement, setPlacement] = useState<{ left: number; top: number; width: number } | null>(null);
+  const [placement, setPlacement] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const close = useRef(onClose);
   close.current = onClose;
 
   // Below the anchor, right-aligned with it; above it when there is no room below (the pill over the composer).
   useLayoutEffect(() => {
     const place = () => {
-      const rect = anchor?.getBoundingClientRect();
-      const width = Math.min(320, window.innerWidth - 16);
-      const height = box.current?.offsetHeight ?? 0;
-      if (!rect) return setPlacement({ left: 8, top: 8, width });
-      const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
-      const below = rect.bottom + 6;
-      const top = below + height > window.innerHeight - 8 && rect.top - 6 - height >= 8 ? rect.top - 6 - height : below;
-      setPlacement({ left, top, width });
+      const boxEl = box.current;
+      const rowsEl = boxEl?.querySelector<HTMLElement>(".side-chat-rows");
+      const naturalHeight = boxEl
+        ? boxEl.offsetHeight + (rowsEl ? Math.max(0, rowsEl.scrollHeight - rowsEl.clientHeight) : 0)
+        : 0;
+      setPlacement(computePopoverPlacement(anchor?.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }, naturalHeight));
     };
     place();
     window.addEventListener("resize", place);
@@ -157,11 +194,13 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose }: {
 /** The chat header's Side chats control: a count when there are some, and the list with a New side chat button. */
 export function SideChatsButton({ bot, threadId, compact = false }: { bot: Bot; threadId: string; compact?: boolean }) {
   const t = useT();
-  const on = useSideChatsOn(threadId);
+  const on = useSideChatsOn(threadId, bot);
   const chats = useSideChats(threadId);
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
+  useEffect(() => { setOpen(false); }, [threadId]);
+  useEffect(() => { if (!on) setOpen(false); }, [on]);
   if (!on) return null;
   const news = sideChatSignals(chats).length;
   const label = [t("chat.sideChats.buttonLabel", { count: chats.length }), news ? t("chat.sideChats.news", { count: news }) : null].filter(Boolean).join(", ");
@@ -193,12 +232,12 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   const parent = useApp((s) => s.threads[parentThreadId]);
   const runs = useApp((s) => s.threadData[threadId]?.runs);
   const chats = useSideChats(parentThreadId);
-  const on = useSideChatsOn(parentThreadId);
+  const on = useSideChatsOn(parentThreadId, bot);
   const run = bringBackRun(Object.values(runs ?? {}));
   const [working, setWorking] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const blocked = threadBusy(parent) ? `Bring back when ${bot.name} is idle` : !run ? "Bring back after a finished reply" : null;
-  const seen = useRef(false);
+  const seenThread = useRef<string | null>(null);
   const panelId = useId();
   const tabsId = useId();
   // A just-started side chat may reach this device a moment after the sheet opens: keep it in the strip.
@@ -209,11 +248,16 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, []);
-  // Deleted here or on another device: nothing is left to show.
+  // Deleted here or on another device: switch to a surviving side chat for this parent, or close if none remain.
   useEffect(() => {
-    if (shell) seen.current = true;
-    else if (seen.current) closeSideChat();
-  }, [shell]);
+    if (shell) {
+      seenThread.current = threadId;
+    } else if (seenThread.current === threadId) {
+      const next = sideChatsOf(useApp.getState().threads, parentThreadId).find((chat) => chat.id !== threadId);
+      if (next) openSideChat(parentThreadId, next.id);
+      else closeSideChat();
+    }
+  }, [shell, threadId, parentThreadId]);
   // Delete asks again for each side chat.
   useEffect(() => { setConfirming(false); }, [threadId]);
 
@@ -237,7 +281,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   return <aside className="side-chat-sheet" role="dialog" aria-label={t("chat.composer.sideChat")}>
     <header className="side-chat-bar">
       <span className="side-chat-heading">
-        <span className="side-chat-title">{shell?.title ?? t("chat.composer.sideChat")}</span>
+        <span className="side-chat-title">{displayTitle(t, shell?.title)}</span>
         <span className="side-chat-hint">{blocked ?? `Goes into your next message to ${bot.name}`}</span>
       </span>
       <button type="button" className="side-chat-back" disabled={!!blocked || !run || working} onClick={() => run && void act(async () => { await bringBackSideChat(threadId, parentThreadId, run.id); toast(`${bot.name} gets this with your next message`); })}>Bring back</button>
@@ -251,6 +295,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
         {tabs.map((chat) => {
           const active = chat.id === threadId;
           const state = active ? null : stateLabel(t, chat);
+          const title = displayTitle(t, chat.title);
           return <button
             key={chat.id}
             id={`${tabsId}-${chat.id}`}
@@ -260,10 +305,10 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
             aria-controls={active ? panelId : undefined}
             tabIndex={active ? 0 : -1}
             className="side-chat-tab"
-            title={state ? `${chat.title} · ${state}` : chat.title}
+            title={state ? `${title} · ${state}` : title}
             onClick={() => { if (!active) openSideChat(parentThreadId, chat.id); }}
           >
-            <span className="truncate">{chat.title}</span>
+            <span className="truncate">{title}</span>
             {state && <span className="side-chats-news" data-state={sideChatState(chat) ?? undefined} role="img" aria-label={state} />}
           </button>;
         })}
@@ -285,15 +330,18 @@ export function SideChatPill({ bot, parentThreadId }: { bot: Bot; parentThreadId
   const [listOpen, setListOpen] = useState(false);
   const pill = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
-  if (open?.parentThreadId === parentThreadId) return null;
-  const signals = sideChatSignals(chats);
+  const hidden = open?.parentThreadId === parentThreadId;
+  const signals = hidden ? [] : sideChatSignals(chats);
+  const multi = signals.length > 1;
+  useEffect(() => { setListOpen(false); }, [parentThreadId]);
+  useEffect(() => { if (!multi) setListOpen(false); }, [multi]);
   const first = signals[0];
   if (!first) return null;
   const firstState = t(STATE_KEYS[first.state]);
-  if (signals.length === 1) {
+  if (!multi) {
     return <div className="side-chat-pill-row">
       <button type="button" className="side-chat-pill" onClick={() => openSideChat(parentThreadId, first.thread.id)}>
-        <MessageCircle size={13} aria-hidden="true" /><span className="truncate">{first.thread.title}</span><span className="side-chat-pill-state">{firstState}</span>
+        <MessageCircle size={13} aria-hidden="true" /><span className="truncate">{displayTitle(t, first.thread.title)}</span><span className="side-chat-pill-state">{firstState}</span>
       </button>
     </div>;
   }
@@ -317,10 +365,10 @@ export function SideChatPill({ bot, parentThreadId }: { bot: Bot; parentThreadId
 }
 
 /** Bot details: every side chat of this conversation, a New side chat button, and what a side chat is when there are none. */
-export function SideChatList({ bot, parentThreadId }: { bot: Bot; parentThreadId: string }) {
+export function SideChatList({ bot, parentThreadId, archived = false }: { bot: Bot; parentThreadId: string; archived?: boolean }) {
   const t = useT();
   const chats = useSideChats(parentThreadId);
-  const on = useSideChatsOn(parentThreadId);
+  const on = useSideChatsOn(parentThreadId, bot, archived);
   const headingId = useId();
   if (!on && !chats.length) return null;
   return <section aria-labelledby={headingId} className="side-chat-list mb-5">

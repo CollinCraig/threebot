@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -14,7 +14,7 @@ import { en, validateCatalog, type LocaleCode, type MessageCatalog } from "../..
 const channels: MessageChannel[] = [];
 globalThis.MessageChannel = class extends MessageChannel { constructor() { super(); channels.push(this); } };
 const window = domWindow(new Window({ url: "http://side-chats-ui.test", width: 1400, height: 900 }));
-for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLButtonElement", "Element", "Node", "Event", "MouseEvent", "PointerEvent", "KeyboardEvent", "localStorage", "requestAnimationFrame", "cancelAnimationFrame", "IntersectionObserver"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLButtonElement", "Element", "Node", "Event", "MouseEvent", "PointerEvent", "KeyboardEvent", "localStorage", "matchMedia", "requestAnimationFrame", "cancelAnimationFrame", "IntersectionObserver"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: window[key as keyof typeof window] });
 }
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -26,12 +26,12 @@ const bundle = await buildOnce({
     name: "side-chats-ui-test-entry",
     resolveId: (id) => id.endsWith("virtual:side-chats-ui") ? "\0side-chats-ui" : undefined,
     load: (id) => id === "\0side-chats-ui" ? `
-      export { createElement, act } from "react";
+      export { createElement, act, StrictMode } from "react";
       export { createRoot } from "react-dom/client";
       export * from ${JSON.stringify(`${src}components/SideChat.tsx`)};
       export { sideChatSignals, sideChatState } from ${JSON.stringify(`${src}lib/sideChats.ts`)};
       export { I18nProvider } from ${JSON.stringify(`${src}i18n/index.tsx`)};
-      export { useApp } from ${JSON.stringify(`${src}store.ts`)};
+      export { closeSideChat, useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined,
   }],
   ssr: { noExternal: true }, build: { ssr: "virtual:side-chats-ui", write: false },
@@ -40,8 +40,8 @@ const dir = await mkdtemp(join(tmpdir(), "side-chats-ui-"));
 const file = join(dir, "entry.mjs");
 await writeFile(file, entryChunk(bundle).code);
 const {
-  createElement: h, act, createRoot, I18nProvider, useApp, t3,
-  SideChatsButton, SideChatSheet, SideChatPill, SideChatList, sideChatSignals, sideChatState,
+  createElement: h, act, StrictMode, createRoot, I18nProvider, closeSideChat, useApp, t3,
+  SideChatsButton, SideChatSheet, SideChatPill, SideChatList, computePopoverPlacement, sideChatSignals, sideChatState,
 } = await import(pathToFileURL(file).href);
 after(async () => {
   for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
@@ -64,6 +64,7 @@ let sent: Command[] = [];
 let roots: { unmount: () => void }[] = [];
 beforeEach(() => {
   sent = [];
+  window.localStorage.clear();
   mock.method(t3, "dispatch", async (command: Command) => {
     sent.push(command);
     if (command.type === "thread.fork" && command.targetThreadId) {
@@ -73,7 +74,7 @@ beforeEach(() => {
     return { sequence: 1 };
   });
   mock.method(t3, "call", async () => ({}));
-  useApp.setState({ runtimeFeatures: { sideChats: true }, threads: { main: shell("main") }, threadData: {}, bots: { roka: bot }, sideChat: null });
+  useApp.setState({ runtimeFeatures: { sideChats: true }, selected: "roka", selectedThreadId: null, page: null, detailsOpen: false, threads: { main: shell("main") }, threadData: {}, bots: { roka: bot }, sideChat: null });
 });
 afterEach(async () => {
   for (const root of roots) await act(async () => { root.unmount(); });
@@ -222,7 +223,13 @@ test("the sheet offers New side chat, and tabs between side chats once there are
   await click(tabs[1]);
   assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: "a" });
   assert.equal(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent, "First");
-  // The empty side chat left behind is put away like a closed one.
+  // Switching tabs while the sheet stays open does NOT eagerly delete the empty tab left behind,
+  // so switching back immediately never races with a background delete.
+  assert.deepEqual(sent.filter((command) => command.type === "thread.delete"), []);
+  await click(tabs[0]);
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: fork.targetThreadId });
+  // Closing the sheet cleans up abandoned empty side chats with onlyIfUnused.
+  await act(async () => { closeSideChat(); });
   assert.ok(sent.some((command) => command.type === "thread.delete" && command.threadId === fork.targetThreadId && command.onlyIfUnused === true));
 });
 
@@ -308,14 +315,165 @@ test("every locale has the side-chat strings, with the same placeholders as Engl
   }
 });
 
-test("labels follow the chosen language", async () => {
-  await setThreads({ a: side("a"), b: side("b") });
+test("labels follow the chosen language, including the default Side chat title", async () => {
+  await setThreads({ a: side("a", { title: "Side chat", ...replied }), b: side("b", { title: "Why clamp?", updatedAt: later }) });
+  useApp.setState({ sideChat: { parentThreadId: "main", threadId: "a" } });
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   roots.push(root);
   const { catalog } = await import("../../shared/i18n/locales/de.mts") as { catalog: MessageCatalog };
-  await act(async () => { root.render(h(I18nProvider, { initialLocale: "de", persist: false, loaders: { de: async () => catalog } }, h(SideChatList, { bot, parentThreadId: "main" }))); });
+  const wrap = (node: unknown) => h(I18nProvider, { initialLocale: "de", persist: false, loaders: { de: async () => catalog } }, node);
+  await act(async () => {
+    root.render(wrap(h("div", {}, h(SideChatList, { bot, parentThreadId: "main" }), h(SideChatSheet, { bot, parentThreadId: "main", threadId: "a" }, h("div")))));
+  });
   await settle();
   assert.equal(container.querySelector("h3")?.textContent, "Nebenchats · 2");
   assert.ok(byText(container, "button", "Neuer Nebenchat"));
+  assert.equal(container.querySelector(".side-chat-title")?.textContent, "Nebenchat");
+  assert.deepEqual(Array.from(container.querySelectorAll('[role="tab"]')).map((tab) => tab.textContent), ["Why clamp?", "Nebenchat"]);
+  assert.deepEqual(Array.from(container.querySelectorAll(".side-chat-list .side-chat-row")).map((row) => row.textContent), ["Why clamp?", "NebenchatBeantwortet"]);
+
+  // Single-signal pill also localizes the default title.
+  await act(async () => { useApp.setState({ sideChat: null }); root.render(wrap(h(SideChatPill, { bot, parentThreadId: "main" }))); });
+  await settle();
+  assert.equal(container.querySelector(".side-chat-pill")?.textContent, "NebenchatBeantwortet");
+});
+
+test("opening or creating a side chat from Details closes the mobile Details drawer, but keeps desktop Details open", async () => {
+  await setThreads({ a: side("a", { title: "First" }) });
+  const container = await render(h(SideChatList, { bot, parentThreadId: "main" }));
+
+  // Mobile overlay layout: opening an existing side chat closes Details so the sheet is visible.
+  const originalMatchMedia = globalThis.matchMedia;
+  const setNarrow = (matches: boolean) => {
+    const stub = (() => ({ matches, media: "", onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
+    Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: stub });
+    Object.defineProperty(window, "matchMedia", { configurable: true, value: stub });
+  };
+  try {
+    setNarrow(true);
+    await act(async () => { useApp.setState({ detailsOpen: true }); });
+    await click(container.querySelector(".side-chat-row"));
+    assert.equal(useApp.getState().detailsOpen, false, "mobile Details drawer closes when opening a side chat");
+    assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: "a" });
+
+    // Mobile overlay layout: creating a new side chat also closes Details.
+    await act(async () => { useApp.setState({ detailsOpen: true }); });
+    await click(byText(container, "button", "New side chat"));
+    await settle();
+    assert.equal(useApp.getState().detailsOpen, false, "mobile Details drawer closes when creating a side chat");
+
+    // Desktop layout: Details stays open.
+    setNarrow(false);
+    await act(async () => { useApp.setState({ detailsOpen: true }); });
+    await click(container.querySelector(".side-chat-row"));
+    assert.equal(useApp.getState().detailsOpen, true, "desktop Details stays open");
+  } finally {
+    Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: originalMatchMedia });
+    Object.defineProperty(window, "matchMedia", { configurable: true, value: originalMatchMedia });
+  }
+});
+
+test("archived Bot hides New side chat in SideChatList even when existing side chats remain", async () => {
+  await setThreads({ a: side("a", { title: "Old detour" }) });
+  let container = await render(h(SideChatList, { bot, parentThreadId: "main", archived: true }));
+  assert.ok(container.querySelector(".side-chat-row"), "existing side chats stay visible");
+  assert.equal(byText(container, "button", "New side chat"), undefined, "New side chat is hidden for archived Bots");
+
+  // Empty archived Bot hides the section completely.
+  await setThreads({});
+  container = await render(h(SideChatList, { bot, parentThreadId: "main", archived: true }));
+  assert.equal(container.querySelector("section"), null);
+});
+
+test("pill popover resets when signals drop to <= 1 so returning to 2+ signals never reopens and steals focus", async () => {
+  await setThreads({ a: side("a", { title: "One", ...replied }), b: side("b", { title: "Two", ...working }) });
+  const container = await render(h(SideChatPill, { bot, parentThreadId: "main" }));
+  const outside = document.body.appendChild(document.createElement("button"));
+  outside.textContent = "Other control";
+
+  await click(container.querySelector(".side-chat-pill"));
+  assert.ok(popover(), "popover opens when user clicks multi-signal pill");
+
+  // Signal count drops to 1: popover unmounts and listOpen resets.
+  await setThreads({ a: side("a", { title: "One", ...replied }), b: side("b", { title: "Two" }) });
+  assert.equal(popover(), null);
+  outside.focus();
+  assert.equal(document.activeElement, outside);
+
+  // Signal count rises back to 2: popover must stay closed and must not steal focus.
+  await setThreads({ a: side("a", { title: "One", ...replied }), b: side("b", { title: "Two", ...needsYou }) });
+  assert.equal(popover(), null, "popover stays closed when multi-signal returns");
+  assert.equal(document.activeElement, outside, "focus is not stolen");
+});
+
+test("long popover clamps maxHeight to available viewport space and picks the roomier side", async () => {
+  // Header anchor on a short landscape screen: opens below, clamped so bottom <= height - 8.
+  const below = computePopoverPlacement({ top: 10, bottom: 54, right: 360 }, { width: 640, height: 360 }, 500);
+  assert.equal(below.top, 60);
+  assert.equal(below.maxHeight, 292);
+  assert.ok(below.top + below.maxHeight <= 352);
+
+  // Bottom pill anchor on a short screen where neither side fits 500px: picks roomier space above.
+  const above = computePopoverPlacement({ top: 240, bottom: 272, right: 320 }, { width: 390, height: 360 }, 500);
+  assert.equal(above.maxHeight, 226);
+  assert.equal(above.top, 8);
+  assert.ok(above.top + above.maxHeight <= 234);
+
+  // Rendered popover applies inline maxHeight so the pinned New side chat footer stays reachable.
+  await setThreads({ a: side("a", { title: "One" }), b: side("b", { title: "Two" }) });
+  const container = await render(h(SideChatsButton, { bot, threadId: "main" }));
+  await click(container.querySelector(".side-chats-trigger"));
+  const box = popover()!;
+  assert.ok(box.style.maxHeight.endsWith("px"), `expected inline maxHeight in px, got ${box.style.maxHeight}`);
+});
+
+test("removing the active side chat switches the sheet to a surviving tab and closes only when the last tab disappears", async () => {
+  await setThreads({ a: side("a", { title: "First", updatedAt: later }), b: side("b", { title: "Second", updatedAt: at }) });
+  useApp.setState({ sideChat: { parentThreadId: "main", threadId: "a" } });
+  const Host = () => {
+    const open = useApp((s: { sideChat: { parentThreadId: string; threadId: string } | null }) => s.sideChat);
+    return open ? h(SideChatSheet, { bot, parentThreadId: open.parentThreadId, threadId: open.threadId }, h("div")) : null;
+  };
+  const container = await render(h(Host));
+  assert.equal(container.querySelector(".side-chat-title")?.textContent, "First");
+
+  // Remote delete removes "a" while "b" survives: sheet stays open on "b".
+  await setThreads({ b: side("b", { title: "Second", updatedAt: at }) });
+  await settle();
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: "b" });
+  assert.equal(container.querySelector(".side-chat-title")?.textContent, "Second");
+
+  // Removing the last surviving side chat closes the sheet.
+  await setThreads({});
+  await settle();
+  assert.equal(useApp.getState().sideChat, null);
+  assert.equal(container.querySelector(".side-chat-sheet"), null);
+});
+
+test("React StrictMode does not leave the New side chat button stuck busy", async () => {
+  const container = await render(h(StrictMode, {}, h(SideChatList, { bot, parentThreadId: "main" })));
+  const create = byText(container, "button", "New side chat") as HTMLButtonElement;
+  assert.equal(create.disabled, false);
+
+  await click(create);
+  await settle();
+  assert.equal(create.disabled, false, "button re-enables after first creation under StrictMode");
+  assert.equal(create.getAttribute("aria-busy"), null);
+
+  await click(create);
+  await settle();
+  assert.equal(sent.filter((command) => command.type === "thread.fork").length, 2, "can create a second side chat");
+});
+
+test("chat header uses non-overlapping flex slots on desktop and flattens them on mobile", async () => {
+  const [chatTsx, mobileCss] = await Promise.all([
+    readFile(new URL("../src/components/Chat.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/styles/mobile.css", import.meta.url), "utf8"),
+  ]);
+  assert.match(chatTsx, /className="chat-header-start flex min-w-max flex-1 items-center"/);
+  assert.match(chatTsx, /className="chat-header-end flex min-w-max flex-1 items-center justify-end"/);
+  assert.doesNotMatch(chatTsx, /chat-header-actions[^"]*absolute right-3/);
+  assert.doesNotMatch(chatTsx, /max-w-\[35%\]/);
+  assert.match(mobileCss, /\.chat-header \.chat-header-start,\s*\.chat-header \.chat-header-end\s*\{\s*display:\s*contents;\s*\}/);
 });

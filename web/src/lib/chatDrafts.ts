@@ -63,6 +63,13 @@ class ChatDraft {
   }
 
   getSnapshot = () => this.snapshot;
+  matchesThread(threadId: string) {
+    return this.threadId === threadId;
+  }
+  hasContent() {
+    const { text, attachments, failed, sending, replyTo } = this.snapshot;
+    return Boolean(text.trim() || attachments.length || failed.length || sending || this.inFlight || replyTo);
+  }
   takeInterruptedUploads() {
     const count = this.interrupted;
     if (count) {
@@ -249,4 +256,15 @@ export function chatDraft(bot: Pick<Bot, "slug" | "mainThreadId">, threadId: str
 export function appendPrompt(bot: Bot, prompt: string, threadId = botMainThreadKey(bot)) {
   const draft = chatDraft(bot, threadId);
   draft.setText([draft.getSnapshot().text, prompt].filter(Boolean).join("\n\n"));
+}
+
+/** Whether a thread currently has an unsent local composer draft (in memory or persisted text). */
+export function hasLocalDraft(threadId: string): boolean {
+  for (const draft of drafts.values()) {
+    if (draft.matchesThread(threadId) && draft.hasContent()) return true;
+  }
+  try {
+    if ((localStorage.getItem(`bot.draft.${threadId}`) ?? "").trim()) return true;
+  } catch { /* Storage may be unavailable. */ }
+  return false;
 }

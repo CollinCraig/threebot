@@ -1,4 +1,4 @@
-import type { Run, ThreadShell } from "./types";
+import type { Bot, Run, ThreadShell } from "./types";
 
 // A side chat is T3's hidden fork of a thread: it shares the thread's context and
 // worktree, runs beside it, and stays out of every list. Threebot opens one in a sheet.
@@ -23,15 +23,24 @@ export function canStartSideChat(thread?: ThreadShell | null) {
   return !!thread && !isSideChat(thread) && thread.lineage.relationshipToParent !== "subagent" && !thread.environmentId;
 }
 
+/** True when `bot` is not the currently active Bot for its slug (i.e. archived / historical). */
+export function isArchivedBot(bots: Record<string, Pick<Bot, "mainThreadId">>, bot: Pick<Bot, "slug" | "mainThreadId">) {
+  const live = bots[bot.slug];
+  if (!live) return true;
+  return bot.mainThreadId !== undefined && live.mainThreadId !== bot.mainThreadId;
+}
+
 export function sideChatsOf(threads: Record<string, ThreadShell>, parentThreadId: string) {
   return Object.values(threads)
     .filter((thread) => isSideChat(thread) && !isAvatarDrawing(thread) && thread.lineage.parentThreadId === parentThreadId && !thread.archivedAt)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+export const DEFAULT_SIDE_CHAT_TITLE = "Side chat";
+
 export function sideChatTitle(prompt: string) {
   const line = prompt.trim().split("\n")[0].trim();
-  if (!line) return "Side chat";
+  if (!line) return DEFAULT_SIDE_CHAT_TITLE;
   return line.length > 48 ? `${line.slice(0, 47).trimEnd()}…` : line;
 }
 

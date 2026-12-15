@@ -8,7 +8,8 @@ import { isDrawingJob } from "../lib/avatarDrawing";
 import { isWorkflowStep, listedThreads } from "../lib/workflowSteps";
 import { chatOnScreen, threadNeedsRead } from "../lib/notificationDots";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
-import { canStartSideChat, isSideChat, sideChatTitle } from "../lib/sideChats";
+import { hasLocalDraft } from "../lib/chatDrafts";
+import { canStartSideChat, isArchivedBot, isSideChat, sideChatsOf, sideChatTitle } from "../lib/sideChats";
 import {
   dispatchThread, environmentHttp, environmentPrefix, environmentT3, t3, t3http, threadClient, threadKey,
   threadTarget, uuid, type StreamHandle, type ThreadTarget,
@@ -716,22 +717,78 @@ export function threadArrives(threadId: string, timeoutMs = 10_000) {
 }
 
 let sideChatStarting = false;
+let sideChatGeneration = 0;
+let sheetSideChatsParent: string | null = null;
+const sheetSideChats = new Set<string>();
+
+function closeMobileDetails() {
+  return typeof matchMedia === "function" && matchMedia(MOBILE_LAYOUT_QUERY).matches && get().detailsOpen
+    ? { detailsOpen: false }
+    : {};
+}
+
+function cleanupUnusedSideChats(threadIds: Iterable<string>) {
+  for (const threadId of new Set(threadIds)) {
+    if (!get().threads[threadId]) continue;
+    if (hasLocalDraft(threadId)) continue;
+    void dispatchThread({ type: "thread.delete", threadId, onlyIfUnused: true }).catch(() => {});
+  }
+}
+
 export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "") {
   if (sideChatStarting) return false;
-  if (!get().runtimeFeatures.sideChats || !canStartSideChat(get().threads[parentThreadId])) {
+  const initial = get();
+  const parent = initial.threads[parentThreadId];
+  if (!initial.runtimeFeatures.sideChats || !canStartSideChat(parent) || parent?.archivedAt || isArchivedBot(initial.bots, bot)) {
     toast("Side chats aren't available in this conversation");
     return false;
   }
   sideChatStarting = true;
+  const startedGen = ++sideChatGeneration;
+  const startSelected = initial.selected;
+  const startThreadId = initial.selectedThreadId;
+  const startPage = initial.page;
+  const startRoom = initial.selectedRoom;
+  const startExchange = initial.exchangeBotSlug;
+  const startSideChat = initial.sideChat;
   const threadId = uuid();
   const discard = () => void t3.dispatch({ type: "thread.delete", threadId, onlyIfUnused: true }).catch(() => {});
+  const sameContext = () => {
+    const now = get();
+    return sideChatGeneration === startedGen
+      && now.selected === startSelected
+      && now.selectedThreadId === startThreadId
+      && now.page === startPage
+      && now.selectedRoom === startRoom
+      && now.exchangeBotSlug === startExchange
+      && now.sideChat === startSideChat
+      && !now.threads[parentThreadId]?.archivedAt
+      && !isArchivedBot(now.bots, bot);
+  };
   try {
     await t3.dispatch({ type: "thread.fork", createdBy: "user", creationSource: "web", sourceThreadId: parentThreadId, targetThreadId: threadId, sourcePoint: { type: "latest_stable" }, sideChat: true, title: sideChatTitle(prompt) }, { timeoutMs: 30_000 });
     if (!await threadArrives(threadId)) throw new Error("The side chat didn't reach this device. Try again.");
     if (prompt) await sendMessage(bot.slug, prompt, [], threadId);
+    if (!sameContext()) {
+      if (!prompt) discard();
+      return false;
+    }
     const previous = get().sideChat;
-    set({ sideChat: { parentThreadId, threadId } });
-    if (previous && previous.threadId !== threadId) leaveSideChat(previous.threadId);
+    if (!previous) {
+      sheetSideChats.clear();
+    } else if (previous.parentThreadId !== parentThreadId) {
+      const abandoned = [previous.threadId, ...(sheetSideChatsParent === previous.parentThreadId ? sheetSideChats : [])];
+      sheetSideChats.clear();
+      if (get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+      cleanupUnusedSideChats(abandoned);
+    } else if (previous.threadId !== threadId) {
+      if (get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+      if (sheetSideChatsParent !== parentThreadId) sheetSideChats.clear();
+      sheetSideChats.add(previous.threadId);
+    }
+    sheetSideChatsParent = parentThreadId;
+    sheetSideChats.add(threadId);
+    set({ sideChat: { parentThreadId, threadId }, ...closeMobileDetails() });
     return true;
   } catch (error) {
     discard();
@@ -742,26 +799,38 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
   }
 }
 
-/** Opens a side chat, or switches the open sheet to another one; the one left behind is put away like a closed one. */
+/** Opens a side chat, or switches tabs inside the open sheet without eagerly deleting the tab left behind. */
 export function openSideChat(parentThreadId: string, threadId: string) {
+  ++sideChatGeneration;
   const previous = get().sideChat;
-  set({ sideChat: { parentThreadId, threadId } });
+  if (!previous) {
+    sheetSideChats.clear();
+  } else if (previous.parentThreadId !== parentThreadId) {
+    const abandoned = [previous.threadId, ...(sheetSideChatsParent === previous.parentThreadId ? sheetSideChats : [])];
+    sheetSideChats.clear();
+    if (get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+    cleanupUnusedSideChats(abandoned);
+  } else if (previous.threadId !== threadId) {
+    if (get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+    if (sheetSideChatsParent !== parentThreadId) sheetSideChats.clear();
+    sheetSideChats.add(previous.threadId);
+  }
+  sheetSideChatsParent = parentThreadId;
+  sheetSideChats.add(threadId);
+  set({ sideChat: { parentThreadId, threadId }, ...closeMobileDetails() });
   void markThreadRead(threadId).catch(() => {});
-  if (previous && previous.threadId !== threadId) leaveSideChat(previous.threadId);
 }
 
 export function closeSideChat() {
   const open = get().sideChat;
   if (!open) return;
+  ++sideChatGeneration;
+  const candidates = [open.threadId, ...(sheetSideChatsParent === open.parentThreadId ? sheetSideChats : [])];
+  sheetSideChatsParent = null;
+  sheetSideChats.clear();
   set({ sideChat: null });
-  leaveSideChat(open.threadId);
-}
-
-/** A side chat that is no longer on screen: it was seen, and one never used goes away. */
-function leaveSideChat(threadId: string) {
-  if (!get().threads[threadId]) return;
-  void markThreadRead(threadId).catch(() => {});
-  void dispatchThread({ type: "thread.delete", threadId, onlyIfUnused: true }).catch(() => {});
+  if (get().threads[open.threadId]) void markThreadRead(open.threadId).catch(() => {});
+  cleanupUnusedSideChats(candidates);
 }
 
 export async function bringBackSideChat(threadId: string, parentThreadId: string, runId: string) {
@@ -774,7 +843,22 @@ export async function deleteSideChat(threadId: string) {
   await dispatchThread({ type: "thread.delete", threadId });
   forgetThreadCopy([threadId]);
   if (!threadTarget(threadId).environmentId) void deleteThreadSnapshots(threadId);
-  if (get().sideChat?.threadId === threadId) set({ sideChat: null });
+  sheetSideChats.delete(threadId);
+  const open = get().sideChat;
+  if (open?.threadId === threadId) {
+    ++sideChatGeneration;
+    const next = sideChatsOf(get().threads, open.parentThreadId).find((chat) => chat.id !== threadId);
+    if (next) {
+      sheetSideChatsParent = open.parentThreadId;
+      sheetSideChats.add(next.id);
+      set({ sideChat: { parentThreadId: open.parentThreadId, threadId: next.id } });
+      void markThreadRead(next.id).catch(() => {});
+    } else {
+      sheetSideChatsParent = null;
+      sheetSideChats.clear();
+      set({ sideChat: null });
+    }
+  }
 }
 
 export async function navigateSearchHit(bot: Bot, hit: { threadId: string; messageId?: string; query: string }) {

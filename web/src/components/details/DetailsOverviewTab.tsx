@@ -86,7 +86,7 @@ export function DetailsOverviewTab({
       {!showRoutines && !archived && <BotUsageLine bot={bot} />}
       {!showRoutines && threadId && <DetailsPullRequests threadId={threadId} />}
       {!showRoutines && threadId && <ThreadFamily bot={bot} threadId={threadId} />}
-      {!showRoutines && threadId && <SideChatList bot={bot} parentThreadId={threadId} />}
+      {!showRoutines && threadId && <SideChatList bot={bot} parentThreadId={threadId} archived={archived} />}
       {threadId && threadId !== bot.mainThreadId && bot.mainThreadId && (
         <Pill variant="soft" className="mb-4" onClick={() => bot.mainThreadId && selectThread(bot, bot.mainThreadId)}>
           {t("bots.details.backToBot", { name: bot.name })}
