@@ -721,8 +721,8 @@ export function createProviderAuthSessions(input: {
   const ttlMs = input.ttlMs ?? 15 * 60_000;
   const maxSessions = input.maxSessions ?? 20;
   /**
-   * `codeSubmitted`: a one-time code went to T3 for this flow. Until another kind of interaction arrives,
-   * T3's failure and progress words are replaced with fixed text, since they could repeat the code.
+   * `codeSubmitted`: a one-time code went to T3 for this flow. For the rest of the flow (whatever T3 asks
+   * next), T3's failure and progress words are replaced with fixed text, since they could repeat the code.
    */
   type Entry = { session: ProviderAuthSession; target: ProviderAuthTarget | null; listeners: Set<ProviderAuthListener>; stream: T3StreamHandle | null; codeSubmitted?: boolean };
   const sessions = new Map<string, Entry>();
@@ -769,7 +769,6 @@ export function createProviderAuthSessions(input: {
     }
     if (state.phase === "cancelled") return apply(id, { type: "cancel" });
     let step = state.step;
-    if (state.phase === "waiting" && state.interaction && !(step?.kind === "oauth" && step.callbackKind === "code")) entry.codeSubmitted = false;
     if (entry.codeSubmitted) {
       if (state.phase === "failed" || step?.kind === "error") step = { kind: "error", message: CODE_REJECTED };
       else if (step?.kind === "progress") step = { kind: "progress", message: "Checking the sign-in…" };

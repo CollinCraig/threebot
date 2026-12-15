@@ -145,14 +145,22 @@ test("callbackKind \"code\": a failed state returned by complete, or streamed la
   assert.doesNotMatch(JSON.stringify(auth.get(streamed.id)), /Zq81x|st4te/);
 });
 
-test("callbackKind \"code\": T3's own words come back once it asks for something other than a code", async () => {
+test("callbackKind \"code\": once a code is sent, the flow keeps fixed text even after T3 asks for something else", async () => {
   const { fake, auth } = setup();
   const session = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
   fake.interact("claudeAgent", codeStep("b1"));
   assert.equal((await auth.complete(session.id, "Zq81x#st4te")).status, "verifying");
   fake.interact("claudeAgent", { type: "credentials", id: "c1", fields: [{ name: "apiKey", label: "API key", secret: true }] });
-  fake.fail("claudeAgent", "Your plan doesn't include Claude Code.");
-  assert.equal(auth.get(session.id)?.error, "Your plan doesn't include Claude Code.");
+  assert.equal(auth.get(session.id)?.step?.kind, "credentials", "the next interaction still shows");
+  fake.interact("claudeAgent", { ...codeStep("u1"), callbackKind: "url" });
+  fake.fail("claudeAgent", "Token exchange failed for Zq81x#st4te");
+  assert.equal(auth.get(session.id)?.error, CODE_REJECTED);
+  assert.doesNotMatch(JSON.stringify(auth.get(session.id)), /Zq81x|st4te/);
+
+  // A flow that never took a code keeps T3's words.
+  const other = await auth.start({ provider: "codex", instanceId: "codex" });
+  fake.fail("codex", "Your plan doesn't include Codex.");
+  assert.equal(auth.get(other.id)?.error, "Your plan doesn't include Codex.");
 });
 
 test("callbackKind: \"url\" and no callbackKind keep the address prompt; an unknown kind takes no paste at all", async () => {

@@ -64,6 +64,33 @@ function TerminalStep({ step, onSend }: { step: Extract<ProviderAuthStep, { kind
   );
 }
 
+/**
+ * The paste-back for a browser sign-in: the address the page ended on, or a one-time code (T3 Code 0.1.17+,
+ * e.g. Claude signed in remotely). Its parent keys it by session, paste kind and page, so a new one starts
+ * empty on its first render and a pasted code can never show in a plain address field, even for a frame.
+ */
+function OAuthCallbackForm({ callbackKind, onComplete }: { callbackKind?: "url" | "code"; onComplete: (value: string) => Promise<void> }) {
+  const [value, setValue] = useState("");
+  return (
+    <form className="flex gap-2" data-auth-step="callback" onSubmit={(event) => {
+      event.preventDefault();
+      // Taken out of the field before the call: a failed or cancelled sign-in leaves nothing behind.
+      const pasted = value.trim();
+      setValue("");
+      void onComplete(pasted);
+    }}>
+      {callbackKind === "code" ? (
+        <input type="password" autoComplete="off" spellCheck={false} aria-label="Paste the code" value={value} onChange={(event) => setValue(event.target.value)} placeholder="Paste the code"
+          className={inputClass} />
+      ) : (
+        <input aria-label="Address the sign-in page ended on" value={value} onChange={(event) => setValue(event.target.value)} placeholder="Paste the address you ended on"
+          className={inputClass} />
+      )}
+      <Pill type="submit" disabled={!value.trim()}>Finish</Pill>
+    </form>
+  );
+}
+
 const finished = (session: ProviderAuthSession) => session.status === "signed-in" || session.status === "failed" || session.status === "cancelled";
 
 function CommandLine({ label, command }: { label: string; command: string }) {
@@ -175,10 +202,8 @@ export function ProviderConnect({
   const methods = session?.methods ?? [];
   const signedIn = alreadyConnected || session?.status === "signed-in";
   const detail = readySummary(matchedProviders);
-  // Whatever was typed belongs to one step: a new session, step or paste kind starts empty, so a pasted
-  // code can never reappear in a plain address field.
-  const callbackKind = step?.kind === "oauth" ? step.callbackKind : undefined;
-  useEffect(() => { setAnswer(""); }, [session?.id, step?.kind, callbackKind]);
+  // Whatever was typed belongs to one step (the api-key field here; the paste-back form keeps its own).
+  useEffect(() => { setAnswer(""); }, [session?.id, step?.kind]);
 
   return (
     <div
@@ -259,23 +284,8 @@ export function ProviderConnect({
                 </a>
               )}
               {step.pasteCallback ? (
-                <form className="flex gap-2" onSubmit={(event) => {
-                  event.preventDefault();
-                  // Taken out of the field before the call: a failed or cancelled sign-in leaves nothing behind.
-                  const value = answer.trim();
-                  setAnswer("");
-                  void run(() => t3Extensions.authComplete(session.id, value), step.callbackKind === "code" ? "That didn't work. Check the code and try again." : undefined);
-                }}>
-                  {step.callbackKind === "code" ? (
-                    // A one-time code (T3 Code 0.1.17+, e.g. Claude signed in remotely): masked, never autofilled.
-                    <input key={`${session.id}:${step.callbackKind ?? "url"}`} type="password" autoComplete="off" spellCheck={false} aria-label="Paste the code" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Paste the code"
-                      className={inputClass} />
-                  ) : (
-                    <input key={`${session.id}:${step.callbackKind ?? "url"}`} aria-label="Address the sign-in page ended on" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Paste the address you ended on"
-                      className={inputClass} />
-                  )}
-                  <Pill type="submit" disabled={!answer.trim()}>Finish</Pill>
-                </form>
+                <OAuthCallbackForm key={`${session.id}:${step.callbackKind ?? "url"}:${step.authorizationUrl}`} callbackKind={step.callbackKind}
+                  onComplete={(value) => run(() => t3Extensions.authComplete(session.id, value), step.callbackKind === "code" ? "That didn't work. Check the code and try again." : undefined)} />
               ) : step.auto ? (
                 <p className="text-[12.5px] text-muted" role="status">{t("providers.connect.autoWaiting")}</p>
               ) : <Pill variant="soft" onClick={() => void run(() => t3Extensions.authComplete(session.id))}>I've signed in</Pill>}

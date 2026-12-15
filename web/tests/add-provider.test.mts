@@ -239,8 +239,14 @@ test("a pasted code never lingers: cleared on submit, a rejected submit shows fi
     assert.deepEqual([address.type, address.value], ["text", ""]);
     assert.equal(document.querySelector('input[aria-label="Paste the code"]'), null);
 
+    // A new sign-in page (same kind) is a new paste-back too.
+    await type(address, "http://localhost:1/cb?code=old");
+    current = session("waiting", oauth({ callbackKind: "url", authorizationUrl: "https://claude.example.test/oauth?again=1" }));
+    await poll();
+    assert.equal(input("Address the sign-in page ended on").value, "");
+
     // Cancelling drops what was typed; the next sign-in starts empty.
-    await type(address, "http://localhost:1/cb?code=abc");
+    await type(input("Address the sign-in page ended on"), "http://localhost:1/cb?code=abc");
     await click(button("Cancel"));
     await click(button(/Try again/));
     assert.equal(input("Paste the code").value, "");
