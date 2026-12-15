@@ -786,22 +786,50 @@ test("raw logs are lazy, enforce traversal budgets, and redact secrets inside JS
   assert.match(raw, /"token": "\[redacted\]"/);
   assert.match(raw, /"bypass": true/);
 
-  // Leading-whitespace JSON (>64 leading spaces) is still detected and redacted (or fails closed when unparsed).
+  // Leading whitespace before AND after `{` (>64 chars) is treated as JSON and redacted (or fails closed).
   const paddedJsonRaw = toolCalls.formatRawToolItem({
-    input: `${" \n\t".repeat(40)}{"apiKey": "sk-padded-secret", "ok": true}`,
+    input: `${" \n\t".repeat(40)}{${" ".repeat(100)}"apiKey": "sk-padded-secret", "ok": true}`,
+    brokenPadded: `{${" ".repeat(100)}"apiKey": "sk-broken-secret"`,
   });
   assert.doesNotMatch(paddedJsonRaw, /sk-padded-secret/);
+  assert.doesNotMatch(paddedJsonRaw, /sk-broken-secret/);
   assert.match(paddedJsonRaw, /"apiKey": "\[redacted\]"/);
+  assert.match(paddedJsonRaw, /"brokenPadded": "\[omitted: unparsed JSON payload\]"/);
 
-  // Embedded JSON snippets and Bearer/token pairs inside plain log lines are redacted on the sliced string.
+  // Embedded JSON objects/arrays (including array values like "tokens":["fixture-token"]) and Bearer/token pairs
+  // inside plain log lines are parsed/redacted safely; truncated embedded JSON fails closed.
   const embeddedLogRaw = toolCalls.formatRawToolItem({
-    output: 'INFO {"apiKey":"sk-log-secret","pin":4321,"ok":true} Authorization: Bearer eyJSecretToken123 GET /x?token=tok_query_99&page=2',
+    output: 'INFO {"tokens":["fixture-token"],"apiKey":"sk-log-secret","pin":4321,"ok":true} Authorization: Bearer eyJSecretToken123 GET /x?token=tok_query_99&page=2',
+    truncatedLog: 'WARN {"tokens":["leaked-array-token"',
   });
+  assert.doesNotMatch(embeddedLogRaw, /fixture-token/);
+  assert.doesNotMatch(embeddedLogRaw, /leaked-array-token/);
   assert.doesNotMatch(embeddedLogRaw, /sk-log-secret/);
   assert.doesNotMatch(embeddedLogRaw, /4321/);
   assert.doesNotMatch(embeddedLogRaw, /eyJSecretToken123/);
   assert.doesNotMatch(embeddedLogRaw, /tok_query_99/);
   assert.match(embeddedLogRaw, /page=2/);
+  assert.match(embeddedLogRaw, /\[omitted: embedded JSON\]/);
+
+  // 302-character key with `access_token` in the middle is checked BEFORE truncating the key to 160 chars.
+  const midTokenKey = `${"a".repeat(150)}access_token${"b".repeat(140)}`;
+  assert.equal(midTokenKey.length, 302);
+  const midTokenRaw = toolCalls.formatRawToolItem({ [midTokenKey]: "mid-secret-value" });
+  assert.doesNotMatch(midTokenRaw, /mid-secret-value/);
+  assert.match(midTokenRaw, /"\[redacted\]"/);
+  const midTokenSummary = toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: "mid-key", toolName: "custom_tool", input: { [midTokenKey]: "mid-secret-value" } }),
+    "/repo",
+  );
+  assert.equal(midTokenSummary?.input?.[0].value, "[redacted]");
+
+  // Oversized object keys (>4,096 chars) fail closed (value redacted) and truncate the key to 160 chars.
+  const hugeKey = "k".repeat(20_000);
+  const oversizedKeyRaw = toolCalls.formatRawToolItem({ [hugeKey]: "oversized-key-val" }, 1_000);
+  assert.ok(oversizedKeyRaw.length < 500, "oversized key is capped well within budget");
+  assert.match(oversizedKeyRaw, /k{160}…/);
+  assert.doesNotMatch(oversizedKeyRaw, /oversized-key-val/);
+  assert.match(oversizedKeyRaw, /"\[redacted\]"/);
 
   // Malformed/truncated JSON-like strings fail closed instead of falling back to partial regex redaction.
   const malformedRaw = toolCalls.formatRawToolItem({
@@ -822,12 +850,6 @@ test("raw logs are lazy, enforce traversal budgets, and redact secrets inside JS
   const deepObj: Record<string, unknown> = { a: { b: { c: { d: { e: { f: { g: { h: '{"password": "deep-secret"}' } } } } } } } };
   const deepRaw = toolCalls.formatRawToolItem(deepObj);
   assert.doesNotMatch(deepRaw, /deep-secret/);
-
-  // Oversized object keys are truncated to 160 chars and charged against the character budget before insertion.
-  const hugeKey = "k".repeat(20_000);
-  const oversizedKeyRaw = toolCalls.formatRawToolItem({ [hugeKey]: "val" }, 1_000);
-  assert.ok(oversizedKeyRaw.length < 500, "oversized key is capped well within budget");
-  assert.match(oversizedKeyRaw, /k{160}…/);
 
   // Wide objects stop iterating keys at RAW_KEY_LIMIT without eagerly reading all values via Object.entries.
   let wideGetterReads = 0;

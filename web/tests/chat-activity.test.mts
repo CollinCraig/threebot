@@ -145,9 +145,20 @@ test("describeActivity prefers string input/command/script over generic title an
       type: "mcp_tool_call",
       toolName: "read_file",
       status: "completed",
-      title: null,
+      title: "Read file",
       input: { path: "/repo/web/src/components/deeply/nested/ToolCallGroup.tsx" },
       updatedAt: "2026-12-08T10:00:05Z",
+    },
+    {
+      id: "read-str-1",
+      runId: "run-1",
+      ordinal: 6,
+      type: "dynamic_tool",
+      toolName: "read_file",
+      status: "completed",
+      title: "Read file",
+      input: "src/config.ts",
+      updatedAt: "2026-12-08T10:00:06Z",
     },
   ];
 
@@ -157,6 +168,7 @@ test("describeActivity prefers string input/command/script over generic title an
   assert.equal(verbose?.steps[2].detail, longTitleCommand, "title-only command is not clipped at 2,000 chars");
   assert.equal(verbose?.steps[3].detail, "set -e\necho from-script", "input.script is preserved over generic title");
   assert.equal(verbose?.steps[4].detail, "/repo/web/src/components/deeply/nested/ToolCallGroup.tsx");
+  assert.equal(verbose?.steps[5].detail, "src/config.ts", "non-command tool prefers plain-string input over generic title");
 
   const quiet = describeActivity({ items, run, toolDetails: false });
   assert.equal(quiet?.steps[0].detail, null, "tool details stay hidden when toolDetails is false");

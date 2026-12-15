@@ -467,24 +467,93 @@ function firstNonWhitespaceIndex(value: string): number {
   return i;
 }
 
-function looksLikeJsonAt(value: string, start: number): boolean {
-  const remaining = value.length - start;
-  if (remaining < 2) return false;
-  const head = value.slice(start, start + 64);
-  if (head[0] === "{") return head.startsWith("{}") || /^\{\s*["'\w]/.test(head);
-  if (head[0] === "[") {
-    if (head.startsWith("[]") || /^\[\s*[\[{"']/.test(head)) return true;
-    return /"\s*:/.test(value.slice(start, start + 2_048));
+function findBalancedJsonEnd(text: string, start: number): number {
+  const open = text[start];
+  const close = open === "{" ? "}" : "]";
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === open) {
+      depth++;
+      if (depth > RAW_DEPTH_LIMIT + 2) return -1;
+    } else if (ch === close) {
+      depth--;
+      if (depth === 0) return i;
+    }
   }
-  return false;
+  return -1;
 }
 
 /**
- * Redacts embedded credentials (JSON snippets, Bearer/Basic tokens, sensitive key=value pairs)
+ * Scans an already length-bounded plain string for embedded JSON objects/arrays (e.g. log lines
+ * like `INFO {"tokens":["..."]}`), parses & recursively redacts them, and fails closed when an
+ * embedded JSON-like fragment cannot be parsed safely.
+ */
+function redactEmbeddedJson(text: string): string {
+  if (!text.includes("{") && !text.includes("[")) return text;
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "{" || ch === "[") {
+      const end = findBalancedJsonEnd(text, i);
+      if (end !== -1) {
+        const candidate = text.slice(i, end + 1);
+        try {
+          const parsed: unknown = JSON.parse(candidate);
+          if (parsed && typeof parsed === "object") {
+            const budget: SanitizeBudget = { chars: RAW_STRING_LIMIT, nodes: 120, truncated: false };
+            const sanitized = sanitizeRaw(parsed, 0, "", budget, new WeakSet());
+            out += JSON.stringify(sanitized);
+            i = end + 1;
+            continue;
+          }
+        } catch {
+          // Malformed embedded object/array containing sensitive key names fails closed.
+          if (ch === "{" && (candidate.includes(":") || SECRET_KEY_RE.test(candidate))) {
+            out += "[omitted: embedded JSON]";
+            i = end + 1;
+            continue;
+          }
+          if (ch === "[" && SECRET_KEY_RE.test(candidate)) {
+            out += "[omitted: embedded JSON]";
+            i = end + 1;
+            continue;
+          }
+        }
+      } else {
+        // Unbalanced/truncated JSON fragment inside a sliced log line: fail closed if JSON-like or sensitive.
+        const rest = text.slice(i);
+        if (ch === "{" || /^\[\s*[\[{"']/.test(rest) || SECRET_KEY_RE.test(rest)) {
+          out += "[omitted: embedded JSON]";
+          return out;
+        }
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+/**
+ * Redacts embedded credentials (embedded JSON objects/arrays, Bearer/Basic tokens, sensitive key=value pairs)
  * on an already length-bounded plain string.
  */
 function redactPlainStringSecrets(value: string): string {
-  let out = value;
+  let out = redactEmbeddedJson(value);
   if (out.includes('"') && out.includes(":")) {
     out = out.replace(/"([^"\\]{1,64})"(\s*:\s*)"(?:\\.|[^"\\])*(?:"|$)/g, (match, key: string, sep: string) =>
       SECRET_KEY_RE.test(key) ? `"${key}"${sep}"[redacted]"` : match,
@@ -512,8 +581,11 @@ function sanitizeJsonLikeString(
   budget: SanitizeBudget,
   seen: WeakSet<object>,
 ): unknown | undefined {
+  if (value === "[redacted]") return undefined;
   const start = firstNonWhitespaceIndex(value);
-  if (!looksLikeJsonAt(value, start)) return undefined;
+  if (start >= value.length) return undefined;
+  const first = value[start];
+  if (first !== "{" && first !== "[") return undefined;
   const bodyLen = value.length - start;
   if (bodyLen > RAW_JSON_PARSE_LIMIT || depth >= RAW_DEPTH_LIMIT) {
     budget.truncated = true;
@@ -526,7 +598,7 @@ function sanitizeJsonLikeString(
       return sanitizeRaw(parsed, depth + 1, "", budget, seen);
     }
   } catch {
-    // Fail closed: unparsed JSON-like strings can contain escaped keys or non-string secret values.
+    // Fail closed: any string starting with `{` or `[` that cannot be parsed & recursively redacted is omitted.
     budget.truncated = true;
     return "[omitted: unparsed JSON payload]";
   }
@@ -537,7 +609,7 @@ function formatInputValue(value: unknown): string | undefined {
   if (value === undefined || value === null || value === "") return undefined;
   if (typeof value === "string") {
     const start = firstNonWhitespaceIndex(value);
-    if (looksLikeJsonAt(value, start)) {
+    if (start < value.length && (value[start] === "{" || value[start] === "[")) {
       const budget: SanitizeBudget = { chars: INPUT_VALUE_LIMIT, nodes: 120, truncated: false };
       const sanitized = sanitizeJsonLikeString(value, 0, budget, new WeakSet());
       if (typeof sanitized === "string") return sanitized;
@@ -575,8 +647,7 @@ function inputFields(input: Record<string, unknown> | null, exclude: readonly st
   for (const name in input) {
     if (!Object.hasOwn(input, name) || skip.has(name)) continue;
     const value = input[name];
-    const isSecret = SECRET_KEY_RE.test(name.slice(0, 160)) || (name.length > 160 && SECRET_KEY_RE.test(name.slice(-64)));
-    const formatted = isSecret ? (value === undefined || value === null || value === "" ? undefined : "[redacted]") : formatInputValue(value);
+    const formatted = isSecretKey(name) ? (value === undefined || value === null || value === "" ? undefined : "[redacted]") : formatInputValue(value);
     if (formatted === undefined) continue;
     fields.push({ name: name.length > RAW_KEY_LENGTH_LIMIT ? `${name.slice(0, RAW_KEY_LENGTH_LIMIT)}…` : name, value: formatted });
     if (fields.length >= INPUT_FIELD_LIMIT) break;
@@ -590,6 +661,7 @@ const RAW_STRING_LIMIT = 4_000;
 const RAW_ARRAY_LIMIT = 50;
 const RAW_KEY_LIMIT = 80;
 const RAW_KEY_LENGTH_LIMIT = 160;
+const MAX_SENSITIVE_KEY_SCAN_LENGTH = 4_096;
 const RAW_DEPTH_LIMIT = 8;
 const RAW_NODE_LIMIT = 600;
 const RAW_JSON_PARSE_LIMIT = 250_000;
@@ -602,8 +674,9 @@ type SanitizeBudget = { chars: number; nodes: number; truncated: boolean };
 
 function isSecretKey(key: string): boolean {
   if (!key) return false;
-  if (key.length <= 256) return SECRET_KEY_RE.test(key);
-  return SECRET_KEY_RE.test(key.slice(0, 160)) || SECRET_KEY_RE.test(key.slice(-64));
+  // Fail closed on absurdly long keys so a credential keyword can never hide past a scan prefix.
+  if (key.length > MAX_SENSITIVE_KEY_SCAN_LENGTH) return true;
+  return SECRET_KEY_RE.test(key);
 }
 
 function sanitizeRaw(
