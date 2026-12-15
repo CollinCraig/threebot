@@ -170,6 +170,18 @@ test("patchOpenTask enforces expectedUpdatedAt optimistic concurrency guard", as
     { now },
   );
   assert.equal(matched?.task.status, "active");
+
+  // Two writes in the exact same millisecond still advance updatedAt monotonically (+1ms)
+  const fixedMs = Date.parse("2026-12-15T11:00:00.000Z");
+  const frozenNow = () => fixedMs;
+  const first = await upsertOpenTask(stateDir, slug, { id: "same-ms", title: "Same ms", status: "paused" }, { now: frozenNow });
+  const second = await upsertOpenTask(stateDir, slug, { id: "same-ms", status: "paused", nextStep: "Updated same ms" }, { now: frozenNow });
+  assert.equal(Date.parse(second.task.updatedAt), Date.parse(first.task.updatedAt) + 1);
+  // Stale expectedUpdatedAt from first write is rejected even within the same millisecond
+  await assert.rejects(
+    () => patchOpenTask(stateDir, slug, "same-ms", { status: "active", expectedUpdatedAt: first.task.updatedAt }, { now: frozenNow }),
+    (error: unknown) => error instanceof OpenTaskConflictError && error.code === "stale_task",
+  );
 });
 
 test("deleteBotOpenTasks removes a Bot's open-tasks file and supports clean slug reuse", async (t) => {

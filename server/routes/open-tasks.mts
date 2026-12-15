@@ -102,6 +102,9 @@ export function createOpenTasksRoutes({
       if (!(await isHostedLocally(bot))) {
         return answer(res, 409, { code: "remote", error: REMOTE_OPEN_TASKS });
       }
+      // Capture instanceId at initial Bot lookup BEFORE reading the body so a delete+recreate
+      // while the body streams in is rejected inside the store lock.
+      const instanceId = getInstanceId?.(bot.slug);
 
       if (requireJson) requireJson(req);
 
@@ -118,7 +121,6 @@ export function createOpenTasksRoutes({
 
       try {
         await assertSafeOpenTasksDir(stateDir, bot.workspaceRoot);
-        const instanceId = getInstanceId?.(bot.slug);
         const verifyInstance = getInstanceId && instanceId
           ? () => getInstanceId(bot.slug) === instanceId
           : undefined;

@@ -719,6 +719,12 @@ async function writeRawTasks(
   }
 }
 
+function nextMonotonicTimestamp(nowMs: number, previousIso?: string): string {
+  const prevMs = previousIso ? Date.parse(previousIso) : Number.NaN;
+  const nextMs = Number.isFinite(prevMs) && nowMs <= prevMs ? prevMs + 1 : nowMs;
+  return new Date(nextMs).toISOString();
+}
+
 function buildNextClosedIds(
   priorClosedIds: Readonly<Record<string, string>>,
   tasks: readonly OpenTask[],
@@ -855,7 +861,7 @@ export async function upsertOpenTask(
       );
     }
 
-    const stamp = new Date(nowMs).toISOString();
+    const stamp = nextMonotonicTimestamp(nowMs, current?.updatedAt);
 
     let id = explicitId;
     if (!id) {
@@ -987,7 +993,7 @@ export async function patchOpenTask(
       title: parsedTitle ?? current.title,
       status,
       createdAt: current.createdAt,
-      updatedAt: new Date(nowMs).toISOString(),
+      updatedAt: nextMonotonicTimestamp(nowMs, current.updatedAt),
     };
     const lastVerified = parsedLastVerified !== undefined ? parsedLastVerified : current.lastVerified;
     const nextStep = parsedNextStep !== undefined ? parsedNextStep : current.nextStep;

@@ -204,21 +204,30 @@ test("open_tasks MCP tools refuse unscoped auth, unknown threads, bad args, and 
 
 test("HTTP open-tasks routes support GET/PATCH, 409 reopen conflicts, and enforce slug, id, JSON, and remote guards", async (t) => {
   const stateDir = await makeDir(t, "open-tasks-route-");
-  await upsertOpenTask(stateDir, "atlas", {
-    id: "sync-docs",
-    title: "Sync docs",
-    status: "paused",
-    lastVerified: "Updated README",
-    nextStep: "Run sync-docs check",
-  });
+  let atlasInstanceId = "inst-initial";
+  let onReadBody: (() => void) | null = null;
+  await upsertOpenTask(
+    stateDir,
+    "atlas",
+    {
+      id: "sync-docs",
+      title: "Sync docs",
+      status: "paused",
+      lastVerified: "Updated README",
+      nextStep: "Run sync-docs check",
+    },
+    { instanceId: atlasInstanceId },
+  );
 
   const localBot = { slug: "atlas", workspaceRoot: "/unused/workspace", environmentId: "local" } as Bot;
   const remoteBot = { slug: "remote-bot", workspaceRoot: "/remote/path", environmentId: "env-other" } as Bot;
   const routes = createOpenTasksRoutes({
     stateDir,
     getBot: async (slug) => (slug === "atlas" ? localBot : slug === "remote-bot" ? remoteBot : null),
+    getInstanceId: () => atlasInstanceId,
     localEnvironmentId: async () => "env-local",
     readBody: async (req) => {
+      onReadBody?.();
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk as Buffer);
       return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -314,6 +323,20 @@ test("HTTP open-tasks routes support GET/PATCH, 409 reopen conflicts, and enforc
   });
   assert.equal(freshPatchRes.status, 200);
 
+  // If the Bot is deleted/recreated while request body streams in, captured pre-readBody instanceId is rejected (409)
+  onReadBody = () => {
+    atlasInstanceId = "inst-replaced";
+  };
+  const midBodyDeleteRes = await fetch(`${base}/api/bots/atlas/open-tasks/sync-docs`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ status: "done" }),
+  });
+  onReadBody = null;
+  atlasInstanceId = "inst-initial";
+  assert.equal(midBodyDeleteRes.status, 409);
+  assert.equal(((await midBodyDeleteRes.json()) as { code: string }).code, "stale_task");
+
   // Validation & security checks
   assert.equal((await fetch(`${base}/api/bots/..%2Fetc/open-tasks`)).status, 400);
   assert.equal((await fetch(`${base}/api/bots/atlas/open-tasks/..%2Fbot.json`, { method: "PATCH", headers: { "content-type": "application/json" }, body: '{"status":"done"}' })).status, 400);
@@ -360,6 +383,7 @@ test("botWorkspace refuses adopting a folder overlapping openTasksDir and clears
   await mkdir(appDir, { recursive: true });
 
   const meta = new Map<string, string>();
+  const revokedBots: string[] = [];
   const workspace = createBotWorkspace({
     here: dataRoot,
     dataRoot,
@@ -387,7 +411,12 @@ test("botWorkspace refuses adopting a folder overlapping openTasksDir and clears
       }),
     },
     fileSnapshots: { deleteByWorkspace: async () => {} },
-    mcpTokenBroker: { revokeBot: () => 0 },
+    mcpTokenBroker: {
+      revokeBot: (slug: string) => {
+        revokedBots.push(slug);
+        return 1;
+      },
+    },
     requireLocalT3: () => {},
     localEnvironmentId: async () => "local",
     shellThreads: async () => [],
@@ -441,4 +470,11 @@ test("botWorkspace refuses adopting a folder overlapping openTasksDir and clears
   const secondInstanceId = workspace.openTasksInstanceId("ephemeral");
   assert.notEqual(secondInstanceId, firstInstanceId);
   assert.deepEqual(await readOpenTasks(openTasksDir, "ephemeral", { instanceId: secondInstanceId }), []);
+
+  // Even if legacy open-tasks cleanup hits an unexpected filesystem error (e.g. directory where legacy file was expected),
+  // removeBot MUST NOT abort before revoking MCP tokens!
+  await mkdir(openTasksFile(openTasksDir, "ephemeral"), { recursive: true });
+  revokedBots.length = 0;
+  await workspace.removeBot("ephemeral");
+  assert.deepEqual(revokedBots, ["ephemeral"], "MCP token revocation must still run if open-tasks cleanup fails");
 });

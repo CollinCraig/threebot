@@ -32,13 +32,80 @@ type ResumeReceipt = {
   expectedUpdatedAt?: string;
 };
 
-type PendingQueuedResume = {
+type QueuedResumeSettlement = {
   botSlug: string;
   taskId: string;
-  taskTitle: string;
   messageId: string;
   expectedUpdatedAt: string;
 };
+
+type SettlementListener = (botSlug: string, event: { kind: "updated"; tasks: OpenTask[]; taskId: string } | { kind: "dropped"; taskId: string } | { kind: "refresh"; taskId: string }) => void;
+
+// Module-level settlement registry so queued Resume prompts still complete their `PATCH` to `active`
+// even across Bot switches, component unmounts, or transient outbox failures followed by Retry.
+const queuedResumeSettlements = new Map<string, QueuedResumeSettlement>();
+const settlementListeners = new Set<SettlementListener>();
+let stopQueuedResumeWatcher: (() => void) | null = null;
+
+function notifySettlementListeners(
+  botSlug: string,
+  event: { kind: "updated"; tasks: OpenTask[]; taskId: string } | { kind: "dropped"; taskId: string } | { kind: "refresh"; taskId: string },
+) {
+  for (const listener of settlementListeners) {
+    listener(botSlug, event);
+  }
+}
+
+function stopWatcherIfIdle() {
+  if (queuedResumeSettlements.size === 0 && stopQueuedResumeWatcher) {
+    stopQueuedResumeWatcher();
+    stopQueuedResumeWatcher = null;
+  }
+}
+
+function processQueuedResumeSettlements() {
+  for (const [messageId, entry] of [...queuedResumeSettlements.entries()]) {
+    const state = outboxMessageState(messageId);
+    // Keep alive while pending OR transiently failed (so outbox Retry still settles the task on delivery).
+    if (state === "pending" || state === "failed") continue;
+
+    queuedResumeSettlements.delete(messageId);
+    if (state === "delivered") {
+      void api
+        .updateOpenTask(entry.botSlug, entry.taskId, {
+          status: "active",
+          expectedUpdatedAt: entry.expectedUpdatedAt,
+        })
+        .then((res) => {
+          notifySettlementListeners(entry.botSlug, { kind: "updated", tasks: res.tasks, taskId: entry.taskId });
+        })
+        .catch(() => {
+          notifySettlementListeners(entry.botSlug, { kind: "refresh", taskId: entry.taskId });
+        });
+    } else {
+      // Explicitly discarded or cleared from outbox: drop without flipping task status.
+      notifySettlementListeners(entry.botSlug, { kind: "dropped", taskId: entry.taskId });
+    }
+  }
+  stopWatcherIfIdle();
+}
+
+function registerQueuedResumeSettlement(entry: QueuedResumeSettlement) {
+  queuedResumeSettlements.set(entry.messageId, entry);
+  if (!stopQueuedResumeWatcher) {
+    stopQueuedResumeWatcher = subscribeOutbox(processQueuedResumeSettlements);
+  }
+  processQueuedResumeSettlements();
+}
+
+function dropQueuedResumeSettlementForTask(botSlug: string, taskId: string) {
+  for (const [messageId, entry] of queuedResumeSettlements.entries()) {
+    if (entry.botSlug === botSlug && entry.taskId === taskId) {
+      queuedResumeSettlements.delete(messageId);
+    }
+  }
+  stopWatcherIfIdle();
+}
 
 function makeResumeMessageId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -196,7 +263,6 @@ export function OpenTasksBar({
   const [peekWhileWorking, setPeekWhileWorking] = useState(false);
   const [busy, setBusy] = useState<{ id: string; action: "resume" | "done" | "dismiss" } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [pendingQueuedResume, setPendingQueuedResume] = useState<PendingQueuedResume | null>(null);
 
   const inFlight = useRef(false);
   const botSlugRef = useRef(botSlug);
@@ -218,6 +284,14 @@ export function OpenTasksBar({
   const prevSaveSignalRef = useRef(saveSignal);
   const prevBotRef = useRef<string | null>(null);
   const prevOfflineRef = useRef(offline);
+
+  const abortActiveFetch = useCallback((): boolean => {
+    const controller = activeFetchRef.current;
+    if (!controller) return false;
+    controller.abort();
+    activeFetchRef.current = null;
+    return true;
+  }, []);
 
   const fetchTasks = useCallback(() => {
     // Read latest offline & botSlug from refs so async finally blocks never see a stale closure.
@@ -250,14 +324,6 @@ export function OpenTasksBar({
       .finally(() => {
         if (activeFetchRef.current === controller) activeFetchRef.current = null;
       });
-  }, []);
-
-  const abortActiveFetch = useCallback((): boolean => {
-    const controller = activeFetchRef.current;
-    if (!controller) return false;
-    controller.abort();
-    activeFetchRef.current = null;
-    return true;
   }, []);
 
   /** Persists `status: "active"` after a Resume message is confirmed delivered, guarded by `expectedUpdatedAt`. */
@@ -298,6 +364,25 @@ export function OpenTasksBar({
     [abortActiveFetch, fetchTasks],
   );
 
+  // Reflect module-level queued Resume settlements in this mounted bar if it matches the active Bot.
+  useEffect(() => {
+    const listener: SettlementListener = (settledBot, event) => {
+      if (botSlugRef.current !== settledBot) return;
+      resumeReceiptsRef.current.delete(event.taskId);
+      if (event.kind === "updated") {
+        generationRef.current += 1;
+        abortActiveFetch();
+        setTasks(orderForDisplay(event.tasks));
+      } else if (event.kind === "refresh") {
+        fetchTasks();
+      }
+    };
+    settlementListeners.add(listener);
+    return () => {
+      settlementListeners.delete(listener);
+    };
+  }, [abortActiveFetch, fetchTasks]);
+
   // Abort any in-flight GET on unmount; if cleanup aborts an unsettled GET (e.g. React Strict Mode
   // double-invocation), re-arm `needsFetchRef` so the remount effect still performs the initial GET.
   useEffect(() => {
@@ -330,7 +415,6 @@ export function OpenTasksBar({
       activeFetchRef.current = null;
       refreshPendingRef.current = false;
       resumeReceiptsRef.current.clear();
-      setPendingQueuedResume(null);
       needsFetchRef.current = true;
       setTasks([]);
       setListExpanded(false);
@@ -347,48 +431,6 @@ export function OpenTasksBar({
       fetchTasks();
     }
   }, [botSlug, working, offline, saveSignal, fetchTasks]);
-
-  // If a Resume prompt ended up queued in the local outbox (e.g. connection dropped during pre-check),
-  // observe the outbox: complete PATCH to `active` once delivered, or drop the receipt if failed/cancelled.
-  useEffect(() => {
-    if (!pendingQueuedResume) return;
-    let settled = false;
-
-    const checkOutbox = () => {
-      if (settled) return;
-      const state = outboxMessageState(pendingQueuedResume.messageId);
-      if (state === "pending") return;
-      settled = true;
-      setPendingQueuedResume(null);
-      if (state === "delivered") {
-        const receipt = resumeReceiptsRef.current.get(pendingQueuedResume.taskId);
-        if (receipt && receipt.messageId === pendingQueuedResume.messageId) {
-          receipt.delivered = true;
-        }
-        if (botSlugRef.current !== pendingQueuedResume.botSlug) return;
-        void commitResumeActivePatch(
-          pendingQueuedResume.botSlug,
-          pendingQueuedResume.taskId,
-          pendingQueuedResume.expectedUpdatedAt,
-        ).catch((cause) => {
-          if (botSlugRef.current === pendingQueuedResume.botSlug) {
-            setError(
-              cause instanceof Error && cause.message
-                ? cause.message
-                : t("chat.openTasks.resumeError", { title: pendingQueuedResume.taskTitle }),
-            );
-          }
-        });
-      } else {
-        // Outbox message failed or was discarded/cancelled: drop receipt without flipping status.
-        resumeReceiptsRef.current.delete(pendingQueuedResume.taskId);
-      }
-    };
-
-    const unsubscribe = subscribeOutbox(checkOutbox);
-    checkOutbox();
-    return unsubscribe;
-  }, [pendingQueuedResume, commitResumeActivePatch, t]);
 
   const openTasks = useMemo(() => orderForDisplay(tasks), [tasks]);
 
@@ -411,7 +453,7 @@ export function OpenTasksBar({
     try {
       const res = await api.updateOpenTask(targetBot, task.id, { status });
       resumeReceiptsRef.current.delete(task.id);
-      if (pendingQueuedResume?.taskId === task.id) setPendingQueuedResume(null);
+      dropQueuedResumeSettlementForTask(targetBot, task.id);
       if (patchGen === generationRef.current) {
         generationRef.current += 1;
         abortActiveFetch();
@@ -466,7 +508,7 @@ export function OpenTasksBar({
           resumeReceiptsRef.current.delete(attemptKey);
           if (precheckGen === generationRef.current && pendingMutationsRef.current === 0) {
             generationRef.current += 1;
-            activeFetchRef.current?.abort();
+            abortActiveFetch();
             setTasks(orderForDisplay(freshTasks));
           }
           const notice = t("chat.openTasks.alreadyClosed", { title: task.title });
@@ -482,16 +524,16 @@ export function OpenTasksBar({
         const queuedInOutbox = outboxSnapshot().some((item) => item.id === receipt.messageId);
         const wasQueued = sendResult === "queued" || queuedInOutbox;
         if (wasQueued) {
+          if (queuedInOutbox) {
+            // Register at module level so delivery settles PATCH even across Bot switches or outbox Retry.
+            registerQueuedResumeSettlement({
+              botSlug: targetBot,
+              taskId: task.id,
+              messageId: receipt.messageId,
+              expectedUpdatedAt: latestTask.updatedAt,
+            });
+          }
           if (botSlugRef.current === targetBot) {
-            if (queuedInOutbox) {
-              setPendingQueuedResume({
-                botSlug: targetBot,
-                taskId: task.id,
-                taskTitle: latestTask.title,
-                messageId: receipt.messageId,
-                expectedUpdatedAt: latestTask.updatedAt,
-              });
-            }
             const notice = t("chat.openTasks.resumeQueued", { title: latestTask.title });
             if (onNotify) onNotify(notice);
             else setError(notice);

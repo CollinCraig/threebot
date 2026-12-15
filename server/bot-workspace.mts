@@ -220,11 +220,20 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
   }
 
   async function cleanupBotOpenTasksFiles(slug: string, priorInstanceId: string | null): Promise<void> {
+    // Best-effort cleanup: instance rotation already isolates new Bots, so an unusual or legacy
+    // filesystem error must never abort Bot deletion/release before MCP token revocation.
     if (priorInstanceId) {
-      await deleteBotOpenTasks(effectiveOpenTasksDir, slug, priorInstanceId);
+      try {
+        await deleteBotOpenTasks(effectiveOpenTasksDir, slug, priorInstanceId);
+      } catch (error) {
+        console.warn(`[open-tasks] Failed to clean up open tasks for ${slug}:`, error instanceof Error ? error.message : error);
+      }
     }
-    // Also remove any legacy `<slug>.json` file from prior versions.
-    await deleteBotOpenTasks(effectiveOpenTasksDir, slug);
+    try {
+      await deleteBotOpenTasks(effectiveOpenTasksDir, slug);
+    } catch (error) {
+      console.warn(`[open-tasks] Failed to clean up legacy open tasks for ${slug}:`, error instanceof Error ? error.message : error);
+    }
   }
 
   function botDir(slug: string) {

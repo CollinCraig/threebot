@@ -398,7 +398,7 @@ test("Resume handles outbox-queued prompts: completes PATCH automatically on del
   assert.equal(requests.filter((r) => r.method === "PATCH").length, 1, "must automatically PATCH active once outbox delivers");
   assert.match(host.textContent ?? "", /In progress/);
 
-  // Case B: queued prompt fails in outbox -> drops receipt, does NOT PATCH
+  // Case B: queued prompt transiently fails in outbox -> stays paused, then Retry succeeds -> STILL settles PATCH to active!
   clearOutbox();
   notices = [];
   serverTasks = [{ ...samplePaused, status: "paused", updatedAt: "2026-12-15T10:10:00.000Z" }];
@@ -407,15 +407,47 @@ test("Resume handles outbox-queued prompts: completes PATCH automatically on del
   await act(async () => {
     buttons("Resume")[0]!.click();
   });
+  // First flush fails transiently -> must NOT flip task active yet
   await act(async () => {
     await flushOutbox(async () => { throw new Error("Still unreachable"); }, () => true, "thread-1");
     await Promise.resolve();
   });
   assert.equal(requests.filter((r) => r.method === "PATCH").length, patchesBeforeFail, "failed outbox message must not flip task active");
+  assert.match(host.textContent ?? "", /Paused/);
 
-  // Case C: queued prompt is discarded by user -> drops receipt, does NOT PATCH
+  // User retries outbox flush -> succeeds -> settlement was kept alive and now completes PATCH to active!
+  await act(async () => {
+    await flushOutbox(async () => {}, () => true, "thread-1");
+    await Promise.resolve();
+  });
+  assert.equal(requests.filter((r) => r.method === "PATCH").length, patchesBeforeFail + 1, "retrying a failed outbox message must still settle PATCH to active");
+  assert.match(host.textContent ?? "", /In progress/);
+
+  // Case C: queued prompt survives Bot switch / unmount -> outbox delivery STILL completes PATCH for original Bot!
   clearOutbox();
   notices = [];
+  serverTasks = [{ ...samplePaused, status: "paused", updatedAt: "2026-12-15T10:15:00.000Z" }];
+  await render({ working: false, saveSignal: "item-reset-switch:t11" });
+  const patchesBeforeSwitch = requests.filter((r) => r.method === "PATCH").length;
+  await act(async () => {
+    buttons("Resume")[0]!.click();
+  });
+  // Switch to another Bot before outbox drains
+  await render({ botSlug: "beta", working: false });
+  await act(async () => {
+    await flushOutbox(async () => {}, () => true, "thread-1");
+    await Promise.resolve();
+  });
+  assert.equal(requests.filter((r) => r.method === "PATCH").length, patchesBeforeSwitch + 1, "queued Resume must still PATCH original Bot after Bot switch");
+  assert.equal(requests.filter((r) => r.method === "PATCH").at(-1)?.url, "/api/bots/atlas/open-tasks/migrate-auth");
+  assert.equal(serverTasks[0]?.status, "active");
+
+  // Case D: queued prompt is explicitly discarded by user -> drops settlement, does NOT PATCH
+  clearOutbox();
+  notices = [];
+  serverTasks = [{ ...samplePaused, status: "paused", updatedAt: "2026-12-15T10:20:00.000Z" }];
+  await render({ botSlug: "atlas", working: false });
+  const patchesBeforeDiscard = requests.filter((r) => r.method === "PATCH").length;
   let queuedId = "";
   onResumeImpl = async (prompt, task, messageId) => {
     queuedId = messageId;
@@ -429,7 +461,7 @@ test("Resume handles outbox-queued prompts: completes PATCH automatically on del
     discardOutboxMessage(queuedId);
     await Promise.resolve();
   });
-  assert.equal(requests.filter((r) => r.method === "PATCH").length, patchesBeforeFail, "discarded outbox message must not flip task active");
+  assert.equal(requests.filter((r) => r.method === "PATCH").length, patchesBeforeDiscard, "discarded outbox message must not flip task active");
 });
 
 test("Resume aborts without dispatching chat work if fresh pre-check shows the task was already closed", async () => {
