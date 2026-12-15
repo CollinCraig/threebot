@@ -28,6 +28,8 @@ Your phone needs an HTTPS address for the computer. **Settings → Remote access
 
 More detail, including a shared failover address for several computers: [Self-hosting → Reaching it from your phone](self-hosting.md#reaching-it-from-your-phone).
 
+Not sure whether you need remote access, machine linking or node sync? [Remote connections](remote-connections.md) compares all three and walks through each one device by device.
+
 ## Install it on your phone
 
 - **iPhone or iPad:** open the link in **Safari**, tap **Share → Add to Home Screen**, and open Threebot from the new icon. Push needs iOS 16.4 or later and the Home Screen app. Full guide: [Mobile Setup — iOS](mobile-ios.md).

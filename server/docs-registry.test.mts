@@ -165,6 +165,49 @@ test("docs registry lists, searches, and reads canonical v0.2 docs offline", asy
   assert.equal(await registry.read("nonexistent-doc"), null);
 });
 
+test("remote-connections is bundled, categorized, searchable and readable through threebot_docs", async () => {
+  const registry = createDocsRegistry();
+  const doc = await registry.read("remote-connections");
+  assert.ok(doc, "docs/remote-connections.md is indexed");
+  assert.equal(doc.title, "Remote connections: phone access, linked machines and node sync");
+  assert.equal(doc.category, "Mobile");
+  assert.ok(doc.summary.length >= 60 && doc.summary.length <= 200, "a short, complete summary");
+  for (const heading of [
+    "The three connection types", "Glossary", "Walkthrough: your phone over Tailscale", "Walkthrough: a Mac and a Windows PC",
+    "Walkthrough: two Threebot nodes", "Troubleshooting", "Threebot unreachable (HTTP 502)", "Tailscale HTTPS certificates",
+    "Firewall and port checks", "Relay vs. private address",
+  ]) assert.ok(doc.headings.includes(heading), `has "${heading}"`);
+  for (const term of ["**Tailscale.**", "**Cloudflare tunnel.**", "**Gateway.**", "**Node.**", "**Join code.**", "**Pairing code.**", "**Direct vs. linked route.**"]) {
+    assert.ok(doc.content.includes(term), `the glossary defines ${term}`);
+  }
+  assert.match(doc.content, /t3 auth pairing create/u);
+  assert.match(doc.content, /THREEBOT_CLUSTER_PEER_ORIGINS/u);
+
+  for (const query of ["Threebot node sync failover join code", "direct vs linked route pairing code"]) {
+    const hits = await registry.search(query);
+    assert.equal(hits[0]?.slug, "remote-connections", `"${query}" finds the remote connections guide first`);
+  }
+  const unreachable = await registry.search("Threebot unreachable HTTP 502 gateway");
+  assert.ok(unreachable.slice(0, 3).some((hit) => hit.slug === "remote-connections"), "the HTTP 502 fix is among the top results");
+  // The existing guides still win their own searches.
+  assert.equal((await registry.search("iOS 16.4 Web Push Safari"))[0]?.slug, "mobile-ios");
+
+  const tools = createDocsTools();
+  const listed = JSON.parse(textOf(await tools("threebot_docs", { action: "list" }) as ToolResult)) as { docs: Array<{ slug: string }> };
+  assert.ok(listed.docs.some((entry) => entry.slug === "remote-connections"), "threebot_docs lists it");
+  const searched = JSON.parse(textOf(await tools("threebot_docs", { action: "search", query: "join code node sync", limit: 3 }) as ToolResult)) as { results: Array<{ slug: string }> };
+  assert.equal(searched.results[0]?.slug, "remote-connections", "threebot_docs search finds it");
+  const read = JSON.parse(textOf(await tools("threebot_docs", { action: "read", slug: "remote-connections" }) as ToolResult)) as { slug: string; content: string };
+  assert.equal(read.slug, "remote-connections");
+  assert.match(read.content, /On your other computer/u);
+  assert.match(BOT_DOCS_INSTRUCTIONS_SNIPPET, /node sync/u);
+
+  // Linked from the guides people already land on.
+  for (const guide of ["phone-access", "self-hosting", "troubleshooting"]) {
+    assert.match((await registry.read(guide))?.content ?? "", /\(remote-connections\.md/u, `${guide} links the remote connections guide`);
+  }
+});
+
 test("docs registry rejects path traversal slugs and symlinks", async (t) => {
   const registry = createDocsRegistry();
   for (const badSlug of TRAVERSAL_SLUGS) {

@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
 import { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Copy, Download, Globe, Monitor, Ellipsis, Share2, Sparkles } from "lucide-react";
@@ -7,7 +7,10 @@ import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
 import { WatchdogNotice } from "./WatchdogNotice";
 import { DateSep, ErrorLine, EventLine, FileCard, MessageTime, RetryableCard, RoutineReportLine, SubagentCard, ToolImage, useBotsByThread } from "./ChatRows";
-import { ToolCallGroup } from "./ToolCallGroup";
+import { isCanonicalAssetUrl, ToolCallGroup, type ToolImageResolver } from "./ToolCallGroup";
+import { assetKey, assetSource } from "../lib/assetCopies";
+import { workspaceAssetUrl } from "../lib/workspaceAssets";
+import { workspaceClient } from "../lib/workspaceTransport";
 import { DevServerPill } from "./DevServers";
 import { ComputerReturnButton } from "./ComputerDock";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
@@ -22,6 +25,8 @@ import { parseItemLink } from "../lib/projects";
 import { ChatMessageActions } from "./ChatMessageActions";
 import { ChatAttachmentList } from "./ChatAttachments";
 import { ChatComposer } from "./ChatComposer";
+import { OpenTasksBar, openTasksSaveSignature } from "./OpenTasksBar";
+import { outboxSnapshot, subscribeOutbox } from "../lib/outbox";
 import { ChatBanners } from "./ChatBanners";
 import { MessageImages } from "./ImageViewer";
 import { voiceChatSupported } from "./voiceSettings";
@@ -32,7 +37,7 @@ import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Menu, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
-import { botMainThreadKey, botReferenceKey, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { assetUrl, botMainThreadKey, botReferenceKey, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
 import { threadKey, threadTarget } from "../lib/t3";
 import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
@@ -334,6 +339,9 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     [working, archived, offline, data?.loaded, data?.stale, runs, items],
   );
   const verifiedFiles = useMemo(() => extractVerifiedOutputFiles(runs, items), [runs, items]);
+  const openTasksSaveSignal = useMemo(() => openTasksSaveSignature(items), [items]);
+  const outboxEntries = useSyncExternalStore(subscribeOutbox, outboxSnapshot, outboxSnapshot);
+  const hasQueuedOutbox = Boolean(threadId) && outboxEntries.some((item) => item.threadId === threadId);
 
   const { scroller, showJump, onScrollCapture, onUserScrollIntent, scrollToLatest, scrollToEntry, visibleEntries, hiddenCount, loadEarlier, revealEntry } = useChatScroll({ threadKey: threadId ?? `bot:${bot.slug}`, loaded: data?.loaded === true, stale: data?.stale === true, entries });
   // Revert to before one of your messages, T3 Code style: only on a live, idle, local conversation.
@@ -632,6 +640,20 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
 
       {threadId && !embedded && <SideChatPill bot={bot} parentThreadId={threadId} />}
       {voiceChat && threadId && <VoiceDock bot={identity === bot ? bot : { ...bot, ...identity }} threadId={threadId} observation={voiceObservation} onEnd={() => setVoiceChat(false)} onFail={() => { toast(t("chat.needsConnection")); setVoiceChat(false); }} />}
+      {threadId && !embedded && !isChild && !archived && (
+        <OpenTasksBar
+          botSlug={bot.slug}
+          working={working}
+          offline={offline}
+          queued={hasQueuedOutbox}
+          saveSignal={openTasksSaveSignal}
+          onResume={async (prompt, _task, messageId) => {
+            await sendMessage(bot.slug, prompt, [], threadId, messageId);
+            return outboxSnapshot().some((item) => item.id === messageId) ? "queued" : "delivered";
+          }}
+          onNotify={toast}
+        />
+      )}
       {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">{t("chat.archivedReadOnly")}</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} restoreTo={restoreTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat} onVoiceChat={async () => {
         if (!threadId || !voiceChatSupported()) return;
         // Fetch the dock while the microphone prompt is up.
@@ -791,8 +813,48 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
     case "unknown":
       return <UnknownItemLine entry={entry} threadId={threadId} />;
     case "tool-group":
-      return showToolActivity ? <ToolCallGroup entry={entry} /> : null;
+      return showToolActivity ? <ChatToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} /> : null;
   }
+});
+
+const ChatToolCallGroup = memo(function ChatToolCallGroup({
+  entry,
+  threadId,
+  onOpenFile,
+}: {
+  entry: Extract<Entry, { kind: "tool-group" }>;
+  threadId: string;
+  onOpenFile: (path: string) => void;
+}) {
+  const resolveImage = useCallback<ToolImageResolver>(
+    async (image) => {
+      if (image.kind === "workspace") {
+        const resource = { _tag: "workspace-file", threadId, path: image.path } as const;
+        return assetSource(
+          async () => {
+            workspaceClient(threadId);
+            const signed = await workspaceAssetUrl(resource);
+            if (!isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
+            return signed;
+          },
+          assetKey(resource, threadId),
+          { owner: `view:${threadId}` },
+        );
+      }
+      const resource = { _tag: "tool-output-image", threadId, itemId: image.itemId, index: image.index } as const;
+      return assetSource(
+        async () => {
+          const signed = await assetUrl(resource);
+          if (!isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
+          return signed;
+        },
+        assetKey(resource, threadId),
+        { owner: `view:${threadId}` },
+      );
+    },
+    [threadId],
+  );
+  return <ToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} resolveImage={resolveImage} />;
 });
 
 function BotReplyRow({

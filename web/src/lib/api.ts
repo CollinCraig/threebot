@@ -162,6 +162,25 @@ export type ProfileConnection = {
 };
 export type BotMapEdge = { from: string; to: string; count: number };
 
+export type OpenTaskStatus = "active" | "paused" | "done" | "cancelled";
+export type OpenTask = {
+  id: string;
+  title: string;
+  status: OpenTaskStatus;
+  lastVerified?: string;
+  nextStep?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+export type OpenTaskPatch = {
+  status?: OpenTaskStatus;
+  title?: string;
+  lastVerified?: string;
+  nextStep?: string;
+  reopen?: boolean;
+  expectedUpdatedAt?: string;
+};
+
 export type EditProfilePatch = {
   name?: string;
   color?: ProfileColor;
@@ -260,6 +279,10 @@ export const api = {
   saveCloudTranscription: (patch: CloudTranscriptionPatch) => req<CloudTranscription>("/api/voice/cloud", { method: "PUT", body: JSON.stringify(patch) }),
   bots: (signal?: AbortSignal) => req<{ bots: Bot[] }>("/api/bots", { signal }).then((r) => r.bots),
   botIdentities: (signal?: AbortSignal) => req<{ bots: Bot[] }>("/api/bot-identities", { signal }).then((r) => r.bots),
+  openTasks: (slug: string, signal?: AbortSignal) =>
+    req<{ tasks: OpenTask[]; available?: boolean; reason?: string }>(`/api/bots/${encodeURIComponent(slug)}/open-tasks`, { signal, cache: "no-store" }),
+  updateOpenTask: (slug: string, id: string, patch: OpenTaskPatch) =>
+    req<{ task: OpenTask; tasks: OpenTask[] }>(`/api/bots/${encodeURIComponent(slug)}/open-tasks/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
   createBot: (input: Partial<Bot> & { label?: string; instructions?: string }) => req<Bot>("/api/bots", { method: "POST", body: JSON.stringify(input) }),
   saveBot: (slug: string, patch: Partial<Bot>) => req<Bot>(`/api/bots/${slug}`, { method: "PUT", body: JSON.stringify(patch) }),
   setMainBot: (slug: string) => req<{ bots: Bot[] }>("/api/main-bot", { method: "PUT", body: JSON.stringify({ slug }) }),

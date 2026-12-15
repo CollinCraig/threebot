@@ -178,6 +178,8 @@ irm https://threebot.dev/install.ps1 | iex
 
 ## 6. Tailscale & Cloudflare Remote Access
 
+For gateway HTTP 502 errors between machines, node join codes and private vs. relay addresses, see [Remote connections → Troubleshooting](remote-connections.md#troubleshooting).
+
 ### Tailscale Serve issues
 
 - **"HTTPS is not enabled on your tailnet":** Turn on **MagicDNS** and **HTTPS Certificates** in [Tailscale Admin → DNS](https://login.tailscale.com/admin/dns), then retry **Settings → Remote access → Tailscale**.
@@ -186,7 +188,7 @@ irm https://threebot.dev/install.ps1 | iex
 
 ### Cloudflare Quick Tunnel & Cloudflare Access issues
 
-- **Quick tunnel won't start:** Set a Threebot password first (`threebot password` or **Settings → Remote access**). If `cloudflared` cannot connect, ensure outbound TCP/443 (HTTP/2) is allowed.
+- **Quick tunnel won't start:** Set a Threebot password first (`threebot password` or **Settings → Remote access**). If `cloudflared` cannot connect, ensure outbound TCP/7844 (HTTP/2) is allowed.
 - **Cloudflare Access rejects valid logins (`403` / sign-in loop):**
   - `CF_ACCESS_TEAM_DOMAIN` must be `<team>.cloudflareaccess.com` (no `https://`, no trailing slash).
   - `CF_ACCESS_AUD` must match the Application Audience (AUD) Tag from Zero Trust → Access → Applications.

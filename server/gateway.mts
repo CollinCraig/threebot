@@ -73,6 +73,8 @@ import { createImportRoutes } from "./routes/importers.mts";
 import { createClusterPeerRoutes, createMachineRoutes } from "./routes/machines.mts";
 import { createMcpRoutes } from "./routes/mcp.mts";
 import { createOAuthProxyRoutes } from "./routes/oauth-proxy.mts";
+import { resolveOpenTasksDir } from "./open-tasks.mts";
+import { createOpenTasksRoutes } from "./routes/open-tasks.mts";
 import { createProfileRoutes } from "./routes/profiles.mts";
 import { createReviewedActions } from "./reviewed-actions.mts";
 import { createReviewRoutes, reviewTools } from "./routes/reviewed-actions.mts";
@@ -362,10 +364,13 @@ const fileSnapshots = createFileSnapshots({
   log: (message, error) => console.error(message, error ?? ""),
 });
 
+const existingAdoptedDirs = (await readAdopted(cfg.botsRoot).catch(() => [])).map((entry) => entry.path);
+const openTasksDir = resolveOpenTasksDir(cfg.botsRoot, cfg.vaultKeyFile, dataRoot, existingAdoptedDirs);
+
 let provisioner: ReturnType<typeof startProvisioner> | null = null;
 const botWorkspace = createBotWorkspace({
   here, dataRoot, botsRoot: cfg.botsRoot, appDir, port: cfg.port, botMcpUrl: cfg.botMcpUrl, botMcpToken,
-  vaultKeyFile: cfg.vaultKeyFile, db, events, executorConfig, executorLabOn, environmentPool, projectsClient,
+  vaultKeyFile: cfg.vaultKeyFile, openTasksDir, db, events, executorConfig, executorLabOn, environmentPool, projectsClient,
   fileSnapshots, mcpTokenBroker, requireLocalT3, localEnvironmentId,
   shellThreads: (omitIdleSubagents, environmentId) => botEnvs.shellThreads(omitIdleSubagents, environmentId, { fresh: true }),
   listMachines: (opts) => cluster.machines.list(opts),
@@ -447,7 +452,7 @@ const actions = createReviewedActions({
 const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson });
 
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
-  appDir, appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
+  appDir, openTasksDir, appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
   settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, feedbackTools, draftTools: reviewTools(actions), recordAudit,
 });
 
@@ -688,6 +693,14 @@ const routineProgressRoutes = createRoutineProgressRoutes({
     .map(({ id, projectId, threadId, lastRunStatus }) => ({ id, projectId, threadId, lastRunStatus })),
   localEnvironmentId, readBody,
 });
+const openTasksRoutes = createOpenTasksRoutes({
+  stateDir: openTasksDir,
+  getBot: botWorkspace.getBot,
+  getInstanceId: botWorkspace.openTasksInstanceId,
+  localEnvironmentId,
+  readBody,
+  requireJson,
+});
 const catalogRoutes = createCatalogRoutes({ catalog: createCatalogService(), send, readBody, requireJson });
 const themeRoutes = createThemeRoutes({ send, readBody, requireJson });
 const docsRoutes = createDocsRoutes({ registry: docsRegistry, version, send });
@@ -840,7 +853,7 @@ const authenticatedHandlers = [
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
   readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
   settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle, externalMemoryRoutes.handle,
-  routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
+  routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, openTasksRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
   catalogRoutes.handle, themeRoutes.handle, docsRoutes.handle, oauthProxyRoutes.handle,
   memoryGuardRoutes.handle, fileSnapshotRoutes.handle, botSkillsRoutes.handle, botRoutes.handle,
 ];

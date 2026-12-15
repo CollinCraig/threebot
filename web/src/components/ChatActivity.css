@@ -41,8 +41,39 @@
 .chat-activity-steps > li[data-state="running"] .chat-activity-dot { background: var(--accent); }
 .chat-activity-steps > li[data-state="failed"] .chat-activity-dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--fg-muted); }
 .chat-activity-steps > li[data-state="running"] { color: var(--fg); }
-.chat-activity-detail { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; opacity: 0.85; }
+.chat-activity-step-title { overflow-wrap: anywhere; }
+.chat-activity-detail { display: block; font-size: 12px; opacity: 0.85; white-space: normal; overflow-wrap: anywhere; }
+.chat-activity-detail.is-mono { font-family: var(--font-mono); font-size: 11.5px; }
+.chat-activity-detail-toggle {
+  max-width: 100%;
+  padding: 1px 4px;
+  margin: 1px -4px 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-activity-detail-toggle:hover { background: var(--bg-hover); opacity: 1; }
+.chat-activity-detail-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.chat-activity-detail-toggle.is-expanded {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow-y: auto;
+  background: var(--bg-card);
+  padding: 4px 6px;
+  margin-inline: 0;
+  opacity: 1;
+}
 .chat-activity-detail-inline { opacity: 0.85; }
+.chat-activity-background-note { margin: 0; }
 
 /* Phones: a full-size target and room for the details. */
 @media (pointer: coarse) {

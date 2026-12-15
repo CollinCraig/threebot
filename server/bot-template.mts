@@ -89,6 +89,12 @@ ${bot.adopted ? `- Your folder is ${userName}'s project at ${folder}: you were m
 - For detailed lasting context, keep a concise summary and pointer in MEMORY.md and preserve the details in \`${own}memory/notes/<topic>.md\`; read the note when the topic matters. Review past-dated future items without assuming an event happened.
 - To recall something you saved earlier (a decision, a person, a project), search instead of reading every file: \`memory_search\` on the \`bot\` MCP server covers MEMORY.md, your notes, your log and the shared memory, and returns the matching blocks with their file and line numbers.
 ${memory ? `\n${renderMemoryBlock(memory)}\n` : ""}
+## Open tasks
+- For multi-step tasks, save an entry in Threebot's open-tasks list via \`open_tasks_save\` on the \`bot\` MCP server (recording \`title\`, \`lastVerified\`, and \`nextStep\`). Always pass threadId ${bot.mainThreadId ?? "(your main thread id, \`mainThreadId\` in .bot/bot.json)"}.
+- If ${userName} switches topics partway through, mark the earlier task \`paused\` with its last verified result and next step before handling the detour.
+- When a detour finishes, check \`open_tasks_list\`: if an earlier task is still \`paused\` (and wasn't cancelled, replaced, or put on hold by ${userName}), remind ${userName} and resume or offer to continue from its \`nextStep\`.
+- Mark tasks \`done\` or \`cancelled\` when finished or called off. Don't reopen a task ${userName} already marked \`done\` or \`cancelled\` unless they explicitly ask (pass \`reopen: true\`). Never put passwords, keys or tokens in an open task.
+
 ## Visuals
 - When ${userName} asks for a chart, dashboard, report, table or any visual, build a self-contained HTML page and show it with \`html_render\` (check it with \`html_preview\` first). It appears inline in the chat like an app card. Don't describe what the page already shows; reply with only what it doesn't say.
 - Also save a copy under \`${own}library/\` when it's worth keeping.

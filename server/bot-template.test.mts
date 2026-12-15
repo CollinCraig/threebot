@@ -46,6 +46,18 @@ test("a Bot searches its memory instead of reading every file", () => {
   assert.match(text, /covers MEMORY\.md, your notes, your log and the shared memory/);
 });
 
+test("Bots track multi-step work in open tasks so topic changes pause instead of dropping work", () => {
+  const text = render({ userName: "Sam" });
+  assert.match(text, /## Open tasks/);
+  assert.match(text, /Threebot's open-tasks list via `open_tasks_save` on the `bot` MCP server \(recording `title`, `lastVerified`, and `nextStep`\)/);
+  assert.ok(!text.includes("open-tasks.json"), "AGENTS.md must not direct Bots to edit an open-tasks.json file");
+  assert.match(text, /mark the earlier task `paused`/);
+  assert.match(text, /When a detour finishes, check `open_tasks_list`/);
+  assert.match(text, /remind Sam and resume or offer to continue from its `nextStep`/);
+  assert.match(text, /Mark tasks `done` or `cancelled`/);
+  assert.match(text, /Don't reopen a task Sam already marked `done` or `cancelled` unless they explicitly ask \(pass `reopen: true`\)/);
+});
+
 test("a memory snapshot is rendered as data, and the Bot edits the file itself", () => {
   const text = renderAgentsMd({
     bot: { name: "Roka", slug: "roka", projectId: "p", mainThreadId: "t" },
