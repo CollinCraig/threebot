@@ -1,6 +1,7 @@
 // Bot token usage: a small ledger the gateway appends to every 15 minutes from Bot thread
 // projections, and the two API shapes Settings › Usage reads. Counts only — no prompts, no
 // thread titles, no transcript paths leave this file.
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -25,10 +26,21 @@ export type UsageProjection = {
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:@/[\]-]{0,99}$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const SOURCES = new Set<string>(["you", "routine", "bot"]);
+const LEGACY_ID_MAX = 200;
+const MAX_KEY_LENGTH = 500;
+const HASHED_KEY = /^sha256\.([0-9a-f]{64})\.[0-9a-f]{64}$/;
+const legacyKeys = new WeakMap<UsageEntry, string>();
 const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 const cost = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
-const text = (value: unknown, max: number) => typeof value === "string" && value ? value.slice(0, max) : null;
+const nonEmptyString = (value: unknown): string | null => typeof value === "string" && value.length > 0 ? value : null;
 const cleanModel = (value: unknown) => typeof value === "string" && MODEL.test(value) ? value : null;
+const sha256 = (value: string) => createHash("sha256").update(Buffer.from(value, "utf16le")).digest("hex");
+const hashedUsageKey = (threadId: string, rawTurnId: string | null, attemptId: string | null, completedAt: string) => {
+  const pair = rawTurnId !== null
+    ? `id\0${threadId.length}:${threadId}\0${rawTurnId}`
+    : `fallback\0${threadId.length}:${threadId}\0${(attemptId ?? "").length}:${attemptId ?? ""}\0${completedAt}`;
+  return `sha256.${sha256(threadId)}.${sha256(pair)}`;
+};
 
 /** YYYY-MM-DD of an instant in a zone; an unusable zone falls back to UTC. */
 export function dayIn(timeZone: string | undefined, ms: number): string {
@@ -54,11 +66,23 @@ export function usageDays(days: number, timeZone: string | undefined, now = Date
  */
 export function turnsFromProjection(projection: UsageProjection | null | undefined, { bot, timeZone }: { bot: string; timeZone?: string }): UsageEntry[] {
   if (!projection || !Array.isArray(projection.providerTurns)) return [];
-  const threadId = text(projection.thread?.id, 200) ?? text(projection.threadId, 200);
+  const threadId = nonEmptyString(projection.thread?.id) ?? nonEmptyString(projection.threadId);
   if (!threadId) return [];
-  const runOfAttempt = new Map((projection.attempts ?? []).map((attempt) => [text(attempt.id, 200), text(attempt.runId, 200)]).filter(([id]) => id) as [string, string | null][]);
-  const runOfId = new Map((projection.runs ?? []).map((run) => [text(run.id, 200), run]).filter(([id]) => id) as [string, NonNullable<UsageProjection["runs"]>[number]][]);
-  const messageOfId = new Map((projection.messages ?? []).map((message) => [text(message.id, 200), message]).filter(([id]) => id) as [string, NonNullable<UsageProjection["messages"]>[number]][]);
+  const runOfAttempt = new Map<string, string | null>();
+  for (const attempt of Array.isArray(projection.attempts) ? projection.attempts : []) {
+    const id = nonEmptyString(attempt?.id);
+    if (id) runOfAttempt.set(id, nonEmptyString(attempt?.runId));
+  }
+  const runOfId = new Map<string, NonNullable<UsageProjection["runs"]>[number]>();
+  for (const run of Array.isArray(projection.runs) ? projection.runs : []) {
+    const id = nonEmptyString(run?.id);
+    if (id) runOfId.set(id, run);
+  }
+  const messageOfId = new Map<string, NonNullable<UsageProjection["messages"]>[number]>();
+  for (const message of Array.isArray(projection.messages) ? projection.messages : []) {
+    const id = nonEmptyString(message?.id);
+    if (id) messageOfId.set(id, message);
+  }
   const entries: UsageEntry[] = [];
   for (const turn of projection.providerTurns) {
     if (!turn || typeof turn !== "object") continue;
@@ -68,22 +92,33 @@ export function turnsFromProjection(projection: UsageProjection | null | undefin
     if (u.usageStatus === "unavailable" || u.localCommand === true) continue;
     const completedAt = typeof turn.completedAt === "string" && Number.isFinite(Date.parse(turn.completedAt)) ? turn.completedAt : null;
     if (!completedAt) continue;
-    const attemptId = text(turn.runAttemptId, 200);
-    const run = runOfId.get(attemptId ? runOfAttempt.get(attemptId) ?? "" : "");
-    const message = run ? messageOfId.get(text(run.userMessageId, 200) ?? "") : undefined;
+    const attemptId = nonEmptyString(turn.runAttemptId);
+    const runId = attemptId ? runOfAttempt.get(attemptId) ?? null : null;
+    const run = runId ? runOfId.get(runId) : undefined;
+    const userMessageId = run ? nonEmptyString(run.userMessageId) : null;
+    const message = userMessageId ? messageOfId.get(userMessageId) : undefined;
     const source: UsageSource = message?.scheduledTaskId != null && typeof message.scheduledTaskId === "string" ? "routine"
       : message?.createdBy === "agent" || message?.creationSource === "server" ? "bot" : "you";
     const reported = Array.isArray(u.models) ? u.models.map(cleanModel).filter((m): m is string => !!m) : [];
     const model = reported.length === 1 ? reported[0] : reported.length > 1 ? "multiple"
       : cleanModel(run?.modelSelection?.model) ?? "unknown";
-    const id = text(turn.id, 200) ?? `${attemptId ?? ""}:${completedAt}`;
-    entries.push({
-      key: `${threadId}:${id}`, day: dayIn(timeZone, Date.parse(completedAt)), bot: bot.slice(0, 100), source, model,
+    const rawTurnId = nonEmptyString(turn.id);
+    const id = rawTurnId ?? `${attemptId ?? ""}:${completedAt}`;
+    const plainKey = threadId.length <= LEGACY_ID_MAX && id.length <= LEGACY_ID_MAX ? `${threadId}:${id}` : null;
+    const key = plainKey && plainKey.length <= MAX_KEY_LENGTH ? plainKey : hashedUsageKey(threadId, rawTurnId, attemptId, completedAt);
+    const entry: UsageEntry = {
+      key, day: dayIn(timeZone, Date.parse(completedAt)), bot: bot.slice(0, 100), source, model,
       // T3's inputTokens already include cache reads and writes; `input` is the uncached part, as in T3's usage summary.
       input: Math.max(0, count(u.inputTokens) - count(u.cachedInputTokens) - count(u.cacheCreationTokens)) + count(u.otherUsage?.inputTokens),
       cached: count(u.cachedInputTokens), cacheWrite: count(u.cacheCreationTokens),
       output: count(u.outputTokens) + count(u.otherUsage?.outputTokens),
-    });
+    };
+    if (!plainKey || plainKey.length > MAX_KEY_LENGTH) {
+      const legacyId = rawTurnId ? rawTurnId.slice(0, LEGACY_ID_MAX) : `${(attemptId ?? "").slice(0, LEGACY_ID_MAX)}:${completedAt}`;
+      const legacyKey = `${threadId.slice(0, LEGACY_ID_MAX)}:${legacyId}`;
+      if (legacyKey !== key && legacyKey.length <= MAX_KEY_LENGTH) legacyKeys.set(entry, legacyKey);
+    }
+    entries.push(entry);
   }
   return entries;
 }
@@ -105,7 +140,7 @@ export function nextScanWatermark(previous: number, results: readonly { updatedA
 const validEntry = (value: unknown): value is UsageEntry => {
   if (!value || typeof value !== "object") return false;
   const e = value as UsageEntry;
-  return typeof e.key === "string" && e.key.length > 0 && e.key.length <= 500
+  return typeof e.key === "string" && e.key.length > 0 && e.key.length <= MAX_KEY_LENGTH
     && typeof e.day === "string" && DAY.test(e.day)
     && typeof e.bot === "string" && e.bot.length > 0 && e.bot.length <= 100
     && typeof e.source === "string" && SOURCES.has(e.source)
@@ -121,19 +156,59 @@ export function usageEntryFilter(
   sharedProjects: ReadonlyMap<string, string>,
   threads: ReadonlyMap<string, { projectId?: string | null; owner?: string }>,
 ): (entry: UsageEntry) => boolean {
+  type ThreadInfo = { projectId?: string | null; owner?: string };
+  let threadsByHash: Map<string, ThreadInfo> | null = null;
+  let legacyLongThreads: Map<string, ThreadInfo[]> | null = null;
   return (entry) => {
     const project = sharedProjects.get(entry.bot);
     if (!project) return true;
-    let thread: { projectId?: string | null; owner?: string } | undefined;
+    const hashed = HASHED_KEY.exec(entry.key);
+    if (hashed) {
+      if (!threadsByHash) {
+        threadsByHash = new Map();
+        for (const [id, info] of threads) threadsByHash.set(sha256(id), info);
+      }
+      const thread = threadsByHash.get(hashed[1]!);
+      return !thread || thread.projectId !== project || thread.owner === entry.bot;
+    }
+    let thread: ThreadInfo | undefined;
+    let bestLen = -1;
     // Thread IDs may include colons. Use the longest known prefix before the turn ID.
     for (let i = entry.key.indexOf(":"); i >= 0; i = entry.key.indexOf(":", i + 1)) {
-      thread = threads.get(entry.key.slice(0, i)) ?? thread;
+      const hit = threads.get(entry.key.slice(0, i));
+      if (hit) { thread = hit; bestLen = i; }
+    }
+    if (bestLen >= LEGACY_ID_MAX && thread) {
+      return thread.projectId !== project || thread.owner === entry.bot;
+    }
+    // Unmigrated legacy entries truncated thread IDs at 200 characters (longer than any <200 match).
+    if (entry.key.length > LEGACY_ID_MAX && entry.key[LEGACY_ID_MAX] === ":") {
+      if (!legacyLongThreads) {
+        legacyLongThreads = new Map();
+        for (const [id, info] of threads) {
+          if (id.length <= LEGACY_ID_MAX) continue;
+          const prefix = id.slice(0, LEGACY_ID_MAX);
+          const list = legacyLongThreads.get(prefix);
+          if (list) list.push(info);
+          else legacyLongThreads.set(prefix, [info]);
+        }
+      }
+      const matches = legacyLongThreads.get(entry.key.slice(0, LEGACY_ID_MAX));
+      if (matches) return !matches.every((t) => t.projectId === project && t.owner !== entry.bot);
     }
     return !thread || thread.projectId !== project || thread.owner === entry.bot;
   };
 }
 
-const PRUNE_DAYS = 90 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const PRUNE_DAYS = 90 * DAY_MS;
+const sameLegacyTurn = (existing: UsageEntry, incoming: UsageEntry): boolean =>
+  existing.input === incoming.input
+  && existing.cached === incoming.cached
+  && existing.cacheWrite === incoming.cacheWrite
+  && existing.output === incoming.output
+  && Math.abs(Date.parse(existing.day) - Date.parse(incoming.day)) <= 2 * DAY_MS
+  && (existing.bot === incoming.bot || (existing.source === incoming.source && existing.model === incoming.model));
 
 export function createUsageLedger({ file, now = Date.now }: { file: string; now?: () => number }) {
   let state: UsageLedgerFile | null = null;
@@ -161,9 +236,17 @@ export function createUsageLedger({ file, now = Date.now }: { file: string; now?
     async add(entries: readonly UsageEntry[]) {
       const s = await load();
       const byKey = new Map(s.entries.map((entry) => [entry.key, entry]));
-      for (const entry of entries) if (validEntry(entry)) byKey.set(entry.key, entry);
-      // An entry's key is the record that its turn was counted, so it goes when the entry does.
       const cutoff = new Date(now() - PRUNE_DAYS).toISOString().slice(0, 10);
+      const freshEntries = entries.filter((entry) => validEntry(entry) && entry.day >= cutoff);
+      // Supersede obsolete legacy 200-char truncated keys once on first ingestion of a matching hashed entry.
+      for (const entry of freshEntries) {
+        const legacyKey = legacyKeys.get(entry);
+        if (!legacyKey || legacyKey === entry.key || byKey.has(entry.key)) continue;
+        const existing = byKey.get(legacyKey);
+        if (existing && sameLegacyTurn(existing, entry)) byKey.delete(legacyKey);
+      }
+      for (const entry of freshEntries) byKey.set(entry.key, entry);
+      // An entry's key is the record that its turn was counted, so it goes when the entry does.
       s.entries = [...byKey.values()].filter((entry) => entry.day >= cutoff);
     },
     save: async () => {
