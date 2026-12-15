@@ -11,7 +11,7 @@ import { isCanonicalAssetUrl, ToolCallGroup, type ToolImageResolver } from "./To
 import { assetKey, assetSource } from "../lib/assetCopies";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { workspaceClient } from "../lib/workspaceTransport";
-import { DevServerPill, runningServers, useDevServers } from "./DevServers";
+import { DevServerPill } from "./DevServers";
 import { ComputerReturnButton } from "./ComputerDock";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
 import { MessageReviews, ReviewCards } from "./MessageReviews";
@@ -50,7 +50,7 @@ import { markdownBlocks } from "../lib/streamingMarkdown";
 import { ownConversationRoutines, readRoutineReports, reportKey, routineThreadKey, type RoutineReport } from "../lib/routineReports";
 import { threadMode } from "../lib/routines";
 import { getTriggerDisplayModelName } from "../lib/modelTraits";
-import { SideChatPill, SideChatSheet } from "./SideChat";
+import { SideChatPill, SideChatSheet, SideChatsButton } from "./SideChat";
 import { ContextMeter, type ContextUsage } from "./ContextMeter";
 import { detectEmptyTurnFromTranscript } from "../lib/turnRecovery";
 import type { VerifiedOutputFile } from "./TurnRecovery";
@@ -268,8 +268,6 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const archived = useApp((s) => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId);
   const settings = useApp((s) => s.settings);
   const botsByThread = useBotsByThread(threadId);
-  // The title only gives up room when the dev server pill actually takes it.
-  const hasDevServers = runningServers(useDevServers(bot)).length > 0;
   const vault = useApp((s) => s.vault);
   const vaultSites = useMemo(() => Object.fromEntries((vault ?? []).flatMap((i) => (i.type === "login" ? [[i.id, i.domain || i.title]] : []))), [vault]);
   const [openFile, setOpenFile] = useState<{ path: string; itemId?: string } | null>(null);
@@ -520,30 +518,35 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     <section className="chat-view relative flex h-full min-w-0 flex-1 flex-col bg-chat">
       <div className="contents" inert={!!exchangeBot}>
       <span className="sr-only" role="status">{jumpStatus}</span>
-      {!embedded && <header className="chat-header pointer-events-none absolute inset-x-0 top-0 z-10 flex h-[52px] items-center justify-center bg-gradient-to-b from-[var(--bg-chat)] from-50% to-transparent px-3">
-        {(onBack || isChild) && (
-          <IconButton onClick={isChild ? () => selectThread(bot, shell?.lineage.parentThreadId ?? bot.mainThreadId ?? threadId) : onBack} className="chat-back pointer-events-auto absolute left-2" aria-label={isChild ? t("chat.backToParentThread") : t("common.back")}>
-            <ChevronLeft size={24} />
-          </IconButton>
-        )}
-        <button onClick={() => setDetailsOpen(!detailsOpen)} onPointerEnter={preloadDetails} onFocus={preloadDetails} className={clsx("chat-title pointer-events-auto flex h-8 items-center gap-2 rounded-full border border-line bg-chat/80 pr-3.5 pl-1.5 backdrop-blur hover:bg-hover", hasDevServers ? "max-w-[35%] max-sm:max-w-[55%]" : "max-w-[55%]")} title={detailsOpen ? t("common.hideDetails") : t("chat.viewDetails")} aria-expanded={detailsOpen} aria-description={detailsOpen ? t("common.hideDetails") : t("chat.showDetails")}>
+      {!embedded && <header className="chat-header pointer-events-none absolute inset-x-0 top-0 z-10 flex h-[52px] items-center gap-2 bg-gradient-to-b from-[var(--bg-chat)] from-50% to-transparent px-3">
+        <div className="chat-header-start flex min-w-max flex-1 items-center">
+          {(onBack || isChild) && (
+            <IconButton onClick={isChild ? () => selectThread(bot, shell?.lineage.parentThreadId ?? bot.mainThreadId ?? threadId) : onBack} className="chat-back pointer-events-auto shrink-0" aria-label={isChild ? t("chat.backToParentThread") : t("common.back")}>
+              <ChevronLeft size={24} />
+            </IconButton>
+          )}
+        </div>
+        <button onClick={() => setDetailsOpen(!detailsOpen)} onPointerEnter={preloadDetails} onFocus={preloadDetails} className="chat-title pointer-events-auto flex h-8 min-w-0 shrink items-center gap-2 rounded-full border border-line bg-chat/80 pr-3.5 pl-1.5 backdrop-blur hover:bg-hover" title={detailsOpen ? t("common.hideDetails") : t("chat.viewDetails")} aria-expanded={detailsOpen} aria-description={detailsOpen ? t("common.hideDetails") : t("chat.showDetails")}>
           <ActivityAvatar threadId={threadId} status={status} shape={identity.shape} color={identity.color} picture={identity.avatarImage} petdex={identity.avatarPetdex} animation={identity.avatarAnimation} size={24} />
           <span className="chat-title-text min-w-0"><span className="chat-title-name flex min-w-0 items-center gap-1.5 text-[13.5px]"><span className="truncate">{identity.name}</span>{threadId && threadTarget(threadId).environmentId && <MachineBadge environmentId={threadTarget(threadId).environmentId!} />}</span>{statusText && <span className="chat-status block truncate text-[11px] text-muted">{statusText}</span>}</span>
           <ChevronDown size={13} aria-hidden="true" className={clsx("shrink-0 text-muted transition-transform", detailsOpen && "rotate-180")} />
         </button>
-        <div className="chat-header-actions pointer-events-auto absolute right-3 flex items-center gap-1">
-          {contextUsage && threadId && !archived && (
-            <ContextMeter
-              usage={contextUsage}
-              disabled={offline || working}
-              onCompact={() => sendMessage(bot.slug, "/compact", [], threadId)}
-              // Same as the composer's Start fresh: its next message opens a new session in this chat.
-              onStartFresh={canStartFresh(threadId) ? () => chatDraft(bot, threadId).setFresh(true) : undefined}
-            />
-          )}
-          <ComputerReturnButton bot={bot} />
-          <DevServerPill bot={bot} />
-          <ChatActions key={threadId ?? bot.slug} bot={bot} threadId={threadId} archived={archived} offline={offline} />
+        <div className="chat-header-end flex min-w-max flex-1 items-center justify-end">
+          <div className="chat-header-actions pointer-events-auto flex shrink-0 items-center gap-1">
+            {contextUsage && threadId && !archived && (
+              <ContextMeter
+                usage={contextUsage}
+                disabled={offline || working}
+                onCompact={() => sendMessage(bot.slug, "/compact", [], threadId)}
+                // Same as the composer's Start fresh: its next message opens a new session in this chat.
+                onStartFresh={canStartFresh(threadId) ? () => chatDraft(bot, threadId).setFresh(true) : undefined}
+              />
+            )}
+            <ComputerReturnButton bot={bot} />
+            <DevServerPill bot={bot} />
+            {threadId && !archived && <SideChatsButton bot={bot} threadId={threadId} compact={detailsOpen} />}
+            <ChatActions key={threadId ?? bot.slug} bot={bot} threadId={threadId} archived={archived} offline={offline} />
+          </div>
         </div>
       </header>}
 
@@ -635,7 +638,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
         </button>
       )}
 
-      {threadId && !embedded && <SideChatPill parentThreadId={threadId} />}
+      {threadId && !embedded && <SideChatPill bot={bot} parentThreadId={threadId} />}
       {voiceChat && threadId && <VoiceDock bot={identity === bot ? bot : { ...bot, ...identity }} threadId={threadId} observation={voiceObservation} onEnd={() => setVoiceChat(false)} onFail={() => { toast(t("chat.needsConnection")); setVoiceChat(false); }} />}
       {threadId && !embedded && !isChild && !archived && (
         <OpenTasksBar
