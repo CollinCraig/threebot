@@ -3,7 +3,7 @@ import type { AvatarDefinition } from "open-bot-avatar";
 import { mountAvatar, type AvatarOptions, type CanvasMaterial } from "open-bot-avatar/dom";
 import type { AvatarOptions as LegacyOptions } from "open-bot-avatar-legacy/dom";
 import { botColor, fillInk, type AvatarState } from "../lib/character";
-import { isLegacyDefinition, legacyObjectMood, objectColors, objectLook, resolvedObjectColor } from "../lib/objectAvatars";
+import { isLegacyDefinition, isolateMaterialSubrect, legacyObjectMood, objectColors, objectLook, resolvedObjectColor } from "../lib/objectAvatars";
 import { useApp } from "../store";
 import { avatarMaterial, type AvatarMaterialName } from "../../../shared/avatar-material.mts";
 
@@ -11,9 +11,16 @@ import { avatarMaterial, type AvatarMaterialName } from "../../../shared/avatar-
 // can stall scrolling, so smaller objects keep their material as a still the renderer paints once.
 const LIVE_FROM = 56;
 const EYE = "var(--bot-eye-bg, var(--bg-chat))";
+const materialCache: Partial<Record<"fluffy" | "glass", Promise<CanvasMaterial>>> = {};
+function cachedMaterial(name: "fluffy" | "glass", load: () => Promise<CanvasMaterial>): Promise<CanvasMaterial> {
+  return (materialCache[name] ??= load().then(isolateMaterialSubrect).catch((error) => {
+    delete materialCache[name];
+    throw error;
+  }));
+}
 const loadMaterial = {
-  fluffy: () => import("open-bot-avatar/materials/fluffy").then(({ fluffy }) => fluffy),
-  glass: () => import("open-bot-avatar/materials/glass").then(({ glass }) => glass),
+  fluffy: () => cachedMaterial("fluffy", () => import("open-bot-avatar/materials/fluffy").then(({ fluffy }) => fluffy)),
+  glass: () => cachedMaterial("glass", () => import("open-bot-avatar/materials/glass").then(({ glass }) => glass)),
 };
 
 // Drawing an avatar is slow on a phone, so list-size ones take turns once the list is on screen.

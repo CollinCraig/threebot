@@ -17,7 +17,7 @@ const bundle = await buildOnce({
 });
 const entry = entryChunk(bundle);
 assert.ok(entry, "test bundle has an entry point");
-const { DRAWING_RULES, drawingDescription, drawingModel, drawingOf, drawingsOf, drawingPending, drawingPrompt, drawingResult, drawingTitle, fastDrawingModel, fixPrompt, importDefinition, isAvatarDrawing, isObjectShape, legacyValidatorRevision, loadLegacyValidator, subscribeLegacyValidator, OBJECT_AVATARS, objectDefinition, objectLook, objectShape, parseDrawing, safeDefinition, sideChatsOf } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
+const { DRAWING_RULES, drawingDescription, drawingModel, drawingOf, drawingsOf, drawingPending, drawingPrompt, drawingResult, drawingTitle, fastDrawingModel, fixPrompt, importDefinition, isAvatarDrawing, isObjectShape, isolateMaterialSubrect, legacyValidatorRevision, loadLegacyValidator, subscribeLegacyValidator, OBJECT_AVATARS, objectDefinition, objectLook, objectShape, parseDrawing, safeDefinition, sideChatsOf } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
 
 const fox = { version: 1, id: "fox", name: "Fox", body: { path: "M20 20 H80 V80 H20 Z" }, eyes: { x: 50, y: 46, spacing: 15, scale: 1 } };
 
@@ -177,4 +177,63 @@ test("an option is pending until its run finishes; a reply that doesn't validate
   assert.equal(failed.status, "failed", "only one fix");
   assert.equal(failed.retry, undefined);
   assert.equal(drawingResult(thread, [], one).retry, "The model finished without an avatar.");
+});
+
+test("isolateMaterialSubrect passes full-canvas renders through and copies strict sub-rects 1:1 into an exact canvas", () => {
+  const calls: Array<{ op: string; args: unknown[]; smoothing?: boolean }> = [];
+  let created = 0;
+  const fakeScratch = {
+    width: 0,
+    height: 0,
+    getContext(kind: string) {
+      if (kind !== "2d") return null;
+      return {
+        imageSmoothingEnabled: true,
+        clearRect(...args: unknown[]) { calls.push({ op: "clearRect", args }); },
+        drawImage(...args: unknown[]) { calls.push({ op: "drawImage", args, smoothing: this.imageSmoothingEnabled }); },
+      };
+    },
+  };
+  const sharedCanvas = { width: 171, height: 171 };
+  let nextResult: Record<string, unknown> | null = null;
+  const base = {
+    id: "fluffy",
+    margin: 3,
+    render() { return nextResult; },
+  };
+  const wrapped = isolateMaterialSubrect(base, () => { created++; return fakeScratch; });
+  assert.equal(wrapped.id, "fluffy");
+  assert.equal(wrapped.margin, 3);
+
+  // Null fallback passes straight through without allocating a scratch canvas.
+  assert.equal(wrapped.render({}, {}, {}, 1), null);
+  assert.equal(created, 0);
+
+  // Full-canvas image returns as-is with zero copy.
+  const full = { canvas: sharedCanvas, x: 0, y: 0, size: 171, cx: 50, cy: 50, radius: 71 };
+  nextResult = full;
+  assert.equal(wrapped.render({}, {}, {}, 1.2), full);
+  assert.equal(created, 0);
+
+  // Strict lower-left sub-rect copies 1:1 with smoothing disabled into an exact 86x86 canvas.
+  const sub = { canvas: sharedCanvas, x: 0, y: 85, size: 86, cx: 50, cy: 50, radius: 71 };
+  nextResult = sub;
+  const isolated = wrapped.render({}, {}, {}, 0.6);
+  assert.equal(created, 1);
+  assert.equal(isolated.canvas, fakeScratch);
+  assert.equal(isolated.x, 0);
+  assert.equal(isolated.y, 0);
+  assert.equal(isolated.size, 86);
+  assert.equal(fakeScratch.width, 86);
+  assert.equal(fakeScratch.height, 86);
+  assert.deepEqual(calls, [{ op: "drawImage", args: [sharedCanvas, 0, 85, 86, 86, 0, 0, 86, 86], smoothing: false }]);
+
+  // Reusing the same size clears the scratch canvas and does not allocate another one.
+  calls.length = 0;
+  wrapped.render({}, {}, {}, 0.6);
+  assert.equal(created, 1);
+  assert.deepEqual(calls, [
+    { op: "clearRect", args: [0, 0, 86, 86] },
+    { op: "drawImage", args: [sharedCanvas, 0, 85, 86, 86, 0, 0, 86, 86], smoothing: false },
+  ]);
 });
