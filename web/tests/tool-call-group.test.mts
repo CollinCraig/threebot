@@ -794,24 +794,28 @@ test("raw logs are lazy, enforce traversal budgets, and redact secrets inside JS
   assert.doesNotMatch(paddedJsonRaw, /sk-padded-secret/);
   assert.doesNotMatch(paddedJsonRaw, /sk-broken-secret/);
   assert.match(paddedJsonRaw, /"apiKey": "\[redacted\]"/);
-  assert.match(paddedJsonRaw, /"brokenPadded": "\[omitted: unparsed JSON payload\]"/);
+  assert.match(paddedJsonRaw, /"brokenPadded": "\[omitted: embedded JSON\]"/);
 
-  // Ordinary bracket-prefixed log lines stay intact (never misclassified as unparsed JSON arrays).
+  // Ordinary bracket-prefixed log lines (including `[2026-12-15] Build complete [cached]`) stay intact,
+  // and plain bracketed scalar values like `INFO pin=[123456] status=ok` are masked cleanly.
   const bracketLogsRaw = toolCalls.formatRawToolItem({
     info: "[INFO] Build complete",
     err: "[ERROR] Failed to connect",
-    dated: "[2026-12-15] Server ready",
+    dated: "[2026-12-15] Build complete [cached]",
+    pinBracket: "INFO pin=[123456] status=ok",
     withEmbedded: '[INFO] Done {"tokens":["fixture-token"]}',
     jsonArray: '   [ {"apiKey": "sk-arr-secret"} ]',
     truncatedArray: '  [{"apiKey": "sk-arr-trunc',
   });
   assert.match(bracketLogsRaw, /"\[INFO\] Build complete"/);
   assert.match(bracketLogsRaw, /"\[ERROR\] Failed to connect"/);
-  assert.match(bracketLogsRaw, /"\[2026-12-15\] Server ready"/);
+  assert.match(bracketLogsRaw, /"\[2026-12-15\] Build complete \[cached\]"/);
+  assert.doesNotMatch(bracketLogsRaw, /123456/);
+  assert.match(bracketLogsRaw, /"INFO pin=\[redacted\] status=ok"/);
   assert.doesNotMatch(bracketLogsRaw, /fixture-token/);
   assert.doesNotMatch(bracketLogsRaw, /sk-arr-secret/);
   assert.doesNotMatch(bracketLogsRaw, /sk-arr-trunc/);
-  assert.match(bracketLogsRaw, /"truncatedArray": "\[omitted: unparsed JSON payload\]"/);
+  assert.match(bracketLogsRaw, /"truncatedArray": "  \[omitted: embedded JSON\]"/);
 
   // Embedded JSON objects/arrays (including array values like "tokens":["fixture-token"]) and Bearer/token pairs
   // inside plain log lines are parsed/redacted once (no double-redaction of already-sanitized JSON); truncated embedded JSON fails closed.
@@ -851,14 +855,14 @@ test("raw logs are lazy, enforce traversal budgets, and redact secrets inside JS
   assert.doesNotMatch(oversizedKeyRaw, /oversized-key-val/);
   assert.match(oversizedKeyRaw, /"\[redacted\]"/);
 
-  // Malformed/truncated JSON-like strings fail closed instead of falling back to partial regex redaction.
+  // Malformed/truncated JSON-like strings fail closed without leaking secrets or non-string pins.
   const malformedRaw = toolCalls.formatRawToolItem({
     input: '{"apiKey": "sk-truncated-secret", "pin": 9876, "token": "tok-truncated',
   });
   assert.doesNotMatch(malformedRaw, /sk-truncated-secret/);
   assert.doesNotMatch(malformedRaw, /9876/);
   assert.doesNotMatch(malformedRaw, /tok-truncated/);
-  assert.match(malformedRaw, /\[omitted: unparsed JSON payload\]/);
+  assert.match(malformedRaw, /\[omitted: embedded JSON\]/);
 
   // Oversized JSON-like strings fail closed without leaking secrets or parsing huge payloads.
   const hugeJson = `{"secret": 999888, "pad": "${"hello world ".repeat(25_000)}"}`;

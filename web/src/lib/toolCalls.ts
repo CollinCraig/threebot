@@ -541,7 +541,7 @@ function redactPlainTextSegment(segment: string): string {
   }
   if (out.includes("=") || out.includes(":")) {
     out = out.replace(
-      /\b([A-Za-z_][A-Za-z0-9_.-]{1,40})(\s*[=:]\s*)(?:Basic\s+)?(\[redacted\]|[^\s"',;}\]&]+)/g,
+      /\b([A-Za-z_][A-Za-z0-9_.-]{1,40})(\s*[=:]\s*)(?:Basic\s+)?(\[redacted\]|\[[^\]\s"']+\]|[^\s"',;}\]&]+)/g,
       (match, key: string, sep: string, val: string) =>
         SECRET_KEY_RE.test(key) && val !== "[redacted]" ? `${key}${sep}[redacted]` : match,
     );
@@ -551,7 +551,8 @@ function redactPlainTextSegment(segment: string): string {
 
 /**
  * Redacts embedded credentials on an already length-bounded plain string:
- * - Embedded JSON objects/arrays (`INFO {"tokens":["..."]}`) are parsed and recursively sanitized once.
+ * - Embedded JSON objects (`{...}`) and arrays of objects (`[{...}]`) are parsed and recursively sanitized once.
+ * - Plain bracketed scalars (e.g. `pin=[123456]`) stay in the plain-text segment so `pin=` redaction masks them.
  * - Non-JSON prefix/suffix segments around embedded JSON receive plain-text credential redaction only,
  *   avoiding double-redaction of already-sanitized JSON output.
  */
@@ -566,29 +567,32 @@ function redactPlainStringSecrets(text: string): string {
       const end = findBalancedJsonEnd(text, i);
       if (end !== -1) {
         const candidate = text.slice(i, end + 1);
-        try {
-          const parsed: unknown = JSON.parse(candidate);
-          if (parsed && typeof parsed === "object") {
-            out += redactPlainTextSegment(text.slice(plainStart, i));
-            const budget: SanitizeBudget = { chars: RAW_STRING_LIMIT, nodes: 120, truncated: false };
-            const sanitized = sanitizeRaw(parsed, 0, "", budget, new WeakSet());
-            out += JSON.stringify(sanitized);
-            i = end + 1;
-            plainStart = i;
-            continue;
-          }
-        } catch {
-          if ((ch === "{" && (candidate.includes(":") || SECRET_KEY_RE.test(candidate))) || (ch === "[" && SECRET_KEY_RE.test(candidate))) {
-            out += redactPlainTextSegment(text.slice(plainStart, i));
-            out += "[omitted: embedded JSON]";
-            i = end + 1;
-            plainStart = i;
-            continue;
+        const isEmbeddedCandidate = ch === "{" || candidate.includes("{");
+        if (isEmbeddedCandidate) {
+          try {
+            const parsed: unknown = JSON.parse(candidate);
+            if (parsed && typeof parsed === "object") {
+              out += redactPlainTextSegment(text.slice(plainStart, i));
+              const budget: SanitizeBudget = { chars: RAW_STRING_LIMIT, nodes: 120, truncated: false };
+              const sanitized = sanitizeRaw(parsed, 0, "", budget, new WeakSet());
+              out += JSON.stringify(sanitized);
+              i = end + 1;
+              plainStart = i;
+              continue;
+            }
+          } catch {
+            if ((ch === "{" && (candidate.includes(":") || SECRET_KEY_RE.test(candidate))) || (ch === "[" && SECRET_KEY_RE.test(candidate))) {
+              out += redactPlainTextSegment(text.slice(plainStart, i));
+              out += "[omitted: embedded JSON]";
+              i = end + 1;
+              plainStart = i;
+              continue;
+            }
           }
         }
       } else {
         const rest = text.slice(i);
-        if (ch === "{" || /^\[\s*[\[{"']/.test(rest) || SECRET_KEY_RE.test(rest)) {
+        if (ch === "{" || (ch === "[" && rest.includes("{"))) {
           out += redactPlainTextSegment(text.slice(plainStart, i));
           out += "[omitted: embedded JSON]";
           return out;
@@ -622,9 +626,9 @@ function sanitizeJsonLikeString(
       return sanitizeRaw(parsed, depth + 1, "", budget, seen);
     }
   } catch {
-    // Fail closed: standalone JSON-like payloads that cannot be parsed & recursively redacted are omitted.
-    budget.truncated = true;
-    return "[omitted: unparsed JSON payload]";
+    // Fits within parse budget but is not valid JSON (e.g. `[2026-12-15] Build complete [cached]`):
+    // fall through to plain-text & embedded-JSON redaction instead of omitting non-JSON logs.
+    return undefined;
   }
   return undefined;
 }
