@@ -332,6 +332,48 @@ test("a late failed read after a 409 can't undo a newer finished sign-in either"
   } finally { await act(async () => root.unmount()); }
 });
 
+test("a late failed read after a 409 can't hide the new step the live updates brought", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const GET = "/api/t3/providers/auth/auth-1";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  script[START] = [{ body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } }];
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    let release: () => void = () => {};
+    script[GET] = [{ status: 503, body: { error: "T3 Code couldn't do that right now." }, gate: new Promise<void>((resolve) => { release = resolve; }) }];
+    script[COMPLETE] = [{ status: 409, body: { error: "The sign-in page changed. Check it and paste again." } }];
+    await type(input("Paste the code"), "Zq81x#st4te");
+    await submit(input("Paste the code"));
+    // The live updates bring the replacement step (same session, still waiting).
+    current = session("waiting", oauth({ callbackKind: "url", interactionId: "u1" }), { updatedAt: 2 });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); await flush(); });
+    assert.equal(input("Address the sign-in page ended on").value, "");
+    await act(async () => { release(); await flush(); });
+    const card = document.querySelector('[data-provider="codex"]')!;
+    assert.ok(card.querySelector('input[aria-label="Address the sign-in page ended on"]'), "the new step stays");
+    assert.equal(card.querySelector("[role=alert]"), null);
+    assert.ok(![...card.querySelectorAll("button")].some((candidate) => candidate.textContent === "Try again"));
+  } finally { await act(async () => root.unmount()); }
+});
+
+test("an identical update while a submit is open doesn't hide that submit's failure", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  script[START] = [{ body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } }];
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    let release: () => void = () => {};
+    script[COMPLETE] = [{ status: 400, body: { error: "Invalid code" }, gate: new Promise<void>((resolve) => { release = resolve; }) }];
+    await type(input("Paste the code"), "Zq81x#st4te");
+    await submit(input("Paste the code"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); await flush(); }); // a poll repeats the same step
+    await act(async () => { release(); await flush(); });
+    assert.equal(document.querySelector("[role=alert]")?.textContent, "That didn't work. Check the code and try again.");
+  } finally { await act(async () => root.unmount()); }
+});
+
 test("a failed sign-in offers T3's other methods, and a provider T3 can't sign in to shows the manual steps", async () => {
   const methods = [{ id: "chatgpt", name: "ChatGPT", type: "agent" }, { id: "apiKey", name: "API key", type: "credentials" }];
   script[START] = [

@@ -167,10 +167,15 @@ export function ProviderConnect({
   const announced = useRef(false);
   /** The sign-in this card shows now (null when none), and whether the card is still mounted. */
   const shown = useRef<ProviderAuthSession | null>(null);
+  /** Bumped whenever what's shown actually changes (a repeated identical update leaves it alone). */
+  const shownVersion = useRef(0);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; stopWatching.current?.(); }; }, []);
 
   const show = (session: ProviderAuthSession) => {
+    const prev = shown.current;
+    if (!prev || prev.id !== session.id || prev.status !== session.status || prev.updatedAt !== session.updatedAt || prev.error !== session.error
+      || JSON.stringify(prev.step) !== JSON.stringify(session.step)) shownVersion.current++;
     shown.current = session;
     setState({ kind: "session", session });
     if (session.status === "signed-in" && !announced.current) { announced.current = true; onConnected?.(provider.id); }
@@ -187,21 +192,23 @@ export function ProviderConnect({
   };
   /**
    * An answer to something this card asked: like `showIfCurrent`, it lands only on the sign-in it was
-   * for, while that sign-in is unfinished. A late answer or failure (the live updates may have reached
-   * "Connected" meanwhile) changes nothing.
+   * for, while that sign-in is unfinished. A failure is shown only if nothing shown has changed since the
+   * request started: if the live updates moved on (a new step, "Connected"), the late failure is about a
+   * screen the user no longer sees, and changes nothing.
    */
   const run = async (work: () => Promise<{ session: ProviderAuthSession } | null>, fixedError?: string) => {
-    const forSession = shown.current?.id;
+    const version = shownVersion.current;
     try { const result = await work(); if (result) showIfCurrent(result.session); setAnswer(""); }
     catch (error) {
       const now = shown.current;
-      if (!mounted.current || (forSession !== undefined && (!now || now.id !== forSession || finished(now)))) return;
+      if (!mounted.current || version !== shownVersion.current || (now && finished(now))) return;
       setState({ kind: "error", message: fixedError ?? (error instanceof Error ? error.message : "That didn't work. Try again.") });
     }
   };
   const start = async (methodId?: string) => {
     setAnswer("");
     shown.current = null;
+    shownVersion.current++;
     setState({ kind: "busy" });
     announced.current = false;
     try {
