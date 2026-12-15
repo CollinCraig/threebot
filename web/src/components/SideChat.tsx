@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { MessageCircle, MessageCirclePlus, Plus, Trash2, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { IconButton } from "./ui";
-import { bringBackSideChat, closeSideChat, deleteSideChat, isSideChatForkInFlight, openSideChat, startSideChat, toast, useApp } from "../store";
+import { bringBackSideChat, closeSideChat, deleteSideChat, openSideChat, startSideChat, toast, useApp } from "../store";
 import { bringBackRun, canStartSideChat, DEFAULT_SIDE_CHAT_TITLE, isArchivedBot, sideChatSignals, sideChatState, sideChatsOf, threadBusy, type SideChatState } from "../lib/sideChats";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT, type MessageKey, type TranslateFn } from "../i18n";
@@ -56,9 +56,9 @@ export function computePopoverPlacement(
   const openAbove = desired > spaceBelow && (desired <= spaceAbove || spaceAbove > spaceBelow);
   const maxHeight = Math.min(viewportCap, openAbove ? spaceAbove : spaceBelow);
   const renderedHeight = naturalHeight > 0 ? Math.min(naturalHeight, maxHeight) : maxHeight;
-  const top = openAbove
-    ? Math.max(minTop, rect.top - POPOVER_GAP - renderedHeight)
-    : Math.max(minTop, Math.min(rect.bottom + POPOVER_GAP, Math.max(minTop, maxBottom - renderedHeight)));
+  const maxTop = Math.max(minTop, maxBottom - renderedHeight);
+  const rawTop = openAbove ? rect.top - POPOVER_GAP - renderedHeight : rect.bottom + POPOVER_GAP;
+  const top = Math.max(minTop, Math.min(rawTop, maxTop));
   return { left, top, width, maxHeight };
 }
 
@@ -139,6 +139,7 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose }: {
 
   // Below the anchor, right-aligned with it; above it when there is no room below (the pill over the composer).
   useLayoutEffect(() => {
+    let raf = 0;
     const place = () => {
       const boxEl = box.current;
       const rowsEl = boxEl?.querySelector<HTMLElement>(".side-chat-rows");
@@ -154,15 +155,21 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose }: {
       };
       setPlacement(computePopoverPlacement(anchor?.getBoundingClientRect(), viewport, naturalHeight));
     };
+    const onViewportChange = () => {
+      place();
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(place);
+    };
     place();
-    window.addEventListener("resize", place);
+    window.addEventListener("resize", onViewportChange);
     const vv = window.visualViewport;
-    vv?.addEventListener("resize", place);
-    vv?.addEventListener("scroll", place);
+    vv?.addEventListener("resize", onViewportChange);
+    vv?.addEventListener("scroll", onViewportChange);
     return () => {
-      window.removeEventListener("resize", place);
-      vv?.removeEventListener("resize", place);
-      vv?.removeEventListener("scroll", place);
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", onViewportChange);
+      vv?.removeEventListener("resize", onViewportChange);
+      vv?.removeEventListener("scroll", onViewportChange);
     };
   }, [anchor, chats.length]);
 
@@ -249,6 +256,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   const t = useT();
   const shell = useApp((s) => s.threads[threadId]);
   const parent = useApp((s) => s.threads[parentThreadId]);
+  const forkPending = useApp((s) => Boolean(s.pendingSideChatForks[threadId]));
   const runs = useApp((s) => s.threadData[threadId]?.runs);
   const chats = useSideChats(parentThreadId);
   const on = useSideChatsOn(parentThreadId, bot);
@@ -274,13 +282,13 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
       seenThread.current = threadId;
       return;
     }
-    if (seenThread.current === threadId || (parent && !isSideChatForkInFlight(threadId))) {
+    if (seenThread.current === threadId || (parent && !forkPending)) {
       const state = useApp.getState();
       const next = sideChatsOf(state.threads, parentThreadId, state.deletingSideChats).find((chat) => chat.id !== threadId);
       if (next) openSideChat(parentThreadId, next.id);
       else closeSideChat();
     }
-  }, [shell, parent, threadId, parentThreadId]);
+  }, [shell, parent, forkPending, threadId, parentThreadId]);
   // Delete asks again for each side chat.
   useEffect(() => { setConfirming(false); }, [threadId]);
 

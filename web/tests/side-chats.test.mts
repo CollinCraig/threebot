@@ -43,7 +43,7 @@ const side = (patch = {}) => thread({ lineage: { parentThreadId: "main", relatio
 beforeEach(() => {
   mock.restoreAll();
   storage.clear();
-  useApp.setState({ runtimeFeatures: { sideChats: true }, selected: null, selectedThreadId: null, page: null, selectedRoom: null, exchangeBotSlug: null, deletingSideChats: {}, threads: { main: thread({ id: "main" }) }, bots: { roka: { slug: "roka", mainThreadId: "main" } }, historicalBots: {}, sideChat: null });
+  useApp.setState({ runtimeFeatures: { sideChats: true }, selected: null, selectedThreadId: null, page: null, selectedRoom: null, exchangeBotSlug: null, deletingSideChats: {}, pendingSideChatForks: {}, threads: { main: thread({ id: "main" }) }, bots: { roka: { slug: "roka", mainThreadId: "main" } }, historicalBots: {}, sideChat: null });
 });
 
 test("/side and /btw open a side chat, and nothing else does", () => {
@@ -311,6 +311,67 @@ test("/side returns true once the message is sent even if the user navigated awa
   assert.equal(await pending, true, "returns true so ChatComposer does not restore an already-sent /side command");
   assert.equal(useApp.getState().sideChat, null, "does not overwrite navigation to Ada");
   assert.deepEqual(sent.filter((command) => command.type === "thread.delete"), [], "does not discard the sent side chat");
+});
+
+test("overlapping deletes refcount deletingSideChats so an earlier settle never clears a pending delete", async () => {
+  const resolvers: (() => void)[] = [];
+  mock.method(t3, "dispatch", async (command) => {
+    if (command.type === "thread.delete") await new Promise<void>((resolve) => { resolvers.push(resolve); });
+    return { sequence: 1 };
+  });
+  useApp.setState((s) => ({
+    threads: { ...s.threads, x: side({ id: "x" }) },
+    sideChat: { parentThreadId: "main", threadId: "x" },
+  }));
+  // Cleanup delete #1 starts on close.
+  closeSideChat();
+  assert.equal(useApp.getState().deletingSideChats.x, true);
+  // Explicit delete #2 overlaps with cleanup delete #1.
+  const explicit = deleteSideChat("x");
+  assert.equal(resolvers.length, 2);
+
+  // First delete settles: guard must stay active until the second delete also settles.
+  resolvers[0]!();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(useApp.getState().deletingSideChats.x, true, "still guarded while second delete is pending");
+  openSideChat("main", "x");
+  assert.equal(useApp.getState().sideChat, null);
+
+  // Second delete settles: now the guard clears.
+  resolvers[1]!();
+  await explicit;
+  assert.equal(useApp.getState().deletingSideChats.x, undefined);
+});
+
+test("slow fork stays intact when user opens it and switches to a sibling tab on the same parent", async () => {
+  const sent = [];
+  let finishFork!: () => void;
+  let forkedId = "";
+  mock.method(t3, "dispatch", async (command) => {
+    sent.push(command);
+    if (command.type === "thread.fork") {
+      forkedId = command.targetThreadId;
+      useApp.setState((s) => ({ threads: { ...s.threads, [forkedId]: side({ id: forkedId }) } }));
+      await new Promise<void>((resolve) => { finishFork = resolve; });
+    }
+    return { sequence: 1 };
+  });
+  useApp.setState((s) => ({
+    selected: "roka",
+    threads: { ...s.threads, sibling: side({ id: "sibling" }) },
+  }));
+  const pending = startSideChat({ slug: "roka", mainThreadId: "main" }, "main");
+  await new Promise((resolve) => setImmediate(resolve));
+  // User opens the arrived fork and then switches to a sibling tab in the same parent's sheet.
+  openSideChat("main", forkedId);
+  openSideChat("main", "sibling");
+  finishFork();
+  await pending;
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: "sibling" });
+  assert.deepEqual(sent.filter((command) => command.type === "thread.delete"), [], "never discards while sheet stays on same parent");
+  // Closing the sheet later cleans up the abandoned empty fork normally.
+  closeSideChat();
+  assert.ok(sent.some((command) => command.type === "thread.delete" && command.threadId === forkedId && command.onlyIfUnused === true));
 });
 
 test("closing only ever removes an unused side chat", async () => {

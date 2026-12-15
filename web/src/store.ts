@@ -120,7 +120,6 @@ export {
   loadArchivedThreads,
   loadOlderDone,
   startSideChat,
-  isSideChatForkInFlight,
   openSideChat,
   closeSideChat,
   bringBackSideChat,

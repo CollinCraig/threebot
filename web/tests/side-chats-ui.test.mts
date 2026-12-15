@@ -74,7 +74,7 @@ beforeEach(() => {
     return { sequence: 1 };
   });
   mock.method(t3, "call", async () => ({}));
-  useApp.setState({ runtimeFeatures: { sideChats: true }, selected: "roka", selectedThreadId: null, page: null, selectedRoom: null, exchangeBotSlug: null, detailsOpen: false, deletingSideChats: {}, threads: { main: shell("main") }, threadData: {}, bots: { roka: bot }, historicalBots: {}, sideChat: null });
+  useApp.setState({ runtimeFeatures: { sideChats: true }, selected: "roka", selectedThreadId: null, page: null, selectedRoom: null, exchangeBotSlug: null, detailsOpen: false, deletingSideChats: {}, pendingSideChatForks: {}, threads: { main: shell("main") }, threadData: {}, bots: { roka: bot }, historicalBots: {}, sideChat: null });
 });
 afterEach(async () => {
   for (const root of roots) await act(async () => { root.unmount(); });
@@ -516,6 +516,17 @@ test("SideChatSheet recovers on mount when its selected side chat was deleted wh
   await settle();
   assert.equal(useApp.getState().sideChat, null);
   assert.equal(container.querySelector(".side-chat-sheet"), null);
+
+  // Reactive pendingSideChatForks: waits while fork is pending, then recovers as soon as it settles.
+  await setThreads({ b: side("b", { title: "Surviving" }) });
+  await act(async () => { useApp.setState({ pendingSideChatForks: { pendingFork: true }, sideChat: { parentThreadId: "main", threadId: "pendingFork" } }); });
+  container = await render(h(Host));
+  await settle();
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: "pendingFork" }, "waits while fork is in flight");
+  await act(async () => { useApp.setState({ pendingSideChatForks: {} }); });
+  await settle();
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: "b" }, "recovers immediately once fork settles");
+  assert.equal(container.querySelector(".side-chat-title")?.textContent, "Surviving");
 });
 
 test("SideChatsPopover respects visualViewport height and offsetTop and updates on visualViewport resize/scroll", async () => {
@@ -530,15 +541,32 @@ test("SideChatsPopover respects visualViewport height and offsetTop and updates 
   assert.equal(above.maxHeight, 336);
   assert.ok(above.top + above.maxHeight <= 404);
 
-  // Live DOM updates when window.visualViewport fires resize/scroll.
+  // Off-screen anchor below shrunk visualViewport (e.g. behind iOS keyboard): top strictly clamped within [minTop, maxBottom - height].
+  const offBottom = computePopoverPlacement({ top: 750, bottom: 782, right: 320 }, { width: 390, height: 400, offsetTop: 0, offsetLeft: 0 }, 200);
+  assert.equal(offBottom.top, 192);
+  assert.ok(offBottom.top + 200 <= 392, "popover never sits behind the keyboard");
+
+  // Off-screen anchor above visualViewport: top strictly clamped to offsetTop + margin.
+  const offTop = computePopoverPlacement({ top: -100, bottom: -56, right: 320 }, { width: 390, height: 420, offsetTop: 60, offsetLeft: 0 }, 200);
+  assert.equal(offTop.top, 68);
+  assert.ok(offTop.top + 200 <= 472);
+
+  // Live DOM updates when window.visualViewport fires resize/scroll, including post-frame anchor shift via rAF.
   const originalVV = Object.getOwnPropertyDescriptor(window, "visualViewport");
+  const originalRaf = globalThis.requestAnimationFrame;
+  const originalCancelRaf = globalThis.cancelAnimationFrame;
   const vv = Object.assign(new window.EventTarget(), { width: 390, height: 800, offsetTop: 0, offsetLeft: 0 });
   Object.defineProperty(window, "visualViewport", { configurable: true, value: vv });
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrameId = 1;
+  Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, value: (cb: FrameRequestCallback) => { const id = nextFrameId++; frames.set(id, cb); return id; } });
+  Object.defineProperty(globalThis, "cancelAnimationFrame", { configurable: true, value: (id: number) => { frames.delete(id); } });
   try {
     await setThreads({ a: side("a", { title: "One" }), b: side("b", { title: "Two" }) });
     const container = await render(h(SideChatsButton, { bot, threadId: "main" }));
     const trigger = container.querySelector<HTMLButtonElement>(".side-chats-trigger")!;
-    trigger.getBoundingClientRect = () => ({ top: 10, bottom: 54, left: 280, right: 360, width: 80, height: 44, x: 280, y: 10, toJSON() {} });
+    let anchorTop = 10;
+    trigger.getBoundingClientRect = () => ({ top: anchorTop, bottom: anchorTop + 44, left: 280, right: 360, width: 80, height: 44, x: 280, y: anchorTop, toJSON() {} });
     await click(trigger);
     const box = popover()!;
     assert.equal(box.style.maxHeight, "420px");
@@ -552,6 +580,14 @@ test("SideChatsPopover respects visualViewport height and offsetTop and updates 
     assert.equal(box.style.maxHeight, "252px");
     assert.equal(box.style.top, "60px");
 
+    // App shell repositions anchor on the next frame: rAF re-measurement updates placement cleanly.
+    anchorTop = 36;
+    await act(async () => {
+      for (const [id, cb] of Array.from(frames)) { frames.delete(id); cb(16); }
+    });
+    assert.equal(box.style.top, "86px");
+    assert.equal(box.style.maxHeight, "226px");
+
     // Visual viewport scrolls further: popover recomputes on scroll event too.
     await act(async () => {
       vv.offsetTop = 80;
@@ -559,6 +595,8 @@ test("SideChatsPopover respects visualViewport height and offsetTop and updates 
     });
     assert.equal(box.style.top, "88px");
   } finally {
+    Object.defineProperty(globalThis, "requestAnimationFrame", { configurable: true, value: originalRaf });
+    Object.defineProperty(globalThis, "cancelAnimationFrame", { configurable: true, value: originalCancelRaf });
     if (originalVV) Object.defineProperty(window, "visualViewport", originalVV);
     else delete (window as unknown as { visualViewport?: unknown }).visualViewport;
   }

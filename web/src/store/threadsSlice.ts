@@ -720,24 +720,42 @@ let sideChatStarting = false;
 let sideChatGeneration = 0;
 let sheetSideChatsParent: string | null = null;
 const sheetSideChats = new Set<string>();
-const inFlightSideChatForks = new Set<string>();
+const deletingSideChatCounts = new Map<string, number>();
 
-/** True while `startSideChat` is still finishing a newly forked side chat's arrival. */
-export function isSideChatForkInFlight(threadId: string) {
-  return inFlightSideChatForks.has(threadId);
+function setSideChatForkPending(threadId: string, pending: boolean) {
+  set((s) => {
+    if (pending) {
+      if (s.pendingSideChatForks[threadId]) return s;
+      return { pendingSideChatForks: { ...s.pendingSideChatForks, [threadId]: true } };
+    }
+    if (!s.pendingSideChatForks[threadId]) return s;
+    const next = { ...s.pendingSideChatForks };
+    delete next[threadId];
+    return { pendingSideChatForks: next };
+  });
 }
 
 function setSideChatDeleting(threadId: string, deleting: boolean) {
-  set((s) => {
-    if (deleting) {
-      if (s.deletingSideChats[threadId]) return s;
-      return { deletingSideChats: { ...s.deletingSideChats, [threadId]: true } };
+  if (deleting) {
+    const count = (deletingSideChatCounts.get(threadId) ?? 0) + 1;
+    deletingSideChatCounts.set(threadId, count);
+    if (count === 1) {
+      set((s) => (s.deletingSideChats[threadId] ? s : { deletingSideChats: { ...s.deletingSideChats, [threadId]: true } }));
     }
-    if (!s.deletingSideChats[threadId]) return s;
-    const next = { ...s.deletingSideChats };
-    delete next[threadId];
-    return { deletingSideChats: next };
-  });
+    return;
+  }
+  const prev = deletingSideChatCounts.get(threadId) ?? 0;
+  if (prev <= 1) {
+    deletingSideChatCounts.delete(threadId);
+    set((s) => {
+      if (!s.deletingSideChats[threadId]) return s;
+      const next = { ...s.deletingSideChats };
+      delete next[threadId];
+      return { deletingSideChats: next };
+    });
+  } else {
+    deletingSideChatCounts.set(threadId, prev - 1);
+  }
 }
 
 function closeMobileDetails() {
@@ -775,11 +793,11 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
   const startExchange = initial.exchangeBotSlug;
   const startSideChat = initial.sideChat;
   const threadId = uuid();
-  inFlightSideChatForks.add(threadId);
+  setSideChatForkPending(threadId, true);
   let promptSent = false;
   const shouldKeep = () => promptSent || get().sideChat?.threadId === threadId || hasLocalDraft(threadId);
   const discard = () => {
-    if (shouldKeep()) return;
+    if (shouldKeep() || get().deletingSideChats[threadId]) return;
     setSideChatDeleting(threadId, true);
     void t3.dispatch({ type: "thread.delete", threadId, onlyIfUnused: true })
       .catch(() => {})
@@ -805,7 +823,12 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
       promptSent = true;
     }
     if (!sameContext()) {
-      if (!shouldKeep()) discard();
+      const sheetStillOnParent = get().sideChat?.parentThreadId === parentThreadId;
+      if (sheetStillOnParent) {
+        if (sheetSideChatsParent === parentThreadId) sheetSideChats.add(threadId);
+      } else if (!shouldKeep()) {
+        discard();
+      }
       return promptSent || get().sideChat?.threadId === threadId;
     }
     const previous = get().sideChat;
@@ -830,7 +853,7 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
     toast(error instanceof Error ? error.message : "Couldn't start a side chat");
     return false;
   } finally {
-    inFlightSideChatForks.delete(threadId);
+    setSideChatForkPending(threadId, false);
     sideChatStarting = false;
   }
 }
