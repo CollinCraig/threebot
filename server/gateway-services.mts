@@ -41,6 +41,18 @@ function combineExtras(...sources: (ExtraTools | null)[]): ExtraTools | null {
   };
 }
 
+export function selectUniqueBotByThread<T extends { mainThreadId?: string | null }>(
+  bots: readonly T[],
+  threadId: string,
+): T | null {
+  const matches = bots.filter((b) => b.mainThreadId === threadId);
+  if (matches.length === 0) return null;
+  if (matches.length > 1) {
+    throw new Error("Multiple Bots are registered to the same main thread.");
+  }
+  return matches[0]!;
+}
+
 export function createGatewayMcpServices({
   appDir,
   openTasksDir,
@@ -111,8 +123,11 @@ export function createGatewayMcpServices({
   const botTools = createBotTools({
     vault,
     async findBotByThread(threadId: string) {
-      const bot = (await botWorkspace.listBots()).find((b) => b.mainThreadId === threadId) ?? null;
+      const bot = selectUniqueBotByThread(await botWorkspace.listBots(), threadId);
       return bot ? { ...bot, openTasksInstanceId: botWorkspace.openTasksInstanceId(bot.slug) } : null;
+    },
+    async mainThreadOf(slug: string) {
+      return (await botWorkspace.getBot(slug))?.mainThreadId ?? null;
     },
     listTabs: listServerTabs,
     typeIntoTab,

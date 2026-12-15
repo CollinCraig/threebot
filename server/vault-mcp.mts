@@ -32,6 +32,8 @@ export interface ExtraTools {
 export interface BotToolsDeps {
   vault: Vault;
   findBotByThread: (threadId: string) => Promise<BotRef | null>;
+  /** The main thread of the Bot a bearer belongs to, so a delegated thread's lineage is read on that Bot's machine. */
+  mainThreadOf?: (slug: string) => Promise<string | null>;
   /** The server-browser tabs a thread owns. `via` is the Bot's main thread, which says which machine to ask. */
   listTabs: (threadId: string, via?: string) => Promise<BrowserTab[]>;
   typeIntoTab: (input: { threadId: string; tabId: string; text: string; via?: string }) => Promise<unknown>;
@@ -175,7 +177,7 @@ function toolJson(value: unknown): ToolResult {
  * `extra` adds more tools to the same server (the Projects board): { tools, call(name, args, { botFor }) },
  * or a function returning that or null, asked on every request, so a switched-off feature's tools are neither listed nor callable.
  */
-export function createBotTools({ vault, findBotByThread, listTabs, typeIntoTab, threadLineage, secretsDir, tokenDir, log = () => {}, secretFileTtlMs = SECRET_FILE_TTL_MS, sweepIntervalMs, now = () => Date.now(), extra: extraTools = null }: BotToolsDeps) {
+export function createBotTools({ vault, findBotByThread, mainThreadOf, listTabs, typeIntoTab, threadLineage, secretsDir, tokenDir, log = () => {}, secretFileTtlMs = SECRET_FILE_TTL_MS, sweepIntervalMs, now = () => Date.now(), extra: extraTools = null }: BotToolsDeps) {
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const removeLater = (file: string, ms: number) => {
     const timer = setTimeout(() => { timers.delete(timer); void fs.rm(file, { force: true }).catch(() => {}); }, Math.max(0, ms));
@@ -280,15 +282,34 @@ export function createBotTools({ vault, findBotByThread, listTabs, typeIntoTab, 
     const threadId = args.threadId;
     if (typeof threadId !== "string" || !threadId) throw new Error("threadId is required: pass your main thread id from AGENTS.md.");
     const named = typeof args.tabThreadId === "string" && args.tabThreadId ? args.tabThreadId : null;
-    let bot = await findBotByThread(threadId);
+    const lookupOwner = async (id: string): Promise<BotRef | null> => {
+      try {
+        return await findBotByThread(id);
+      } catch {
+        throw new Error("Couldn't verify which Bot owns that threadId. Check Bot registrations and pass your main thread id from AGENTS.md (or mainThreadId in .bot/bot.json).");
+      }
+    };
+    let bot = await lookupOwner(threadId);
     let main = threadId;
-    if (!bot && threadLineage) {
-      // A delegated thread passed its own id: the Bot is the one whose main thread is above it.
+    if (!bot && threadLineage && auth.botSlug && mainThreadOf) {
+      // A delegated thread passed its own id. Start from the calling Bot's main thread: it says which
+      // machine knows the thread, so a Bot active on another machine works too.
+      let ownMain: string | null;
+      try {
+        ownMain = await mainThreadOf(auth.botSlug);
+      } catch {
+        throw new Error("Couldn't verify your Bot's main thread. Pass your main thread id from AGENTS.md (or mainThreadId in .bot/bot.json).");
+      }
+      const owner = typeof ownMain === "string" && ownMain ? await lookupOwner(ownMain) : null;
+      if (owner && owner.slug === auth.botSlug && await descends(threadId, ownMain!, ownMain!)) { bot = owner; main = ownMain!; }
+    } else if (!bot && threadLineage) {
+      // Legacy shared bearer (no botSlug), or callers without mainThreadOf: resolve local lineage only,
+      // and never probe another Bot's machine when a scoped botSlug is present.
       const lineage = await threadLineage(threadId).catch(() => null);
       for (const candidate of [lineage?.rootThreadId, lineage?.parentThreadId]) {
         if (!candidate || bot) continue;
-        const owner = await findBotByThread(candidate);
-        if (owner && await descends(threadId, candidate, candidate)) { bot = owner; main = candidate; }
+        const owner = await lookupOwner(candidate);
+        if (owner && (!auth.botSlug || owner.slug === auth.botSlug) && await descends(threadId, candidate, candidate)) { bot = owner; main = candidate; }
       }
     }
     if (!bot) throw new Error("That threadId isn't a Bot's main conversation or one it started. Pass your main thread id from AGENTS.md (or mainThreadId in .bot/bot.json).");
