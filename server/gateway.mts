@@ -73,6 +73,7 @@ import { createImportRoutes } from "./routes/importers.mts";
 import { createClusterPeerRoutes, createMachineRoutes } from "./routes/machines.mts";
 import { createMcpRoutes } from "./routes/mcp.mts";
 import { createOAuthProxyRoutes } from "./routes/oauth-proxy.mts";
+import { createOpenTasksRoutes } from "./routes/open-tasks.mts";
 import { createProfileRoutes } from "./routes/profiles.mts";
 import { createReviewedActions } from "./reviewed-actions.mts";
 import { createReviewRoutes, reviewTools } from "./routes/reviewed-actions.mts";
@@ -688,6 +689,9 @@ const routineProgressRoutes = createRoutineProgressRoutes({
     .map(({ id, projectId, threadId, lastRunStatus }) => ({ id, projectId, threadId, lastRunStatus })),
   localEnvironmentId, readBody,
 });
+const openTasksRoutes = createOpenTasksRoutes({
+  getBot: botWorkspace.getBot, localEnvironmentId, readBody, requireJson,
+});
 const catalogRoutes = createCatalogRoutes({ catalog: createCatalogService(), send, readBody, requireJson });
 const themeRoutes = createThemeRoutes({ send, readBody, requireJson });
 const docsRoutes = createDocsRoutes({ registry: docsRegistry, version, send });
@@ -840,7 +844,7 @@ const authenticatedHandlers = [
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
   readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
   settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle, externalMemoryRoutes.handle,
-  routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
+  routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, openTasksRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
   catalogRoutes.handle, themeRoutes.handle, docsRoutes.handle, oauthProxyRoutes.handle,
   memoryGuardRoutes.handle, fileSnapshotRoutes.handle, botSkillsRoutes.handle, botRoutes.handle,
 ];

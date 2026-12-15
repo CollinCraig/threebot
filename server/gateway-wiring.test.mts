@@ -327,12 +327,15 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     const slug = createdBot.json.slug as string;
     assert.equal(slug, "atlas");
 
-    // Verify AGENTS.md includes docsBotInstructionsSection
+    // Verify AGENTS.md includes docsBotInstructionsSection and Open tasks instructions
     const agentsMd = await fs.readFile(path.join(botsRoot, slug, "AGENTS.md"), "utf8");
     assert.match(agentsMd, /## Threebot documentation/);
     assert.match(agentsMd, /threebot_docs/);
+    assert.match(agentsMd, /## Open tasks/);
+    assert.match(agentsMd, /open_tasks_save/);
+    assert.match(agentsMd, /open_tasks_list/);
 
-    // Extract per-bot workspace token from .mcp.json and verify threebot_docs MCP tool over /mcp/bot
+    // Extract per-bot workspace token from .mcp.json and verify threebot_docs + open_tasks_* MCP tools over /mcp/bot
     const mcpJson = JSON.parse(await fs.readFile(path.join(botsRoot, slug, ".mcp.json"), "utf8"));
     const botAuthHeader = mcpJson.mcpServers.bot.headers.Authorization as string;
     assert.ok(botAuthHeader.startsWith("Bearer "));
@@ -345,6 +348,20 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     assert.equal(mcpList.status, 200);
     const mcpListJson = (await mcpList.json()) as { result: { tools: Array<{ name: string }> } };
     assert.ok(mcpListJson.result.tools.some((t) => t.name === "threebot_docs"), "threebot_docs tool must be exposed on /mcp/bot");
+    assert.ok(mcpListJson.result.tools.some((t) => t.name === "open_tasks_list"), "open_tasks_list tool must be exposed on /mcp/bot");
+    assert.ok(mcpListJson.result.tools.some((t) => t.name === "open_tasks_save"), "open_tasks_save tool must be exposed on /mcp/bot");
+
+    // Verify open-tasks HTTP routes through the live gateway (GET + PATCH + cross-origin guard)
+    const openTasksEmpty = await api(`/api/bots/${slug}/open-tasks`);
+    assert.equal(openTasksEmpty.status, 200);
+    assert.deepEqual(openTasksEmpty.json.tasks, []);
+
+    const crossSitePatch = await fetch(`${gateway.url}/api/bots/${slug}/open-tasks/demo`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", origin: "https://evil.example" },
+      body: JSON.stringify({ status: "done" }),
+    });
+    assert.equal(crossSitePatch.status, 403);
 
     const mcpDocsCall = await fetch(`${gateway.url}/mcp/bot`, {
       method: "POST",

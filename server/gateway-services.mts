@@ -12,6 +12,7 @@ import type { EnvironmentPool } from "./environment-pool.mts";
 import type { ExecutorConfiguration } from "./executor-config.mts";
 import type { McpTokenBroker } from "./mcp-token-broker.mts";
 import { createMemorySearchTools, MEMORY_SEARCH_TOOLS } from "./memory-search-mcp.mts";
+import { createOpenTasksTools, OPEN_TASKS_TOOLS } from "./open-tasks-mcp.mts";
 import type { createProjects } from "./projects.mts";
 import { createProjectTools, PROJECT_TOOLS } from "./projects-mcp.mts";
 import type { RoomsStore } from "./rooms.mts";
@@ -88,6 +89,11 @@ export function createGatewayMcpServices({
     call: createRoutineProgressTools({ log: (line) => console.log(line) }),
     instructions: "Also one progress note per routine you run (routine_progress_* tools), kept in your own folder: where a routine's work stands between fresh runs.",
   };
+  const openTasksTools: ExtraTools = {
+    tools: OPEN_TASKS_TOOLS,
+    call: createOpenTasksTools({ log: (line) => console.log(line) }),
+    instructions: "Also your lightweight open-tasks list (open_tasks_list, open_tasks_save): track multi-step work, pause it on topic changes with lastVerified and nextStep, and resume it after detours.",
+  };
   const memorySearchTools: ExtraTools = {
     tools: MEMORY_SEARCH_TOOLS,
     call: createMemorySearchTools({ sharedFile: path.join(appDir, "shared-memory.md"), log: (line) => console.log(line) }),
@@ -111,6 +117,7 @@ export function createGatewayMcpServices({
     extra: async () => combineExtras(
       (await settingsStore.projectsOn()) ? projectTools : null,
       routineProgressTools,
+      openTasksTools,
       memorySearchTools,
       docsTools,
       draftTools,
