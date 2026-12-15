@@ -15,10 +15,11 @@ globalThis.MessageChannel = class extends MessageChannel {
     channels.push(this);
   }
 };
-const window = domWindow(new Window({ url: "http://tool-call-group.test" }));
+const window = domWindow(new Window({ url: "https://tool-call-group.test" }));
 for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "requestAnimationFrame", "cancelAnimationFrame"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
 }
+Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const src = fileURLToPath(new URL("../src/", import.meta.url));
@@ -440,15 +441,17 @@ test("every tool call row is expandable even without output, diff, or error, and
   assert.ok(bareRow.querySelector(".tool-raw-toggle"));
 });
 
-test("long commands display untruncated in a wrapping code block with exit code badge and working Copy button", async () => {
+test("long commands display untruncated and exact in a wrapping code block with exit code badge, Copy button, and accessible copy failure state", async () => {
   const longCommand =
-    "git log --graph --pretty=format:'%Cred%h%Creset -%C(yellow)%d%Creset %s %Cgreen(%cr) %C(bold blue)<%an>%Creset' --abbrev-commit --since='2 weeks ago' -- web/src/components/ToolCallGroup.tsx web/src/lib/toolCalls.ts";
+    "  git log --graph --pretty=format:'%Cred%h%Creset -%C(yellow)%d%Creset %s %Cgreen(%cr) %C(bold blue)<%an>%Creset' --abbrev-commit --since='2 weeks ago' -- web/src/components/ToolCallGroup.tsx web/src/lib/toolCalls.ts  ";
   let copiedText: string | null = null;
+  let shouldFailCopy = false;
   const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: {
       writeText: async (text: string) => {
+        if (shouldFailCopy) throw new Error("Clipboard denied");
         copiedText = text;
       },
     },
@@ -471,14 +474,14 @@ test("long commands display untruncated in a wrapping code block with exit code 
 
     await click(host.querySelector(".tool-group-trigger"));
     const row = host.querySelector<HTMLElement>('[data-tool-id="cmd-very-long"]')!;
-    // Summary label is shortened while full command block keeps every character.
+    // Summary label is shortened while full command block keeps every character verbatim.
     const labelText = row.querySelector(".tool-row-label")?.textContent ?? "";
     assert.ok(labelText.startsWith("Ran git log "), `expected plain-English prefix, got: ${labelText}`);
     assert.ok(labelText.length < longCommand.length, "row label stays concise");
 
     const cmdBlock = row.querySelector<HTMLElement>(".tool-command-block")!;
     assert.ok(cmdBlock);
-    assert.equal(cmdBlock.textContent, longCommand, "full command is never permanently truncated");
+    assert.equal(cmdBlock.textContent, longCommand, "exact recorded command is preserved without trimming");
 
     const exitBadge = row.querySelector<HTMLElement>(".tool-exit-badge")!;
     assert.equal(exitBadge.textContent?.trim(), "exit 0");
@@ -487,30 +490,44 @@ test("long commands display untruncated in a wrapping code block with exit code 
     const copyBtn = row.querySelector<HTMLButtonElement>(".tool-copy-btn")!;
     assert.ok(copyBtn);
     await click(copyBtn);
-    assert.equal(copiedText, longCommand);
+    assert.equal(copiedText, longCommand, "Copy writes exact recorded command");
+    assert.equal(copyBtn.dataset.copyState, "copied");
     assert.match(copyBtn.textContent ?? "", /Copied/);
+
+    // Failure state is exposed accessibly when copyText rejects.
+    shouldFailCopy = true;
+    await click(copyBtn);
+    assert.equal(copyBtn.dataset.copyState, "failed");
+    assert.match(copyBtn.textContent ?? "", /Copy failed/);
+    assert.match(row.querySelector('[role="status"]')?.textContent ?? "", /Could not copy command/);
   } finally {
     if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
     else delete (navigator as unknown as Record<string, unknown>).clipboard;
   }
 
-  // Verify CSS wrapping and scroll rules so long commands and outputs can never be trapped.
+  // Verify CSS wrapping, scroll, and mobile metadata key wrapping rules.
   const css = await readFile(new URL("../src/components/ToolCallGroup.css", import.meta.url), "utf8");
   assert.match(css, /\.tool-command-block\s*\{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere;/s);
   assert.match(css, /\.tool-command-block\s*\{[^}]*overflow-y:\s*auto;/s);
   assert.match(css, /\.tool-shell-output\s*\{[^}]*overflow-x:\s*auto;[^}]*overflow-y:\s*auto;/s);
+  assert.match(css, /\.tool-meta-item\s*\{[^}]*grid-template-columns:\s*minmax\(56px,\s*min\(40%,\s*140px\)\)\s*minmax\(0,\s*1fr\);/s);
+  assert.match(css, /\.tool-meta-key\s*\{[^}]*overflow-wrap:\s*anywhere;/s);
+  assert.doesNotMatch(css, /\.tool-meta-key\s*\{[^}]*white-space:\s*nowrap;/s);
 });
 
-test("image extraction renders safe inline thumbnails and workspace chips while blocking unsafe URIs", async () => {
+test("image extraction renders safe raster data URIs and trusted workspace assets while blocking external HTTPS and unsafe URIs", async () => {
   const pngDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
   assert.equal(toolCalls.safeImageSrc(pngDataUrl), pngDataUrl);
-  assert.equal(toolCalls.safeImageSrc("https://cdn.example.com/shot.png"), "https://cdn.example.com/shot.png");
+  // External URLs must NEVER auto-load as img.src (prevents IP/timing leaks and local-network probing).
+  assert.equal(toolCalls.safeImageSrc("https://cdn.example.com/shot.png"), null);
+  assert.equal(toolCalls.safeImageSrc("https://192.168.1.1/admin.png"), null);
+  assert.equal(toolCalls.safeImageSrc("http://insecure.example/a.png"), null);
   assert.equal(toolCalls.safeImageSrc("javascript:alert(1)"), null);
   assert.equal(toolCalls.safeImageSrc("vbscript:msgbox(1)"), null);
   assert.equal(toolCalls.safeImageSrc("data:text/html;base64,PHNjcmlwdD48L3NjcmlwdD4="), null);
   assert.equal(toolCalls.safeImageSrc("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="), null);
-  assert.equal(toolCalls.safeImageSrc("http://insecure.example/a.png"), null);
+  assert.equal(toolCalls.safeImageSrc("data:image/bmp;base64,Qk0="), null);
 
   const mcpShot = toolCalls.toToolCallSummary(
     makeItem("mcp_tool_call", {
@@ -520,42 +537,57 @@ test("image extraction renders safe inline thumbnails and workspace chips while 
       output: {
         content: [
           { type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" },
+          { type: "image_url", image_url: { url: "https://tracker.example/pixel.png" } },
           { type: "image_url", image_url: { url: "javascript:alert(1)" } },
         ],
-        imageUrl: "vbscript:evil()",
+        imageUrl: "https://127.0.0.1:8080/internal.png",
+        screenshotUrl: "vbscript:evil()",
       },
     }),
     "/repo",
   );
   assert.equal(mcpShot?.label, "Took a screenshot");
-  assert.equal(mcpShot?.images?.length, 1, "unsafe javascript:/vbscript: image URLs are filtered out");
+  assert.equal(mcpShot?.images?.length, 1, "external HTTPS and javascript:/vbscript: image URLs are omitted from auto-thumbnails");
   assert.equal(mcpShot?.images?.[0].kind, "url");
 
-  const readImage = toolCalls.toToolCallSummary(
+  // Literal filesystem paths preserve `#` and `%` instead of stripping URL fragments.
+  const hashImage = toolCalls.toToolCallSummary(
     makeItem("dynamic_tool", {
-      id: "read-img",
+      id: "read-hash-img",
       ordinal: 2,
       toolName: "read_file",
-      input: { path: "/repo/shots/hero.png" },
+      input: { path: "/repo/shots/my#image%20.png" },
     }),
     "/repo",
   );
-  assert.equal(readImage?.label, "Read shots/hero.png");
-  assert.deepEqual(readImage?.images, [{ kind: "workspace", path: "shots/hero.png", alt: "hero.png" }]);
+  assert.equal(hashImage?.label, "Read shots/my#image%20.png");
+  assert.deepEqual(hashImage?.images, [{ kind: "workspace", path: "shots/my#image%20.png", alt: "my#image%20.png" }]);
+
+  // Actual `file:` URLs strip URL fragments cleanly.
+  const fileUrlImage = toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", {
+      id: "file-url-img",
+      ordinal: 3,
+      toolName: "take_screenshot",
+      output: { screenshotPath: "file:///repo/shots/hero.png#preview" },
+    }),
+    "/repo",
+  );
+  assert.deepEqual(fileUrlImage?.images, [{ kind: "workspace", path: "shots/hero.png", alt: "hero.png" }]);
 
   // Traversal outside workspace is rejected.
   const escapeImg = toolCalls.toToolCallSummary(
     makeItem("dynamic_tool", {
       id: "escape-img",
-      ordinal: 3,
+      ordinal: 4,
       toolName: "read_file",
-      input: { path: "/etc/passwd.png" },
+      input: { path: "/repo/../etc/passwd.png" },
     }),
     "/repo",
   );
   assert.equal(escapeImg?.images, undefined);
 
-  // Component-level defense-in-depth: even hand-crafted unsafe URLs never render as <img>.
+  // Component-level defense-in-depth: even hand-crafted external HTTPS or unsafe URLs never render as <img>.
   const openedFiles: string[] = [];
   const manualGroup = {
     kind: "tool-group" as const,
@@ -570,9 +602,11 @@ test("image extraction renders safe inline thumbnails and workspace chips while 
         status: "completed" as const,
         images: [
           { kind: "url" as const, src: pngDataUrl, alt: "Safe screenshot" },
+          { kind: "url" as const, src: "https://evil.example/leak.png", alt: "External" },
           { kind: "url" as const, src: "javascript:alert(1)", alt: "XSS" },
           { kind: "url" as const, src: "vbscript:msgbox(1)", alt: "VB" },
           { kind: "workspace" as const, path: "shots/hero.png", alt: "hero.png" },
+          { kind: "tool-output" as const, itemId: "img-call", index: 0, alt: "Tool output" },
         ],
       },
     ],
@@ -581,7 +615,7 @@ test("image extraction renders safe inline thumbnails and workspace chips while 
   await renderGroup(manualGroup, { onOpenFile: (path: string) => openedFiles.push(path) });
   await click(host.querySelector(".tool-group-trigger"));
   const row = host.querySelector<HTMLElement>('[data-tool-id="img-call"]')!;
-  assert.match(row.querySelector(".tool-row-media-badge")?.getAttribute("aria-label") ?? "", /2 images/);
+  assert.match(row.querySelector(".tool-row-media-badge")?.getAttribute("aria-label") ?? "", /3 images/);
 
   await click(row.querySelector(".tool-row-trigger"));
   const imgs = [...row.querySelectorAll<HTMLImageElement>(".tool-image-thumb-img")];
@@ -593,32 +627,97 @@ test("image extraction renders safe inline thumbnails and workspace chips while 
   await click(chip);
   assert.deepEqual(openedFiles, ["shots/hero.png"]);
 
-  // When resolveImage supplies a safe signed /t3/ asset URL, workspace & tool-output images render thumbnails,
-  // while rejecting unsafe resolved values like javascript:.
+  // When resolveImage supplies a trusted same-origin /t3/ or /api/ URL, thumbnails render,
+  // while external https:// or javascript: resolved values are rejected.
   await renderGroup(manualGroup, {
     threadId: "thread-1",
     resolveImage: async (img: { kind: string; path?: string }) =>
-      img.kind === "workspace" ? "/t3/assets/signed-hero.png" : "javascript:alert(1)",
+      img.kind === "workspace" ? "/api/file-snapshots/signed-hero.png" : "https://evil.example/leaked.png",
   });
   await act(async () => {
     await Promise.resolve();
     await Promise.resolve();
   });
   const resolvedImgs = [...host.querySelectorAll<HTMLImageElement>(".tool-image-thumb-img")].map((el) => el.getAttribute("src"));
-  assert.deepEqual(resolvedImgs, [pngDataUrl, "/t3/assets/signed-hero.png"]);
+  assert.deepEqual(resolvedImgs, [pngDataUrl, "/api/file-snapshots/signed-hero.png"]);
 });
 
-test("rawToolLog bounds huge payloads and omits inline base64 blobs, and cached summaries preserve memoized references", () => {
-  const proseChunk = "verified tool output line with spaces and punctuation; ".repeat(65);
-  const bounded = toolCalls.rawToolLog({
+test("raw logs are lazy, enforce traversal budgets, and redact secrets inside JSON-encoded string inputs", () => {
+  // 1. Lazy: toToolCallSummary does NOT eagerly serialize raw logs or touch unrelated raw fields.
+  let rawFieldReads = 0;
+  const lazyItem = makeItem("dynamic_tool", {
+    id: "lazy-1",
+    ordinal: 1,
+    toolName: "custom_tool",
+    input: JSON.stringify({
+      endpoint: "https://api.example.com",
+      apiKey: "sk-super-secret",
+      headers: { Authorization: "Bearer secret-jwt" },
+      nestedJson: JSON.stringify({ password: "pw-123", token: "tok-456", bypass: true }),
+    }),
+  });
+  Object.defineProperty(lazyItem, "debugBlob", {
+    enumerable: true,
+    get() {
+      rawFieldReads++;
+      return "lazy-only-payload";
+    },
+  });
+
+  const summary = toolCalls.toToolCallSummary(lazyItem, "/repo");
+  assert.ok(summary);
+  assert.equal(summary.raw, undefined, "summary does not eagerly hold serialized raw JSON");
+  assert.equal(rawFieldReads, 0, "toToolCallSummary does not traverse raw-only fields");
+
+  // 2. JSON-encoded string inputs are parsed & redacted in raw logs (while `bypass` stays intact).
+  const raw = toolCalls.formatRawToolItem(summary);
+  assert.equal(rawFieldReads, 1, "formatRawToolItem reads raw fields lazily on demand");
+  assert.doesNotMatch(raw, /sk-super-secret/);
+  assert.doesNotMatch(raw, /Bearer secret-jwt/);
+  assert.doesNotMatch(raw, /pw-123/);
+  assert.doesNotMatch(raw, /tok-456/);
+  assert.match(raw, /"apiKey": "\[redacted\]"/);
+  assert.match(raw, /"Authorization": "\[redacted\]"/);
+  assert.match(raw, /"password": "\[redacted\]"/);
+  assert.match(raw, /"token": "\[redacted\]"/);
+  assert.match(raw, /"bypass": true/);
+
+  // Malformed/truncated JSON strings still redact inline credentials (including unterminated trailing tokens).
+  const malformedRaw = toolCalls.formatRawToolItem({
+    input: '{"apiKey": "sk-truncated-secret", "token": "tok-truncated',
+  });
+  assert.doesNotMatch(malformedRaw, /sk-truncated-secret/);
+  assert.doesNotMatch(malformedRaw, /tok-truncated/);
+  assert.match(malformedRaw, /\[redacted\]/);
+
+  // 3. Budget enforced DURING traversal: huge objects stop being walked early.
+  let visited = 0;
+  const hugePayload: Record<string, unknown> = {
     id: "big-1",
     dataUrl: `data:image/png;base64,${"A".repeat(2_000)}`,
-    nested: Array.from({ length: 30 }, (_, i) => ({ idx: i, text: proseChunk })),
-  });
-  assert.ok(bounded.length <= toolCalls.RAW_LOG_LIMIT + 120, "raw log is cleanly bounded");
+  };
+  const proseChunk = "verified tool output line with spaces and punctuation; ".repeat(65);
+  const lazyArray: unknown[] = [];
+  for (let i = 0; i < 40; i++) {
+    const entry: Record<string, unknown> = { idx: i };
+    Object.defineProperty(entry, "text", {
+      enumerable: true,
+      get() {
+        visited++;
+        return proseChunk;
+      },
+    });
+    lazyArray.push(entry);
+  }
+  hugePayload.nested = lazyArray;
+
+  const bounded = toolCalls.formatRawToolItem(hugePayload, 12_000);
+  assert.ok(bounded.length <= 12_200, "raw log respects budget");
+  assert.ok(visited < 10, `traversal stopped early once budget was exhausted (visited ${visited} entries)`);
   assert.match(bounded, /image\/png data · \d+ characters omitted/);
   assert.match(bounded, /raw log truncated/);
 
+  // 4. Cached summaries preserve memoized references across buildEntries + stableEntries.
   const item = makeItem("dynamic_tool", {
     id: "memo-1",
     ordinal: 1,
@@ -632,4 +731,59 @@ test("rawToolLog bounds huge payloads and omits inline base64 blobs, and cached 
   const prev = buildEntries([item], ctx);
   const next = stableEntries(prev, buildEntries([item], ctx));
   assert.equal(next, prev, "stableEntries preserves exact array identity for unchanged tool groups");
+});
+
+test("buildEntries routes tool_call, mcp_tool_call, preview screenshots, and read outputs cleanly into verifiable tool groups", async () => {
+  const items = [
+    makeItem("tool_call", {
+      id: "tc-read",
+      ordinal: 1,
+      toolName: "read_file",
+      input: { path: "/repo/site/wuhoo.js" },
+      output: "export const greeting = 'hello';\n",
+    }),
+    makeItem("mcp_tool_call", {
+      id: "mcp-1",
+      ordinal: 2,
+      toolName: "mcp__github__list_issues",
+      input: { state: "open" },
+      output: { content: [{ type: "text", text: "#402 Readable tool activity" }] },
+    }),
+    makeItem("mcp_tool_call", {
+      id: "mcp-vault",
+      ordinal: 3,
+      toolName: "vault_save_login",
+      status: "failed",
+      input: { password: "secret" },
+    }),
+    makeItem("dynamic_tool", {
+      id: "shot-1",
+      ordinal: 4,
+      toolName: "preview_screenshot",
+      input: { url: "https://example.com" },
+      outputImages: [{ type: "image" }],
+    }),
+  ];
+
+  const entries = buildEntries(items, ctx).filter((e: { kind: string }) => e.kind !== "date");
+  assert.equal(entries.some((e: { kind: string }) => e.kind === "unknown"), false, "tool_call and mcp_tool_call are never dropped to unknown");
+
+  // Preview screenshot emits both the inline image card and a verifiable tool-group row.
+  assert.equal(entries.filter((e: { kind: string }) => e.kind === "image").length, 1);
+  const allCalls = entries
+    .filter((e: { kind: string }) => e.kind === "tool-group")
+    .flatMap((g: { calls: any[] }) => g.calls);
+  assert.deepEqual(
+    allCalls.map((c: { id: string }) => c.id),
+    ["tc-read", "mcp-1", "shot-1"],
+    "tool_call, mcp_tool_call, and preview_screenshot appear in tool groups while vault tools stay excluded",
+  );
+
+  // Expanded read_file row shows its extracted text output in the normal preview.
+  const firstGroup = entries.find((e: { kind: string }) => e.kind === "tool-group");
+  await renderGroup(firstGroup);
+  await click(host.querySelector(".tool-group-trigger"));
+  const readRow = host.querySelector<HTMLElement>('[data-tool-id="tc-read"]')!;
+  await click(readRow.querySelector(".tool-row-trigger"));
+  assert.equal(readRow.querySelector(".tool-shell-output")?.textContent, "export const greeting = 'hello';");
 });

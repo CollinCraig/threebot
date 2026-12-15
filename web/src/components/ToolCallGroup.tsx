@@ -13,10 +13,10 @@ import {
   Wrench,
 } from "lucide-react";
 import {
+  formatRawToolItem,
   formatToolGroupSummary,
   orderToolCallsErrorsFirst,
   parseDiffLines,
-  rawToolLog,
   safeImageSrc,
   SHELL_OUTPUT_TAIL_LINES,
   tailShellOutput,
@@ -24,6 +24,7 @@ import {
   type ToolCallImage,
   type ToolCallSummary,
 } from "../lib/toolCalls";
+import { copyText } from "../lib/t3";
 import { workspaceFilePath } from "../lib/workspaceLinks";
 import { useOpenImage, type ViewerImage } from "./ImageViewer";
 import "./ToolCallGroup.css";
@@ -39,34 +40,6 @@ export type ToolCallGroupEntry = {
 };
 
 export type ToolImageResolver = (image: Exclude<ToolCallImage, { kind: "url" }>) => Promise<string>;
-
-async function copyToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall back to execCommand below.
-  }
-  try {
-    if (typeof document.execCommand === "function") {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.readOnly = true;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.append(ta);
-      ta.select();
-      const ok = document.execCommand("copy");
-      ta.remove();
-      return ok;
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
 
 function CategoryIcon({ category, failed }: { category: ToolCallCategory; failed: boolean }) {
   if (failed) return <AlertCircle size={14} aria-hidden="true" />;
@@ -85,7 +58,7 @@ function CategoryIcon({ category, failed }: { category: ToolCallCategory; failed
 }
 
 function CommandBlock({ command, exitCode }: { command: string; exitCode?: number | null }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => () => {
@@ -93,14 +66,21 @@ function CommandBlock({ command, exitCode }: { command: string; exitCode?: numbe
   }, []);
 
   const handleCopy = async () => {
-    const ok = await copyToClipboard(command);
-    if (!ok) return;
-    setCopied(true);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => setCopied(false), 1800);
+    try {
+      await copyText(command);
+      setCopyState("copied");
+      timerRef.current = window.setTimeout(() => setCopyState("idle"), 1800);
+    } catch {
+      setCopyState("failed");
+      timerRef.current = window.setTimeout(() => setCopyState("idle"), 3000);
+    }
   };
 
   const hasExit = typeof exitCode === "number" && Number.isFinite(exitCode);
+  const copyLabel = copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy";
+  const copyAria = copyState === "copied" ? "Copied command" : copyState === "failed" ? "Could not copy command" : "Copy command";
+
   return (
     <div className="tool-command-wrap">
       <div className="tool-command-head">
@@ -117,12 +97,22 @@ function CommandBlock({ command, exitCode }: { command: string; exitCode?: numbe
           <button
             type="button"
             className="tool-copy-btn"
-            aria-label={copied ? "Copied command" : "Copy command"}
+            data-copy-state={copyState}
+            aria-label={copyAria}
             onClick={handleCopy}
           >
-            {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-            <span>{copied ? "Copied" : "Copy"}</span>
+            {copyState === "copied" ? (
+              <Check size={12} aria-hidden="true" />
+            ) : copyState === "failed" ? (
+              <AlertCircle size={12} aria-hidden="true" />
+            ) : (
+              <Copy size={12} aria-hidden="true" />
+            )}
+            <span>{copyLabel}</span>
           </button>
+          <span className="sr-only" role="status" aria-live="polite">
+            {copyState === "copied" ? "Command copied to clipboard." : copyState === "failed" ? "Could not copy command to clipboard." : ""}
+          </span>
         </div>
       </div>
       <pre className="tool-command-block scroll-thin" dir="ltr" aria-label="Full command">
@@ -212,7 +202,7 @@ function DirectImageThumb({ src, alt }: { src: string; alt: string }) {
 }
 
 function isSafeResolvedAsset(url: string): boolean {
-  return url.startsWith("/t3/") || url.startsWith("/api/file-snapshots/") || url.startsWith("blob:") || safeImageSrc(url) !== null;
+  return url.startsWith("/t3/") || url.startsWith("/api/") || url.startsWith("blob:") || safeImageSrc(url) !== null;
 }
 
 function WorkspaceImageThumb({
@@ -473,7 +463,7 @@ function ShellOutputPreview({ output }: { output: string }) {
 function RawLogSection({ call }: { call: ToolCallSummary }) {
   const [showRaw, setShowRaw] = useState(false);
   const rawId = useId();
-  const rawText = useMemo(() => (showRaw ? call.raw ?? rawToolLog(call) : null), [showRaw, call]);
+  const rawText = useMemo(() => (showRaw ? call.raw ?? formatRawToolItem(call) : null), [showRaw, call]);
 
   return (
     <div className="tool-raw-wrap">

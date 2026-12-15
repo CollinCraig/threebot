@@ -8,7 +8,7 @@ export type ToolCallCategory = "read" | "edit" | "command" | "search" | "tool";
 export type ToolCallInputField = { name: string; value: string };
 
 /**
- * An image the tool looked at or produced. `url` is an already-safe `data:image/...` or `https:` source;
+ * An image the tool looked at or produced. `url` is a raster `data:image/...;base64` source;
  * `workspace` is a workspace-relative image path; `tool-output` is the Nth image T3 keeps for the item.
  */
 export type ToolCallImage =
@@ -37,7 +37,7 @@ export type ToolCallSummary = {
   /** Structured input arguments not already shown as the command, path, target or diff. */
   input?: ToolCallInputField[];
   images?: ToolCallImage[];
-  /** Pretty-printed, sanitized and bounded JSON of the original step, to verify the summary against. */
+  /** Optional pre-serialized raw log override; normally serialized lazily via `formatRawToolItem`. */
   raw?: string;
 };
 
@@ -83,6 +83,14 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 function firstString(...values: unknown[]): string | undefined {
   for (const value of values) {
     if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+/** First non-blank string, preserving its exact recorded characters without trimming. */
+function firstNonBlankRaw(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim().length > 0) return value;
   }
   return undefined;
 }
@@ -443,7 +451,7 @@ function friendlyToolLabel(name: string, rawName: string, input: Record<string, 
 
 // ---------- structured inputs ----------
 
-const SECRET_KEY_RE = /pass(?:word|wd|phrase)?$|secret|token|api[_-]?key|authorization|cookie|credential|private[_-]?key|session[_-]?key|^otp$|^pin$/i;
+const SECRET_KEY_RE = /(?:^|[_-])pass(?:word|wd|phrase)?$|password|passwd|passphrase|secret|token|api[_-]?key|authorization|bearer|cookie|credential|private[_-]?key|session[_-]?key|^otp$|^pin$/i;
 const INPUT_VALUE_LIMIT = 2_000;
 const INPUT_FIELD_LIMIT = 24;
 
@@ -453,13 +461,31 @@ function boundText(value: string, limit: number): string {
 
 function formatInputValue(value: unknown): string | undefined {
   if (value === undefined || value === null || value === "") return undefined;
-  if (typeof value === "string") return boundText(value, INPUT_VALUE_LIMIT);
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (
+      trimmed.length <= RAW_JSON_PARSE_LIMIT &&
+      ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]")))
+    ) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object") {
+          const budget: SanitizeBudget = { chars: INPUT_VALUE_LIMIT, nodes: 120, truncated: false };
+          return boundText(JSON.stringify(sanitizeRaw(parsed, 0, "", budget, new WeakSet()), null, 2), INPUT_VALUE_LIMIT);
+        }
+      } catch {
+        // Fall through to inline redaction below.
+      }
+    }
+    return boundText(redactInlineJsonSecrets(value), INPUT_VALUE_LIMIT);
+  }
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value) && value.every((entry) => ["string", "number", "boolean"].includes(typeof entry))) {
     return boundText(value.join(", "), INPUT_VALUE_LIMIT);
   }
   try {
-    return boundText(JSON.stringify(sanitizeRaw(value, 0, ""), null, 2), INPUT_VALUE_LIMIT);
+    const budget: SanitizeBudget = { chars: INPUT_VALUE_LIMIT, nodes: 120, truncated: false };
+    return boundText(JSON.stringify(sanitizeRaw(value, 0, "", budget, new WeakSet()), null, 2), INPUT_VALUE_LIMIT);
   } catch {
     return undefined;
   }
@@ -486,85 +512,216 @@ const RAW_STRING_LIMIT = 4_000;
 const RAW_ARRAY_LIMIT = 50;
 const RAW_KEY_LIMIT = 80;
 const RAW_DEPTH_LIMIT = 8;
+const RAW_NODE_LIMIT = 600;
+const RAW_JSON_PARSE_LIMIT = 250_000;
 /** The raw log is bounded so a huge step can never freeze the DOM when opened. */
 export const RAW_LOG_LIMIT = 60_000;
 
 const BASE64_RE = /^[A-Za-z0-9+/=\s]+$/;
 
-function sanitizeRaw(value: unknown, depth: number, key: string): unknown {
-  if (key && SECRET_KEY_RE.test(key) && value !== undefined && value !== null && value !== "") return "[redacted]";
+type SanitizeBudget = { chars: number; nodes: number; truncated: boolean };
+
+function redactInlineJsonSecrets(value: string): string {
+  if (!value.includes('"') || !value.includes(":")) return value;
+  return value.replace(/"([^"\\]{1,64})"(\s*:\s*)"(?:\\.|[^"\\])*(?:"|$)/g, (match, key: string, sep: string) =>
+    SECRET_KEY_RE.test(key) ? `"${key}"${sep}"[redacted]"` : match,
+  );
+}
+
+function sanitizeRaw(
+  value: unknown,
+  depth: number,
+  key: string,
+  budget: SanitizeBudget,
+  seen: WeakSet<object>,
+): unknown {
+  if (key && SECRET_KEY_RE.test(key) && value !== undefined && value !== null && value !== "") {
+    budget.chars = Math.max(0, budget.chars - 12);
+    return "[redacted]";
+  }
+  if (budget.nodes <= 0 || budget.chars <= 0) {
+    budget.truncated = true;
+    return "[… truncated]";
+  }
+  budget.nodes--;
+
   if (typeof value === "string") {
     if (/^data:/i.test(value) && value.length > 256) {
       const head = /^data:([^;,]{0,80})/i.exec(value)?.[1] || "binary";
-      return `[${head} data · ${value.length} characters omitted]`;
+      const note = `[${head} data · ${value.length} characters omitted]`;
+      budget.chars = Math.max(0, budget.chars - note.length - 4);
+      return note;
     }
     if (value.length > 1_024 && BASE64_RE.test(value.slice(0, 4_096)) && !/\s{2,}/.test(value.slice(0, 1_024))) {
-      return `[binary data · ${value.length} characters omitted]`;
+      const note = `[binary data · ${value.length} characters omitted]`;
+      budget.chars = Math.max(0, budget.chars - note.length - 4);
+      return note;
     }
-    return boundText(value, RAW_STRING_LIMIT);
+    const trimmed = value.trim();
+    if (
+      depth < RAW_DEPTH_LIMIT &&
+      trimmed.length >= 2 &&
+      trimmed.length <= RAW_JSON_PARSE_LIMIT &&
+      ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]")))
+    ) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object") {
+          return sanitizeRaw(parsed, depth + 1, "", budget, seen);
+        }
+      } catch {
+        // Fall through to redacted string output.
+      }
+    }
+    const redacted = redactInlineJsonSecrets(value);
+    const allowed = Math.min(RAW_STRING_LIMIT, Math.max(0, budget.chars));
+    if (redacted.length > allowed) {
+      budget.truncated = true;
+      budget.chars = 0;
+      return allowed > 0 ? boundText(redacted, allowed) : "[… truncated]";
+    }
+    budget.chars = Math.max(0, budget.chars - redacted.length - 4);
+    return redacted;
   }
+
   if (value === null || typeof value !== "object") {
-    return typeof value === "bigint" ? String(value) : typeof value === "function" || typeof value === "symbol" ? undefined : value;
+    const out = typeof value === "bigint" ? String(value) : typeof value === "function" || typeof value === "symbol" ? undefined : value;
+    if (out !== undefined) budget.chars = Math.max(0, budget.chars - String(out).length - 2);
+    return out;
   }
-  if (depth >= RAW_DEPTH_LIMIT) return Array.isArray(value) ? `[array · ${value.length} items]` : "[object]";
-  if (Array.isArray(value)) {
-    const items = value.slice(0, RAW_ARRAY_LIMIT).map((entry) => sanitizeRaw(entry, depth + 1, ""));
-    if (value.length > RAW_ARRAY_LIMIT) items.push(`… ${value.length - RAW_ARRAY_LIMIT} more items`);
-    return items;
+
+  if (seen.has(value)) return "[circular]";
+  if (depth >= RAW_DEPTH_LIMIT) {
+    budget.truncated = true;
+    return Array.isArray(value) ? `[array · ${value.length} items]` : "[object]";
   }
-  const out: Record<string, unknown> = {};
-  const entries = Object.entries(value as Record<string, unknown>);
-  for (const [entryKey, entryValue] of entries.slice(0, RAW_KEY_LIMIT)) {
-    const sanitized = sanitizeRaw(entryValue, depth + 1, entryKey);
-    if (sanitized !== undefined) out[entryKey] = sanitized;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const items: unknown[] = [];
+      const maxItems = Math.min(value.length, RAW_ARRAY_LIMIT);
+      for (let index = 0; index < maxItems; index++) {
+        if (budget.nodes <= 0 || budget.chars <= 0) {
+          budget.truncated = true;
+          items.push("… [truncated]");
+          return items;
+        }
+        items.push(sanitizeRaw(value[index], depth + 1, "", budget, seen));
+      }
+      if (value.length > RAW_ARRAY_LIMIT) {
+        budget.truncated = true;
+        items.push(`… ${value.length - RAW_ARRAY_LIMIT} more items`);
+      }
+      return items;
+    }
+    const out: Record<string, unknown> = {};
+    const entries = Object.entries(value as Record<string, unknown>);
+    const maxKeys = Math.min(entries.length, RAW_KEY_LIMIT);
+    for (let index = 0; index < maxKeys; index++) {
+      const [entryKey, entryValue] = entries[index];
+      if (budget.nodes <= 0 || budget.chars <= 0) {
+        budget.truncated = true;
+        out["…"] = "truncated";
+        return out;
+      }
+      budget.chars = Math.max(0, budget.chars - entryKey.length - 6);
+      const sanitized = sanitizeRaw(entryValue, depth + 1, entryKey, budget, seen);
+      if (sanitized !== undefined) out[entryKey] = sanitized;
+    }
+    if (entries.length > RAW_KEY_LIMIT) {
+      budget.truncated = true;
+      out["…"] = `${entries.length - RAW_KEY_LIMIT} more keys`;
+    }
+    return out;
+  } finally {
+    seen.delete(value);
   }
-  if (entries.length > RAW_KEY_LIMIT) out["…"] = `${entries.length - RAW_KEY_LIMIT} more keys`;
-  return out;
 }
 
-/** Pretty-printed, sanitized (secrets redacted, image bytes omitted) and bounded JSON of a turn item. */
-export function rawToolLog(item: unknown, limit = RAW_LOG_LIMIT): string {
+const rawSourceBySummary = new WeakMap<ToolCallSummary, TurnItem>();
+
+/**
+ * Lazily format a pretty-printed, secret-redacted, budget-bounded JSON log for a tool summary or raw turn item.
+ * Traversal enforces a shared character/node budget so huge payloads never serialize millions of characters.
+ */
+export function formatRawToolItem(source: unknown, limit = RAW_LOG_LIMIT): string {
+  const resolved =
+    source && typeof source === "object"
+      ? (rawSourceBySummary.get(source as ToolCallSummary) ?? source)
+      : source;
+  const budget: SanitizeBudget = { chars: limit, nodes: RAW_NODE_LIMIT, truncated: false };
   let text: string;
   try {
-    text = JSON.stringify(sanitizeRaw(item, 0, ""), null, 2) ?? "";
+    text = JSON.stringify(sanitizeRaw(resolved, 0, "", budget, new WeakSet()), null, 2) ?? "";
   } catch {
     return "[raw step could not be serialized]";
   }
-  return text.length > limit ? `${text.slice(0, limit)}\n… [raw log truncated: ${text.length - limit} more characters]` : text;
+  if (text.length > limit) {
+    return `${text.slice(0, limit)}\n… [raw log truncated: ${text.length - limit} more characters]`;
+  }
+  if (budget.truncated) {
+    return `${text}\n… [raw log truncated]`;
+  }
+  return text;
 }
+
+/** Alias for `formatRawToolItem`. */
+export const rawToolLog = formatRawToolItem;
 
 // ---------- images ----------
 
 const IMAGE_LIMIT = 8;
-const DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,[A-Za-z0-9+/]+=*$/i;
-const IMAGE_MIME_RE = /^image\/(?:png|jpe?g|gif|webp|avif|bmp)$/i;
+const DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/]+=*$/i;
+const IMAGE_MIME_RE = /^image\/(?:png|jpe?g|gif|webp|avif)$/i;
 
 /**
- * Only raster `data:image/...;base64` and plain `https:` sources are ever drawn. Everything else
- * (`javascript:`, `vbscript:`, `data:text/html`, SVG data, `http:`, `blob:`, `file:`) is rejected.
+ * Only raster `data:image/(png|jpeg|jpg|gif|webp|avif);base64,...` sources are auto-rendered directly.
+ * External `http:`/`https:` URLs, SVG data URIs, `javascript:`, `vbscript:`, `data:text/html`, `blob:`,
+ * and `file:` URIs are rejected to prevent IP/timing leaks, local-network probing, and script execution.
  */
 export function safeImageSrc(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const src = value.trim();
-  if (!src) return null;
-  if (/^data:/i.test(src)) {
-    const compact = src.replace(/\s+/g, "");
-    return DATA_IMAGE_RE.test(compact) ? compact : null;
-  }
-  if (!/^https:\/\//i.test(src) || /[\x00-\x20\x7f\\]/.test(src)) return null;
-  try {
-    const url = new URL(src);
-    return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
-  } catch {
-    return null;
-  }
+  if (!src || !/^data:/i.test(src)) return null;
+  const compact = src.replace(/\s+/g, "");
+  return DATA_IMAGE_RE.test(compact) ? compact : null;
 }
 
-/** A workspace-relative image path, or null when the path is outside the workspace or not an image. */
+function normalizeAbsoluteSegments(path: string): string[] | null {
+  if (!path.startsWith("/") || /[\\\x00-\x1f\x7f]/.test(path)) return null;
+  const parts: string[] = [];
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else {
+      parts.push(part);
+    }
+  }
+  return parts;
+}
+
+/**
+ * Resolve a workspace-relative image path, or null when outside the workspace or not an image.
+ * Literal filesystem paths preserve `#`, `?`, and `%`; only actual `file:` URLs go through URL link parsing.
+ */
 function workspaceImagePath(path: string, workspaceRoot: string): string | null {
   const normalized = path.trim();
-  if (!normalized) return null;
-  const rel = normalized.startsWith("/") || /^file:/i.test(normalized) ? workspaceLinkPath(normalized, workspaceRoot) : workspaceFilePath(normalized.replace(/^\.\//, ""));
+  if (!normalized || /[\\\x00-\x1f\x7f]/.test(normalized)) return null;
+  let rel: string | null = null;
+  if (/^file:/i.test(normalized)) {
+    rel = workspaceLinkPath(normalized, workspaceRoot);
+  } else if (normalized.startsWith("/")) {
+    if (!workspaceRoot.startsWith("/") || workspaceRoot === "/") return null;
+    const rootParts = normalizeAbsoluteSegments(workspaceRoot);
+    const absParts = normalizeAbsoluteSegments(normalized);
+    if (!rootParts?.length || !absParts || absParts.length <= rootParts.length) return null;
+    if (!rootParts.every((part, index) => part === absParts[index])) return null;
+    rel = workspaceFilePath(absParts.slice(rootParts.length).join("/"));
+  } else {
+    rel = workspaceFilePath(normalized.replace(/^\.\//, ""));
+  }
   return rel && workspaceFileKind(rel) === "image" ? rel : null;
 }
 
@@ -697,12 +854,13 @@ const COMMAND_KEYS = ["command", "CommandLine", "cmd", "commandLine", "script"];
 const EDIT_CONTENT_KEYS = ["diff", "patch", "old_string", "new_string", "oldStr", "newStr", "oldString", "newString", "TargetContent", "ReplacementContent", "Target", "Replacement", "content", "Content", "CodeContent"];
 
 function withExtras(summary: ToolCallSummary, item: TurnItem, extras: { input?: ToolCallInputField[]; images?: ToolCallImage[] }): ToolCallSummary {
-  return {
+  const full: ToolCallSummary = {
     ...summary,
     ...(extras.input?.length ? { input: extras.input } : {}),
     ...(extras.images?.length ? { images: extras.images } : {}),
-    raw: rawToolLog(item),
   };
+  rawSourceBySummary.set(full, item);
+  return full;
 }
 
 function listLabel(filePath: string): string {
@@ -749,7 +907,7 @@ function buildToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCallSu
 
   if (item.type === "command_execution") {
     const inputObj = asRecord(item.input);
-    const command = firstString(
+    const command = firstNonBlankRaw(
       item.command,
       typeof item.input === "string" && !inputObj ? item.input : undefined,
       inputObj?.command,
@@ -874,6 +1032,7 @@ function buildToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCallSu
         label: verb.label,
         filePath,
         ...(verb.target ? { target: verb.target } : {}),
+        ...(output ? { output } : {}),
         ...(error ? { error } : {}),
       }, item, { input: inputFields(inputObj, [...PATH_KEYS, ...verb.used]), images: extractImages(item, workspaceRoot, rawPath, friendly) });
     }
@@ -906,7 +1065,7 @@ function buildToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCallSu
     }
 
     if (COMMAND_TOOL_RE.test(lower)) {
-      const command = firstString(
+      const command = firstNonBlankRaw(
         inputObj?.command,
         inputObj?.CommandLine,
         inputObj?.cmd,

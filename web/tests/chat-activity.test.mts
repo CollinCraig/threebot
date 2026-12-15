@@ -90,9 +90,9 @@ const look = {
   animation: undefined,
 };
 
-test("describeActivity preserves long command and path details without 80-char clipping when toolDetails is on", () => {
+test("describeActivity prefers actual command over generic title and preserves multiline/long details when toolDetails is on", () => {
   const longCommand =
-    "npm --prefix web run test -- --test-name-pattern='long commands display untruncated in a wrapping code block with exit code badge'";
+    "npm --prefix web run test -- --test-name-pattern='long commands display untruncated in a wrapping code block with exit code badge'\necho done";
   const run = { id: "run-1", ordinal: 1, status: "running", startedAt: "2026-12-08T10:00:00Z" };
   const items = [
     {
@@ -101,7 +101,7 @@ test("describeActivity preserves long command and path details without 80-char c
       ordinal: 1,
       type: "command_execution",
       status: "running",
-      title: null,
+      title: "Run command",
       command: longCommand,
       updatedAt: "2026-12-08T10:00:01Z",
     },
@@ -109,7 +109,7 @@ test("describeActivity preserves long command and path details without 80-char c
       id: "read-1",
       runId: "run-1",
       ordinal: 2,
-      type: "dynamic_tool",
+      type: "mcp_tool_call",
       toolName: "read_file",
       status: "completed",
       title: null,
@@ -119,7 +119,7 @@ test("describeActivity preserves long command and path details without 80-char c
   ];
 
   const verbose = describeActivity({ items, run, toolDetails: true });
-  assert.equal(verbose?.steps[0].detail, longCommand, "long command is not truncated at 80 chars");
+  assert.equal(verbose?.steps[0].detail, longCommand, "actual command takes precedence over generic title and preserves newlines");
   assert.equal(verbose?.steps[1].detail, "/repo/web/src/components/deeply/nested/ToolCallGroup.tsx");
 
   const quiet = describeActivity({ items, run, toolDetails: false });

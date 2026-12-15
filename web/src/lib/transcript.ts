@@ -90,7 +90,7 @@ export function reportSummary(text: string) {
   return line.length > 80 ? `${line.slice(0, 79).trimEnd()}…` : line;
 }
 
-const toolName = (i: TurnItem) => String(i.toolName ?? "");
+const toolName = (i: TurnItem) => String(i.toolName ?? i.tool ?? i.name ?? "");
 const shortTool = shortToolName;
 
 function parseInput(i: TurnItem): any {
@@ -408,7 +408,9 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         addToolCall(i);
         break;
       }
-      case "dynamic_tool": {
+      case "dynamic_tool":
+      case "tool_call":
+      case "mcp_tool_call": {
         const name = shortTool(toolName(i));
         const input = parseInput(i);
         // Never surface vault or secret-handling tool payloads in grouped tool rows.
@@ -469,6 +471,7 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         }
         if (/^preview_(snapshot|screenshot)/.test(name) && i.status === "completed" && hasImage(i)) {
           out.push({ kind: "image", id: i.id, item: i, index: 0 });
+          addToolCall(i);
           break;
         }
         addToolCall(i);
@@ -697,7 +700,9 @@ function stepKey(item: TurnItem): MessageKey | null {
       return "chat.activity.searchFiles";
     case "subagent":
       return "chat.activity.helper";
-    case "dynamic_tool": {
+    case "dynamic_tool":
+    case "tool_call":
+    case "mcp_tool_call": {
       const fullName = toolName(item);
       if (/(?:^|[._-])executor(?:$|[._-])/.test(fullName)) return CONNECTED_APP;
       const n = shortTool(fullName);
@@ -708,13 +713,13 @@ function stepKey(item: TurnItem): MessageKey | null {
   }
 }
 
-const STEP_DETAIL_LIMIT = 2_000;
+const STEP_DETAIL_LIMIT = 16_000;
 const HELPER_PROGRESS_LIMIT = 500;
 
-function boundDetail(text: string, limit = STEP_DETAIL_LIMIT): string | null {
-  const flat = text.replace(/\s+/g, " ").trim();
-  if (!flat) return null;
-  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
+function boundDetail(text: string, limit = STEP_DETAIL_LIMIT, preserveWhitespace = false): string | null {
+  const normalized = preserveWhitespace ? text : text.replace(/\s+/g, " ").trim();
+  if (!normalized.trim()) return null;
+  return normalized.length > limit ? `${normalized.slice(0, limit - 1)}…` : normalized;
 }
 
 /** A human detail for the expanded panel: a file's name, or full command/path/title when tool activity is shown. */
@@ -727,12 +732,22 @@ function stepDetail(item: TurnItem, toolDetails: boolean): string | null {
     return name ? boundDetail(name, 200) : null;
   }
   if (!toolDetails || item.type === "reasoning" || item.type === "assistant_message") return null;
-  if (typeof item.title === "string" && item.title.trim()) return boundDetail(item.title);
-  if (typeof item.command === "string" && item.command.trim()) return boundDetail(item.command);
   const input = parseInput(item);
-  if (typeof input === "string" && input.trim()) return boundDetail(input);
+  // Prefer the actual recorded command over a generic title so users see what actually runs.
+  if (typeof item.command === "string" && item.command.trim()) return boundDetail(item.command, STEP_DETAIL_LIMIT, true);
   if (input && typeof input === "object") {
-    for (const key of ["command", "CommandLine", "cmd", "path", "file_path", "filePath", "query", "pattern", "url"]) {
+    for (const key of ["command", "CommandLine", "cmd", "commandLine"]) {
+      const value = (input as Record<string, unknown>)[key];
+      if (typeof value === "string" && value.trim()) return boundDetail(value, STEP_DETAIL_LIMIT, true);
+    }
+  }
+  if (item.type === "command_execution" && typeof item.input === "string" && item.input.trim()) {
+    return boundDetail(item.input, STEP_DETAIL_LIMIT, true);
+  }
+  if (typeof item.title === "string" && item.title.trim()) return boundDetail(item.title);
+  if (typeof input === "string" && input.trim()) return boundDetail(input, STEP_DETAIL_LIMIT, true);
+  if (input && typeof input === "object") {
+    for (const key of ["path", "file_path", "filePath", "query", "pattern", "url"]) {
       const value = (input as Record<string, unknown>)[key];
       if (typeof value === "string" && value.trim()) return boundDetail(value);
     }
