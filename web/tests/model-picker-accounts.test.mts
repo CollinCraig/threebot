@@ -48,6 +48,24 @@ for (const key of [
 globalThis.getComputedStyle = window.getComputedStyle.bind(window);
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+// Mocked horizontal metrics for the provider tab strip (happy-dom does not lay out scroll widths).
+let stripClientWidth = 0;
+let stripScrollWidth = 0;
+const naturalScrollWidth = Object.getOwnPropertyDescriptor(window.Element.prototype, "scrollWidth")!;
+const naturalClientWidth = Object.getOwnPropertyDescriptor(window.HTMLElement.prototype, "clientWidth")!;
+Object.defineProperty(window.Element.prototype, "scrollWidth", {
+  configurable: true,
+  get(this: Element) {
+    return this.classList?.contains("model-tab-strip") ? stripScrollWidth : naturalScrollWidth.get!.call(this);
+  },
+});
+Object.defineProperty(window.HTMLElement.prototype, "clientWidth", {
+  configurable: true,
+  get(this: HTMLElement) {
+    return this.classList?.contains("model-tab-strip") ? stripClientWidth : naturalClientWidth.get!.call(this);
+  },
+});
+
 const webRoot = fileURLToPath(new URL("..", import.meta.url));
 const src = fileURLToPath(new URL("../src/", import.meta.url));
 
@@ -181,8 +199,50 @@ const setInput = async (input: HTMLInputElement | null, value: string) => {
   });
 };
 
+const claudeAccounts = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    instanceId: `acct-${index + 1}`,
+    driver: "claudeAgent",
+    displayName: `Claude ${index + 1}`,
+    enabled: true,
+    status: "ready",
+    auth: { status: "authenticated", email: `acct${index + 1}@example.com` },
+    models: claudeModels,
+  }));
+
+async function openPickerStrip(
+  providers: ReturnType<typeof claudeAccounts>,
+  onChange: (selection: unknown) => void = () => {},
+  value: { instanceId: string; model: string } = { instanceId: "acct-1", model: "claude-opus-5-5" },
+) {
+  useApp.setState({ allProviders: providers as any, providers: providers as any });
+  await act(async () => {
+    root.render(h(ModelPicker, { value, onChange }));
+    await flush();
+  });
+  await click(host.querySelector(".model-trigger"));
+  return document.querySelector<HTMLElement>(".model-tab-strip")!;
+}
+
+async function withReducedMotion(run: () => Promise<void>) {
+  const original = window.matchMedia;
+  window.matchMedia = ((query: string) => {
+    const list = original.call(window, query);
+    return query.includes("prefers-reduced-motion")
+      ? { ...list, matches: true, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList
+      : list;
+  }) as typeof window.matchMedia;
+  try {
+    await run();
+  } finally {
+    window.matchMedia = original;
+  }
+}
+
 beforeEach(() => {
   window.localStorage.clear();
+  stripClientWidth = 0;
+  stripScrollWidth = 0;
   clearUsageDashboardCache();
   globalThis.fetch = (async () => new Response("{}", { status: 404 })) as typeof fetch;
   useApp.setState({
@@ -842,4 +902,207 @@ test("all 8 shared/i18n catalogs validate cleanly with 100% key and placeholder 
   assert.match(host.querySelector(".model-trigger")?.textContent ?? "", /Elige un modelo/);
   await click(host.querySelector(".model-trigger"));
   assert.match(document.body.textContent ?? "", /Requiere iniciar sesión/);
+});
+
+test("ProviderTabStrip renders no scroll controls or overflow attributes when tabs fit", async () => {
+  stripClientWidth = 400;
+  stripScrollWidth = 400;
+  await openPickerStrip(claudeAccounts(2));
+
+  const nav = document.querySelector<HTMLElement>(".model-tab-nav");
+  assert.ok(nav);
+  assert.equal(nav.querySelectorAll(".model-tab-scroll").length, 0);
+  assert.equal(nav.hasAttribute("data-overflow-left"), false);
+  assert.equal(nav.hasAttribute("data-overflow-right"), false);
+});
+
+test("ProviderTabStrip reveals overflow scroll buttons, scrolls without changing the active tab, and scrolls back", async () => {
+  stripClientWidth = 320;
+  stripScrollWidth = 900;
+  const picks: unknown[] = [];
+  await openPickerStrip(claudeAccounts(6), (selection) => picks.push(selection));
+
+  const nav = document.querySelector<HTMLElement>(".model-tab-nav")!;
+  const strip = document.querySelector<HTMLElement>(".model-tab-strip")!;
+  assert.equal(nav.getAttribute("data-overflow-right"), "true");
+  assert.equal(nav.hasAttribute("data-overflow-left"), false);
+  assert.ok(!nav.querySelector('[data-tab-scroll="left"]'));
+
+  const right = nav.querySelector<HTMLButtonElement>('[data-tab-scroll="right"]');
+  assert.ok(right);
+  assert.equal(right.getAttribute("aria-label"), "Scroll providers right");
+  assert.equal(right.getAttribute("title"), "Scroll providers right");
+  assert.equal(right.tabIndex, -1);
+  assert.equal(document.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-tab-id"), "acct-1");
+
+  await withReducedMotion(async () => {
+    await click(right);
+  });
+  assert.equal(strip.scrollLeft, 224);
+  assert.equal(nav.getAttribute("data-overflow-left"), "true");
+  const left = nav.querySelector<HTMLButtonElement>('[data-tab-scroll="left"]');
+  assert.ok(left);
+  assert.equal(left.getAttribute("aria-label"), "Scroll providers left");
+  assert.equal(left.getAttribute("title"), "Scroll providers left");
+  assert.equal(left.tabIndex, -1);
+  assert.equal(document.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-tab-id"), "acct-1");
+  assert.equal(picks.length, 0);
+
+  await withReducedMotion(async () => {
+    await click(left);
+  });
+  assert.equal(strip.scrollLeft, 0);
+  assert.equal(nav.hasAttribute("data-overflow-left"), false);
+  assert.ok(!nav.querySelector('[data-tab-scroll="left"]'));
+  assert.equal(document.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-tab-id"), "acct-1");
+  assert.equal(picks.length, 0);
+});
+
+test("ProviderTabStrip wheel scrolls horizontally across overflow and leaves vertical wheel alone at an edge", async () => {
+  stripClientWidth = 320;
+  stripScrollWidth = 900;
+  await openPickerStrip(claudeAccounts(6));
+
+  const strip = document.querySelector<HTMLElement>(".model-tab-strip")!;
+  let wheelEvent!: Event;
+  await act(async () => {
+    wheelEvent = new window.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 });
+    strip.dispatchEvent(wheelEvent);
+    await flush();
+  });
+  assert.equal(wheelEvent.defaultPrevented, true);
+  assert.equal(strip.scrollLeft, 120);
+  assert.equal(document.querySelector(".model-tab-nav")?.getAttribute("data-overflow-left"), "true");
+
+  await act(async () => {
+    strip.scrollLeft = 0;
+    strip.dispatchEvent(new window.Event("scroll"));
+    await flush();
+  });
+  assert.equal(document.querySelector(".model-tab-nav")?.hasAttribute("data-overflow-left"), false);
+
+  let edgeEvent!: Event;
+  await act(async () => {
+    edgeEvent = new window.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -100 });
+    strip.dispatchEvent(edgeEvent);
+    await flush();
+  });
+  assert.equal(edgeEvent.defaultPrevented, false);
+  assert.equal(strip.scrollLeft, 0);
+
+  // Wheel over the right arrow button scrolls the strip too, while ctrlKey/horizontal wheel pass through.
+  const rightBtn = document.querySelector<HTMLButtonElement>('[data-tab-scroll="right"]')!;
+  let arrowWheel!: Event;
+  await act(async () => {
+    arrowWheel = new window.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 90 });
+    rightBtn.dispatchEvent(arrowWheel);
+    await flush();
+  });
+  assert.equal(arrowWheel.defaultPrevented, true);
+  assert.equal(strip.scrollLeft, 90);
+
+  let zoomWheel!: Event;
+  let horizWheel!: Event;
+  await act(async () => {
+    zoomWheel = new window.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 60 });
+    Object.defineProperty(zoomWheel, "ctrlKey", { value: true });
+    horizWheel = new window.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: 60, deltaY: 0 });
+    strip.dispatchEvent(zoomWheel);
+    strip.dispatchEvent(horizWheel);
+    await flush();
+  });
+  assert.equal(zoomWheel.defaultPrevented, false);
+  assert.equal(horizWheel.defaultPrevented, false);
+  assert.equal(strip.scrollLeft, 90);
+});
+
+test("ProviderTabStrip supports Home/End keys, links tabs and panel with ARIA, and labels multi-account search consistently", async () => {
+  await openPickerStrip(claudeAccounts(2));
+
+  const strip = document.querySelector<HTMLElement>(".model-tab-strip")!;
+  const panel = document.querySelector<HTMLElement>('[role="tabpanel"]');
+  assert.ok(panel);
+  assert.equal(panel.className, "mp-tabpanel");
+  assert.equal(panel.id.length > 0, true);
+
+  const tabs = [...strip.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+  assert.equal(tabs.length, 3);
+  for (const tab of tabs) {
+    assert.equal(tab.id.length > 0, true);
+    assert.equal(tab.getAttribute("aria-controls"), panel.id);
+  }
+  const selectedTab = () => strip.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
+  assert.equal(selectedTab().getAttribute("data-tab-id"), "acct-1");
+  assert.equal(panel.getAttribute("aria-labelledby"), selectedTab().id);
+
+  await act(async () => {
+    strip.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+    await flush();
+  });
+  assert.equal(selectedTab().getAttribute("data-tab-id"), "acct-2");
+  assert.equal(document.activeElement, selectedTab());
+  assert.equal(panel.getAttribute("aria-labelledby"), selectedTab().id);
+
+  await act(async () => {
+    document.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+    await flush();
+  });
+  assert.equal(selectedTab().getAttribute("data-tab-id"), "favorites");
+  assert.equal(document.activeElement, selectedTab());
+  assert.equal(panel.getAttribute("aria-labelledby"), selectedTab().id);
+
+  const search = document.querySelector<HTMLInputElement>(".model-search");
+  assert.ok(search);
+  assert.equal(search.getAttribute("aria-label"), "Search models or accounts");
+  assert.equal(search.getAttribute("placeholder"), "Search models or accounts");
+  assert.equal(search.getAttribute("aria-label"), search.getAttribute("placeholder"));
+
+  // While cross-account search is active, the panel does not claim to belong to a single tab.
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+    setter?.call(search, "opus");
+    search.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await flush();
+  });
+  const searchPanel = document.querySelector<HTMLElement>(".mp-tabpanel");
+  assert.ok(searchPanel);
+  assert.equal(searchPanel.hasAttribute("role"), false);
+  assert.equal(searchPanel.hasAttribute("aria-labelledby"), false);
+  assert.equal(searchPanel.getAttribute("aria-label"), "Search models or accounts");
+});
+
+test("ModelPicker omits tabpanel ARIA when zero providers exist", async () => {
+  await openPickerStrip([]);
+  const emptyPanel = document.querySelector<HTMLElement>(".mp-tabpanel");
+  assert.ok(emptyPanel);
+  assert.equal(emptyPanel.hasAttribute("role"), false);
+  assert.equal(emptyPanel.hasAttribute("aria-labelledby"), false);
+  assert.equal(Boolean(document.querySelector(".model-tab-nav")), false);
+});
+
+test("ProviderTabStrip updates overflow flags when quota width changes without a scroll event", async () => {
+  stripClientWidth = 320;
+  stripScrollWidth = 480;
+  const accounts = claudeAccounts(4);
+  await openPickerStrip(accounts);
+  const nav = document.querySelector<HTMLElement>(".model-tab-nav")!;
+  assert.equal(nav.getAttribute("data-overflow-right"), "true");
+
+  // Simulate quota text shortening so tabs now fit without any scroll or resize event.
+  stripScrollWidth = 300;
+  await act(async () => {
+    useApp.setState({
+      providers: accounts.map((p, i) => ({
+        ...p,
+        usageLimits: { windows: [{ id: "session", label: "Session", usedPercent: 91 + i }] },
+      })),
+      allProviders: accounts.map((p, i) => ({
+        ...p,
+        usageLimits: { windows: [{ id: "session", label: "Session", usedPercent: 91 + i }] },
+      })),
+    });
+    await flush();
+  });
+  assert.equal(nav.hasAttribute("data-overflow-right"), false);
+  assert.equal(Boolean(nav.querySelector('[data-tab-scroll="right"]')), false);
 });

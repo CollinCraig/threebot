@@ -2490,6 +2490,8 @@ export const catalog: MessageCatalog = {
   "modelPicker.searchAccountsPlaceholder": "搜索模型或账号",
   "modelPicker.favorites": "收藏",
   "modelPicker.providersAria": "提供商",
+  "modelPicker.scrollProvidersLeft": "向左滚动提供商",
+  "modelPicker.scrollProvidersRight": "向右滚动提供商",
   "modelPicker.modelsAria": "模型",
   "modelPicker.modelAndEffortAria": "模型与推理强度",
   "modelPicker.fastTooltip": "2 倍速度，用量增加",

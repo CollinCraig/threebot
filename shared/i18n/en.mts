@@ -2490,6 +2490,8 @@ export const en = {
   "modelPicker.searchAccountsPlaceholder": "Search models or accounts",
   "modelPicker.favorites": "Favorites",
   "modelPicker.providersAria": "Providers",
+  "modelPicker.scrollProvidersLeft": "Scroll providers left",
+  "modelPicker.scrollProvidersRight": "Scroll providers right",
   "modelPicker.modelsAria": "Models",
   "modelPicker.modelAndEffortAria": "Model and effort",
   "modelPicker.fastTooltip": "2x speed, increased usage",

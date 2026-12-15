@@ -2,8 +2,8 @@
 // so a choice here is the same choice in T3 Code. One panel everywhere: an anchored popover on wider
 // screens, a bottom sheet on phones, with the current model's effort and options in its footer.
 import clsx from "clsx";
-import { Check, ChevronDown, RefreshCw, Search, Star, Zap } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, RefreshCw, Search, Star, Zap } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { useT } from "../i18n";
 import {
   ambiguousModelKeys,
@@ -354,6 +354,10 @@ function ModelPanel({
 }) {
   const s = usePickerState({ value, threadId, environmentId, onSignInProvider });
   const { t } = s;
+  const panelId = useId();
+  const tabId = (id: string) => `${panelId}-tab-${encodeURIComponent(id)}`;
+  const hasTabs = s.providers.length > 0;
+  const searchLabel = s.multiAccount ? t("modelPicker.searchAccountsPlaceholder") : t("modelPicker.searchPlaceholder");
   const [place, setPlace] = useState(() => placement(anchor));
   useLayoutEffect(() => {
     const update = () => setPlace(placement(anchor));
@@ -447,31 +451,39 @@ function ModelPanel({
             value={s.query}
             onChange={(e) => s.setQuery(e.target.value)}
             onKeyDown={onListKeys}
-            placeholder={s.multiAccount ? t("modelPicker.searchAccountsPlaceholder") : t("modelPicker.searchPlaceholder")}
-            aria-label={t("modelPicker.searchPlaceholder")}
+            placeholder={searchLabel}
+            aria-label={searchLabel}
           />
         </label>
-        <ProviderTabStrip s={s} />
-        {s.showBanner && s.activeProvider && s.activeMeta && (
-          <ProviderAccountBanner
-            provider={s.activeProvider}
-            meta={s.activeMeta}
-            quota={s.activeQuota}
-            isRemote={s.isRemote}
-            compact
-            className="mx-3 mb-1"
-            refreshing={s.refreshing}
-            onSignIn={s.signIn}
-            onRefresh={() => void s.refresh()}
-            t={t}
-          />
-        )}
-        <div ref={list} className="model-list" role="radiogroup" aria-label={t("modelPicker.modelsAria")} onKeyDown={onListKeys}>
-          {s.items.map((item) => (
-            <ModelRow key={favoriteKey(item.provider.instanceId, item.model.slug)} s={s} item={item} selected={isPicked(value, item)} onPick={() => pick(item)} />
-          ))}
-          <PickerListEmpty s={s} />
-          {!s.isRemote && <AddProviderButton onConnected={() => void s.refresh()} className="mp-add w-full justify-start" />}
+        <ProviderTabStrip s={s} panelId={panelId} tabId={tabId} />
+        <div
+          id={panelId}
+          role={hasTabs && !s.searching ? "tabpanel" : undefined}
+          aria-labelledby={hasTabs && !s.searching ? tabId(s.tab) : undefined}
+          aria-label={s.searching ? searchLabel : undefined}
+          className="mp-tabpanel"
+        >
+          {s.showBanner && s.activeProvider && s.activeMeta && (
+            <ProviderAccountBanner
+              provider={s.activeProvider}
+              meta={s.activeMeta}
+              quota={s.activeQuota}
+              isRemote={s.isRemote}
+              compact
+              className="mx-3 mb-1"
+              refreshing={s.refreshing}
+              onSignIn={s.signIn}
+              onRefresh={() => void s.refresh()}
+              t={t}
+            />
+          )}
+          <div ref={list} className="model-list" role="radiogroup" aria-label={t("modelPicker.modelsAria")} onKeyDown={onListKeys}>
+            {s.items.map((item) => (
+              <ModelRow key={favoriteKey(item.provider.instanceId, item.model.slug)} s={s} item={item} selected={isPicked(value, item)} onPick={() => pick(item)} />
+            ))}
+            <PickerListEmpty s={s} />
+            {!s.isRemote && <AddProviderButton onConnected={() => void s.refresh()} className="mp-add w-full justify-start" />}
+          </div>
         </div>
         {/* A pick that waits for a confirmation has no live selection to tune yet. */}
         {!confirmStep && <OptionsBar s={s} value={value} onChange={onChange} />}
@@ -482,57 +494,158 @@ function ModelPanel({
 }
 
 /** Scrolling pill tabs: Favorites, then each account with its status dot or quota left. Arrows move between them. */
-function ProviderTabStrip({ s }: { s: PickerState }) {
+function ProviderTabStrip({ s, panelId, tabId }: { s: PickerState; panelId: string; tabId: (id: string) => string }) {
   const { t, tab, providers, accountMeta, quotasByInstanceId } = s;
+  const nav = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
-  // Keep the open tab in view by scrolling the strip alone (scrollIntoView could nudge the sliding sheet).
-  useEffect(() => {
+  const [overflow, setOverflow] = useState({ left: false, right: false });
+  const overflowRef = useRef({ left: false, right: false });
+  const hasProviders = providers.length > 0;
+
+  const updateOverflow = useCallback(() => {
+    const el = strip.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    const prev = overflowRef.current;
+    if (prev.left === left && prev.right === right) return;
+    overflowRef.current = { left, right };
+    setOverflow({ left, right });
+  }, []);
+
+  // Keep the open tab in view before paint (scrollIntoView could nudge the sliding sheet; omitting
+  // `providers` avoids hijacking the user's manual scroll on background quota/config refreshes).
+  useLayoutEffect(() => {
     const el = strip.current;
     const selected = el?.querySelector<HTMLElement>('[aria-selected="true"]');
     if (!el || !selected) return;
-    const pad = 12;
-    if (selected.offsetLeft - pad < el.scrollLeft) el.scrollLeft = selected.offsetLeft - pad;
-    else if (selected.offsetLeft + selected.offsetWidth + pad > el.scrollLeft + el.clientWidth) el.scrollLeft = selected.offsetLeft + selected.offsetWidth + pad - el.clientWidth;
-  }, [tab]);
-  if (providers.length === 0) return null;
+    const pad = el.scrollWidth > el.clientWidth + 1 ? 40 : 12;
+    const max = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (selected.offsetLeft - pad < el.scrollLeft) el.scrollLeft = Math.max(0, selected.offsetLeft - pad);
+    else if (selected.offsetLeft + selected.offsetWidth + pad > el.scrollLeft + el.clientWidth) {
+      el.scrollLeft = Math.min(max, selected.offsetLeft + selected.offsetWidth + pad - el.clientWidth);
+    }
+  }, [tab, hasProviders]);
+
+  // The strip's overflow edges can change with the tabs, active tab, account labels, quota ticks and scrolling.
+  useEffect(() => {
+    updateOverflow();
+  }, [providers, tab, accountMeta, quotasByInstanceId, updateOverflow]);
+
+  // Horizontal wheel scroll across the whole nav (including arrows) while the strip can move; at edges the panel keeps the wheel.
+  useEffect(() => {
+    const el = strip.current;
+    const navEl = nav.current;
+    if (!el || !navEl) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientWidth : 1;
+      const delta = event.deltaY * unit;
+      const max = el.scrollWidth - el.clientWidth;
+      const canMove = delta > 0
+        ? el.scrollLeft + el.clientWidth < el.scrollWidth - 1
+        : delta < 0 && el.scrollLeft > 1;
+      if (!canMove) return;
+      event.preventDefault();
+      el.scrollLeft = Math.max(0, Math.min(max, el.scrollLeft + delta));
+      updateOverflow();
+    };
+    const onScroll = () => updateOverflow();
+    const onResize = () => updateOverflow();
+    navEl.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(onResize) : null;
+    observer?.observe(el);
+    window.addEventListener("resize", onResize);
+    return () => {
+      navEl.removeEventListener("wheel", onWheel);
+      el.removeEventListener("scroll", onScroll);
+      observer?.disconnect();
+      window.removeEventListener("resize", onResize);
+    };
+  }, [hasProviders, updateOverflow]);
+
+  if (!hasProviders) return null;
   const ids = ["favorites", ...providers.map((p) => p.instanceId)];
+  const scrollStrip = (direction: -1 | 1) => {
+    const el = strip.current;
+    if (!el) return;
+    const max = Math.max(0, el.scrollWidth - el.clientWidth);
+    const step = Math.max(160, Math.round(el.clientWidth * 0.7));
+    let target = Math.max(0, Math.min(max, el.scrollLeft + direction * step));
+    if (direction > 0 && target >= max - 24) target = max;
+    else if (direction < 0 && target <= 24) target = 0;
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    const behavior: ScrollBehavior = reduced ? "auto" : "smooth";
+    if (typeof el.scrollTo === "function") el.scrollTo({ left: target, behavior });
+    else el.scrollLeft = target;
+    updateOverflow();
+  };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-    if (!step) return;
+    const current = ids.indexOf(tab);
+    let next: string | undefined;
+    if (event.key === "ArrowRight") next = ids[(current + 1) % ids.length];
+    else if (event.key === "ArrowLeft") next = ids[(current - 1 + ids.length) % ids.length];
+    else if (event.key === "Home") next = ids[0];
+    else if (event.key === "End") next = ids[ids.length - 1];
+    else return;
     event.preventDefault();
-    const next = ids[(ids.indexOf(tab) + step + ids.length) % ids.length];
+    if (!next) return;
     s.selectTab(next);
     [...(strip.current?.querySelectorAll<HTMLElement>("[data-tab-id]") ?? [])].find((el) => el.dataset.tabId === next)?.focus();
   };
   const tabProps = (id: string) => ({
     type: "button" as const,
+    id: tabId(id),
     role: "tab",
     "aria-selected": tab === id,
+    "aria-controls": panelId,
     tabIndex: tab === id ? 0 : -1,
     "data-tab-id": id,
     className: "model-tab",
     onClick: () => s.selectTab(id),
   });
+  const leftLabel = t("modelPicker.scrollProvidersLeft");
+  const rightLabel = t("modelPicker.scrollProvidersRight");
   return (
-    <div ref={strip} className="model-tab-strip" role="tablist" aria-label={t("modelPicker.providersAria")} onKeyDown={onKeyDown}>
-      <button {...tabProps("favorites")}>
-        <Star size={13} aria-hidden="true" className={tab === "favorites" ? "fill-current" : ""} />
-        <span>{t("modelPicker.favorites")}</span>
-      </button>
-      {providers.map((p) => {
-        const meta = accountMeta.get(p.instanceId)!;
-        const quota = quotasByInstanceId.get(p.instanceId);
-        const label = providerTabAriaLabel(meta, quota, t);
-        return (
-          <button key={p.instanceId} {...tabProps(p.instanceId)} data-provider-tab={p.instanceId} data-availability={meta.availability} title={label} aria-label={label}>
-            <ProviderInstanceIcon driver={p.driver} displayName={meta.displayName} className="size-3.5" iconClassName="size-3.5" />
-            <span className="truncate">{meta.tabLabel}</span>
-            {meta.availability !== "ready"
-              ? <span className={clsx("model-status-dot", `is-${meta.availability}`)} aria-hidden="true" />
-              : quota && <span className={clsx("model-tab-quota", quotaTone(quota.primary))}>{quota.primary.remainingPercent}%</span>}
-          </button>
-        );
-      })}
+    <div ref={nav} className="model-tab-nav" data-overflow-left={overflow.left ? "true" : undefined} data-overflow-right={overflow.right ? "true" : undefined}>
+      {overflow.left && (
+        <button type="button" className="model-tab-scroll is-left" tabIndex={-1} aria-label={leftLabel} title={leftLabel} data-tab-scroll="left" onClick={() => scrollStrip(-1)}>
+          <ChevronLeft size={15} aria-hidden="true" />
+        </button>
+      )}
+      <div
+        ref={strip}
+        className="model-tab-strip"
+        role="tablist"
+        aria-label={t("modelPicker.providersAria")}
+        onKeyDown={onKeyDown}
+      >
+        <button {...tabProps("favorites")}>
+          <Star size={13} aria-hidden="true" className={tab === "favorites" ? "fill-current" : ""} />
+          <span>{t("modelPicker.favorites")}</span>
+        </button>
+        {providers.map((p) => {
+          const meta = accountMeta.get(p.instanceId)!;
+          const quota = quotasByInstanceId.get(p.instanceId);
+          const label = providerTabAriaLabel(meta, quota, t);
+          return (
+            <button key={p.instanceId} {...tabProps(p.instanceId)} data-provider-tab={p.instanceId} data-availability={meta.availability} title={label} aria-label={label}>
+              <ProviderInstanceIcon driver={p.driver} displayName={meta.displayName} className="size-3.5" iconClassName="size-3.5" />
+              <span className="truncate">{meta.tabLabel}</span>
+              {meta.availability !== "ready"
+                ? <span className={clsx("model-status-dot", `is-${meta.availability}`)} aria-hidden="true" />
+                : quota && <span className={clsx("model-tab-quota", quotaTone(quota.primary))}>{quota.primary.remainingPercent}%</span>}
+            </button>
+          );
+        })}
+      </div>
+      {overflow.right && (
+        <button type="button" className="model-tab-scroll is-right" tabIndex={-1} aria-label={rightLabel} title={rightLabel} data-tab-scroll="right" onClick={() => scrollStrip(1)}>
+          <ChevronRight size={15} aria-hidden="true" />
+        </button>
+      )}
     </div>
   );
 }

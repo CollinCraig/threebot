@@ -2490,6 +2490,8 @@ export const catalog: MessageCatalog = {
   "modelPicker.searchAccountsPlaceholder": "모델 또는 계정 검색",
   "modelPicker.favorites": "즐겨찾기",
   "modelPicker.providersAria": "제공자",
+  "modelPicker.scrollProvidersLeft": "제공자를 왼쪽으로 스크롤",
+  "modelPicker.scrollProvidersRight": "제공자를 오른쪽으로 스크롤",
   "modelPicker.modelsAria": "모델",
   "modelPicker.modelAndEffortAria": "모델 및 추론 수준",
   "modelPicker.fastTooltip": "2배 속도, 사용량 증가",

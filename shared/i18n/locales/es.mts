@@ -2490,6 +2490,8 @@ export const catalog: MessageCatalog = {
   "modelPicker.searchAccountsPlaceholder": "Buscar modelos o cuentas",
   "modelPicker.favorites": "Favoritos",
   "modelPicker.providersAria": "Proveedores",
+  "modelPicker.scrollProvidersLeft": "Desplazar proveedores a la izquierda",
+  "modelPicker.scrollProvidersRight": "Desplazar proveedores a la derecha",
   "modelPicker.modelsAria": "Modelos",
   "modelPicker.modelAndEffortAria": "Modelo y esfuerzo",
   "modelPicker.fastTooltip": "Velocidad 2x, mayor uso",
