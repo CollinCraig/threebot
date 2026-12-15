@@ -48,7 +48,7 @@ import { buildEntries, describeActivity, isActiveRun, modelSwitches, stableEntri
 import { ChatActivityLine } from "./ChatActivity";
 import { markdownBlocks } from "../lib/streamingMarkdown";
 import { ownConversationRoutines, readRoutineReports, reportKey, routineThreadKey, type RoutineReport } from "../lib/routineReports";
-import { isRoutineRunning, threadMode } from "../lib/routines";
+import { isRoutineRunning, reportedRoutineRunStatus, threadMode } from "../lib/routines";
 import { getTriggerDisplayModelName } from "../lib/modelTraits";
 import { SideChatPill, SideChatSheet, SideChatsButton } from "./SideChat";
 import { ContextMeter, type ContextUsage } from "./ContextMeter";
@@ -243,7 +243,14 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     if (report.threadId === null && report.state === "unavailable"
       && report.summary === "A run was dispatched, but its conversation could not be found."
       && threadMode(task) === "new_thread") return true;
-    return report.state === "running" && !isRoutineRunning(task);
+    if (report.state === "running" && !isRoutineRunning(task)) return true;
+    const reported = reportedRoutineRunStatus(task);
+    if (report.state === "waiting" && (reported === "succeeded" || reported === "failed")) {
+      const target = report.threadId ?? (task.threadId ? routineThreadKey(task) : null);
+      const thread = target ? threads[target] : undefined;
+      return thread?.pendingRuntimeRequest?.blocking !== false;
+    }
+    return false;
   });
   useEffect(() => {
     if (!laggingRoutineReport || routineRetry >= 10) return;

@@ -182,12 +182,18 @@ export async function readRoutineReport(task: ScheduledTask, thread?: ThreadShel
     return Number.isFinite(started) && started >= dispatchAt - DISPATCH_SKEW_MS;
   };
   const taskRunning = isRoutineRunning(task);
+  const reportedStatus = reportedRoutineRunStatus(task);
+  const taskTerminal = reportedStatus === "succeeded" || reportedStatus === "failed";
   const currentRunTerminal = typeof currentRun?.status === "string" && TERMINAL.has(currentRun.status);
   // A fresh projection proving this run is already terminal beats a lagging shell's running status
   // or blocking approval request (non-blocking post-run cards still remain waiting).
   if (thread?.pendingRuntimeRequest && (!currentRunTerminal || thread.pendingRuntimeRequest.blocking === false)) {
     if (currentMessage && (!taskRunning || runMatchesDispatch(currentRun))) {
-      return remember(key, { ...base, at: currentAt, threadId: target, state: "waiting", summary: "Waiting for you in its conversation." });
+      const report = { ...base, at: currentAt, threadId: target, state: "waiting" as const, summary: "Waiting for you in its conversation." };
+      // A blocking approval cannot outlive a completed routine run: when the task is already terminal
+      // and the projection still lags behind, leave it uncached so Chat's bounded retry can settle it.
+      if (taskTerminal && thread.pendingRuntimeRequest.blocking !== false) return report;
+      return remember(key, report);
     }
     if (!taskRunning) return null;
   }

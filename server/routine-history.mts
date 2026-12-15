@@ -61,6 +61,7 @@ export type RoutineRpcClient = {
 
 const ID = /^[\w:%.-]{1,600}$/;
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'rolled_back']);
+const ACTIVE_EXECUTION = new Set(['queued', 'preparing', 'starting', 'running', 'waiting']);
 const stamp = (value: unknown): string | null => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
 const id = (value: unknown): string | null => typeof value === 'string' && ID.test(value) ? value : null;
 const cancel = (stream: RpcStream | null | undefined) => { try { stream?.cancel(); } catch { /* A closed transport has already ended its reads. */ } };
@@ -306,20 +307,28 @@ export function createRoutineHistoryRoutes({
         if (!inFlight.has(entry[0])) { picked = entry; break; }
       }
       if (!picked) break;
-      void readThread(picked[1]);
+      const [key, thread] = picked;
+      if (!forceFresh.has(key) && stamps.get(key) === thread.updatedAt) {
+        work.delete(key);
+        continue;
+      }
+      void readThread(thread);
     }
   };
   const settleThread = async (threadId: string): Promise<void> => {
-    for (let pass = 0; pass < 2 && connection; pass += 1) {
+    for (let pass = 0; pass < 4 && connection; pass += 1) {
       const active = inFlight.get(threadId);
-      if (active) await active;
+      if (active) {
+        await active;
+        continue;
+      }
       const thread = threads.get(threadId);
       if (!connection || !thread) break;
       if (forceFresh.has(threadId) || work.has(threadId)) {
         await readThread(thread);
-      } else {
-        break;
+        continue;
       }
+      break;
     }
   };
   // A new-thread routine has no stored thread id. When its page is opened, read only the handful of
@@ -334,8 +343,7 @@ export function createRoutineHistoryRoutes({
       const dispatchSince = task.lastRunAt ? Date.parse(task.lastRunAt) - 5_000 : NaN;
       for (const thread of candidates) {
         if (!connection) break;
-        const active = inFlight.get(thread.id);
-        if (active) await active;
+        await settleThread(thread.id);
         if (!connection) break;
         if (forceFresh.has(thread.id) || stamps.get(thread.id) !== thread.updatedAt) {
           await readThread(thread);
@@ -351,12 +359,30 @@ export function createRoutineHistoryRoutes({
     }
   };
   const refreshTaskThreads = async (task: RoutineTask): Promise<void> => {
+    const reported = reportedRoutineRunStatus(task);
+    const expectsTerminal = reported === 'succeeded' || reported === 'failed';
     if (task.threadId) {
       await settleThread(task.threadId);
+      if (expectsTerminal && connection && threads.has(task.threadId)) {
+        const latest = (await history.latest([task.id]))[task.id];
+        if (latest && ACTIVE_EXECUTION.has(latest.status)) {
+          invalidateThread(task.threadId);
+          await settleThread(task.threadId);
+        }
+      }
       return;
     }
     const latest = (await history.latest([task.id]))[task.id];
-    if (latest?.threadId) await settleThread(latest.threadId);
+    if (latest?.threadId) {
+      await settleThread(latest.threadId);
+      if (expectsTerminal && connection && threads.has(latest.threadId)) {
+        const after = (await history.latest([task.id]))[task.id];
+        if (after && ACTIVE_EXECUTION.has(after.status)) {
+          invalidateThread(latest.threadId);
+          await settleThread(latest.threadId);
+        }
+      }
+    }
     await findRunThread(task);
   };
   const ready = async (): Promise<void> => {
@@ -402,7 +428,9 @@ export function createRoutineHistoryRoutes({
           }
         });
         pending.then(() => { if (session === startSession) healthy = true; resolveTasks(); }, () => { if (session === startSession) healthy = false; resolveTasks(); });
-        for (const thread of threads.values()) enqueue(thread);
+        for (const thread of threads.values()) {
+          if (!inFlight.has(thread.id)) enqueue(thread);
+        }
       };
       const openedTasks = streams
         ? streams.subscribeTasks(onTaskEvent)

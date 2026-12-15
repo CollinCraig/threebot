@@ -1452,6 +1452,26 @@ test('chat reports and RoutineRow never misclassify lagging post-completion or p
   const fromPostRunCard = await r.readRoutineReport(settledTask, postRunCardShell);
   assert.equal(fromPostRunCard?.state, 'waiting');
 
+  // 5b. When the task is already terminal and the FIRST read still sees an active projection with a
+  //     blocking approval request, do NOT cache 'waiting' as final so a subsequent retry observes completion.
+  const waitingLagTask = { ...original, id: 'routine-wait-lag', enabled: true, threadId: R + 'wait-lag', threadMode: 'continue', runCount: 1, lastRunAt: '2026-11-22T07:30:00Z', lastRunStatus: 'succeeded', lastRunInProgress: false };
+  const waitingLagShell = own(waitingLagTask.threadId, { status: 'waiting', latestRunId: 'run-wl', pendingRuntimeRequest: { id: 'req-wl', kind: 'approval', blocking: true } });
+  let wlPhase: 'waiting' | 'completed' = 'waiting';
+  transport = async (tag) => tag === 'orchestration.getThreadProjection'
+    ? {
+        messages: [{ id: 'msg-wl', runId: 'run-wl', scheduledTaskId: waitingLagTask.id }],
+        runs: [{ id: 'run-wl', status: wlPhase, requestedAt: '2026-11-22T07:30:00Z', ...(wlPhase === 'completed' ? { completedAt: '2026-11-22T07:30:20Z' } : {}) }],
+        turnItems: wlPhase === 'completed' ? [{ type: 'assistant_message', runId: 'run-wl', text: 'Approved and finished.' }] : [],
+      }
+    : {};
+  const firstLagWait = await r.readRoutineReport(waitingLagTask, waitingLagShell);
+  assert.equal(firstLagWait?.state, 'waiting');
+  wlPhase = 'completed';
+  // Same task + same lagging shell (same reportKey): must NOT hit a cached 'waiting' entry.
+  const retryAfterWait = await r.readRoutineReport(waitingLagTask, waitingLagShell);
+  assert.equal(retryAfterWait?.state, 'finished');
+  assert.equal(retryAfterWait?.summary, 'Approved and finished.');
+
   // 6. refreshRoutineRuns marks lagging active refs stale for BOTH omitted lastRunInProgress (succeeded)
   //    when never observed running AND failed tasks, then clears once terminal.
   const omittedDone = { ...original, id: 'task-omitted-done', enabled: true, lastRunAt: '2026-11-22T08:00:00Z', lastRunStatus: 'succeeded' };
