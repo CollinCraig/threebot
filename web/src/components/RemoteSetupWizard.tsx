@@ -2,17 +2,16 @@
 // it happens on, shows the exact values to copy, runs live checks against the gateway (remote access,
 // machines, node sync) and explains what went wrong and what to try when a check fails. Each step links
 // to its section of threebot.dev/docs/remote-connections/.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { CheckCircle2, CircleDashed, Copy, ExternalLink, Laptop, Monitor, RefreshCw, Smartphone, XCircle } from "lucide-react";
 import { api, type AccessState } from "../lib/api";
 import { copyText } from "../lib/t3";
 import {
   CONNECTION_TYPES, PAIRING_COMMAND, REMOTE_DOCS, OTHER_DOCS, cloudflareChecks, gatewayChecks, joinCandidates, machineLinkChecks,
-  nodeAddressChecks, peerSyncChecks, phoneAddress, recommendConnection, tailscaleChecks,
-  type CheckStatus, type ClusterState, type ConnectionKind, type SetupCheck,
+  machineRouteLabel, nodeAddressChecks, peerSyncChecks, phoneAddress, recommendConnection, tailscaleChecks, unknownAccess,
+  type CheckStatus, type ClusterState, type ConnectionKind, type RemoteVia, type SetupCheck,
 } from "../lib/remoteSetup";
-import type { Machine } from "../lib/types";
 import { loadMachines, refreshBots, saveSettings, toast, useApp } from "../store";
 import { HelpTip } from "./HelpTip";
 import { PairControl } from "./MachinePairing";
@@ -32,13 +31,6 @@ const STATUS: Record<CheckStatus, { label: string; icon: ReactNode; className: s
   pass: { label: "Done", icon: <CheckCircle2 size={15} aria-hidden="true" />, className: "bg-success/15 text-success" },
   pending: { label: "Waiting", icon: <CircleDashed size={15} aria-hidden="true" />, className: "bg-attention/15 text-attention" },
   fail: { label: "Needs a fix", icon: <XCircle size={15} aria-hidden="true" />, className: "bg-danger/15 text-danger" },
-};
-
-const ROUTE: Record<Machine["route"], string> = {
-  local: "This computer",
-  direct: "Direct: live threads, files, MCP & handoffs",
-  linked: "Through T3's link: read and message threads",
-  none: "Link expired",
 };
 
 const message = (error: unknown, fallback: string) => error instanceof Error ? error.message : fallback;
@@ -104,46 +96,101 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
   const [accessError, setAccessError] = useState("");
   const [cluster, setCluster] = useState<ClusterState | null>(null);
   const [clusterError, setClusterError] = useState("");
+  const [machinesError, setMachinesError] = useState("");
   const [checking, setChecking] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
-  const [via, setVia] = useState<"tailscale" | "cloudflare">("tailscale");
+  const [via, setVia] = useState<RemoteVia>("tailscale");
   const [password, setPassword] = useState("");
   const [joinCode, setJoinCode] = useState<JoinCode | null>(null);
   const [joining, setJoining] = useState(false);
   const [peerUrl, setPeerUrl] = useState("");
   const [codeInput, setCodeInput] = useState("");
+  const refreshGen = useRef(0);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      refreshGen.current += 1;
+    };
+  }, []);
 
   const refresh = async () => {
+    const gen = ++refreshGen.current;
     setChecking(true);
     await Promise.all([
-      api.access().then((next) => { setAccess(next); setAccessError(""); }, (error) => setAccessError(message(error, "Couldn't read remote access"))),
-      api.clusterStatus().then((next) => { setCluster(next); setClusterError(""); }, (error) => setClusterError(message(error, "Couldn't read node sync"))),
-      loadMachines(true),
+      api.access().then(
+        (next) => { if (gen === refreshGen.current && mounted.current) { setAccess(next); setAccessError(""); } },
+        (error) => { if (gen === refreshGen.current && mounted.current) setAccessError(message(error, "Couldn't read remote access")); },
+      ),
+      api.clusterStatus().then(
+        (next) => {
+          if (gen !== refreshGen.current || !mounted.current) return;
+          setCluster(next);
+          setClusterError("");
+          if (next.activeJoinCode === null) {
+            setJoinCode(null);
+          } else {
+            setJoinCode((current) => {
+              if (!current) return null;
+              const exp = Date.parse(current.expiresAt);
+              return Number.isFinite(exp) && exp <= Date.now() ? null : current;
+            });
+          }
+        },
+        (error) => { if (gen === refreshGen.current && mounted.current) setClusterError(message(error, "Couldn't read node sync")); },
+      ),
+      loadMachines(true).then(
+        (result) => {
+          if (gen !== refreshGen.current || !mounted.current) return;
+          setMachinesError(result ? "" : "Couldn't read the list of machines from Threebot.");
+        },
+      ),
     ]);
-    setChecking(false);
+    if (gen === refreshGen.current && mounted.current) setChecking(false);
   };
   // Live checks: read everything when the guide opens and again on every step.
   useEffect(() => { void refresh(); }, [goal, index]);
 
   const act = async (name: string, run: () => Promise<void>) => {
     setBusy(name);
-    try { await run(); } catch (error) { toast(message(error, "That didn't work. Try again.")); } finally { setBusy(null); }
+    try { await run(); } catch (error) { toast(message(error, "That didn't work. Try again.")); } finally { if (mounted.current) setBusy(null); }
   };
   const accessAction = (name: string, run: () => Promise<AccessState>) => act(name, async () => {
-    try { setAccess(await run()); setAccessError(""); }
-    catch (error) { setAccessError(message(error, "That didn't work")); throw error; }
+    const gen = ++refreshGen.current;
+    try {
+      const next = await run();
+      if (gen === refreshGen.current && mounted.current) {
+        setAccess(next);
+        setAccessError("");
+        setChecking(false);
+      }
+    } catch (error) {
+      if (gen === refreshGen.current && mounted.current) {
+        setAccessError(message(error, "That didn't work"));
+        setChecking(false);
+      }
+      throw error;
+    }
   });
 
   const recommended = recommendConnection({ access, machines, cluster });
   const others = (machines ?? []).filter((machine) => !machine.local);
   const ts = access?.tailscale;
+  const localOnly = !accessError && access?.localOnly === true;
 
   // ---------- Remote access ----------
   const tsChecks = tailscaleChecks(access, accessError);
   const cfChecks = cloudflareChecks(access, accessError);
-  const tsReady = tsChecks.find((check) => check.id === "ts-https")?.status === "pass";
-  const address = phoneAddress(access);
-  const remoteSteps: Step[] = [
+  const tsReady = !accessError && tsChecks.find((check) => check.id === "ts-https")?.status === "pass";
+  const address = accessError ? null : phoneAddress(access, via);
+  const remoteSteps: Step[] = localOnly ? [
+    {
+      id: "remote-local-only", title: "Switch to the Personal profile", device: "this", docs: REMOTE_DOCS.remote, checks: tsChecks,
+      body: <p className="text-[13px] leading-5 text-muted">This profile is only available on this device. Switch to the <strong>Personal</strong> profile from the account menu to turn on Tailscale or a Cloudflare link.</p>,
+    },
+  ] : [
     via === "tailscale" ? {
       id: "remote-tailscale", title: "Put Threebot on your private Tailscale network", device: "this", docs: REMOTE_DOCS.phone, checks: tsChecks,
       body: <>
@@ -153,13 +200,13 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
           <>In the Tailscale admin console, open <strong>DNS</strong> and turn on <strong>MagicDNS</strong> and <strong>HTTPS Certificates</strong>.</>,
           "Turn on Tailscale for Threebot below.",
         ]} />
-        <div className="flex flex-wrap items-center gap-2">
+        {!accessError && <div className="flex flex-wrap items-center gap-2">
           {ts && !ts.installed && !ts.fromEnv && <ExtLink href="https://tailscale.com/download">Get Tailscale</ExtLink>}
           {ts?.needsLogin && ts.authUrl && <ExtLink href={ts.authUrl}>Sign in to Tailscale</ExtLink>}
           {ts && ts.running !== false && !ts.needsLogin && ts.installed && !ts.https && !ts.fromEnv && <ExtLink href="https://login.tailscale.com/admin/dns">Open Tailscale DNS settings</ExtLink>}
           {tsReady && !ts?.enabled && !ts?.fromEnv && <Pill disabled={busy !== null} onClick={() => void accessAction("tailscale", () => api.tailscale(true))}>{busy === "tailscale" ? "Setting up…" : "Turn on Tailscale for Threebot"}</Pill>}
           {ts?.enabled && ts.serving === false && <Pill variant="soft" disabled={busy !== null} onClick={() => void accessAction("tailscale", async () => { await api.tailscale(false); return api.tailscale(true); })}>{busy === "tailscale" ? "Restarting…" : "Turn off and on again"}</Pill>}
-        </div>
+        </div>}
         {address?.kind === "tailscale" && <CopyValue label="This computer's private address" value={address.url} />}
         <p className="text-[12.5px] text-muted">Can't install Tailscale on your phone? <button type="button" className="text-accent underline-offset-2 hover:underline" onClick={() => setVia("cloudflare")}>Use a Cloudflare link instead</button></p>
       </>,
@@ -167,20 +214,25 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
       id: "remote-cloudflare", title: "Make a public Cloudflare link", device: "this", docs: REMOTE_DOCS.cloudflare, checks: cfChecks,
       body: <>
         <p className="text-[13px] leading-5 text-muted">A Cloudflare link<HelpTip topic="cloudflareLink" /> works from any network with no account. Anyone with the link sees your sign-in page, so it needs a password<HelpTip topic="password" />. The address changes every time Threebot restarts.</p>
-        {access?.password && !access.password.set && !access.password.fromEnv && <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); const value = password; setPassword(""); void accessAction("password", () => api.setPassword(value)); }}>
+        {!accessError && access?.password && !access.password.set && !access.password.fromEnv && <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); const value = password; setPassword(""); void accessAction("password", () => api.setPassword(value)); }}>
           <input type="password" autoComplete="new-password" aria-label="Threebot password" placeholder="Password (8+ characters)" minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)} className="settings-input w-56 max-w-full" />
           <Pill type="submit" disabled={busy !== null || password.length < 8}>{busy === "password" ? "Saving…" : "Save password"}</Pill>
         </form>}
-        {access?.password?.set && access.tunnel && !access.tunnel.enabled && <Pill disabled={busy !== null} onClick={() => void accessAction("tunnel", () => api.tunnel(true))}>{busy === "tunnel" ? "Starting…" : "Turn on Cloudflare link"}</Pill>}
-        {access?.tunnel?.url && <CopyValue label="This computer's public address" value={access.tunnel.url} />}
+        {!accessError && access?.password?.set && access.tunnel && !access.tunnel.enabled && <Pill disabled={busy !== null} onClick={() => void accessAction("tunnel", () => api.tunnel(true))}>{busy === "tunnel" ? "Starting…" : "Turn on Cloudflare link"}</Pill>}
+        {!accessError && access?.password?.set && access.tunnel?.enabled && !access.tunnel.url && <Pill variant="soft" disabled={busy !== null} onClick={() => void accessAction("tunnel", async () => { await api.tunnel(false); return api.tunnel(true); })}>{busy === "tunnel" ? "Restarting…" : "Restart Cloudflare link"}</Pill>}
+        {!accessError && access?.tunnel?.enabled && access.tunnel.url && <CopyValue label="This computer's public address" value={access.tunnel.url} />}
         <p className="text-[12.5px] text-muted">Prefer a private link? <button type="button" className="text-accent underline-offset-2 hover:underline" onClick={() => setVia("tailscale")}>Use Tailscale instead</button></p>
       </>,
     },
     {
-      id: "remote-phone", title: "Open Threebot on your phone", device: "phone", docs: REMOTE_DOCS.phone,
-      checks: [address
-        ? { id: "phone-address", label: "There's an address your phone can open", status: "pass", detail: address.url }
-        : { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "This Threebot has no remote address yet, so your phone has nothing to open.", fix: "Go back a step and finish Tailscale or the Cloudflare link.", docs: REMOTE_DOCS.remote }],
+      id: "remote-phone", title: "Open Threebot on your phone", device: "phone", docs: via === "cloudflare" ? REMOTE_DOCS.cloudflare : REMOTE_DOCS.phone,
+      checks: [accessError
+        ? unknownAccess(accessError)
+        : address
+          ? { id: "phone-address", label: "There's an address your phone can open", status: "pass", detail: address.url }
+          : via === "cloudflare"
+            ? { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "No Cloudflare link is running yet, so your phone has nothing to open.", fix: "Go back a step and turn on or restart the Cloudflare link.", docs: REMOTE_DOCS.cloudflare }
+            : { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "This Threebot has no remote address yet, so your phone has nothing to open.", fix: "Go back a step and finish Tailscale or switch to a Cloudflare link.", docs: REMOTE_DOCS.remote }],
       body: <>
         {address && <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
           <QrCode url={address.url} className="size-36" />
@@ -194,23 +246,27 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
           <>Turn on <strong>Settings → Notifications → Push notifications</strong> on the phone.</>,
         ]} />
         <p className="text-[12.5px] leading-5 text-muted">
-          {address?.kind === "cloudflare" ? "The Cloudflare address changes when Threebot restarts. Scan the new code then. " : ""}
-          If the page doesn't open, check Tailscale is on and signed in on the phone, and that this computer is awake. More phone tips: <a href={OTHER_DOCS.phoneAccess} target="_blank" rel="noreferrer" className="text-accent underline-offset-2 hover:underline">Use T3 Code from your phone</a>.
+          {via === "cloudflare" || address?.kind === "cloudflare"
+            ? "The Cloudflare address changes when Threebot restarts. Scan the new code then. If the page doesn't open, check this computer is awake and scan the latest QR code. "
+            : "If the page doesn't open, check Tailscale is on and signed in on the phone, and that this computer is awake. "}
+          More phone tips: <a href={OTHER_DOCS.phoneAccess} target="_blank" rel="noreferrer" className="text-accent underline-offset-2 hover:underline">Use T3 Code from your phone</a>.
         </p>
       </>,
     },
   ];
 
   // ---------- T3 machine linking ----------
-  const linkChecks = machineLinkChecks(machines);
+  const linkChecks = machineLinkChecks(machines, machinesError);
   const preferred = settings?.codingWork?.preferred;
   const directPeers = others.filter((machine) => machine.route === "direct");
   const machineSteps: Step[] = [
     {
       id: "machines-prepare", title: "Get the other computer ready", device: "other", docs: REMOTE_DOCS.macWindows,
-      checks: [ts?.running !== false && ts?.installed && !ts?.needsLogin
-        ? { id: "ts-this", label: "Tailscale runs on this computer (optional)", status: "pass", detail: "Computers on different networks can reach each other privately." }
-        : { id: "ts-this", label: "Tailscale runs on this computer (optional)", status: "pending", detail: "Only needed when the two computers aren't on the same home or office network." }],
+      checks: [accessError
+        ? unknownAccess(accessError)
+        : ts?.running !== false && ts?.installed && !ts?.needsLogin
+          ? { id: "ts-this", label: "Tailscale runs on this computer (optional)", status: "pass", detail: "Computers on different networks can reach each other privately." }
+          : { id: "ts-this", label: "Tailscale runs on this computer (optional)", status: "pending", detail: "Only needed when the two computers aren't on the same home or office network." }],
       body: <>
         <p className="text-[13px] leading-5 text-muted">T3 machine linking<HelpTip topic="machineLinking" /> lets your Bots code, build and test on another computer that runs T3 Code, such as a Windows PC next to your Mac.</p>
         <Steps items={[
@@ -238,7 +294,7 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
         <p className="text-[13px] leading-5 text-muted">A direct route<HelpTip topic="route" /> lets Threebot open files, live threads and MCP servers there and hand threads off. Choose <strong>Connect</strong> when it's offered. Otherwise choose <strong>Pair</strong> and paste a code made on the other computer.</p>
         {others.length > 0 && <ul className="divide-y divide-line rounded-xl border border-line">
           {others.map((machine) => <li key={machine.environmentId} data-wizard-machine={machine.environmentId} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
-            <span className="min-w-0 flex-1"><span className="block text-[13.5px] font-medium">{machine.label}</span><span className="block text-[12px] text-muted">{ROUTE[machine.route]}</span></span>
+            <span className="min-w-0 flex-1"><span className="block text-[13.5px] font-medium">{machine.label}</span><span className="block text-[12px] text-muted">{machineRouteLabel(machine)}</span></span>
             <PairControl machine={machine} />
           </li>)}
         </ul>}
@@ -247,9 +303,12 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
     },
     {
       id: "machines-work", title: "Choose where coding work runs", device: "this", docs: REMOTE_DOCS.macWindows,
-      checks: [preferred && preferred.environmentId !== "local"
-        ? { id: "coding-work", label: "Bots code on your other computer", status: "pass", detail: `Bots start coding work on ${preferred.label}, and use this computer while it's away.` }
-        : { id: "coding-work", label: "Bots code on your other computer", status: "pending", detail: "Bots still do coding work on this computer.", fix: directPeers.length ? "Pick a computer below." : "Connect a computer directly first (previous step)." }],
+      checks: [
+        ...(machinesError ? [{ id: "machines", label: "Read the machines T3 Code knows", status: "fail" as const, problem: `Threebot couldn't read its machines list: ${machinesError}`, fix: "Make sure Threebot is still running on this computer, then choose Check again." }] : []),
+        preferred && preferred.environmentId !== "local"
+          ? { id: "coding-work", label: "Bots code on your other computer", status: "pass" as const, detail: `Bots start coding work on ${preferred.label}, and use this computer while it's away.` }
+          : { id: "coding-work", label: "Bots code on your other computer", status: "pending" as const, detail: "Bots still do coding work on this computer.", fix: directPeers.length ? "Pick a computer below." : "Connect a computer directly first (previous step)." },
+      ],
       body: <>
         <p className="text-[13px] leading-5 text-muted">Where coding work runs<HelpTip topic="codingWork" /> picks the computer Bots use for repos, builds and tests. Each Bot can still choose differently in its details.</p>
         <div className="flex flex-wrap gap-2">
@@ -265,11 +324,12 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
   // ---------- Threebot node sync ----------
   const addressChecks = nodeAddressChecks(cluster, clusterError);
   const candidates = joinCandidates(machines);
-  const primaryUrl = joinCode?.primaryUrl ?? cluster?.primaryUrl ?? null;
-  const joinValues = joinCode && <div className="space-y-2">
-    {joinCode.primaryUrl && <CopyValue label="Primary node's address" value={joinCode.primaryUrl} device="other" />}
-    <CopyValue label="Join code" value={joinCode.code} device="other" />
-    <p className="text-[12px] text-muted">The code works once, until {new Date(joinCode.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.</p>
+  const activeJoinCode = joinCode && (!Number.isFinite(Date.parse(joinCode.expiresAt)) || Date.parse(joinCode.expiresAt) > Date.now()) ? joinCode : null;
+  const primaryUrl = activeJoinCode?.primaryUrl ?? cluster?.primaryUrl ?? null;
+  const joinValues = activeJoinCode && <div className="space-y-2">
+    {activeJoinCode.primaryUrl && <CopyValue label="Primary node's address" value={activeJoinCode.primaryUrl} device="other" />}
+    <CopyValue label="Join code" value={activeJoinCode.code} device="other" />
+    <p className="text-[12px] text-muted">The code works once, until {new Date(activeJoinCode.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.</p>
   </div>;
   const nodeSteps: Step[] = [
     {
@@ -280,28 +340,30 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
           <>Install Threebot on both computers and run <code>threebot up</code>.</>,
           <>On both, turn on Tailscale in <strong>Settings → Remote access</strong>.</>,
         ]} />
-        {addressChecks.some((check) => check.id === "node-address" && check.status === "fail") && !cluster?.primaryUrl &&
+        {!localOnly && addressChecks.some((check) => check.id === "node-address" && check.status === "fail") && !cluster?.primaryUrl &&
           <Pill variant="soft" onClick={() => { setGoal("remote"); setIndex(0); }}>Set up remote access first</Pill>}
       </>,
     },
     {
       id: "nodes-code", title: "Make a join code on the primary", device: "primary", docs: REMOTE_DOCS.twoNodes,
       checks: [
-        ...gatewayChecks(machines),
-        joinCode
-          ? { id: "join-code", label: "A join code is ready", status: "pass" as const, detail: "Use it on your other computer within 10 minutes." }
-          : { id: "join-code", label: "A join code is ready", status: "pending" as const, detail: "Generate one below." },
+        ...gatewayChecks(machines, machinesError),
+        clusterError
+          ? { id: "join-code", label: "A join code is ready", status: "fail" as const, problem: `Threebot couldn't read its node sync status: ${clusterError}`, fix: "Make sure Threebot is still running on this computer, then choose Check again." }
+          : activeJoinCode
+            ? { id: "join-code", label: "A join code is ready", status: "pass" as const, detail: "Use it on your other computer within 10 minutes." }
+            : { id: "join-code", label: "A join code is ready", status: "pending" as const, detail: "Generate one below." },
       ],
       body: <>
         <p className="text-[13px] leading-5 text-muted">The primary is the computer whose Bots and Vault you keep, such as an always-on NAS. Do this step there; the other computer joins it.</p>
-        <Pill disabled={busy !== null || !cluster?.enabled} onClick={() => void act("code", async () => setJoinCode(await api.clusterCreateJoinCode()))}>{busy === "code" ? "Generating…" : joinCode ? "Generate a new join code" : "Generate join code"}</Pill>
+        <Pill disabled={busy !== null || !cluster?.enabled || Boolean(clusterError)} onClick={() => void act("code", async () => setJoinCode(await api.clusterCreateJoinCode()))}>{busy === "code" ? "Generating…" : activeJoinCode ? "Generate a new join code" : "Generate join code"}</Pill>
         {joinValues}
-        {joinCode && !joinCode.primaryUrl && <p className="text-[12.5px] text-danger">This computer has no private https address yet. Turn on Tailscale in Remote access, then generate a new code.</p>}
+        {activeJoinCode && !activeJoinCode.primaryUrl && <p className="text-[12.5px] text-danger">This computer has no private https address yet. Turn on Tailscale in Remote access, then generate a new code.</p>}
         <p className="text-[12.5px] text-muted">The join code<HelpTip topic="joinCode" /> is different from a T3 pairing code.</p>
       </>,
     },
     {
-      id: "nodes-join", title: "Join from the other computer", device: "other", docs: REMOTE_DOCS.twoNodes, checks: peerSyncChecks(cluster),
+      id: "nodes-join", title: "Join from the other computer", device: "other", docs: REMOTE_DOCS.twoNodes, checks: peerSyncChecks(cluster, clusterError),
       body: <>
         <Steps items={[
           <>On the other computer, open <strong>Settings → Machines → Threebot node sync &amp; failover</strong> and choose <strong>Join another node</strong>.</>,
@@ -309,7 +371,7 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
           "Join from the computer whose Vault is still empty, so both can open the same Vault.",
         ]} />
         {joinValues}
-        {!joinCode && primaryUrl && <CopyValue label="Primary node's address" value={primaryUrl} device="other" />}
+        {!activeJoinCode && primaryUrl && <CopyValue label="Primary node's address" value={primaryUrl} device="other" />}
         <div className="rounded-xl border border-line p-3">
           {!joining
             ? <button type="button" className="text-[13px] text-accent underline-offset-2 hover:underline" onClick={() => setJoining(true)}>Is this the computer that joins? Join from here</button>
@@ -356,12 +418,15 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
           <p className="mt-1 text-[13px] leading-5 text-muted">Threebot connects in three different ways. Pick one; you can come back for the others.<HelpTip topic="connectionTypes" /></p>
         </div>
         <div role="group" aria-label="Goals" className="space-y-2">
-          {CONNECTION_TYPES.map((entry) => <button key={entry.kind} type="button" data-goal={entry.kind} onClick={() => { setGoal(entry.kind); setIndex(0); }}
-            className={clsx("flex w-full flex-col items-start gap-1 rounded-xl border px-3.5 py-3 text-left hover:bg-hover", recommended?.kind === entry.kind ? "border-accent" : "border-line")}>
-            <span className="flex w-full flex-wrap items-center gap-2"><span className="text-[14px] font-medium">{entry.goal}</span>
-              {recommended?.kind === entry.kind && <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">Recommended for you</span>}</span>
-            <span className="text-[12.5px] leading-5 text-muted">{entry.title}: {entry.what}</span>
-          </button>)}
+          {CONNECTION_TYPES.map((entry) => {
+            const personalOnly = localOnly && entry.kind === "remote";
+            return <button key={entry.kind} type="button" data-goal={entry.kind} disabled={personalOnly} onClick={() => { setGoal(entry.kind); setIndex(0); }}
+              className={clsx("flex w-full flex-col items-start gap-1 rounded-xl border px-3.5 py-3 text-left disabled:cursor-default disabled:opacity-60", !personalOnly && "hover:bg-hover", recommended?.kind === entry.kind ? "border-accent" : "border-line")}>
+              <span className="flex w-full flex-wrap items-center gap-2"><span className="text-[14px] font-medium">{entry.goal}</span>
+                {recommended?.kind === entry.kind && <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent">Recommended for you</span>}</span>
+              <span className="text-[12.5px] leading-5 text-muted">{personalOnly ? "Available in the Personal profile. Switch to the Personal profile to set up remote access." : `${entry.title}: ${entry.what}`}</span>
+            </button>;
+          })}
         </div>
         <a href={REMOTE_DOCS.wizard} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[12.5px] text-accent underline-offset-2 hover:underline">How the guided setup works<ExternalLink size={12} aria-hidden="true" /></a>
       </> : <>

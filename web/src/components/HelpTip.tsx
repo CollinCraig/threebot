@@ -1,8 +1,10 @@
-// A small "?" (or "What's this?") button that opens a plain-English explanation with an optional link to
-// the matching docs section. Non-modal: focus stays on the button, Escape closes it and returns focus, and
-// a click or tap anywhere else closes it. The popover is fixed-positioned and clamped to the viewport, so it
-// escapes clipped settings cards and never runs off a phone screen.
+// A "?" (or "What's this?") button that opens a plain-English explanation with an optional link to the
+// matching docs section. The popover portals to document.body with fixed positioning and clamped width &
+// height so dialog transforms or clipped scroll containers can never cut it off. Focusing the popover on
+// open (tabIndex={-1}) and restoring focus on Escape keeps keyboard navigation predictable with or without
+// a link inside.
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { CircleHelp, ExternalLink } from "lucide-react";
 import { HELP, type HelpTopicId } from "../lib/remoteSetup";
@@ -10,22 +12,33 @@ import { HELP, type HelpTopicId } from "../lib/remoteSetup";
 const GAP = 6;
 const MARGIN = 8;
 const MAX_WIDTH = 320;
+const MIN_COMFORTABLE_HEIGHT = 120;
 
 type Box = { left: number; top: number; right: number; bottom: number; width: number; height: number };
 
 /**
- * Where the popover goes: below the button when it fits, else above, centred on the button and kept
- * `MARGIN` px inside the viewport on every side.
+ * Where the popover goes: below the button when it fits, else above, centred on the button, with both
+ * width and maxHeight clamped inside `MARGIN` px of every viewport edge.
  */
 export function placePopover(anchor: Box, size: { width: number; height: number }, viewport: { width: number; height: number }) {
-  const width = Math.min(size.width, viewport.width - MARGIN * 2);
+  const maxViewportWidth = Math.max(0, viewport.width - MARGIN * 2);
+  const maxViewportHeight = Math.max(0, viewport.height - MARGIN * 2);
+  const width = Math.min(size.width, maxViewportWidth);
   const left = Math.max(MARGIN, Math.min(anchor.left + anchor.width / 2 - width / 2, viewport.width - width - MARGIN));
-  const below = anchor.bottom + GAP;
-  const above = anchor.top - GAP - size.height;
-  const fitsBelow = below + size.height <= viewport.height - MARGIN;
-  const placement: "below" | "above" = fitsBelow || above < MARGIN ? "below" : "above";
-  const top = placement === "below" ? Math.max(MARGIN, Math.min(below, viewport.height - size.height - MARGIN)) : above;
-  return { left, top, width, placement };
+
+  const availBelow = Math.max(0, viewport.height - MARGIN - (anchor.bottom + GAP));
+  const availAbove = Math.max(0, anchor.top - GAP - MARGIN);
+  const placement: "below" | "above" =
+    size.height <= availBelow ? "below"
+    : size.height <= availAbove ? "above"
+    : availBelow >= availAbove ? "below" : "above";
+
+  const avail = placement === "below" ? availBelow : availAbove;
+  const maxHeight = avail >= Math.min(size.height, MIN_COMFORTABLE_HEIGHT) ? Math.min(maxViewportHeight, avail) : maxViewportHeight;
+  const effectiveHeight = Math.min(size.height, maxHeight);
+  const desiredTop = placement === "below" ? anchor.bottom + GAP : anchor.top - GAP - effectiveHeight;
+  const top = Math.max(MARGIN, Math.min(desiredTop, viewport.height - MARGIN - effectiveHeight));
+  return { left, top, width, maxHeight, placement };
 }
 
 export function HelpTip({ topic, title, children, href, variant = "icon", label, className }: {
@@ -34,7 +47,7 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
   title?: string;
   children?: ReactNode;
   href?: string;
-  /** `icon` is a small "?" button; `link` reads "What's this?" (or `label`). */
+  /** `icon` is a "?" button; `link` reads "What's this?" (or `label`). */
   variant?: "icon" | "link";
   label?: string;
   className?: string;
@@ -47,10 +60,14 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
   const [style, setStyle] = useState<CSSProperties>({ left: MARGIN, top: MARGIN, visibility: "hidden" });
   const wrap = useRef<HTMLSpanElement>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const popover = useRef<HTMLSpanElement>(null);
+  const popover = useRef<HTMLDivElement>(null);
   const id = useId();
   const popoverId = `help-${id}`;
   const titleId = `help-title-${id}`;
+
+  const isInside = useCallback((target: EventTarget | null) => {
+    return target instanceof Node && (Boolean(wrap.current?.contains(target)) || Boolean(popover.current?.contains(target)));
+  }, []);
 
   const close = useCallback((refocus: boolean) => {
     setOpen(false);
@@ -61,15 +78,13 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
     const anchor = button.current?.getBoundingClientRect();
     const box = popover.current;
     if (!anchor || !box) return;
-    const width = Math.min(MAX_WIDTH, window.innerWidth - MARGIN * 2);
-    const { left, top } = placePopover(anchor, { width, height: box.offsetHeight }, { width: window.innerWidth, height: window.innerHeight });
-    // A transformed ancestor moves a fixed box with it; measure where it really landed and correct by the difference.
-    box.style.left = `${left}px`;
-    box.style.top = `${top}px`;
-    const landed = box.getBoundingClientRect();
-    const dx = landed.width ? landed.left - left : 0;
-    const dy = landed.height ? landed.top - top : 0;
-    setStyle({ left: left - dx, top: top - dy, width, visibility: "visible" });
+    const width = Math.min(MAX_WIDTH, Math.max(0, window.innerWidth - MARGIN * 2));
+    // Apply final width and clear any previous height cap before measuring natural wrapped height.
+    box.style.width = `${width}px`;
+    box.style.maxHeight = "";
+    const height = box.offsetHeight;
+    const { left, top, maxHeight } = placePopover(anchor, { width, height }, { width: window.innerWidth, height: window.innerHeight });
+    setStyle({ left, top, width, maxHeight, visibility: "visible" });
   }, []);
 
   useLayoutEffect(() => {
@@ -85,15 +100,44 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
 
   useEffect(() => {
     if (!open) return;
-    // Capture phase, so Escape closes only this popover and not the dialog or side chat around it.
+    popover.current?.focus({ preventScroll: true });
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    // Capture phase, so Escape closes only this popover and Tab stays coherent even inside a Modal's focus trap.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      close(true);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        close(true);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const box = popover.current;
+      if (!box || !box.contains(document.activeElement)) return;
+      const focusables = Array.from(box.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), [tabindex]:not([tabindex="-1"])'));
+      if (!event.shiftKey) {
+        if (document.activeElement === box && focusables.length > 0) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          focusables[0].focus();
+        } else {
+          // Move focus back to the trigger without preventing default so Tab advances cleanly to the next control.
+          button.current?.focus({ preventScroll: true });
+          setOpen(false);
+        }
+      } else {
+        const index = focusables.indexOf(document.activeElement as HTMLElement);
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (index > 0) focusables[index - 1].focus();
+        else if (index === 0) box.focus({ preventScroll: true });
+        else close(true);
+      }
     };
     const onPointer = (event: PointerEvent | MouseEvent) => {
-      if (event.target instanceof Node && wrap.current?.contains(event.target)) return;
+      if (isInside(event.target)) return;
       close(false);
     };
     window.addEventListener("keydown", onKey, true);
@@ -104,33 +148,38 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
       document.removeEventListener("pointerdown", onPointer, true);
       document.removeEventListener("mousedown", onPointer, true);
     };
-  }, [open, close]);
+  }, [open, close, isInside]);
 
-  return <span ref={wrap} className={clsx("help-tip inline-flex align-middle", className)} data-help-topic={topic}
-    onBlur={(event) => {
-      // Tabbing away closes it; a blur to nothing (a new tab from the docs link, a tap on blank space) doesn't.
-      const next = event.relatedTarget;
-      if (open && next instanceof Node && !wrap.current?.contains(next)) close(false);
-    }}>
+  const handleBlur = (event: React.FocusEvent) => {
+    const next = event.relatedTarget;
+    if (open && next instanceof Node && !isInside(next)) close(false);
+  };
+
+  return <span ref={wrap} className={clsx("help-tip inline-flex align-middle", className)} data-help-topic={topic} onBlur={handleBlur}>
     <button ref={button} type="button" aria-expanded={open} aria-controls={popoverId} aria-haspopup="dialog"
       aria-label={variant === "icon" ? `What's this? ${heading}` : undefined}
       title={variant === "icon" ? `What's this? ${heading}` : undefined}
-      onClick={(event) => { event.stopPropagation(); event.preventDefault(); setOpen((value) => !value); }}
+      onClick={(event) => { event.stopPropagation(); event.preventDefault(); if (open) close(true); else setOpen(true); }}
       className={clsx(variant === "icon"
-        ? "help-tip-button ms-1 grid size-5 shrink-0 place-items-center rounded-full text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:text-fg"
-        : "help-tip-link inline-flex items-center gap-1 text-[12.5px] text-accent underline-offset-2 hover:underline",
+        ? "help-tip-button relative ms-1 inline-grid size-7 min-h-7 min-w-7 shrink-0 place-items-center rounded-full text-faint transition-colors hover:bg-hover hover:text-fg focus-visible:text-fg before:absolute before:-inset-2 before:content-[''] sm:before:inset-0 [@media(pointer:coarse)]:before:-inset-2"
+        : "help-tip-link inline-flex min-h-7 items-center gap-1 text-[12.5px] text-accent underline-offset-2 hover:underline",
       open && "text-fg")}>
-      {variant === "icon" ? <CircleHelp size={14} aria-hidden="true" /> : <><CircleHelp size={13} aria-hidden="true" />{label ?? "What's this?"}</>}
+      {variant === "icon" ? <CircleHelp size={15} aria-hidden="true" /> : <><CircleHelp size={13} aria-hidden="true" />{label ?? "What's this?"}</>}
     </button>
-    {open && <span ref={popover} id={popoverId} role="dialog" aria-modal="false" aria-labelledby={titleId} style={style}
-      onClick={(event) => event.stopPropagation()}
-      className="help-tip-popover fixed z-[70] block whitespace-normal max-w-[calc(100vw-16px)] rounded-xl border border-line bg-elevated p-3.5 text-left text-[12.5px] font-normal leading-5 text-fg shadow-[var(--shadow-pop)]">
-      <span id={titleId} className="mb-1 block text-[13px] font-semibold">{heading}</span>
-      {body && <span className="block whitespace-normal break-words text-muted">{body}</span>}
-      {link && <a href={link} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-accent underline-offset-2 hover:underline">
-        Read the guide<ExternalLink size={12} aria-hidden="true" />
-      </a>}
-    </span>}
+    {open && createPortal(
+      <div ref={popover} id={popoverId} role="dialog" aria-modal="false" aria-labelledby={titleId} tabIndex={-1} style={style}
+        onClick={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.stopPropagation()}
+        onBlur={handleBlur}
+        className="help-tip-popover fixed z-[70] overflow-y-auto whitespace-normal rounded-xl border border-line bg-elevated p-3.5 text-left text-[12.5px] font-normal leading-5 text-fg shadow-[var(--shadow-pop)] outline-none">
+        <div id={titleId} className="mb-1 text-[13px] font-semibold">{heading}</div>
+        {body && <div className="whitespace-normal break-words text-muted">{body}</div>}
+        {link && <a href={link} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-1 text-accent underline-offset-2 hover:underline">
+          Read the guide<ExternalLink size={12} aria-hidden="true" />
+        </a>}
+      </div>,
+      document.body,
+    )}
   </span>;
 }
 

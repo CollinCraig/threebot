@@ -19,7 +19,7 @@ export const REMOTE_DOCS = {
   types: guide("the-three-connection-types"),
   remote: guide("1-remote-access"),
   machines: guide("2-t3-machine-linking"),
-  nodes: guide("3-threebot-node-sync-failover"),
+  nodes: guide("3-threebot-node-sync-and-failover"),
   glossary: guide("glossary"),
   wizard: guide("guided-setup-in-the-app"),
   phone: guide("walkthrough-your-phone-over-tailscale"),
@@ -57,7 +57,7 @@ export type HelpTopic = { title: string; body: string; href?: string };
 export const HELP = {
   connectionTypes: {
     title: "Three ways to connect",
-    body: "Remote access opens this Threebot from your phone or another browser. T3 machine linking lets Bots do coding work on another computer that runs T3 Code. Threebot node sync keeps your Bots, memory and Vault the same on two computers that both run Threebot, so one can take over when the other is off.",
+    body: "Remote access opens this Threebot from your phone or another browser. T3 machine linking lets Bots do coding work on another computer that runs T3 Code. Threebot node sync keeps Bots, memory, context snapshots and Vault synced across two Threebot computers so you can switch to or continue on the other when one is off.",
     href: REMOTE_DOCS.types,
   },
   tailscale: {
@@ -107,7 +107,7 @@ export const HELP = {
   },
   nodeSync: {
     title: "Threebot node sync & failover",
-    body: "Connects two computers that both run Threebot (two \"nodes\"). They copy Bot profiles, memory, context snapshots and the encrypted Vault to each other, so either one can run your Bots, and one takes over when the other is off. This is separate from T3 machine linking.",
+    body: "Connects two computers that both run Threebot (two \"nodes\"). Synced snapshots preserve Bot profiles, memory, context snapshots and the encrypted Vault on both; when a host is down, Threebot offers Switch to / Continue on to resume on the other node. Separate from T3 machine linking.",
     href: REMOTE_DOCS.nodes,
   },
   joinCode: {
@@ -161,12 +161,14 @@ export type HelpTopicId = keyof typeof HELP;
 // ---------- the three connection types ----------
 
 export type ConnectionKind = "remote" | "machines" | "nodes";
+export type RemoteVia = "tailscale" | "cloudflare";
 
 export type ClusterState = {
   enabled: boolean;
   peers: Array<{ id?: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null }>;
   primaryUrl?: string | null;
   primaryUrlAccess?: "private" | "public" | "unverified" | null;
+  activeJoinCode?: { expiresAt: string } | null;
 };
 
 export type ConnectionType = {
@@ -207,40 +209,61 @@ export const CONNECTION_TYPES: readonly ConnectionType[] = [
     title: "Threebot node sync & failover",
     goal: "Sync Bots & failover across two Threebot computers",
     what: "A sync partnership between two computers that both run Threebot.",
-    when: "You want the same Bots on two computers, and one to take over when the other is off.",
+    when: "You want the same Bots on two computers, so you can resume on the other when one is off.",
     needs: "Threebot on both computers, each with a private https address (usually Tailscale).",
-    can: "Keep Bot profiles, memory, context snapshots and the encrypted Vault in sync.",
+    can: "Keep Bot profiles, memory, context snapshots and the encrypted Vault in sync, and switch or continue on the other node.",
     docs: REMOTE_DOCS.nodes,
   },
 ];
 
-/** Whether anything can open this Threebot from another device. `null` while the state is unknown. */
+/** An expired T3 link (`route: "none"` with `status: "expired"`), vs a discovery-only Tailscale peer. */
+export const isExpiredLink = (machine: Machine) => machine.route === "none" && machine.status === "expired";
+/** Discovered on Tailscale, not yet linked in T3 Code or paired directly. */
+export const isDiscoveredOnly = (machine: Machine) => machine.route === "none" && machine.status !== "expired";
+/** Actively linked in T3 Code or paired directly. */
+export const isLinkedMachine = (machine: Machine) => machine.route === "direct" || machine.route === "linked";
+
+export function machineRouteLabel(machine: Machine): string {
+  if (machine.route === "local") return "This computer";
+  if (machine.route === "direct") return "Direct: live threads, files, MCP & handoffs";
+  if (machine.route === "linked") return "Through T3's link: read and message threads";
+  return isExpiredLink(machine) ? "Link expired" : "Found on Tailscale — link in T3 Code";
+}
+
+/** Whether anything can open this Threebot from another device. `null` while unknown or on a local-only profile. */
 export function remoteAccessOn(access: AccessState | null | undefined): boolean | null {
-  if (!access || typeof access !== "object" || !access.tailscale) return null;
+  if (!access || typeof access !== "object" || !access.tailscale || access.localOnly) return null;
   const ts = access.tailscale;
   const tailscale = Boolean((ts.enabled || ts.fromEnv) && ts.url && ts.serving !== false);
   const tunnel = Boolean(access.tunnel?.enabled && access.tunnel.url);
-  return tailscale || tunnel || Boolean(access.cloudflareAccess);
+  const cloudflareAccess = Boolean(access.cloudflareAccess?.url);
+  return tailscale || tunnel || cloudflareAccess;
 }
 
 export type Recommendation = { kind: ConnectionKind; reason: string };
 
 /**
- * "Recommended for you", from live state: remote access first while nothing reaches this Threebot, then
- * whichever of linking or node sync the machines already on the network are ready for.
+ * "Recommended for you", from live state: remote access first while nothing reaches this Threebot (except on
+ * local-only non-Personal profiles, where remote access lives in Personal), then whichever of linking or
+ * node sync the machines already on the network are ready for.
  */
 export function recommendConnection({ access, machines, cluster }: {
   access: AccessState | null | undefined; machines: Machine[] | null | undefined; cluster: ClusterState | null | undefined;
 }): Recommendation | null {
   const remote = remoteAccessOn(access);
-  if (remote === false) return { kind: "remote", reason: "Nothing can open this Threebot from another device yet." };
+  if (!access?.localOnly && remote === false) {
+    return { kind: "remote", reason: "Nothing can open this Threebot from another device yet." };
+  }
   const others = (machines ?? []).filter((machine) => !machine.local);
   const peers = cluster?.peers ?? [];
   if (cluster?.enabled && peers.length === 0 && others.some((machine) => machine.threebotStatus === "detected")) {
     return { kind: "nodes", reason: "Another computer on your network runs Threebot, but the two don't sync yet." };
   }
-  if (others.some((machine) => machine.route === "linked" || machine.route === "none")) {
+  if (others.some((machine) => machine.route === "linked" || isExpiredLink(machine))) {
     return { kind: "machines", reason: "A linked computer isn't connected directly yet, so files and handoffs don't work there." };
+  }
+  if (others.some(isDiscoveredOnly)) {
+    return { kind: "machines", reason: "Another computer was found on Tailscale, but isn't linked in T3 Code yet." };
   }
   if (machines && others.length === 0) {
     return remote === null ? null : { kind: "machines", reason: "Remote access is on. Next, link another computer so Bots can code there." };
@@ -264,14 +287,25 @@ export type SetupCheck = {
   docs?: string;
 };
 
-const unknownAccess = (error?: string): SetupCheck => ({
+export const unknownAccess = (error?: string): SetupCheck => ({
   id: "access", label: "Read this computer's remote access", status: error ? "fail" : "pending",
   ...(error ? { problem: `Threebot couldn't read its remote access settings: ${error}`, fix: "Make sure Threebot is still running on this computer, then choose Check again." } : { detail: "Checking…" }),
 });
 
+const localOnlyAccessCheck = (): SetupCheck => ({
+  id: "access-profile",
+  label: "Remote access is configured in the Personal profile",
+  status: "fail",
+  problem: "This profile is only available on this device, so remote access can't be turned on here.",
+  fix: "Switch to the Personal profile from the account menu, then open Settings → Remote access.",
+  docs: REMOTE_DOCS.remote,
+});
+
 /** Tailscale on this computer, from installed to serving this Threebot. Later checks wait on earlier ones. */
 export function tailscaleChecks(access: AccessState | null, error?: string): SetupCheck[] {
-  if (!access?.tailscale) return [unknownAccess(error)];
+  if (error) return [unknownAccess(error)];
+  if (!access?.tailscale) return [unknownAccess()];
+  if (access.localOnly) return [localOnlyAccessCheck()];
   const ts = access.tailscale;
   const checks: SetupCheck[] = [];
   const installed = ts.installed || ts.fromEnv;
@@ -305,7 +339,9 @@ export function tailscaleChecks(access: AccessState | null, error?: string): Set
 
 /** A Cloudflare quick tunnel: a password first, then the link. */
 export function cloudflareChecks(access: AccessState | null, error?: string): SetupCheck[] {
-  if (!access?.tunnel || !access.password) return [unknownAccess(error)];
+  if (error) return [unknownAccess(error)];
+  if (!access?.tunnel || !access.password) return [unknownAccess()];
+  if (access.localOnly) return [localOnlyAccessCheck()];
   const tunnel = access.tunnel;
   return [
     access.password.set
@@ -313,54 +349,93 @@ export function cloudflareChecks(access: AccessState | null, error?: string): Se
       : { id: "cf-password", label: "A Threebot password is set", status: "pending", detail: "Anyone with a public link sees the sign-in page, so set a password first.", fix: "Enter a password of at least 8 characters below." },
     !access.password.set
       ? { id: "cf-link", label: "The Cloudflare link is running", status: "pending", detail: "Waiting for a password." }
-      : tunnel.url
+      : tunnel.enabled && tunnel.url
         ? { id: "cf-link", label: "The Cloudflare link is running", status: "pass", detail: `Your public address is ${tunnel.url}.` }
         : tunnel.error
-          ? { id: "cf-link", label: "The Cloudflare link is running", status: "fail", problem: `The Cloudflare tunnel didn't start: ${tunnel.error}`, fix: "Check this computer can reach the internet on port 443, then turn the link off and on again.", docs: REMOTE_DOCS.firewall }
+          ? { id: "cf-link", label: "The Cloudflare link is running", status: "fail", problem: `The Cloudflare tunnel didn't start: ${tunnel.error}`, fix: "Check this computer can reach Cloudflare on outbound TCP port 7844, then choose Restart Cloudflare link below.", docs: REMOTE_DOCS.firewall }
           : tunnel.enabled
-            ? { id: "cf-link", label: "The Cloudflare link is running", status: "pending", detail: "Starting a fresh link…" }
+            ? { id: "cf-link", label: "The Cloudflare link is running", status: "pending", detail: "The Cloudflare link isn't running yet.", fix: "Wait a moment and choose Check again, or choose Restart Cloudflare link below.", docs: REMOTE_DOCS.firewall }
             : { id: "cf-link", label: "The Cloudflare link is running", status: "pending", detail: "Turn on the Cloudflare link below." },
   ];
 }
 
-/** The address a phone opens, best first. */
-export function phoneAddress(access: AccessState | null): { url: string; kind: "tailscale" | "cloudflare" | "domain" } | null {
-  if (!access?.tailscale) return null;
+/** The address a phone opens. When `via` is chosen in the wizard, strictly honor that transport. */
+export function phoneAddress(access: AccessState | null, via?: RemoteVia): { url: string; kind: "tailscale" | "cloudflare" | "domain" } | null {
+  if (!access?.tailscale || access.localOnly) return null;
+  if (via === "cloudflare") {
+    return access.tunnel?.enabled && access.tunnel.url ? { url: access.tunnel.url, kind: "cloudflare" } : null;
+  }
   const ts = access.tailscale;
   if ((ts.enabled || ts.fromEnv) && ts.url && ts.serving !== false) return { url: ts.url, kind: "tailscale" };
   if (access.cloudflareAccess?.url) return { url: access.cloudflareAccess.url, kind: "domain" };
-  if (access.tunnel?.url) return { url: access.tunnel.url, kind: "cloudflare" };
+  if (via === "tailscale") return null;
+  if (access.tunnel?.enabled && access.tunnel.url) return { url: access.tunnel.url, kind: "cloudflare" };
   return null;
 }
 
 const others = (machines: Machine[] | null) => (machines ?? []).filter((machine) => !machine.local);
 
-/** T3 machine linking: another computer shows up, is awake, and has a direct route. */
-export function machineLinkChecks(machines: Machine[] | null): SetupCheck[] {
-  if (machines === null) return [{ id: "machines", label: "Read the machines T3 Code knows", status: "pending", detail: "Checking…" }];
+/** T3 machine linking: another computer is linked, online, and connected directly (evaluated coherently per machine). */
+export function machineLinkChecks(machines: Machine[] | null, error?: string): SetupCheck[] {
+  if (error) {
+    return [
+      { id: "machines", label: "Read the machines T3 Code knows", status: "fail", problem: `Threebot couldn't read its machines list: ${error}`, fix: "Make sure Threebot is still running on this computer, then choose Check again." },
+      { id: "peer-direct", label: "It's connected directly", status: "fail", problem: `Threebot couldn't read its machines list: ${error}`, fix: "Make sure Threebot is still running on this computer, then choose Check again." },
+    ];
+  }
+  if (machines === null) {
+    return [
+      { id: "machines", label: "Read the machines T3 Code knows", status: "pending", detail: "Checking…" },
+      { id: "peer-direct", label: "It's connected directly", status: "pending", detail: "Checking…" },
+    ];
+  }
   const peers = others(machines);
-  const online = peers.filter((machine) => machine.status === "online");
-  const direct = peers.filter((machine) => machine.route === "direct");
+  const linked = peers.filter(isLinkedMachine);
+  const expired = peers.filter(isExpiredLink);
+  const discovered = peers.filter(isDiscoveredOnly);
+  const linkedOnline = linked.filter((machine) => machine.status === "online");
+  const directOnline = linkedOnline.filter((machine) => machine.route === "direct");
+  const directOffline = linked.filter((machine) => machine.route === "direct" && machine.status !== "online");
+
   const checks: SetupCheck[] = [
-    peers.length
-      ? { id: "peer-found", label: "Another computer is linked", status: "pass", detail: peers.map((machine) => machine.label).join(", ") }
-      : { id: "peer-found", label: "Another computer is linked", status: "pending", detail: "No other computer yet.", fix: "In T3 Code on this computer, open Settings → Connections → Linked environments and link the other computer. It shows up here within a few seconds.", docs: REMOTE_DOCS.macWindows },
+    linked.length
+      ? { id: "peer-found", label: "Another computer is linked", status: "pass", detail: linked.map((machine) => machine.label).join(", ") }
+      : expired.length
+        ? { id: "peer-found", label: "Another computer is linked", status: "fail", problem: `The T3 link to ${expired.map((machine) => machine.label).join(", ")} has expired.`, fix: "Link it again in T3 Code (Settings → Connections → Linked environments), or pair with a code from t3 auth pairing create.", docs: REMOTE_DOCS.linkedRoute }
+        : discovered.length
+          ? { id: "peer-found", label: "Another computer is linked", status: "pending", detail: `Found on Tailscale (${discovered.map((machine) => machine.label).join(", ")}), but not linked in T3 Code yet.`, fix: "In T3 Code on this computer, open Settings → Connections → Linked environments and link it there, then choose Check again.", docs: REMOTE_DOCS.macWindows }
+          : { id: "peer-found", label: "Another computer is linked", status: "pending", detail: "No other computer yet.", fix: "In T3 Code on this computer, open Settings → Connections → Linked environments and link the other computer. It shows up here within a few seconds.", docs: REMOTE_DOCS.macWindows },
   ];
-  if (!peers.length) return checks;
-  checks.push(online.length
-    ? { id: "peer-online", label: "It's online", status: "pass", detail: online.map((machine) => machine.label).join(", ") }
-    : { id: "peer-online", label: "It's online", status: "fail", problem: `${peers.map((machine) => machine.label).join(", ")} ${peers.length === 1 ? "is" : "are"} asleep or offline, so Threebot can't reach ${peers.length === 1 ? "it" : "them"}.`, fix: "Wake the other computer and make sure T3 Code is open there. If it's on another network, check Tailscale is running on both computers.", docs: REMOTE_DOCS.firewall });
-  checks.push(direct.length
-    ? { id: "peer-direct", label: "It's connected directly", status: "pass", detail: `${direct.map((machine) => machine.label).join(", ")}: live threads, files, MCP & handoffs.` }
-    : peers.some((machine) => machine.route === "none")
-      ? { id: "peer-direct", label: "It's connected directly", status: "fail", problem: "The link to the other computer has expired.", fix: "Link it again in T3 Code (Settings → Connections → Linked environments), or pair with a code from t3 auth pairing create.", docs: REMOTE_DOCS.linkedRoute }
-      : { id: "peer-direct", label: "It's connected directly", status: "pending", detail: "Linked through T3: Threebot can read and message threads, but not open files or hand threads off.", fix: "Choose Connect below, or Pair with a code from t3 auth pairing create.", docs: REMOTE_DOCS.pairing });
+
+  if (linked.length) {
+    checks.push(linkedOnline.length
+      ? { id: "peer-online", label: "It's online", status: "pass", detail: linkedOnline.map((machine) => machine.label).join(", ") }
+      : { id: "peer-online", label: "It's online", status: "fail", problem: `${linked.map((machine) => machine.label).join(", ")} ${linked.length === 1 ? "is" : "are"} asleep or offline, so Threebot can't reach ${linked.length === 1 ? "it" : "them"}.`, fix: "Wake the other computer and make sure T3 Code is open there. If it's on another network, check Tailscale is running on both computers.", docs: REMOTE_DOCS.firewall });
+  }
+
+  checks.push(directOnline.length
+    ? { id: "peer-direct", label: "It's connected directly", status: "pass", detail: `${directOnline.map((machine) => machine.label).join(", ")}: live threads, files, MCP & handoffs.` }
+    : directOffline.length
+      ? { id: "peer-direct", label: "It's connected directly", status: "fail", problem: `${directOffline.map((machine) => machine.label).join(", ")} ${directOffline.length === 1 ? "is" : "are"} paired directly, but currently asleep or offline.`, fix: "Wake the other computer and make sure T3 Code is open there, then choose Check again.", docs: REMOTE_DOCS.firewall }
+      : linkedOnline.length
+        ? { id: "peer-direct", label: "It's connected directly", status: "pending", detail: `${linkedOnline.map((machine) => machine.label).join(", ")} ${linkedOnline.length === 1 ? "is" : "are"} linked through T3: Threebot can read and message threads, but not open files or hand threads off.`, fix: "Choose Connect below, or Pair with a code from t3 auth pairing create.", docs: REMOTE_DOCS.pairing }
+        : linked.length
+          ? { id: "peer-direct", label: "It's connected directly", status: "fail", problem: `${linked.map((machine) => machine.label).join(", ")} ${linked.length === 1 ? "is" : "are"} asleep or offline, so it can't connect directly yet.`, fix: "Wake the other computer, then choose Connect or Pair below.", docs: REMOTE_DOCS.pairing }
+          : expired.length
+            ? { id: "peer-direct", label: "It's connected directly", status: "fail", problem: `The link to ${expired.map((machine) => machine.label).join(", ")} has expired.`, fix: "Link it again in T3 Code (Settings → Connections → Linked environments), or pair with a code from t3 auth pairing create.", docs: REMOTE_DOCS.linkedRoute }
+            : discovered.length
+              ? { id: "peer-direct", label: "It's connected directly", status: "pending", detail: `Found on Tailscale (${discovered.map((machine) => machine.label).join(", ")}), not linked in T3 Code yet.`, fix: "Link it in T3 Code first (previous step), or Pair with a code from t3 auth pairing create.", docs: REMOTE_DOCS.pairing }
+              : { id: "peer-direct", label: "It's connected directly", status: "pending", detail: "Link a computer first (previous step)." });
+
   return checks;
 }
 
 /** Another Threebot on the network: found, or found but its gateway doesn't answer (HTTP 502). */
-export function gatewayChecks(machines: Machine[] | null): SetupCheck[] {
-  if (machines === null) return [];
+export function gatewayChecks(machines: Machine[] | null, error?: string): SetupCheck[] {
+  if (error) {
+    return [{ id: "gateway", label: "The other Threebot answers", status: "fail", problem: `Threebot couldn't read its machines list: ${error}`, fix: "Make sure Threebot is still running on this computer, then choose Check again." }];
+  }
+  if (machines === null) return [{ id: "gateway", label: "The other Threebot answers", status: "pending", detail: "Checking…" }];
   const peers = others(machines);
   const detected = peers.filter((machine) => machine.threebotStatus === "detected");
   const unreachable = peers.filter((machine) => machine.threebotStatus === "unreachable");
@@ -382,9 +457,11 @@ export function gatewayChecks(machines: Machine[] | null): SetupCheck[] {
 
 /** Node sync on this computer: available, with a private address the other node can reach. */
 export function nodeAddressChecks(cluster: ClusterState | null, error?: string): SetupCheck[] {
+  if (error) {
+    return [{ id: "cluster", label: "Node sync is available", status: "fail", problem: `Threebot couldn't read its node sync status: ${error}`, fix: "Make sure Threebot is still running on this computer, then choose Check again." }];
+  }
   if (!cluster) {
-    return [{ id: "cluster", label: "Node sync is available", status: error ? "fail" : "pending",
-      ...(error ? { problem: `Threebot couldn't read its node sync status: ${error}`, fix: "Make sure Threebot is still running on this computer, then choose Check again." } : { detail: "Checking…" }) }];
+    return [{ id: "cluster", label: "Node sync is available", status: "pending", detail: "Checking…" }];
   }
   if (!cluster.enabled) {
     return [{ id: "cluster", label: "Node sync is available", status: "fail", problem: "Node sync isn't turned on in this Threebot.", fix: "Update Threebot to the latest version on both computers (Settings → Updates), then choose Check again.", docs: REMOTE_DOCS.nodes }];
@@ -402,9 +479,15 @@ export function nodeAddressChecks(cluster: ClusterState | null, error?: string):
   return checks;
 }
 
-/** Whether this node syncs with a peer, and the last error if it doesn't. */
-export function peerSyncChecks(cluster: ClusterState | null): SetupCheck[] {
-  if (!cluster?.enabled) return [];
+/** Whether this node has completed a confirmed sync with a peer, and the last error if it hasn't. */
+export function peerSyncChecks(cluster: ClusterState | null, error?: string): SetupCheck[] {
+  if (error) {
+    return [{ id: "peer-sync", label: "The two nodes sync", status: "fail", problem: `Threebot couldn't read its node sync status: ${error}`, fix: "Make sure Threebot is still running on this computer, then choose Check again." }];
+  }
+  if (!cluster) {
+    return [{ id: "peer-sync", label: "The two nodes sync", status: "pending", detail: "Checking…" }];
+  }
+  if (!cluster.enabled) return [];
   const failing = cluster.peers.filter((peer) => peer.lastError);
   if (!cluster.peers.length) {
     return [{ id: "peer-sync", label: "The two nodes sync", status: "pending", detail: "No peer node yet.", fix: "Join from the other computer with the address and code above, or join from here if this is the computer that joins." }];
@@ -412,7 +495,11 @@ export function peerSyncChecks(cluster: ClusterState | null): SetupCheck[] {
   if (failing.length) {
     return [{ id: "peer-sync", label: "The two nodes sync", status: "fail", problem: `Syncing with ${failing[0].label} failed: ${failing[0].lastError}`, fix: "Make sure Threebot runs on both computers and each one's address opens in a browser on the other, then choose Sync now.", docs: REMOTE_DOCS.firewall }];
   }
-  return [{ id: "peer-sync", label: "The two nodes sync", status: "pass", detail: cluster.peers.map((peer) => peer.label).join(", ") }];
+  const synced = cluster.peers.filter((peer) => peer.lastSyncedAt !== null && !peer.lastError);
+  if (!synced.length) {
+    return [{ id: "peer-sync", label: "The two nodes sync", status: "pending", detail: `${cluster.peers.map((peer) => peer.label).join(", ")} joined, waiting for the first sync to finish.`, fix: "Choose Sync now below, then Check again." }];
+  }
+  return [{ id: "peer-sync", label: "The two nodes sync", status: "pass", detail: synced.map((peer) => peer.label).join(", ") }];
 }
 
 /** HTTPS origins of other Threebots T3 found, to pick as the primary's address when joining. */

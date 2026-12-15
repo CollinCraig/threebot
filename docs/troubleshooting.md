@@ -146,7 +146,7 @@ irm https://threebot.dev/install.ps1 | iex
 - Both `Threebot-Setup-<version>.exe` and `Threebot-<version>-win64.zip` install into `%LOCALAPPDATA%\Programs\Threebot` with a bundled `node.exe` and no admin/UAC prompt.
 - Auto-start uses a Startup folder shortcut (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Threebot Gateway.lnk`) launching `%THREEBOT_HOME%\threebot-serve.cmd`, not Task Scheduler.
 
-### Gateway won't start or port 3780 is already in use
+### Gateway will not start or port 3780 is already in use
 
 1. Check `%THREEBOT_HOME%\logs\gateway.log` and `%THREEBOT_HOME%\gateway.pid`.
 2. Verify what holds port 3780:
@@ -176,7 +176,7 @@ irm https://threebot.dev/install.ps1 | iex
 
 ---
 
-## 6. Tailscale & Cloudflare Remote Access
+## 6. Tailscale and Cloudflare remote access
 
 For gateway HTTP 502 errors between machines, node join codes and private vs. relay addresses, see [Remote connections → Troubleshooting](remote-connections.md#troubleshooting).
 
@@ -188,7 +188,7 @@ For gateway HTTP 502 errors between machines, node join codes and private vs. re
 
 ### Cloudflare Quick Tunnel & Cloudflare Access issues
 
-- **Quick tunnel won't start:** Set a Threebot password first (`threebot password` or **Settings → Remote access**). If `cloudflared` cannot connect, ensure outbound TCP/443 (HTTP/2) is allowed.
+- **Quick tunnel won't start:** Set a Threebot password first (`threebot password` or **Settings → Remote access**). If `cloudflared` cannot connect, ensure outbound TCP/7844 (HTTP/2) is allowed.
 - **Cloudflare Access rejects valid logins (`403` / sign-in loop):**
   - `CF_ACCESS_TEAM_DOMAIN` must be `<team>.cloudflareaccess.com` (no `https://`, no trailing slash).
   - `CF_ACCESS_AUD` must match the Application Audience (AUD) Tag from Zero Trust → Access → Applications.

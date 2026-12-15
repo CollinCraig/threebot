@@ -105,9 +105,16 @@ test("HelpTip opens a labelled popover with plain-English help and a docs link, 
 
   await click(button);
   assert.equal(button.getAttribute("aria-expanded"), "true");
+  assert.match(button.className, /min-w-7/, "the ? button has a comfortable desktop hit target");
+  assert.match(button.className, /min-h-7/, "the ? button has a comfortable desktop hit height");
+  assert.match(button.className, /before:-inset-2/, "the ? button expands its hit area for touch");
   const popover = document.getElementById(controls)!;
   assert.ok(popover, "aria-controls points at the open popover");
+  assert.equal(popover.parentElement, document.body, "the popover portals to document.body so dialog transforms and overflow cannot clip it");
   assert.equal(popover.getAttribute("role"), "dialog");
+  assert.equal(popover.getAttribute("tabindex"), "-1", "the popover is focusable");
+  assert.equal(document.activeElement, popover, "opening focuses the popover");
+  assert.match(popover.className, /overflow-y-auto/, "clamped popovers scroll cleanly");
   assert.equal(document.getElementById(popover.getAttribute("aria-labelledby")!)?.textContent, "Tailscale");
   assert.match(popover.textContent!, /free app that joins your own devices into a private network/);
   const link = popover.querySelector("a")!;
@@ -116,11 +123,25 @@ test("HelpTip opens a labelled popover with plain-English help and a docs link, 
   assert.equal(link.getAttribute("rel"), "noreferrer");
   assert.match(popover.style.position || "fixed", /fixed/);
 
-  link.focus();
+  // Keyboard Tab from the popover moves to its link, and Shift+Tab moves back to the popover, then closes.
+  await key("Tab");
+  assert.equal(document.activeElement, link, "Tab moves focus from the popover to its docs link");
   await key("Escape");
   assert.equal(button.getAttribute("aria-expanded"), "false");
   assert.equal(document.getElementById(controls), null);
   assert.equal(document.activeElement, button, "focus returns to the ? button");
+});
+
+test("HelpTip without a link still focuses on open and closes cleanly on Tab or Escape", async () => {
+  await render(h("div", null, h(HelpTip, { topic: "sideChat" }), h("button", { type: "button" }, "After")));
+  const button = labelled("What's this? Side chat") as HTMLButtonElement;
+  await click(button);
+  const popover = document.getElementById(button.getAttribute("aria-controls")!)!;
+  assert.equal(popover.querySelector("a"), null, "sideChat has no docs link");
+  assert.equal(document.activeElement, popover, "focus lands on the popover even without a link");
+  await key("Tab");
+  assert.equal(button.getAttribute("aria-expanded"), "false", "Tab closes a linkless popover");
+  assert.equal(document.activeElement, button);
 });
 
 test("HelpTip closes on a click outside, toggles on its button, and offers a \"What's this?\" link variant", async () => {
@@ -149,19 +170,42 @@ test("Escape in a HelpTip inside a dialog closes only the popover", async () => 
   assert.equal(closed, 1, "the next Escape closes the dialog");
 });
 
-test("the popover stays inside the viewport on desktop and phone screens", () => {
+test("the popover stays inside the viewport (top, bottom, left, right, height) on desktop and phone screens", () => {
   const box = (left: number, top: number, width = 20, height = 20) => ({ left, top, width, height, right: left + width, bottom: top + height });
-  assert.deepEqual(placePopover(box(500, 100), { width: 320, height: 120 }, { width: 1024, height: 768 }), { left: 350, top: 126, width: 320, placement: "below" });
+  const assertInBounds = (res: ReturnType<typeof placePopover>, size: { width: number; height: number }, vp: { width: number; height: number }, note: string) => {
+    const renderedHeight = Math.min(size.height, res.maxHeight);
+    assert.ok(res.left >= 8, `${note}: left >= 8`);
+    assert.ok(res.left + res.width <= vp.width - 8, `${note}: right <= viewport - 8`);
+    assert.ok(res.top >= 8, `${note}: top >= 8`);
+    assert.ok(res.top + renderedHeight <= vp.height - 8, `${note}: bottom (${res.top + renderedHeight}) <= viewport - 8 (${vp.height - 8})`);
+  };
+
+  const normal = placePopover(box(500, 100), { width: 320, height: 120 }, { width: 1024, height: 768 });
+  assert.equal(normal.left, 350);
+  assert.equal(normal.top, 126);
+  assert.equal(normal.width, 320);
+  assert.equal(normal.placement, "below");
+  assertInBounds(normal, { width: 320, height: 120 }, { width: 1024, height: 768 }, "desktop normal");
+
   const bottom = placePopover(box(500, 700), { width: 320, height: 120 }, { width: 1024, height: 768 });
   assert.equal(bottom.placement, "above", "no room below: it opens above");
   assert.equal(bottom.top, 700 - 6 - 120);
+  assertInBounds(bottom, { width: 320, height: 120 }, { width: 1024, height: 768 }, "near bottom");
+
   const edge = placePopover(box(1000, 100), { width: 320, height: 120 }, { width: 1024, height: 768 });
   assert.equal(edge.left, 1024 - 320 - 8, "clamped to the right edge");
+  assertInBounds(edge, { width: 320, height: 120 }, { width: 1024, height: 768 }, "right edge");
+
   const phone = placePopover(box(10, 100), { width: 320, height: 120 }, { width: 320, height: 640 });
   assert.equal(phone.width, 304, "never wider than the phone screen");
   assert.equal(phone.left, 8);
+  assertInBounds(phone, { width: 320, height: 120 }, { width: 320, height: 640 }, "phone");
+
   const tiny = placePopover(box(10, 10), { width: 300, height: 500 }, { width: 360, height: 400 });
-  assert.ok(tiny.top >= 8, "a tall popover stays on screen");
+  assertInBounds(tiny, { width: 300, height: 500 }, { width: 360, height: 400 }, "tall popover on short screen");
+
+  const midShort = placePopover(box(150, 90), { width: 300, height: 300 }, { width: 360, height: 200 });
+  assertInBounds(midShort, { width: 300, height: 300 }, { width: 360, height: 200 }, "mid-anchored tall popover on very short viewport");
 });
 
 test("every HelpTip topic is plain English with a docs link to an existing section", () => {
@@ -182,11 +226,25 @@ test("every docs link points at a section that exists on threebot.dev/docs", () 
     if (match[2]) assert.ok(page.includes(`id="${match[2]}"`), `${url} has a matching heading`);
   }
   const md = readFileSync(`${repo}docs/remote-connections.md`, "utf8");
-  for (const heading of ["## The three connection types", "## Glossary", "## Walkthrough: your phone over Tailscale", "## Walkthrough: a Mac and a Windows PC", "## Walkthrough: two Threebot nodes", "## Troubleshooting", "### Threebot unreachable (HTTP 502)", "### Tailscale HTTPS certificates", "### Firewall and port checks", "### Relay vs. private address"]) {
+  for (const heading of ["## The three connection types", "### 3. Threebot node sync and failover", "## Glossary", "## Walkthrough: your phone over Tailscale", "## Walkthrough: a Mac and a Windows PC", "## Walkthrough: two Threebot nodes", "## Troubleshooting", "### Threebot unreachable (HTTP 502)", "### Tailscale HTTPS certificates", "### Firewall and port checks", "### Relay vs. private address"]) {
     assert.ok(md.includes(heading), `the guide has "${heading}"`);
   }
   for (const term of ["**Tailscale.**", "**Cloudflare tunnel.**", "**Gateway.**", "**Node.**", "**Join code.**", "**Pairing code.**", "**Direct vs. linked route.**"]) assert.ok(md.includes(term), `the glossary defines ${term}`);
   for (const where of ["**On this computer**", "**On your phone:**", "**On your other computer**", "**On the primary**", "**On the joining computer**"]) assert.ok(md.includes(where), `the walkthroughs say ${where}`);
+  assert.match(md, /outbound TCP 7844 \(HTTP\/2\)/, "documents Cloudflare HTTP/2 port 7844");
+  assert.doesNotMatch(md, /Cloudflare links need outbound TCP 443/, "does not list port 443 for Cloudflare tunnel");
+  assert.match(md, /\*\*Switch to\*\*[\s\S]*\*\*Continue on\*\*/, "failover section explains Switch to / Continue on instead of automatic takeover");
+  // Every heading in remote-connections.md generates identical anchors on GitHub Markdown and threebot.dev.
+  const ghSlug = (text: string) => text.toLowerCase().replace(/[^\w\s-]/g, "").replace(/\s+/g, "-");
+  const siteSlug = (text: string) => text.normalize("NFKD").replace(/[\u0300-\u036f]/gu, "").toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "");
+  for (const match of md.matchAll(/^#{2,4}\s+(.+)$/gm)) {
+    assert.equal(ghSlug(match[1].trim()), siteSlug(match[1].trim()), `heading "${match[1].trim()}" has identical GitHub and threebot.dev anchors`);
+  }
+  // Every troubleshooting.md#anchor link resolves in generated HTML too.
+  const troubleHtml = readFileSync(`${repo}web/public/welcome/docs/troubleshooting/index.html`, "utf8");
+  for (const match of md.matchAll(/troubleshooting\.md#([a-z0-9-]+)/g)) {
+    assert.ok(troubleHtml.includes(`id="${match[1]}"`), `troubleshooting.md#${match[1]} exists`);
+  }
 });
 
 // ---------- the comparison and its recommendation ----------
@@ -199,8 +257,29 @@ test("Recommended for you follows live state", () => {
   assert.equal(recommend({ access: remoteOn, machines: [mac, machine("env-pc", "PC")], cluster: { enabled: true, peers: [] } })?.kind, "machines", "a linked computer that isn't direct");
   assert.equal(recommend({ access: remoteOn, machines: [mac], cluster: { enabled: true, peers: [] } })?.kind, "machines", "remote access is on and no other computer yet");
   assert.equal(recommend({ access: remoteOn, machines: [mac, machine("env-pc", "PC", { route: "direct", threebotStatus: "detected" })], cluster: { enabled: true, peers: [{ label: "PC", url: "https://pc", lastSyncedAt: null, lastError: null }] } }), null, "everything set up: no badge");
+  assert.equal(recommend({ access: access({}, { cloudflareAccess: { emails: ["me@example.com"], url: null } }), machines: [mac], cluster: null })?.kind, "remote", "Cloudflare Access without a usable URL does not count as ready");
+  assert.equal(recommend({ access: access({}, { cloudflareAccess: { emails: ["me@example.com"], url: "https://bot.example.com" } }), machines: [mac], cluster: null })?.kind, "machines", "Cloudflare Access with a usable URL counts as remote access");
+  assert.equal(recommend({ access: access({}, { localOnly: true }), machines: [mac], cluster: null }), null, "non-Personal localOnly profile does not recommend remote access");
+  assert.equal(recommend({ access: access({}, { localOnly: true }), machines: [mac, machine("env-pc", "PC")], cluster: { enabled: true, peers: [] } })?.kind, "machines", "non-Personal profile can still recommend machine linking");
   assert.equal(recommend({ access: null, machines: null, cluster: null }), null, "nothing known yet");
   assert.equal(recommend({ access: {} as any, machines: null, cluster: null }), null, "an unexpected answer is treated as unknown");
+});
+
+test("non-Personal (localOnly) profiles guide users to the Personal profile instead of offering a 403 remote setup", async () => {
+  const localOnlyAccess = access({}, { localOnly: true });
+  await render(h(ConnectionTypes, { access: localOnlyAccess, machines: [mac], cluster: null, onSetUp: () => {} }));
+  const remoteCard = host.querySelector('[data-connection-type="remote"]')!;
+  assert.equal(remoteCard.hasAttribute("data-recommended"), false);
+  assert.equal(labelled("Set up Remote access"), null, "does not offer a Set up button that would 403");
+  assert.match(remoteCard.textContent!, /Switch to the Personal profile/);
+
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  gateway = ({ url }) => url === "/api/access" ? localOnlyAccess : url === "/api/cluster/status" ? { enabled: true, peers: [] } : url.startsWith("/api/machines") ? { machines: [mac], linksSupported: true } : {};
+  await render(h(RemoteSetupWizard, { onClose: () => {} }));
+  const remoteGoal = document.querySelector<HTMLButtonElement>('[data-goal="remote"]')!;
+  assert.equal(remoteGoal.disabled, true, "remote goal is disabled on localOnly profile");
+  assert.match(remoteGoal.textContent!, /Personal profile/);
 });
 
 test("the comparison shows three scannable cards, badges the recommendation and starts its setup", async () => {
@@ -233,6 +312,35 @@ test("live checks explain what went wrong and what to try", () => {
   assert.deepEqual(ids(setup.tailscaleChecks(remoteOn)), ["ts-installed:pass", "ts-running:pass", "ts-https:pass", "ts-serving:pass"]);
   assert.equal(setup.tailscaleChecks(access({ enabled: true, url: "https://mac.tail1.ts.net", serving: false }))[3].status, "fail");
   assert.equal(setup.tailscaleChecks(null, "HTTP 500")[0].status, "fail");
+  assert.equal(setup.tailscaleChecks(remoteOn, "HTTP 500")[0].status, "fail", "a failed refresh never shows stale Done badges");
+
+  const cfErr = setup.cloudflareChecks(access({}, { password: { set: true, fromEnv: false }, tunnel: { enabled: true, url: null, error: "dial failed", available: true } }));
+  assert.equal(cfErr[1].status, "fail");
+  assert.match(cfErr[1].fix, /TCP port 7844/, "Cloudflare failure guidance cites TCP port 7844");
+
+  // phoneAddress strictly honors selected via even when Tailscale is also serving.
+  const bothOn = access(onTailnet, { tunnel: { enabled: true, url: "https://cf.trycloudflare.com", error: null, available: true } });
+  assert.deepEqual(setup.phoneAddress(bothOn, "cloudflare"), { url: "https://cf.trycloudflare.com", kind: "cloudflare" });
+  assert.deepEqual(setup.phoneAddress(bothOn, "tailscale"), { url: "https://mac.tail1.ts.net", kind: "tailscale" });
+  assert.equal(setup.phoneAddress(remoteOn, "cloudflare"), null, "does not fall back to Tailscale when Cloudflare was chosen");
+
+  // Coherent per-machine linking checks: discovery-only Tailscale peer + asleep direct peer must NOT pass.
+  const discoveredOnly = machine("env-ts", "Tailnet PC", { route: "none", status: "online", tailscaleHost: "pc.tail1.ts.net" });
+  const asleepDirect = machine("env-asleep", "Asleep Mac", { route: "direct", status: "asleep", paired: true });
+  const mixed = setup.machineLinkChecks([mac, discoveredOnly, asleepDirect]);
+  assert.equal(mixed.find((c: any) => c.id === "peer-found")?.status, "pass");
+  assert.equal(mixed.find((c: any) => c.id === "peer-online")?.status, "fail", "discovery-only Tailscale peer does not satisfy linked+online");
+  assert.equal(mixed.find((c: any) => c.id === "peer-direct")?.status, "fail", "asleep direct peer does not satisfy online+direct");
+
+  // Discovery-only Tailscale peer alone is distinguished from an expired T3 link.
+  const discOnly = setup.machineLinkChecks([mac, discoveredOnly]);
+  assert.equal(discOnly.find((c: any) => c.id === "peer-found")?.status, "pending");
+  assert.match(discOnly.find((c: any) => c.id === "peer-found")?.detail, /Found on Tailscale/);
+  assert.equal(setup.machineRouteLabel(discoveredOnly), "Found on Tailscale — link in T3 Code");
+  const expiredLink = machine("env-exp", "Old PC", { route: "none", status: "expired" });
+  const expChecks = setup.machineLinkChecks([mac, expiredLink]);
+  assert.equal(expChecks.find((c: any) => c.id === "peer-found")?.status, "fail");
+  assert.equal(setup.machineRouteLabel(expiredLink), "Link expired");
 
   const [gateway502] = setup.gatewayChecks([mac, machine("env-nas", "NAS", { threebotStatus: "unreachable", threebotHttpStatus: 502, threebotUnreachableUrl: "https://nas.tail1.ts.net:8443" })]);
   assert.equal(gateway502.status, "fail");
@@ -245,9 +353,17 @@ test("live checks explain what went wrong and what to try", () => {
   assert.equal(publicAddress.status, "fail");
   assert.match(publicAddress.fix, /THREEBOT_CLUSTER_PEER_ORIGINS/);
   assert.equal(setup.nodeAddressChecks({ enabled: false, peers: [] })[0].status, "fail");
+  assert.equal(setup.nodeAddressChecks({ enabled: true, peers: [], primaryUrl: "https://nas.ts.net" }, "HTTP 503")[0].status, "fail", "cluster fetch error overrides stale Done");
+
+  // Confirmed sync requires lastSyncedAt !== null and no lastError.
+  const [unconfirmed] = setup.peerSyncChecks({ enabled: true, peers: [{ label: "NAS", url: "https://nas", lastSyncedAt: null, lastError: null }] });
+  assert.equal(unconfirmed.status, "pending", "peer with null lastSyncedAt stays pending until sync completes");
+  const [confirmed] = setup.peerSyncChecks({ enabled: true, peers: [{ label: "NAS", url: "https://nas", lastSyncedAt: "2026-12-15T11:00:00.000Z", lastError: null }] });
+  assert.equal(confirmed.status, "pass");
   const [failing] = setup.peerSyncChecks({ enabled: true, peers: [{ label: "NAS", url: "https://nas", lastSyncedAt: null, lastError: "HTTP 502" }] });
   assert.equal(failing.status, "fail");
   assert.match(failing.problem, /Syncing with NAS failed: HTTP 502/);
+  assert.equal(setup.peerSyncChecks({ enabled: true, peers: [{ label: "NAS", url: "https://nas", lastSyncedAt: "2026-12-15T11:00:00.000Z", lastError: null }] }, "HTTP 503")[0].status, "fail");
 });
 
 // ---------- the guided setup ----------
@@ -394,15 +510,109 @@ test("machine linking: per-device steps, live link checks, one-click Connect, th
   assert.ok(byText("button", "Done"), "the last step finishes the guide");
 });
 
-test("node sync: private address check, join code with copyable values, HTTP 502 explained, and joining from here", async () => {
-  let cluster: any = { enabled: true, peers: [], primaryUrl: "https://nas.tail1.ts.net:8443", primaryUrlAccess: "private" };
+test("Cloudflare fallback honors selected via even when Tailscale is also serving, and supports restarting a stopped tunnel", async () => {
+  let state: any = access(onTailnet, {
+    password: { set: true, fromEnv: false },
+    tunnel: { enabled: true, url: null, error: "cloudflared exited", available: true },
+  });
+  gateway = ({ method, url, body }) => {
+    if (url === "/api/access/tunnel" && method === "POST") {
+      state = body.on
+        ? { ...state, tunnel: { enabled: true, url: "https://fresh-link.trycloudflare.com", error: null, available: true } }
+        : { ...state, tunnel: { enabled: false, url: null, error: null, available: true } };
+    }
+    if (url.startsWith("/api/access")) return state;
+    if (url === "/api/cluster/status") return { enabled: true, peers: [] };
+    if (url.startsWith("/api/machines")) return { machines: [mac], linksSupported: true };
+    return {};
+  };
+  await render(h(RemoteSetupWizard, { initialGoal: "remote", onClose: () => {} }));
+  await click(byText("button", "Use a Cloudflare link instead"));
+  assert.equal(status("cf-link"), "fail");
+  assert.match(check("cf-link")!.textContent!, /TCP port 7844/);
+  await click(byText("button", "Restart Cloudflare link"));
+  assert.deepEqual(writes().slice(-2), [["POST", "/api/access/tunnel", { on: false }], ["POST", "/api/access/tunnel", { on: true }]]);
+  assert.equal(status("cf-link"), "pass");
+
+  await click(byText("button", "Next"));
+  assert.equal(status("phone-address"), "pass");
+  assert.ok(labelled("QR code for https://fresh-link.trycloudflare.com"), "phone step shows Cloudflare QR, not Tailscale");
+  assert.equal(labelled("QR code for https://mac.tail1.ts.net"), null, "does not show Tailscale QR when Cloudflare was selected");
+  assert.match(document.querySelector("[data-wizard-step]")!.textContent!, /Sign in with your Threebot password/);
+  assert.doesNotMatch(document.querySelector("[data-wizard-step]")!.textContent!, /check Tailscale is on/);
+});
+
+test("recheck races ignore stale responses, keep checking until latest finishes, and failed reads surface errors instead of stale Done or infinite Checking", async () => {
+  let resolveFirstAccess!: (value: unknown) => void;
+  let resolveSecondAccess!: (value: unknown) => void;
+  let accessCalls = 0;
+  let failMachines = false;
+  let failAccess = false;
+  gateway = ({ url }) => {
+    if (url === "/api/access") {
+      accessCalls += 1;
+      if (accessCalls === 1) return new Promise((resolve) => { resolveFirstAccess = resolve; });
+      if (accessCalls === 2) return new Promise((resolve) => { resolveSecondAccess = resolve; });
+      if (failAccess) throw new Error("gateway down");
+      return access(onTailnet);
+    }
+    if (url === "/api/cluster/status") return { enabled: true, peers: [] };
+    if (url.startsWith("/api/machines")) {
+      if (failMachines) throw new Error("machines unavailable");
+      return { machines: [mac], linksSupported: true };
+    }
+    return {};
+  };
+  await render(h(RemoteSetupWizard, { initialGoal: "remote", onClose: () => {} }));
+  // Start a second refresh while the first is still in flight.
+  await click(byText("button", "Next"));
+  // Stale refresh #1 finishes while refresh #2 is still in flight -> must NOT clear checking or apply stale state!
+  await act(async () => { resolveFirstAccess(access({ installed: false })); });
+  await settle();
+  const checkBtn = byText("button", "Checking…") as HTMLButtonElement | undefined;
+  assert.ok(checkBtn?.disabled, "stale refresh finishing early does not clear checking while newer refresh is in flight");
+  assert.equal(status("phone-address"), "fail", "stale response did not mark phone-address ready");
+
+  // Now finish refresh #2 with Tailscale serving -> checking clears and live state updates.
+  await act(async () => { resolveSecondAccess(access(onTailnet)); });
+  await settle();
+  assert.equal(status("phone-address"), "pass", "latest refresh wins and clears checking");
+  assert.ok(byText("button", "Check again"));
+
+  // Now fail api.access() on Check again — must replace stale Done with a Needs a fix error!
+  failAccess = true;
+  await click(byText("button", "Check again"));
+  assert.equal(status("access"), "fail", "failed read replaces stale Done badge with error");
+  assert.equal(check("phone-address"), null);
+
+  // Failed loadMachines(true) shows a failing check rather than infinite Checking...
+  failAccess = false;
+  failMachines = true;
+  await act(async () => { useApp.setState({ machines: null }); });
+  await click(byText("button", "Back"));
+  await click(byText("button", "Back"));
+  await click(document.querySelector('[data-goal="machines"]'));
+  await click(byText("button", "Next"));
+  assert.equal(status("machines"), "fail", "failed machines fetch shows error instead of infinite Checking...");
+});
+
+test("node sync: private address check, join code with copyable values, cleared on redeem/expiry, HTTP 502 explained, and confirmed sync", async () => {
+  const futureExpiry = new Date(Date.now() + 10 * 60_000).toISOString();
+  let cluster: any = { enabled: true, peers: [], primaryUrl: "https://nas.tail1.ts.net:8443", primaryUrlAccess: "private", activeJoinCode: null };
   let others: any[] = [machine("env-lap", "Laptop", { threebotStatus: "unreachable", threebotHttpStatus: 502, threebotUnreachableUrl: "https://laptop.tail1.ts.net:8443" })];
   gateway = ({ url, body }) => {
     if (url === "/api/cluster/status") return cluster;
-    if (url === "/api/cluster/join-code") return { code: "TB-ABCDEF-123456-ZYXWVU", expiresAt: "2026-12-15T12:00:00.000Z", clusterId: "c1", primaryUrl: cluster.primaryUrl, primaryUrlAccess: "private" };
+    if (url === "/api/cluster/join-code") {
+      cluster = { ...cluster, activeJoinCode: { expiresAt: futureExpiry } };
+      return { code: "TB-ABCDEF-123456-ZYXWVU", expiresAt: futureExpiry, clusterId: "c1", primaryUrl: cluster.primaryUrl, primaryUrlAccess: "private" };
+    }
     if (url === "/api/cluster/join") {
-      cluster = { ...cluster, peers: [{ id: "nas", label: "NAS", url: body.peerUrl, lastSyncedAt: null, lastError: null }] };
+      cluster = { ...cluster, activeJoinCode: null, peers: [{ id: "nas", label: "NAS", url: body.peerUrl, lastSyncedAt: null, lastError: null }] };
       return { clusterId: "c1", peer: { id: "nas", label: "NAS", url: body.peerUrl }, synced: { pulled: 3, pushed: 1 } };
+    }
+    if (url === "/api/cluster/sync") {
+      cluster = { ...cluster, peers: [{ id: "nas", label: "NAS", url: "https://nas.tail1.ts.net:8443", lastSyncedAt: new Date().toISOString(), lastError: null }] };
+      return { results: [{ peer: "nas", pulled: 1, pushed: 0 }] };
     }
     if (url.startsWith("/api/machines")) return { machines: [mac, ...others], linksSupported: true };
     if (url.startsWith("/api/access")) return access(onTailnet);
@@ -428,6 +638,13 @@ test("node sync: private address check, join code with copyable values, HTTP 502
   others = [machine("env-lap", "Laptop", { threebotStatus: "detected", threebotUrl: "https://laptop.tail1.ts.net:8443", threebotVersion: "0.1.57" })];
   await click(byText("button", "Check again"));
   assert.equal(status("gateway"), "pass");
+  assert.equal(status("join-code"), "pass", "still active while server reports activeJoinCode");
+
+  // Once redeemed/expired on the server (activeJoinCode: null), refresh clears the local join code.
+  cluster = { ...cluster, activeJoinCode: null };
+  await click(byText("button", "Check again"));
+  assert.equal(status("join-code"), "pending", "expired/redeemed join code is cleared on refresh");
+  assert.equal(document.querySelector('[data-copy-value="Join code"]'), null);
 
   await click(byText("button", "Next"));
   assert.equal(device(), "On your other computer");
@@ -440,8 +657,9 @@ test("node sync: private address check, join code with copyable values, HTTP 502
   await type(labelled("Join code from the primary") as HTMLInputElement, "TB-ABCDEF-123456-ZYXWVU");
   await click(byText("button", "Join"));
   assert.deepEqual(writes().find(([, path]) => path === "/api/cluster/join"), ["POST", "/api/cluster/join", { peerUrl: "https://nas.tail1.ts.net:8443", code: "TB-ABCDEF-123456-ZYXWVU" }]);
-  assert.equal(status("peer-sync"), "pass");
-  assert.ok(byText("button", "Sync now"));
+  assert.equal(status("peer-sync"), "pending", "stays pending until lastSyncedAt is confirmed");
+  await click(byText("button", "Sync now"));
+  assert.equal(status("peer-sync"), "pass", "becomes Done once sync is confirmed");
 });
 
 test("node sync without a private address sends you to remote access first", async () => {

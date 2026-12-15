@@ -18,11 +18,13 @@ export function ConnectionTypes({ access, machines, cluster, onSetUp }: {
   onSetUp: (kind: ConnectionKind) => void;
 }) {
   const recommended = recommendConnection({ access, machines, cluster });
+  const localOnly = access?.localOnly === true;
   return <section aria-labelledby="connection-types-title" className="connection-types mb-6">
     <h3 id="connection-types-title" className="mb-2 pl-3.5 text-[13px] font-normal text-muted">Three ways to connect</h3>
     <ul className="grid gap-2.5 sm:grid-cols-3">
       {CONNECTION_TYPES.map((type) => {
         const picked = recommended?.kind === type.kind;
+        const personalOnly = localOnly && type.kind === "remote";
         return <li key={type.kind} data-connection-type={type.kind} data-recommended={picked || undefined}
           className={clsx("settings-card flex min-w-0 flex-col rounded-[18px] p-3.5", picked && "ring-2 ring-accent/60")}>
           <div className="flex items-start gap-2">
@@ -37,8 +39,9 @@ export function ConnectionTypes({ access, machines, cluster, onSetUp }: {
             <div><dt className="font-medium">It needs</dt><dd className="text-muted">{type.needs}</dd></div>
             <div><dt className="font-medium">You can</dt><dd className="text-muted">{type.can}</dd></div>
           </dl>
+          {personalOnly && <p className="mt-2 text-[12px] leading-4 text-muted">Switch to the Personal profile to set up remote access.</p>}
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <Pill variant={picked ? "primary" : "soft"} onClick={() => onSetUp(type.kind)} aria-label={`Set up ${type.title}`}>Set up</Pill>
+            {!personalOnly && <Pill variant={picked ? "primary" : "soft"} onClick={() => onSetUp(type.kind)} aria-label={`Set up ${type.title}`}>Set up</Pill>}
             <a href={type.docs} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[12px] text-muted underline-offset-2 hover:text-fg hover:underline">
               Guide<ExternalLink size={11} aria-hidden="true" /><span className="sr-only"> for {type.title}</span>
             </a>
