@@ -2,7 +2,7 @@ import type React from "react";
 import clsx from "clsx";
 import { ChevronDown } from "lucide-react";
 
-export function Group({ title, children }: { title?: string; children: React.ReactNode }) {
+export function Group({ title, children }: { title?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="settings-group mb-6">
       {title && <div className="mb-2 pl-3.5 text-[13px] text-muted">{title}</div>}

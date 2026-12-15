@@ -28,7 +28,7 @@ const GENERATED_MARKER = "<!-- generated-by: scripts/sync-docs.mts -->";
 const SITE_ORIGIN = "https://threebot.dev";
 const REPO_BLOB_BASE = "https://github.com/swk-tools/threebot/blob/main";
 /** Task guides ("how do I…?") that lead with an install button, since trying them starts with a running Threebot. */
-const TASK_GUIDES: ReadonlySet<string> = new Set(["github-daily-digest", "phone-access"]);
+const TASK_GUIDES: ReadonlySet<string> = new Set(["github-daily-digest", "phone-access", "remote-connections"]);
 
 export type SyncPaths = {
   docsDir?: string;
@@ -394,6 +394,7 @@ Threebot listens on \`http://127.0.0.1:3780\` by default.
 ## Common tasks
 
 - [Use T3 Code from your phone with a self-hosted Bot](${SITE_ORIGIN}/docs/phone-access/): Scan the QR code from Get Threebot for mobile (Tailscale, a Cloudflare link or your own domain), add the app to your Home Screen, turn on push, then chat, approve tool calls and answer questions from your phone while the agents run on your computer.
+- [Remote connections: phone access, linked machines and node sync](${SITE_ORIGIN}/docs/remote-connections/): Compare the three ways Threebot connects to other devices (remote access over Tailscale or a Cloudflare link, T3 machine linking with direct or linked routes, and Threebot node sync & failover), with per-device walkthroughs for a phone, a Mac + Windows PC and two Threebot nodes, a glossary, and fixes for HTTP 502 and HTTPS certificate problems.
 - [Schedule a daily GitHub repo digest with a self-hosted Bot](${SITE_ORIGIN}/docs/github-daily-digest/): A copyable read-only routine prompt that lists merged pull requests, new issues, failed CI runs and releases each weekday, with an example digest, quiet \`(pass)\` days, an optional zero-token gate script, and the permissions and limits that apply.
 
 ## Comparisons

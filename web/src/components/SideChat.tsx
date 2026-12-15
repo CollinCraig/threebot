@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { MessageCircle, Trash2, X } from "lucide-react";
 import { IconButton } from "./ui";
+import { HelpTip } from "./HelpTip";
 import { bringBackSideChat, closeSideChat, deleteSideChat, openSideChat, toast, useApp } from "../store";
 import { bringBackRun, sideChatSignal, sideChatsOf, threadBusy } from "../lib/sideChats";
 import type { Bot } from "../lib/types";
@@ -37,7 +38,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   return <aside className="side-chat-sheet" role="dialog" aria-label="Side chat">
     <header className="side-chat-bar">
       <span className="side-chat-heading">
-        <span className="side-chat-title">{shell?.title ?? "Side chat"}</span>
+        <span className="flex min-w-0 items-center"><span className="side-chat-title">{shell?.title ?? "Side chat"}</span><HelpTip topic="sideChat" /></span>
         <span className="side-chat-hint">{blocked ?? `Goes into your next message to ${bot.name}`}</span>
       </span>
       <button type="button" className="side-chat-back" disabled={!!blocked || !run || working} onClick={() => run && void act(async () => { await bringBackSideChat(threadId, parentThreadId, run.id); toast(`${bot.name} gets this with your next message`); })}>Bring back</button>

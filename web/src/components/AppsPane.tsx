@@ -15,6 +15,7 @@ import { ExecutorAppSheet } from "./ExecutorAppSheet";
 import { useMcpIcons } from "./McpServerIcon";
 import { CopyFromMachine, GatewaySignInDialog, MachineSwitcher, ServerEditor, ServerRow, SignInBanners, Unsupported, exceptions, useMcpList, useMcpMachines, useSignInNotices } from "./McpServers";
 import { Menu, Modal, Pill, Spinner, Switch, type MenuItem } from "./ui";
+import { HelpTip } from "./HelpTip";
 import { openImportedBot, openSettingsPane, refreshBots, saveSettings, toast, useApp, useExecutorOn } from "../store";
 import { useT } from "../i18n";
 import { threadKey } from "../lib/t3";
@@ -220,6 +221,7 @@ export function AppsPane() {
         {id === "connected" ? t("apps.tabConnected", { count: rows.length }) : t("apps.tabBrowse")}
       </button>)}
     </div>
+    <HelpTip topic="apps" className="ms-1" />
     {hostedOn && hosted.error && <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-2xl bg-card px-3.5 py-3 text-[13px] text-danger"><span className="min-w-0 flex-1">{hosted.error}</span><Pill variant="soft" onClick={hosted.retry}>Retry</Pill></div>}
     {tab === "connected" ? <>
       {!remote && list.supported && connection === "open" && <McpGatewayBanner className="mb-3" onEnabled={() => void reload()} />}

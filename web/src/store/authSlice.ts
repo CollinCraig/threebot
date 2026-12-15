@@ -409,27 +409,57 @@ export async function loadVault() {
   return items;
 }
 
-export async function loadMachines(fresh = false) {
-  const result = await api.machines(fresh).catch(() => null);
-  if (result) {
-    // Only a T3 that answered names this machine; "local" is a placeholder, so keep the last id seen.
-    const local = result.machines?.find((machine) => machine.local);
-    if (local?.status === "online") setLocalEnvironment(local.environmentId);
-    // A link opened before this answer named this machine by id: open it as the local thread it is.
-    const selected = get().selectedThreadId;
-    const target = selected ? threadTarget(selected) : null;
-    set({ machines: result.machines, ...(target && !target.environmentId && target.threadId !== selected ? { selectedThreadId: target.threadId } : {}) });
-    syncRemoteShells(result.machines);
-    syncRemoteTasks(result.machines);
-    // Remember peer Threebot URLs so this browser/PWA can fail over if this host goes down.
-    const nodes: Array<{ url: string; label: string; environmentId?: string }> = (result.machines ?? []).flatMap((m) =>
-      m.threebotUrl ? [{ url: m.threebotUrl, label: m.label, environmentId: m.environmentId }] : []);
-    if (typeof location !== "undefined" && location.origin.startsWith("http")) {
-      nodes.push({ url: location.origin, label: local?.label ?? location.hostname, environmentId: local?.environmentId });
-    }
-    if (nodes.length) rememberNodes(nodes);
+type MachinesLoadResult = Awaited<ReturnType<typeof api.machines>> | null;
+let machinesLoadSeq = 0;
+let latestFreshSeq = 0;
+let activeFreshCount = 0;
+let latestMachinesLoad: { seq: number; promise: Promise<MachinesLoadResult> } | null = null;
+let latestFreshLoad: { seq: number; promise: Promise<MachinesLoadResult> } | null = null;
+
+export function loadMachines(fresh = false): Promise<MachinesLoadResult> {
+  // Never let a non-fresh cached read supersede an in-flight forced probe.
+  if (!fresh && activeFreshCount > 0 && latestFreshLoad) return latestFreshLoad.promise;
+  const seq = ++machinesLoadSeq;
+  if (fresh) {
+    latestFreshSeq = seq;
+    activeFreshCount += 1;
   }
-  return result;
+  const promise: Promise<MachinesLoadResult> = (async (): Promise<MachinesLoadResult> => {
+    try {
+      const result = await api.machines(fresh).catch(() => null);
+      // If a newer loadMachines call started while this one was in flight, wait for and return that newer result
+      // instead of handing callers stale data as if it were fresh.
+      if (seq !== machinesLoadSeq) return latestMachinesLoad && latestMachinesLoad.seq !== seq ? latestMachinesLoad.promise : null;
+      if (!fresh && seq < latestFreshSeq && latestFreshLoad) return latestFreshLoad.promise;
+      if (result) {
+        // Only a T3 that answered names this machine; "local" is a placeholder, so keep the last id seen.
+        const local = result.machines?.find((machine) => machine.local);
+        if (local?.status === "online") setLocalEnvironment(local.environmentId);
+        // A link opened before this answer named this machine by id: open it as the local thread it is.
+        const selected = get().selectedThreadId;
+        const target = selected ? threadTarget(selected) : null;
+        set({ machines: result.machines, ...(target && !target.environmentId && target.threadId !== selected ? { selectedThreadId: target.threadId } : {}) });
+        syncRemoteShells(result.machines);
+        syncRemoteTasks(result.machines);
+        // Remember peer Threebot URLs so this browser/PWA can fail over if this host goes down.
+        const nodes: Array<{ url: string; label: string; environmentId?: string }> = (result.machines ?? []).flatMap((m) =>
+          m.threebotUrl ? [{ url: m.threebotUrl, label: m.label, environmentId: m.environmentId }] : []);
+        if (typeof location !== "undefined" && location.origin.startsWith("http")) {
+          nodes.push({ url: location.origin, label: local?.label ?? location.hostname, environmentId: local?.environmentId });
+        }
+        if (nodes.length) rememberNodes(nodes);
+      }
+      return result;
+    } finally {
+      if (fresh) {
+        activeFreshCount = Math.max(0, activeFreshCount - 1);
+        if (activeFreshCount === 0 && latestFreshLoad?.seq === seq) latestFreshLoad = null;
+      }
+    }
+  })();
+  latestMachinesLoad = { seq, promise };
+  if (fresh) latestFreshLoad = { seq, promise };
+  return promise;
 }
 
 export function machineOf(threadId: string | null | undefined, machines = get().machines): Machine | undefined {

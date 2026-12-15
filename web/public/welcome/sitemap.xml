@@ -46,6 +46,11 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://threebot.dev/docs/remote-connections/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://threebot.dev/docs/routines/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>

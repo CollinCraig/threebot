@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { ChevronDown, Copy, Download, ExternalLink, Eye, EyeOff, FileUp, KeyRound, Search, UserRound, X } from "lucide-react";
 import { IconButton, Modal, Pill, Spinner, Switch } from "./ui";
+import { HelpTip } from "./HelpTip";
 import { toast, useApp } from "../store";
 import { addressLines, contactSummary, exportUrl, siteDomain, siteUrl, vaultApi, type ContactInput, type LoginInput, type VaultContact, type VaultItem, type VaultLogin } from "../lib/vault";
 import { parseVaultCsv, type CsvImport } from "../lib/vaultCsv";
@@ -67,7 +68,7 @@ export function VaultPane() {
 
   return (
     <div className="vault-pane">
-      <p className="vault-inline-description mb-4 text-[12.5px] text-muted">Logins and contact info your Bots can type in for you.</p>
+      <p className="vault-inline-description mb-4 flex items-center text-[12.5px] text-muted">Logins and contact info your Bots can type in for you.<HelpTip topic="vault" /></p>
 
       <div className="vault-tabs scroll-thin -mx-1 mb-3 flex gap-1 overflow-x-auto px-1 pb-0.5">
         {tabs.map(([id, label, n]) => (

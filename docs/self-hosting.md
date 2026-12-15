@@ -100,6 +100,8 @@ WantedBy=default.target
 
 ## Reaching it from your phone
 
+For a plain-English comparison of remote access, T3 machine linking and Threebot node sync, with step-by-step walkthroughs, see [Remote connections](remote-connections.md).
+
 **Settings → Remote access** sets these up in one click, and so do `threebot tailscale on` and `threebot tunnel on`:
 
 - **Tailscale.** Threebot opens its Tailscale listener on `PORT + 1` and runs `tailscale serve --bg --https=<port>` on the first free port of 443, 8443, 8444, 8445 and 9443, leaving routes it didn't make alone. Only the Tailscale user this machine is signed in as gets in. Your tailnet needs [HTTPS certificates](https://login.tailscale.com/admin/dns) turned on. Turning it off removes only Threebot's route.

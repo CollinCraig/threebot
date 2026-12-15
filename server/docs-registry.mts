@@ -61,6 +61,7 @@ const KNOWN_DOCS: Readonly<Record<string, DocMeta>> = {
   "phone-access": { category: "Mobile", order: 9 },
   "mobile-ios": { category: "Mobile", order: 10 },
   "mobile-android": { category: "Mobile", order: 11 },
+  "remote-connections": { category: "Mobile", order: 12 },
   routines: { category: "Core Features", order: 20 },
   "github-daily-digest": { category: "Core Features", order: 21 },
   themes: { category: "Customization", order: 30 },
