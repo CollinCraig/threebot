@@ -165,19 +165,33 @@ export function ProviderConnect({
   const [answer, setAnswer] = useState("");
   const stopWatching = useRef<(() => void) | null>(null);
   const announced = useRef(false);
-  useEffect(() => () => stopWatching.current?.(), []);
+  /** The sign-in this card shows now (null when none), and whether the card is still mounted. */
+  const shown = useRef<ProviderAuthSession | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; stopWatching.current?.(); }; }, []);
 
   const show = (session: ProviderAuthSession) => {
+    shown.current = session;
     setState({ kind: "session", session });
     if (session.status === "signed-in" && !announced.current) { announced.current = true; onConnected?.(provider.id); }
     if (finished(session)) { stopWatching.current?.(); stopWatching.current = null; }
   };
-  const run = async (work: () => Promise<{ session: ProviderAuthSession }>, fixedError?: string) => {
-    try { show((await work()).session); setAnswer(""); }
+  /**
+   * A session read on the side (not from the live updates): shown only if it is still this card's sign-in
+   * and not older than what's shown, and never over a finished one. A late read can't undo "Connected".
+   */
+  const showIfCurrent = (session: ProviderAuthSession) => {
+    const stale = (prev: ProviderAuthSession | null) => !prev || prev.id !== session.id || finished(prev) || prev.updatedAt > session.updatedAt;
+    if (!mounted.current || stale(shown.current)) return;
+    show(session);
+  };
+  const run = async (work: () => Promise<{ session: ProviderAuthSession } | null>, fixedError?: string) => {
+    try { const result = await work(); if (result) show(result.session); setAnswer(""); }
     catch (error) { setState({ kind: "error", message: fixedError ?? (error instanceof Error ? error.message : "That didn't work. Try again.") }); }
   };
   const start = async (methodId?: string) => {
     setAnswer("");
+    shown.current = null;
     setState({ kind: "busy" });
     announced.current = false;
     try {
@@ -296,8 +310,9 @@ export function ProviderConnect({
                     try { return await t3Extensions.authComplete(session.id, value, step.interactionId); }
                     catch (error) {
                       // T3 replaced the step before this page heard (it polls): nothing was sent, so show the new one.
-                      if (step.interactionId && error instanceof ExtensionError && error.status === 409) return t3Extensions.authGet(session.id);
-                      throw error;
+                      if (!(step.interactionId && error instanceof ExtensionError && error.status === 409)) throw error;
+                      showIfCurrent((await t3Extensions.authGet(session.id)).session);
+                      return null;
                     }
                   }, step.callbackKind === "code" ? "That didn't work. Check the code and try again." : undefined)} />
               ) : step.auto ? (

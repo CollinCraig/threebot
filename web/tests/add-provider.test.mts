@@ -22,7 +22,8 @@ for (const key of ["window", "document", "navigator", "localStorage", "HTMLEleme
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-type Reply = { status?: number; body: unknown };
+/** `gate`: the reply waits for it, to stand in for a slow request. */
+type Reply = { status?: number; body: unknown; gate?: Promise<void> };
 const calls: Array<{ path: string; body: Record<string, unknown> | null }> = [];
 /** What the gateway answers next, per path. */
 let script: Record<string, Reply[]> = {};
@@ -36,6 +37,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   calls.push({ path, body });
   const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
   const next = script[path]?.shift();
+  if (next?.gate) await next.gate;
   if (next) {
     const answer = next.body as { session?: unknown };
     if (answer?.session) current = answer.session;
@@ -279,6 +281,30 @@ test("a paste for a step T3 has replaced (409) shows the new step at once, empty
     assert.equal(document.querySelector("[role=alert]"), null);
     assert.equal(input("Address the sign-in page ended on").value, "");
     assert.doesNotMatch(document.body.innerHTML, /Zq81x|st4te/);
+  } finally { await act(async () => root.unmount()); }
+});
+
+test("a late read after a 409 can't undo a newer finished sign-in", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const GET = "/api/t3/providers/auth/auth-1";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  script[START] = [{ body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } }];
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    let release: () => void = () => {};
+    // The refresh after the 409 is slow, and what it read (a waiting step, even stamped later) is out of date by the time it lands.
+    script[GET] = [{ body: { session: session("waiting", oauth({ callbackKind: "url", interactionId: "u1" }), { updatedAt: 99 }) }, gate: new Promise<void>((resolve) => { release = resolve; }) }];
+    script[COMPLETE] = [{ status: 409, body: { error: "The sign-in page changed. Check it and paste again." } }];
+    await type(input("Paste the code"), "Zq81x#st4te");
+    await submit(input("Paste the code"));
+    // Meanwhile the live updates finish the sign-in.
+    current = session("signed-in", { kind: "done", account: null }, { updatedAt: 3 });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); await flush(); });
+    assert.match(document.querySelector('[data-provider="codex"]')!.textContent!, /Connected/);
+    await act(async () => { release(); await flush(); });
+    assert.match(document.querySelector('[data-provider="codex"]')!.textContent!, /Connected/, "still connected after the late read");
+    assert.equal(document.querySelector('input[aria-label="Address the sign-in page ended on"]'), null);
   } finally { await act(async () => root.unmount()); }
 });
 
