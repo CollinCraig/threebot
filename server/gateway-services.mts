@@ -56,6 +56,7 @@ export function createGatewayMcpServices({
   mcpTokenBroker,
   listServerTabs,
   typeIntoTab,
+  threadLineage,
   feedbackTools = null,
   draftTools = null,
   recordAudit,
@@ -74,6 +75,7 @@ export function createGatewayMcpServices({
   mcpTokenBroker: McpTokenBroker;
   listServerTabs: Parameters<typeof createBotTools>[0]["listTabs"];
   typeIntoTab: Parameters<typeof createBotTools>[0]["typeIntoTab"];
+  threadLineage?: Parameters<typeof createBotTools>[0]["threadLineage"];
   feedbackTools?: ExtraTools | null;
   draftTools?: ExtraTools | null;
   recordAudit: (entry: AuditInput) => void;
@@ -114,6 +116,7 @@ export function createGatewayMcpServices({
     },
     listTabs: listServerTabs,
     typeIntoTab,
+    threadLineage,
     secretsDir: t3SecretsDir,
     tokenDir: path.join(path.dirname(vaultKeyFile), "bot-secrets"),
     log: (line) => {

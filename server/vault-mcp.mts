@@ -19,6 +19,8 @@ export interface RpcResponse { jsonrpc: "2.0"; id: unknown; result?: unknown; er
 export interface BrowserTab { tabId: string; url: string; title?: string }
 /** The parts of a Bot the tools use. */
 export interface BotRef { slug: string; workspaceRoot?: string; dataDir?: string; adopted?: boolean; openTasksInstanceId?: string }
+/** Where a thread sits in T3: the thread it was started from, and the top of its tree. */
+export interface ThreadLineage { parentThreadId: string | null; rootThreadId: string | null }
 /** The authenticated caller of the tool server: a Bot's own bearer, or the legacy shared bearer. */
 export interface McpAuth { botSlug: string | null; legacy: boolean }
 /** More tools served alongside the Vault's (the Projects board and memory). */
@@ -30,8 +32,14 @@ export interface ExtraTools {
 export interface BotToolsDeps {
   vault: Vault;
   findBotByThread: (threadId: string) => Promise<BotRef | null>;
-  listTabs: (threadId: string) => Promise<BrowserTab[]>;
-  typeIntoTab: (input: { threadId: string; tabId: string; text: string }) => Promise<unknown>;
+  /** The server-browser tabs a thread owns. `via` is the Bot's main thread, which says which machine to ask. */
+  listTabs: (threadId: string, via?: string) => Promise<BrowserTab[]>;
+  typeIntoTab: (input: { threadId: string; tabId: string; text: string; via?: string }) => Promise<unknown>;
+  /**
+   * A thread's lineage as T3 reports it, or null when T3 doesn't know the thread. Without it, only
+   * a Bot's main thread can fill (its delegated threads can't prove they belong to it).
+   */
+  threadLineage?: (threadId: string, via?: string) => Promise<ThreadLineage | null>;
   secretsDir?: string | null;
   tokenDir?: string | null;
   log?: (line: string) => void;
@@ -51,9 +59,12 @@ const CLOCK_SKEW_MS = 5 * 60 * 1000;
 const TOKEN_FILE = /^([a-z0-9][a-z0-9-]{0,62})\.([0-9a-z]{1,11})\.[0-9a-f]{32}$/;
 /** A Bot's slug as it appears in its token files' names (slugs already fit; anything else is folded to fit). */
 const ownerTag = (slug: string) => slug.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+/, "").slice(0, 63) || "bot";
+/** How far up a delegated thread may sit below the Bot's main thread (a task that delegates again). */
+const MAX_LINEAGE_STEPS = 8;
 const MAX_SECRET_BYTES = 16 * 1024;
 
 const threadIdProp = { type: "string", description: "Your main conversation's T3 thread id (in AGENTS.md, or mainThreadId in .bot/bot.json)." };
+const tabThreadIdProp = { type: "string", description: "Only when the browser tab was opened in a thread your main conversation started (a delegated task or side chat): that thread's id. It must descend from your main thread." };
 
 export const TOOLS = [
   {
@@ -71,7 +82,7 @@ export const TOOLS = [
       "Type a saved login's password into the focused field of your browser tab. First open the site's sign-in page and click into the password field with your browser tools. Only works when the tab is on the login's website or one of its subdomains. Returns only whether it was filled; you never see the password. Take a fresh snapshot afterwards.",
     inputSchema: {
       type: "object",
-      properties: { loginId: { type: "string", description: "The login's id from vault_list." }, threadId: threadIdProp, tabId: { type: "string", description: "Your browser tab id, if you have more than one open." } },
+      properties: { loginId: { type: "string", description: "The login's id from vault_list." }, threadId: threadIdProp, tabId: { type: "string", description: "Your browser tab id, if you have more than one open." }, tabThreadId: tabThreadIdProp },
       required: ["loginId", "threadId"],
     },
   },
@@ -81,7 +92,7 @@ export const TOOLS = [
     description: "Type a saved login's username into the focused field of your browser tab (same rules as vault_fill_password). You can also type the username yourself; vault_list shows it.",
     inputSchema: {
       type: "object",
-      properties: { loginId: { type: "string" }, threadId: threadIdProp, tabId: { type: "string" } },
+      properties: { loginId: { type: "string" }, threadId: threadIdProp, tabId: { type: "string" }, tabThreadId: tabThreadIdProp },
       required: ["loginId", "threadId"],
     },
   },
@@ -164,7 +175,7 @@ function toolJson(value: unknown): ToolResult {
  * `extra` adds more tools to the same server (the Projects board): { tools, call(name, args, { botFor }) },
  * or a function returning that or null, asked on every request, so a switched-off feature's tools are neither listed nor callable.
  */
-export function createBotTools({ vault, findBotByThread, listTabs, typeIntoTab, secretsDir, tokenDir, log = () => {}, secretFileTtlMs = SECRET_FILE_TTL_MS, sweepIntervalMs, now = () => Date.now(), extra: extraTools = null }: BotToolsDeps) {
+export function createBotTools({ vault, findBotByThread, listTabs, typeIntoTab, threadLineage, secretsDir, tokenDir, log = () => {}, secretFileTtlMs = SECRET_FILE_TTL_MS, sweepIntervalMs, now = () => Date.now(), extra: extraTools = null }: BotToolsDeps) {
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const removeLater = (file: string, ms: number) => {
     const timer = setTimeout(() => { timers.delete(timer); void fs.rm(file, { force: true }).catch(() => {}); }, Math.max(0, ms));
@@ -243,8 +254,55 @@ export function createBotTools({ vault, findBotByThread, listTabs, typeIntoTab, 
     return bot;
   }
 
+  /** Whether T3 places `threadId` below `ancestor`: its tree's root, or a parent a few steps up. */
+  async function descends(threadId: string, ancestor: string, via: string): Promise<boolean> {
+    if (!threadLineage) return false;
+    const seen = new Set<string>();
+    let current = threadId;
+    for (let step = 0; step < MAX_LINEAGE_STEPS && !seen.has(current); step += 1) {
+      seen.add(current);
+      const lineage = await threadLineage(current, via).catch(() => null);
+      if (!lineage) return false;
+      if (lineage.rootThreadId === ancestor || lineage.parentThreadId === ancestor) return true;
+      if (!lineage.parentThreadId) return false;
+      current = lineage.parentThreadId;
+    }
+    return false;
+  }
+
+  /**
+   * The Bot that fills and the thread whose browser holds the tab. A Bot passes its main thread id;
+   * a thread it delegated to may pass that, or its own id, and names its own thread as tabThreadId.
+   * Any thread other than the main one must descend from it in T3, so another conversation's tab
+   * (another Bot's, or one with no Bot) is never filled.
+   */
+  async function fillTarget(args: ToolArgs, auth: McpAuth): Promise<{ bot: BotRef; main: string; tabThread: string }> {
+    const threadId = args.threadId;
+    if (typeof threadId !== "string" || !threadId) throw new Error("threadId is required: pass your main thread id from AGENTS.md.");
+    const named = typeof args.tabThreadId === "string" && args.tabThreadId ? args.tabThreadId : null;
+    let bot = await findBotByThread(threadId);
+    let main = threadId;
+    if (!bot && threadLineage) {
+      // A delegated thread passed its own id: the Bot is the one whose main thread is above it.
+      const lineage = await threadLineage(threadId).catch(() => null);
+      for (const candidate of [lineage?.rootThreadId, lineage?.parentThreadId]) {
+        if (!candidate || bot) continue;
+        const owner = await findBotByThread(candidate);
+        if (owner && await descends(threadId, candidate, candidate)) { bot = owner; main = candidate; }
+      }
+    }
+    if (!bot) throw new Error("That threadId isn't a Bot's main conversation or one it started. Pass your main thread id from AGENTS.md (or mainThreadId in .bot/bot.json).");
+    if (auth.botSlug && bot.slug !== auth.botSlug) throw new Error("That threadId belongs to another Bot. Use your own main thread id from AGENTS.md.");
+    const tabThread = named ?? threadId;
+    if (tabThread !== main && !(await descends(tabThread, main, main))) {
+      log(`vault: refused fill from thread ${tabThread}, not started by bot ${bot.slug}`);
+      throw new Error("That thread isn't one your main conversation started, so it can't use your Vault. Pass your own thread id as tabThreadId.");
+    }
+    return { bot, main, tabThread };
+  }
+
   async function fill(args: ToolArgs, field: "password" | "username", auth: McpAuth): Promise<ToolResult> {
-    const bot = await botFor(args.threadId, auth);
+    const { bot, main, tabThread } = await fillTarget(args, auth);
     const login = typeof args.loginId === "string" ? await vault.get(args.loginId, { reveal: true }) : null;
     if (!login || login.type !== "login") return toolError("No login with that id. Check vault_list.");
     const value = field === "password" ? login.password : login.username;
@@ -253,11 +311,15 @@ export function createBotTools({ vault, findBotByThread, listTabs, typeIntoTab, 
     const domain = websites.map(siteDomain).filter(Boolean).join(", ");
     if (!domain) return toolError("That login has no website saved, so it can't be filled anywhere. Ask the user to add the website in Settings › Vault.");
 
-    const tabs = await listTabs(args.threadId);
+    const tabs = await listTabs(tabThread, main);
     let tab;
     if (args.tabId) {
       tab = tabs.find((t) => t.tabId === args.tabId);
-      if (!tab) return toolError("That tab isn't open in your browser. Open the sign-in page with your browser tools first.");
+      if (!tab) {
+        return toolError(tabThread === main && threadLineage
+          ? "That tab isn't open in your browser. If a thread you started (a delegated task or side chat) opened it, pass that thread's id as tabThreadId. Otherwise open the sign-in page with your browser tools first."
+          : "That tab isn't open in your browser. Open the sign-in page with your browser tools first.");
+      }
     } else if (tabs.length === 1) {
       tab = tabs[0];
     } else if (tabs.length === 0) {
@@ -274,7 +336,7 @@ export function createBotTools({ vault, findBotByThread, listTabs, typeIntoTab, 
           `A lookalike site could take the password. If this really is the same service, ask the user (question tool) to confirm and add this site to the login in Settings › Vault, or to sign in themselves with Take over.`,
       );
     }
-    await typeIntoTab({ threadId: args.threadId, tabId: tab.tabId, text: value });
+    await typeIntoTab({ threadId: tabThread, tabId: tab.tabId, text: value, via: main });
     log(`vault: filled ${field} for login ${login.id} on ${hostOf(tab.url)}, bot ${bot.slug}`);
     return toolJson({ filled: true, field, site: siteDomain(websites.find(site => matchesSite(tab.url, site))), tabId: tab.tabId });
   }
