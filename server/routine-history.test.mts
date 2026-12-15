@@ -1016,3 +1016,86 @@ test('GET /api/routine-history/latest enforces the 2-worker projection concurren
     assert.equal(res.tasks[entry.id]?.status, 'completed');
   }
 });
+
+test('concurrent cold /latest requests wait for initial task snapshot, archived fallback reads survive shell snapshot pruning, and disconnect unblocks settleThread immediately', async (t) => {
+  // 1. Two concurrent cold /latest requests + archived thread absent from shell snapshot.
+  const { file, history } = await fixture(t);
+  const archivedTask = { ...task, id: 'task-archived', threadId: 'thread-archived', lastRunStatus: 'succeeded' };
+  const proj = (status: string) => ({
+    messages: [{ id: 'scheduled-task-message:task-archived:1:scheduled', scheduledTaskId: 'task-archived' }],
+    runs: [{ id: 'run-archived', threadId: 'thread-archived', userMessageId: 'scheduled-task-message:task-archived:1:scheduled', requestedAt: '2026-10-31T12:00:00Z', startedAt: '2026-10-31T12:00:01Z', status }],
+  });
+  await history.consumeProjection(proj('running'), new Set(['task-archived']));
+
+  let emitTasks!: (event: unknown) => void;
+  let emitShell!: (event: unknown) => void;
+  let resolveProj!: (value: unknown) => void;
+  let projCalls = 0;
+  const client = {
+    stream(tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      if (tag === 'scheduledTasks.subscribe') emitTasks = onItem;
+      else emitShell = onItem;
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    call() {
+      projCalls += 1;
+      return new Promise((resolve) => { resolveProj = resolve; });
+    },
+  };
+  const routes = createRoutineHistoryRoutes({ rpc: async () => client, file });
+  const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { routes.close(); server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  // Launch two concurrent cold /latest requests before the first task snapshot arrives.
+  const [req1, req2] = [
+    fetch(`${base}/api/routine-history/latest?tasks=task-archived`),
+    fetch(`${base}/api/routine-history/latest?tasks=task-archived`),
+  ];
+  await t.waitFor(() => assert.ok(emitTasks));
+  emitTasks({ tasks: [archivedTask] });
+  await t.waitFor(() => assert.equal(projCalls, 1));
+  await t.waitFor(() => assert.ok(emitShell));
+  // Shell snapshot arrives omitting archived thread-archived while its fallback projection read is in flight.
+  emitShell({ kind: 'snapshot', snapshot: { threads: [] } });
+  resolveProj(proj('completed'));
+
+  const [body1, body2] = await Promise.all([req1.then((r) => r.json()), req2.then((r) => r.json())]);
+  assert.equal(body1.tasks['task-archived']?.status, 'completed');
+  assert.equal(body2.tasks['task-archived']?.status, 'completed');
+  assert.equal(projCalls, 1);
+
+  // 2. Stalled unary RPC during settleThread unblocks immediately on stream disconnect (without waiting for timeoutMs).
+  const { file: file2 } = await fixture(t);
+  let dropTasks!: () => void;
+  let stalledCalls = 0;
+  const stalledClient = {
+    stream(tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      queueMicrotask(() => onItem(
+        tag === 'scheduledTasks.subscribe'
+          ? { tasks: [{ ...archivedTask, id: 'task-stall', threadId: 'thread-stall', lastRunInProgress: true }] }
+          : { kind: 'snapshot', snapshot: { threads: [{ id: 'thread-stall', projectId: 'project', updatedAt: 'u1' }] } },
+      ));
+      const done = tag === 'scheduledTasks.subscribe' ? new Promise<void>((resolve) => { dropTasks = resolve; }) : new Promise<void>(() => {});
+      return { cancel() {}, done };
+    },
+    call() {
+      stalledCalls += 1;
+      return new Promise(() => {});
+    },
+  };
+  const routes2 = createRoutineHistoryRoutes({ rpc: async () => stalledClient, file: file2, timeoutMs: 15_000 });
+  const server2 = http.createServer(async (req, res) => { if (!(await routes2.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server2.listen(0, '127.0.0.1'); await once(server2, 'listening');
+  t.after(() => { routes2.close(); server2.closeAllConnections(); server2.close(); });
+  const base2 = `http://127.0.0.1:${(server2.address() as AddressInfo).port}`;
+
+  const startedAt = Date.now();
+  const stalledReq = fetch(`${base2}/api/routine-history?task=task-stall`);
+  await t.waitFor(() => assert.equal(stalledCalls, 1));
+  dropTasks();
+  const stalledRes = await stalledReq;
+  assert.equal(stalledRes.status, 200);
+  assert.ok(Date.now() - startedAt < 2_000, 'disconnect must unblock settleThread immediately without waiting for timeoutMs');
+});

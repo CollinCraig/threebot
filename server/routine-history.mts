@@ -257,6 +257,24 @@ export function createRoutineHistoryRoutes({
     slotWaiters.clear();
   };
   const waitForProgress = () => new Promise<void>((resolve) => { slotWaiters.add(resolve); });
+  const disconnectWaiters = new Set<() => void>();
+  const wakeDisconnect = () => {
+    for (const wake of [...disconnectWaiters]) wake();
+    disconnectWaiters.clear();
+  };
+  const awaitWhileConnected = async (promise: Promise<void>, activeConnection: RoutineRpcClient): Promise<void> => {
+    if (connection !== activeConnection) return;
+    let onDisconnect!: () => void;
+    const disconnected = new Promise<void>((resolve) => {
+      onDisconnect = resolve;
+      disconnectWaiters.add(resolve);
+    });
+    try {
+      await Promise.race([promise, disconnected]);
+    } finally {
+      disconnectWaiters.delete(onDisconnect);
+    }
+  };
   let session = 0;
   let closeCount = 0;
   const enqueue = (thread: ShellThread) => {
@@ -329,9 +347,10 @@ export function createRoutineHistoryRoutes({
   };
   const settleThread = async (threadId: string, fallback?: ShellThread): Promise<void> => {
     while (connection) {
+      const activeConnection = connection;
       const active = inFlight.get(threadId);
       if (active) {
-        await active.promise;
+        await awaitWhileConnected(active.promise, activeConnection);
         continue;
       }
       const thread = threads.get(threadId) ?? fallback;
@@ -341,7 +360,7 @@ export function createRoutineHistoryRoutes({
       pump();
       const started = inFlight.get(threadId);
       if (started) {
-        await started.promise;
+        await awaitWhileConnected(started.promise, activeConnection);
         continue;
       }
       if (!connection || (!work.has(threadId) && !forceFresh.has(threadId))) break;
@@ -506,9 +525,8 @@ export function createRoutineHistoryRoutes({
           for (const key of threads.keys()) if (!nextIds.has(key)) threads.delete(key);
           for (const key of stamps.keys()) if (!nextIds.has(key)) stamps.delete(key);
           for (const key of work.keys()) if (!nextIds.has(key)) work.delete(key);
-          for (const key of generations.keys()) if (!nextIds.has(key)) generations.delete(key);
-          for (const key of forceFresh.keys()) if (!nextIds.has(key)) forceFresh.delete(key);
-          for (const key of inFlight.keys()) if (!nextIds.has(key)) inFlight.delete(key);
+          for (const key of generations.keys()) if (!nextIds.has(key) && !inFlight.has(key)) generations.delete(key);
+          for (const key of forceFresh.keys()) if (!nextIds.has(key) && !inFlight.has(key)) forceFresh.delete(key);
           for (const thread of list) { threads.set(thread.id, thread); enqueue(thread); }
           return;
         }
@@ -527,6 +545,7 @@ export function createRoutineHistoryRoutes({
         const oldTasks = taskStream; const oldShell = shellStream;
         taskStream = null; shellStream = null;
         cancel(oldTasks); cancel(oldShell);
+        wakeDisconnect();
         wakeWaiters();
       };
       openedTasks.done.then(stopped, stopped);
@@ -549,7 +568,7 @@ export function createRoutineHistoryRoutes({
           if (connection) await pending;
           let latest = await history.latest(ids);
           const hasActive = ids.some((taskId) => Boolean(latest[taskId] && ACTIVE_EXECUTION.has(latest[taskId].status)));
-          if (hasActive && !connection) {
+          if (hasActive) {
             await ready().catch(() => {});
             if (connection) await pending;
           }
@@ -598,6 +617,7 @@ export function createRoutineHistoryRoutes({
       generations.clear();
       forceFresh.clear();
       inFlight.clear();
+      wakeDisconnect();
       wakeWaiters();
       cancel(oldTasks);
       cancel(oldShell);
