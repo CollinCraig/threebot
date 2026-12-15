@@ -443,6 +443,7 @@ export function createRoutineHistoryRoutes({
     starting = (async () => {
       cancel(taskStream); cancel(shellStream); taskStream = null; shellStream = null;
       stamps.clear(); threads.clear(); work.clear(); generations.clear(); forceFresh.clear(); inFlight.clear();
+      wakeDisconnect(); wakeWaiters();
       let resolveTasks!: () => void; const first = new Promise<void>((resolve) => { resolveTasks = resolve; });
       const onTaskEvent = (event: TaskEvent) => {
         if (session !== startSession || !Array.isArray(event?.tasks)) return;

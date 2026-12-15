@@ -1098,4 +1098,48 @@ test('concurrent cold /latest requests wait for initial task snapshot, archived 
   const stalledRes = await stalledReq;
   assert.equal(stalledRes.status, 200);
   assert.ok(Date.now() - startedAt < 2_000, 'disconnect must unblock settleThread immediately without waiting for timeoutMs');
+
+  // 3. Replacing the RPC client while a unary read is stalled also unblocks settleThread immediately.
+  const { file: file3 } = await fixture(t);
+  let stalledCalls3 = 0;
+  let activeClient = {
+    stream(tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      queueMicrotask(() => onItem(
+        tag === 'scheduledTasks.subscribe'
+          ? { tasks: [{ ...archivedTask, id: 'task-swap', threadId: 'thread-swap', lastRunInProgress: true }] }
+          : { kind: 'snapshot', snapshot: { threads: [{ id: 'thread-swap', projectId: 'project', updatedAt: 'u1' }] } },
+      ));
+      return { cancel() {}, done: new Promise<void>(() => {}) };
+    },
+    call() {
+      stalledCalls3 += 1;
+      return new Promise(() => {});
+    },
+  };
+  const nextClient = {
+    stream(tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      queueMicrotask(() => onItem(
+        tag === 'scheduledTasks.subscribe'
+          ? { tasks: [{ ...archivedTask, id: 'task-swap', threadId: 'thread-swap', lastRunInProgress: false }] }
+          : { kind: 'snapshot', snapshot: { threads: [] } },
+      ));
+      return { cancel() {}, done: new Promise<void>(() => {}) };
+    },
+    async call() { return {}; },
+  };
+  const routes3 = createRoutineHistoryRoutes({ rpc: async () => activeClient, file: file3, timeoutMs: 15_000 });
+  const server3 = http.createServer(async (req, res) => { if (!(await routes3.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server3.listen(0, '127.0.0.1'); await once(server3, 'listening');
+  t.after(() => { routes3.close(); server3.closeAllConnections(); server3.close(); });
+  const base3 = `http://127.0.0.1:${(server3.address() as AddressInfo).port}`;
+
+  const swapStart = Date.now();
+  const reqOld = fetch(`${base3}/api/routine-history?task=task-swap`);
+  await t.waitFor(() => assert.equal(stalledCalls3, 1));
+  activeClient = nextClient;
+  const reqNew = fetch(`${base3}/api/routine-history?task=task-swap`);
+  const [resOld, resNew] = await Promise.all([reqOld, reqNew]);
+  assert.equal(resOld.status, 200);
+  assert.equal(resNew.status, 200);
+  assert.ok(Date.now() - swapStart < 2_000, 'replacing RPC client must unblock settleThread immediately');
 });
