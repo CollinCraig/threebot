@@ -459,25 +459,63 @@ function boundText(value: string, limit: number): string {
   return value.length > limit ? `${value.slice(0, limit)}… [${value.length - limit} more characters]` : value;
 }
 
+function looksLikeJsonPrefix(value: string): boolean {
+  const head = value.slice(0, 64).trimStart();
+  if (head.length < 2) return false;
+  if (head[0] === "{") return head.startsWith("{}") || /^\{\s*["'\w]/.test(head);
+  if (head[0] === "[") {
+    if (head.startsWith("[]") || /^\[\s*[\[{"']/.test(head)) return true;
+    const sample = value.slice(0, 2_048);
+    return /"\s*:/.test(sample);
+  }
+  return false;
+}
+
+function sanitizeJsonLikeString(
+  value: string,
+  depth: number,
+  budget: SanitizeBudget,
+  seen: WeakSet<object>,
+): unknown | undefined {
+  if (!looksLikeJsonPrefix(value)) return undefined;
+  if (value.length > RAW_JSON_PARSE_LIMIT) {
+    budget.truncated = true;
+    return "[omitted: JSON payload exceeded redaction budget]";
+  }
+  if (depth >= RAW_DEPTH_LIMIT) {
+    budget.truncated = true;
+    return "[omitted: JSON payload exceeded redaction depth]";
+  }
+  const trimmed = value.trim();
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object") {
+      return sanitizeRaw(parsed, depth + 1, "", budget, seen);
+    }
+  } catch {
+    // Fail closed: unparsed JSON-like strings can contain escaped keys or non-string secret values.
+    budget.truncated = true;
+    return "[omitted: unparsed JSON]";
+  }
+  return undefined;
+}
+
 function formatInputValue(value: unknown): string | undefined {
   if (value === undefined || value === null || value === "") return undefined;
   if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (
-      trimmed.length <= RAW_JSON_PARSE_LIMIT &&
-      ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]")))
-    ) {
-      try {
-        const parsed: unknown = JSON.parse(trimmed);
-        if (parsed && typeof parsed === "object") {
-          const budget: SanitizeBudget = { chars: INPUT_VALUE_LIMIT, nodes: 120, truncated: false };
-          return boundText(JSON.stringify(sanitizeRaw(parsed, 0, "", budget, new WeakSet()), null, 2), INPUT_VALUE_LIMIT);
+    if (looksLikeJsonPrefix(value)) {
+      const budget: SanitizeBudget = { chars: INPUT_VALUE_LIMIT, nodes: 120, truncated: false };
+      const sanitized = sanitizeJsonLikeString(value, 0, budget, new WeakSet());
+      if (typeof sanitized === "string") return sanitized;
+      if (sanitized !== undefined) {
+        try {
+          return boundText(JSON.stringify(sanitized, null, 2), INPUT_VALUE_LIMIT);
+        } catch {
+          return "[omitted: unparsed JSON]";
         }
-      } catch {
-        // Fall through to inline redaction below.
       }
     }
-    return boundText(redactInlineJsonSecrets(value), INPUT_VALUE_LIMIT);
+    return boundText(value, INPUT_VALUE_LIMIT);
   }
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (Array.isArray(value) && value.every((entry) => ["string", "number", "boolean"].includes(typeof entry))) {
@@ -496,8 +534,9 @@ function inputFields(input: Record<string, unknown> | null, exclude: readonly st
   if (!input) return undefined;
   const skip = new Set(exclude);
   const fields: ToolCallInputField[] = [];
-  for (const [name, value] of Object.entries(input)) {
-    if (skip.has(name)) continue;
+  for (const name in input) {
+    if (!Object.hasOwn(input, name) || skip.has(name)) continue;
+    const value = input[name];
     const formatted = SECRET_KEY_RE.test(name) ? (value === undefined || value === null || value === "" ? undefined : "[redacted]") : formatInputValue(value);
     if (formatted === undefined) continue;
     fields.push({ name, value: formatted });
@@ -521,13 +560,6 @@ const BASE64_RE = /^[A-Za-z0-9+/=\s]+$/;
 
 type SanitizeBudget = { chars: number; nodes: number; truncated: boolean };
 
-function redactInlineJsonSecrets(value: string): string {
-  if (!value.includes('"') || !value.includes(":")) return value;
-  return value.replace(/"([^"\\]{1,64})"(\s*:\s*)"(?:\\.|[^"\\])*(?:"|$)/g, (match, key: string, sep: string) =>
-    SECRET_KEY_RE.test(key) ? `"${key}"${sep}"[redacted]"` : match,
-  );
-}
-
 function sanitizeRaw(
   value: unknown,
   depth: number,
@@ -546,42 +578,33 @@ function sanitizeRaw(
   budget.nodes--;
 
   if (typeof value === "string") {
-    if (/^data:/i.test(value) && value.length > 256) {
-      const head = /^data:([^;,]{0,80})/i.exec(value)?.[1] || "binary";
+    if (value.length > 256 && /^data:/i.test(value.slice(0, 16))) {
+      const head = /^data:([^;,]{0,80})/i.exec(value.slice(0, 96))?.[1] || "binary";
       const note = `[${head} data · ${value.length} characters omitted]`;
       budget.chars = Math.max(0, budget.chars - note.length - 4);
       return note;
     }
-    if (value.length > 1_024 && BASE64_RE.test(value.slice(0, 4_096)) && !/\s{2,}/.test(value.slice(0, 1_024))) {
-      const note = `[binary data · ${value.length} characters omitted]`;
-      budget.chars = Math.max(0, budget.chars - note.length - 4);
-      return note;
-    }
-    const trimmed = value.trim();
-    if (
-      depth < RAW_DEPTH_LIMIT &&
-      trimmed.length >= 2 &&
-      trimmed.length <= RAW_JSON_PARSE_LIMIT &&
-      ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]")))
-    ) {
-      try {
-        const parsed: unknown = JSON.parse(trimmed);
-        if (parsed && typeof parsed === "object") {
-          return sanitizeRaw(parsed, depth + 1, "", budget, seen);
-        }
-      } catch {
-        // Fall through to redacted string output.
+    if (value.length > 1_024) {
+      const sample = value.slice(0, 1_024);
+      if (BASE64_RE.test(sample) && !/\s{2,}/.test(sample)) {
+        const note = `[binary data · ${value.length} characters omitted]`;
+        budget.chars = Math.max(0, budget.chars - note.length - 4);
+        return note;
       }
     }
-    const redacted = redactInlineJsonSecrets(value);
+    const jsonSanitized = sanitizeJsonLikeString(value, depth, budget, seen);
+    if (jsonSanitized !== undefined) {
+      if (typeof jsonSanitized === "string") budget.chars = Math.max(0, budget.chars - jsonSanitized.length - 4);
+      return jsonSanitized;
+    }
     const allowed = Math.min(RAW_STRING_LIMIT, Math.max(0, budget.chars));
-    if (redacted.length > allowed) {
+    if (value.length > allowed) {
       budget.truncated = true;
       budget.chars = 0;
-      return allowed > 0 ? boundText(redacted, allowed) : "[… truncated]";
+      return allowed > 0 ? `${value.slice(0, allowed)}… [${value.length - allowed} more characters]` : "[… truncated]";
     }
-    budget.chars = Math.max(0, budget.chars - redacted.length - 4);
-    return redacted;
+    budget.chars = Math.max(0, budget.chars - value.length - 4);
+    return value;
   }
 
   if (value === null || typeof value !== "object") {
@@ -615,22 +638,19 @@ function sanitizeRaw(
       return items;
     }
     const out: Record<string, unknown> = {};
-    const entries = Object.entries(value as Record<string, unknown>);
-    const maxKeys = Math.min(entries.length, RAW_KEY_LIMIT);
-    for (let index = 0; index < maxKeys; index++) {
-      const [entryKey, entryValue] = entries[index];
-      if (budget.nodes <= 0 || budget.chars <= 0) {
+    const record = value as Record<string, unknown>;
+    let keyCount = 0;
+    for (const entryKey in record) {
+      if (!Object.hasOwn(record, entryKey)) continue;
+      if (keyCount >= RAW_KEY_LIMIT || budget.nodes <= 0 || budget.chars <= 0) {
         budget.truncated = true;
         out["…"] = "truncated";
         return out;
       }
+      keyCount++;
       budget.chars = Math.max(0, budget.chars - entryKey.length - 6);
-      const sanitized = sanitizeRaw(entryValue, depth + 1, entryKey, budget, seen);
+      const sanitized = sanitizeRaw(record[entryKey], depth + 1, entryKey, budget, seen);
       if (sanitized !== undefined) out[entryKey] = sanitized;
-    }
-    if (entries.length > RAW_KEY_LIMIT) {
-      budget.truncated = true;
-      out["…"] = `${entries.length - RAW_KEY_LIMIT} more keys`;
     }
     return out;
   } finally {
@@ -901,26 +921,46 @@ export function toToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCa
   return summary;
 }
 
+function pickCommand(
+  item: TurnItem,
+  inputObj: Record<string, unknown> | null,
+  plainInput: string | undefined,
+  fallback: string,
+): { command: string; excludeKeys: string[] } {
+  const command =
+    firstNonBlankRaw(
+      item.command,
+      inputObj?.command,
+      inputObj?.CommandLine,
+      inputObj?.cmd,
+      inputObj?.commandLine,
+      inputObj?.script,
+      plainInput,
+      item.title,
+    ) ?? fallback;
+  const excludeKeys: string[] = [];
+  if (inputObj) {
+    for (const key of COMMAND_KEYS) {
+      if (inputObj[key] === command) excludeKeys.push(key);
+    }
+  }
+  return { command, excludeKeys };
+}
+
 function buildToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCallSummary | null {
   if (!isTerminalToolStatus(item.status)) return null;
   const at = item.completedAt ?? item.startedAt ?? item.updatedAt ?? undefined;
 
   if (item.type === "command_execution") {
     const inputObj = asRecord(item.input);
-    const command = firstNonBlankRaw(
-      item.command,
-      typeof item.input === "string" && !inputObj ? item.input : undefined,
-      inputObj?.command,
-      inputObj?.CommandLine,
-      inputObj?.cmd,
-      item.title,
-    ) ?? "Command";
+    const plainInput = typeof item.input === "string" && !inputObj && item.input.trim() ? item.input : undefined;
+    const { command, excludeKeys } = pickCommand(item, inputObj, plainInput, "Command");
     const exitCode = extractExitCode(item);
     const output = extractOutputText(item);
     const failed = isFailedItem(item, exitCode);
     const error = failed ? errorSummaryOf(item, exitCode, output) : undefined;
     const cwd = firstString(item.cwd, item.workingDirectory);
-    const fields = inputFields({ ...(cwd ? { cwd } : {}), ...(inputObj ?? {}) }, COMMAND_KEYS);
+    const fields = inputFields({ ...(cwd ? { cwd } : {}), ...(inputObj ?? {}) }, excludeKeys);
     return withExtras({
       id: item.id,
       category: "command",
@@ -1065,14 +1105,7 @@ function buildToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCallSu
     }
 
     if (COMMAND_TOOL_RE.test(lower)) {
-      const command = firstNonBlankRaw(
-        inputObj?.command,
-        inputObj?.CommandLine,
-        inputObj?.cmd,
-        inputObj?.commandLine,
-        plainInput,
-        item.title,
-      ) ?? name;
+      const { command, excludeKeys } = pickCommand(item, inputObj, plainInput, name);
       return withExtras({
         ...base,
         category: "command",
@@ -1081,7 +1114,7 @@ function buildToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCallSu
         ...(exitCode !== undefined ? { exitCode } : {}),
         ...(output ? { output } : {}),
         ...(error ? { error } : {}),
-      }, item, { input: inputFields(inputObj, COMMAND_KEYS), images: extractImages(item, workspaceRoot, undefined, "Command") });
+      }, item, { input: inputFields(inputObj, excludeKeys), images: extractImages(item, workspaceRoot, undefined, "Command") });
     }
 
     if (SEARCH_TOOL_RE.test(lower)) {

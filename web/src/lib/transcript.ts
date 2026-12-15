@@ -713,13 +713,13 @@ function stepKey(item: TurnItem): MessageKey | null {
   }
 }
 
-const STEP_DETAIL_LIMIT = 16_000;
+const STEP_DETAIL_LIMIT = 2_000;
 const HELPER_PROGRESS_LIMIT = 500;
 
-function boundDetail(text: string, limit = STEP_DETAIL_LIMIT, preserveWhitespace = false): string | null {
-  const normalized = preserveWhitespace ? text : text.replace(/\s+/g, " ").trim();
-  if (!normalized.trim()) return null;
-  return normalized.length > limit ? `${normalized.slice(0, limit - 1)}…` : normalized;
+function boundDetail(text: string, limit = STEP_DETAIL_LIMIT): string | null {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (!flat) return null;
+  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
 }
 
 /** A human detail for the expanded panel: a file's name, or full command/path/title when tool activity is shown. */
@@ -733,19 +733,19 @@ function stepDetail(item: TurnItem, toolDetails: boolean): string | null {
   }
   if (!toolDetails || item.type === "reasoning" || item.type === "assistant_message") return null;
   const input = parseInput(item);
-  // Prefer the actual recorded command over a generic title so users see what actually runs.
-  if (typeof item.command === "string" && item.command.trim()) return boundDetail(item.command, STEP_DETAIL_LIMIT, true);
+  // Prefer the exact recorded command without clipping so long commands stay fully verifiable on expand.
+  if (typeof item.command === "string" && item.command.trim()) return item.command;
   if (input && typeof input === "object") {
-    for (const key of ["command", "CommandLine", "cmd", "commandLine"]) {
+    for (const key of ["command", "CommandLine", "cmd", "commandLine", "script"]) {
       const value = (input as Record<string, unknown>)[key];
-      if (typeof value === "string" && value.trim()) return boundDetail(value, STEP_DETAIL_LIMIT, true);
+      if (typeof value === "string" && value.trim()) return value;
     }
   }
   if (item.type === "command_execution" && typeof item.input === "string" && item.input.trim()) {
-    return boundDetail(item.input, STEP_DETAIL_LIMIT, true);
+    return item.input;
   }
   if (typeof item.title === "string" && item.title.trim()) return boundDetail(item.title);
-  if (typeof input === "string" && input.trim()) return boundDetail(input, STEP_DETAIL_LIMIT, true);
+  if (typeof input === "string" && input.trim()) return input;
   if (input && typeof input === "object") {
     for (const key of ["path", "file_path", "filePath", "query", "pattern", "url"]) {
       const value = (input as Record<string, unknown>)[key];

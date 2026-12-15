@@ -90,9 +90,9 @@ const look = {
   animation: undefined,
 };
 
-test("describeActivity prefers actual command over generic title and preserves multiline/long details when toolDetails is on", () => {
-  const longCommand =
-    "npm --prefix web run test -- --test-name-pattern='long commands display untruncated in a wrapping code block with exit code badge'\necho done";
+test("describeActivity prefers actual command/script over generic title and preserves very long commands (>16k chars) when toolDetails is on", () => {
+  const longCommand = `echo start\n${"flag --arg=value ".repeat(1_200)}\necho end`;
+  assert.ok(longCommand.length > 16_000);
   const run = { id: "run-1", ordinal: 1, status: "running", startedAt: "2026-12-08T10:00:00Z" };
   const items = [
     {
@@ -106,21 +106,33 @@ test("describeActivity prefers actual command over generic title and preserves m
       updatedAt: "2026-12-08T10:00:01Z",
     },
     {
-      id: "read-1",
+      id: "script-1",
       runId: "run-1",
       ordinal: 2,
+      type: "dynamic_tool",
+      toolName: "bash",
+      status: "running",
+      title: "Shell",
+      input: { script: "set -e\necho from-script" },
+      updatedAt: "2026-12-08T10:00:02Z",
+    },
+    {
+      id: "read-1",
+      runId: "run-1",
+      ordinal: 3,
       type: "mcp_tool_call",
       toolName: "read_file",
       status: "completed",
       title: null,
       input: { path: "/repo/web/src/components/deeply/nested/ToolCallGroup.tsx" },
-      updatedAt: "2026-12-08T10:00:02Z",
+      updatedAt: "2026-12-08T10:00:03Z",
     },
   ];
 
   const verbose = describeActivity({ items, run, toolDetails: true });
-  assert.equal(verbose?.steps[0].detail, longCommand, "actual command takes precedence over generic title and preserves newlines");
-  assert.equal(verbose?.steps[1].detail, "/repo/web/src/components/deeply/nested/ToolCallGroup.tsx");
+  assert.equal(verbose?.steps[0].detail, longCommand, "full recorded command is never clipped at 16k chars");
+  assert.equal(verbose?.steps[1].detail, "set -e\necho from-script", "input.script is preserved over generic title");
+  assert.equal(verbose?.steps[2].detail, "/repo/web/src/components/deeply/nested/ToolCallGroup.tsx");
 
   const quiet = describeActivity({ items, run, toolDetails: false });
   assert.equal(quiet?.steps[0].detail, null, "tool details stay hidden when toolDetails is false");

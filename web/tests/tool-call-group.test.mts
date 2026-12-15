@@ -36,7 +36,7 @@ const bundle = await buildOnce({
           ? `
             export { createElement, act } from "react";
             export { createRoot } from "react-dom/client";
-            export { ToolCallGroup } from ${JSON.stringify(`${src}components/ToolCallGroup.tsx`)};
+            export { ToolCallGroup, isCanonicalAssetUrl } from ${JSON.stringify(`${src}components/ToolCallGroup.tsx`)};
             export { buildEntries, stableEntries } from ${JSON.stringify(`${src}lib/transcript.ts`)};
             export * as toolCalls from ${JSON.stringify(`${src}lib/toolCalls.ts`)};`
           : undefined,
@@ -48,7 +48,7 @@ const bundle = await buildOnce({
 const dir = await mkdtemp(join(tmpdir(), "bot-tool-call-group-"));
 const file = join(dir, "entry.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, ToolCallGroup, buildEntries, stableEntries, toolCalls } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, ToolCallGroup, isCanonicalAssetUrl, buildEntries, stableEntries, toolCalls } = await import(pathToFileURL(file).href);
 after(async () => {
   for (const c of channels) {
     c.port1.close();
@@ -627,19 +627,98 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
   await click(chip);
   assert.deepEqual(openedFiles, ["shots/hero.png"]);
 
-  // When resolveImage supplies a trusted same-origin /t3/ or /api/ URL, thumbnails render,
-  // while external https:// or javascript: resolved values are rejected.
-  await renderGroup(manualGroup, {
-    threadId: "thread-1",
-    resolveImage: async (img: { kind: string; path?: string }) =>
-      img.kind === "workspace" ? "/api/file-snapshots/signed-hero.png" : "https://evil.example/leaked.png",
-  });
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-  const resolvedImgs = [...host.querySelectorAll<HTMLImageElement>(".tool-image-thumb-img")].map((el) => el.getAttribute("src"));
-  assert.deepEqual(resolvedImgs, [pngDataUrl, "/api/file-snapshots/signed-hero.png"]);
+  // Canonical asset route validation rejects broad /api/ or /t3/ paths, traversal, and external URLs.
+  assert.equal(isCanonicalAssetUrl("/api/file-snapshots/snap-1"), true);
+  assert.equal(isCanonicalAssetUrl("/api/workspace-file?path=shots/hero.png"), true);
+  assert.equal(isCanonicalAssetUrl("/api/bots/dev/file?path=shots/hero.png"), true);
+  assert.equal(isCanonicalAssetUrl("/t3/assets/signed-1"), true);
+  assert.equal(isCanonicalAssetUrl("/t3/api/assets/fixture/hero.png?signature=ok"), true);
+  assert.equal(isCanonicalAssetUrl("/t3/attachments/att-1"), true);
+  assert.equal(isCanonicalAssetUrl("/t3/environments/env-1/api/assets/hero.png?token=abc"), true);
+  assert.equal(isCanonicalAssetUrl("/api/settings"), false);
+  assert.equal(isCanonicalAssetUrl("/api/logout"), false);
+  assert.equal(isCanonicalAssetUrl("/t3/ws"), false);
+  assert.equal(isCanonicalAssetUrl("/t3/redirect?to=https://evil.example"), false);
+  assert.equal(isCanonicalAssetUrl("/t3/assets/../../api/logout"), false);
+  assert.equal(isCanonicalAssetUrl("/t3/assets/%2e%2e/secret"), false);
+  assert.equal(isCanonicalAssetUrl("https://evil.example/a.png"), false);
+  assert.equal(isCanonicalAssetUrl("//evil.example/a.png"), false);
+
+  // Resolved canonical URLs fetch with redirect:"error", verify raster MIME, create & revoke blob URLs,
+  // and reject broad /api/ paths, redirects, and SVG responses.
+  const originalFetch = globalThis.fetch;
+  const originalCreateObjectURL = URL.createObjectURL;
+  const originalRevokeObjectURL = URL.revokeObjectURL;
+  const fetchCalls: { url: string; redirect?: string }[] = [];
+  const createdUrls: string[] = [];
+  const revokedUrls: string[] = [];
+  let seq = 0;
+
+  URL.createObjectURL = () => {
+    const u = `blob:tool-call-test-${++seq}`;
+    createdUrls.push(u);
+    return u;
+  };
+  URL.revokeObjectURL = (u: string) => {
+    revokedUrls.push(u);
+  };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    fetchCalls.push({ url, redirect: init?.redirect });
+    if (url.includes("svg")) {
+      return new Response("<svg xmlns='http://www.w3.org/2000/svg'/>", {
+        status: 200,
+        headers: { "content-type": "image/svg+xml" },
+      });
+    }
+    if (url.includes("redirect")) {
+      throw new TypeError("Failed to fetch: redirect error");
+    }
+    return new Response(new Uint8Array([137, 80, 78, 71]), {
+      status: 200,
+      headers: { "content-type": "image/png" },
+    });
+  }) as typeof fetch;
+
+  try {
+    await renderGroup(manualGroup, {
+      threadId: "thread-1",
+      resolveImage: async (img: { kind: string; path?: string }) =>
+        img.kind === "workspace" ? "/api/file-snapshots/signed-hero" : "/api/settings",
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    assert.deepEqual(fetchCalls, [{ url: "/api/file-snapshots/signed-hero", redirect: "error" }]);
+    const resolvedImgs = [...host.querySelectorAll<HTMLImageElement>(".tool-image-thumb-img")].map((el) => el.getAttribute("src"));
+    assert.deepEqual(resolvedImgs, [pngDataUrl, "blob:tool-call-test-1"]);
+
+    // Redirected or SVG responses on canonical routes are rejected and never rendered as <img>.
+    fetchCalls.length = 0;
+    await renderGroup(manualGroup, {
+      threadId: "thread-1",
+      resolveImage: async (img: { kind: string }) =>
+        img.kind === "workspace" ? "/t3/assets/redirect-shot" : "/t3/attachments/svg-shot",
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    assert.equal(fetchCalls.length, 2);
+    assert.ok(fetchCalls.every((c) => c.redirect === "error"), "every resolved asset fetch sets redirect:error");
+    const afterBadImgs = [...host.querySelectorAll<HTMLImageElement>(".tool-image-thumb-img")].map((el) => el.getAttribute("src"));
+    assert.deepEqual(afterBadImgs, [pngDataUrl], "redirected and SVG responses never render as <img>");
+    assert.deepEqual(revokedUrls, ["blob:tool-call-test-1"], "previous blob URL is revoked on re-resolve/unmount");
+  } finally {
+    globalThis.fetch = originalFetch;
+    URL.createObjectURL = originalCreateObjectURL;
+    URL.revokeObjectURL = originalRevokeObjectURL;
+  }
 });
 
 test("raw logs are lazy, enforce traversal budgets, and redact secrets inside JSON-encoded string inputs", () => {
@@ -682,13 +761,41 @@ test("raw logs are lazy, enforce traversal budgets, and redact secrets inside JS
   assert.match(raw, /"token": "\[redacted\]"/);
   assert.match(raw, /"bypass": true/);
 
-  // Malformed/truncated JSON strings still redact inline credentials (including unterminated trailing tokens).
+  // Malformed/truncated JSON-like strings fail closed instead of falling back to partial regex redaction.
   const malformedRaw = toolCalls.formatRawToolItem({
-    input: '{"apiKey": "sk-truncated-secret", "token": "tok-truncated',
+    input: '{"apiKey": "sk-truncated-secret", "pin": 9876, "token": "tok-truncated',
   });
   assert.doesNotMatch(malformedRaw, /sk-truncated-secret/);
+  assert.doesNotMatch(malformedRaw, /9876/);
   assert.doesNotMatch(malformedRaw, /tok-truncated/);
-  assert.match(malformedRaw, /\[redacted\]/);
+  assert.match(malformedRaw, /\[omitted: unparsed JSON\]/);
+
+  // Oversized JSON-like strings fail closed without leaking secrets or parsing huge payloads.
+  const hugeJson = `{"secret": 999888, "pad": "${"hello world ".repeat(25_000)}"}`;
+  const hugeJsonRaw = toolCalls.formatRawToolItem({ input: hugeJson });
+  assert.doesNotMatch(hugeJsonRaw, /999888/);
+  assert.match(hugeJsonRaw, /\[omitted: JSON payload exceeded redaction budget\]/);
+
+  // Deeply nested JSON strings exceeding RAW_DEPTH_LIMIT fail closed as well.
+  const deepObj: Record<string, unknown> = { a: { b: { c: { d: { e: { f: { g: { h: '{"password": "deep-secret"}' } } } } } } } };
+  const deepRaw = toolCalls.formatRawToolItem(deepObj);
+  assert.doesNotMatch(deepRaw, /deep-secret/);
+
+  // Wide objects stop iterating keys at RAW_KEY_LIMIT without eagerly reading all values via Object.entries.
+  let wideGetterReads = 0;
+  const wideObj: Record<string, unknown> = {};
+  for (let i = 0; i < 200; i++) {
+    Object.defineProperty(wideObj, `k${i}`, {
+      enumerable: true,
+      get() {
+        wideGetterReads++;
+        return `v${i}`;
+      },
+    });
+  }
+  const wideRaw = toolCalls.formatRawToolItem(wideObj);
+  assert.ok(wideGetterReads <= 80, `wide object stopped reading keys at RAW_KEY_LIMIT (read ${wideGetterReads})`);
+  assert.match(wideRaw, /truncated/);
 
   // 3. Budget enforced DURING traversal: huge objects stop being walked early.
   let visited = 0;
@@ -786,4 +893,33 @@ test("buildEntries routes tool_call, mcp_tool_call, preview screenshots, and rea
   const readRow = host.querySelector<HTMLElement>('[data-tool-id="tc-read"]')!;
   await click(readRow.querySelector(".tool-row-trigger"));
   assert.equal(readRow.querySelector(".tool-shell-output")?.textContent, "export const greeting = 'hello';");
+});
+
+test("dynamic command tools preserve item.command and input.script without dropping distinct script metadata", () => {
+  const fromItemCommand = toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", {
+      id: "dyn-cmd-1",
+      toolName: "run_command",
+      title: "Run command",
+      command: "npm run typecheck",
+      input: { script: "echo extra-script" },
+    }),
+    "/repo",
+  );
+  assert.equal(fromItemCommand?.command, "npm run typecheck");
+  assert.equal(fromItemCommand?.label, "Ran npm run typecheck");
+  assert.deepEqual(fromItemCommand?.input, [{ name: "script", value: "echo extra-script" }]);
+
+  const fromInputScript = toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", {
+      id: "dyn-cmd-2",
+      toolName: "bash",
+      title: "Shell",
+      input: { script: "set -euo pipefail\necho hello", cwd: "/repo" },
+    }),
+    "/repo",
+  );
+  assert.equal(fromInputScript?.command, "set -euo pipefail\necho hello");
+  assert.equal(fromInputScript?.label, "Ran set -euo pipefail …");
+  assert.deepEqual(fromInputScript?.input, [{ name: "cwd", value: "/repo" }]);
 });

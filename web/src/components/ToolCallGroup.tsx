@@ -201,58 +201,120 @@ function DirectImageThumb({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-function isSafeResolvedAsset(url: string): boolean {
-  return url.startsWith("/t3/") || url.startsWith("/api/") || url.startsWith("blob:") || safeImageSrc(url) !== null;
+const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpeg|gif|webp|avif)$/;
+const MAX_RESOLVED_IMAGE_BYTES = 16 * 1024 * 1024;
+const CANONICAL_ASSET_URL_RE =
+  /^(?:\/api\/file-snapshots\/[^/?#\\]+|\/api\/workspace-file(?:\/[^?#\\]+)?|\/api\/bots\/[^/?#\\]+\/file(?:\/[^?#\\]+)?|\/t3(?:\/environments\/[^/?#\\]+)?\/(?:api\/assets|assets|attachments)\/[^?#\\]+)(?:\?[^#\\]*)?$/;
+
+/**
+ * Accepts only canonical local workspace/attachment asset endpoints — never broad `/api/` or `/t3/`
+ * prefixes, traversal segments, protocol-relative URLs, or external origins.
+ */
+export function isCanonicalAssetUrl(url: string): boolean {
+  if (!url || /[\x00-\x1f\x7f\\]/.test(url)) return false;
+  const pathname = url.split("?", 1)[0];
+  if (/(?:^|\/)\.\.(?:\/|$)/.test(pathname) || /%2e/i.test(pathname)) return false;
+  return CANONICAL_ASSET_URL_RE.test(url);
 }
 
-function WorkspaceImageThumb({
-  path,
-  alt,
-  threadId,
-  onOpenFile,
-  resolveImage,
-}: {
-  path: string;
-  alt: string;
-  threadId?: string | null;
-  onOpenFile?: (path: string) => void;
-  resolveImage?: ToolImageResolver;
-}) {
-  const safePath = workspaceFilePath(path);
+/**
+ * Resolves a thumbnail source without letting the browser follow HTTP redirects:
+ * - Raster `data:image/(png|jpeg|jpg|gif|webp|avif);base64,...` URIs render directly.
+ * - Canonical local asset URLs are fetched with `redirect: "error"`, checked for raster MIME type,
+ *   and converted to a same-origin `blob:` object URL that the caller revokes on unmount.
+ */
+async function loadSafeResolvedImage(
+  source: string,
+  signal: AbortSignal,
+): Promise<{ url: string; revoke: boolean }> {
+  const safeData = safeImageSrc(source);
+  if (safeData) return { url: safeData, revoke: false };
+  if (!isCanonicalAssetUrl(source)) throw new Error("Non-canonical asset URL rejected");
+
+  const response = await fetch(source, {
+    credentials: "same-origin",
+    redirect: "error",
+    signal,
+  });
+  if (!response.ok || response.redirected) throw new Error("Asset request failed or redirected");
+
+  const headerType = (response.headers.get("content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
+  if (headerType && !RASTER_IMAGE_MIME_RE.test(headerType)) throw new Error("Non-raster content type");
+
+  const blob = await response.blob();
+  const mime = (blob.type || headerType).split(";", 1)[0].trim().toLowerCase();
+  if (!RASTER_IMAGE_MIME_RE.test(mime) || blob.size === 0 || blob.size > MAX_RESOLVED_IMAGE_BYTES) {
+    throw new Error("Invalid raster image payload");
+  }
+  const safeBlob = blob.type === mime ? blob : new Blob([blob], { type: mime });
+  return { url: URL.createObjectURL(safeBlob), revoke: true };
+}
+
+function useSafeResolvedImage(
+  enabled: boolean,
+  resolve: () => Promise<string>,
+  deps: readonly unknown[],
+): { url: string | null; failed: boolean; markFailed: () => void } {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setUrl(null);
     setFailed(false);
-    if (!safePath || !resolveImage) return;
+    if (!enabled) return;
     let live = true;
-    resolveImage({ kind: "workspace", path: safePath, alt })
-      .then((source) => {
-        if (!isSafeResolvedAsset(source)) throw new Error("Invalid asset response");
-        if (live) setUrl(source);
+    let ownedUrl: string | null = null;
+    const controller = new AbortController();
+
+    resolve()
+      .then((source) => loadSafeResolvedImage(source, controller.signal))
+      .then(({ url: resolvedUrl, revoke }) => {
+        if (!live) {
+          if (revoke) URL.revokeObjectURL(resolvedUrl);
+          return;
+        }
+        if (revoke) ownedUrl = resolvedUrl;
+        setUrl(resolvedUrl);
       })
       .catch(() => {
         if (live) setFailed(true);
       });
+
     return () => {
       live = false;
+      controller.abort();
+      if (ownedUrl) URL.revokeObjectURL(ownedUrl);
     };
-  }, [safePath, alt, resolveImage]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, ...deps]);
+
+  return { url, failed, markFailed: () => setFailed(true) };
+}
+
+function WorkspaceImageThumb({
+  path,
+  alt,
+  onOpenFile,
+  resolveImage,
+}: {
+  path: string;
+  alt: string;
+  onOpenFile?: (path: string) => void;
+  resolveImage?: ToolImageResolver;
+}) {
+  const safePath = workspaceFilePath(path);
+  const { url, failed, markFailed } = useSafeResolvedImage(
+    Boolean(safePath && resolveImage),
+    () => resolveImage!({ kind: "workspace", path: safePath!, alt }),
+    [safePath, alt, resolveImage],
+  );
 
   const viewerImage: ViewerImage | null = useMemo(
     () =>
-      safePath && threadId
-        ? {
-            key: `tool-workspace:${threadId}:${safePath}`,
-            alt,
-            name: safePath.split("/").at(-1) ?? alt,
-            resource: { _tag: "workspace-file", threadId, path: safePath },
-          }
-        : url
-          ? { key: `tool-workspace-url:${safePath}`, alt, name: safePath?.split("/").at(-1) ?? alt, src: url }
-          : null,
-    [safePath, threadId, alt, url],
+      url && safePath
+        ? { key: `tool-workspace:${safePath}`, alt, name: safePath.split("/").at(-1) ?? alt, src: url }
+        : null,
+    [safePath, alt, url],
   );
   const { ref, open, viewer } = useOpenImage(viewerImage);
 
@@ -285,7 +347,7 @@ function WorkspaceImageThumb({
         title={safePath}
         onClick={open}
       >
-        <img src={url} alt={alt} className="tool-image-thumb-img" loading="lazy" draggable={false} onError={() => setFailed(true)} />
+        <img src={url} alt={alt} className="tool-image-thumb-img" loading="lazy" draggable={false} onError={markFailed} />
       </button>
       {viewer}
     </>
@@ -303,26 +365,11 @@ function ToolOutputImageThumb({
   alt: string;
   resolveImage?: ToolImageResolver;
 }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setUrl(null);
-    setFailed(false);
-    if (!resolveImage) return;
-    let live = true;
-    resolveImage({ kind: "tool-output", itemId, index, alt })
-      .then((source) => {
-        if (!isSafeResolvedAsset(source)) throw new Error("Invalid asset response");
-        if (live) setUrl(source);
-      })
-      .catch(() => {
-        if (live) setFailed(true);
-      });
-    return () => {
-      live = false;
-    };
-  }, [itemId, index, alt, resolveImage]);
+  const { url, failed, markFailed } = useSafeResolvedImage(
+    Boolean(resolveImage),
+    () => resolveImage!({ kind: "tool-output", itemId, index, alt }),
+    [itemId, index, alt, resolveImage],
+  );
 
   const viewerImage: ViewerImage | null = useMemo(
     () => (url ? { key: `tool-output:${itemId}:${index}`, alt, src: url, name: alt } : null),
@@ -348,7 +395,7 @@ function ToolOutputImageThumb({
         title={alt}
         onClick={open}
       >
-        <img src={url} alt={alt} className="tool-image-thumb-img" loading="lazy" draggable={false} onError={() => setFailed(true)} />
+        <img src={url} alt={alt} className="tool-image-thumb-img" loading="lazy" draggable={false} onError={markFailed} />
       </button>
       {viewer}
     </>
@@ -357,12 +404,10 @@ function ToolOutputImageThumb({
 
 function ToolImageGallery({
   images,
-  threadId,
   onOpenFile,
   resolveImage,
 }: {
   images: readonly ToolCallImage[];
-  threadId?: string | null;
   onOpenFile?: (path: string) => void;
   resolveImage?: ToolImageResolver;
 }) {
@@ -378,7 +423,6 @@ function ToolImageGallery({
               key={`ws-${image.path}`}
               path={image.path}
               alt={image.alt}
-              threadId={threadId}
               onOpenFile={onOpenFile}
               resolveImage={resolveImage}
             />
@@ -489,13 +533,11 @@ function RawLogSection({ call }: { call: ToolCallSummary }) {
 function ToolCallRow({
   call,
   defaultDetailOpen,
-  threadId,
   onOpenFile,
   resolveImage,
 }: {
   call: ToolCallSummary;
   defaultDetailOpen: boolean;
-  threadId?: string | null;
   onOpenFile?: (path: string) => void;
   resolveImage?: ToolImageResolver;
 }) {
@@ -549,7 +591,7 @@ function ToolCallRow({
           {call.command && <CommandBlock command={call.command} exitCode={call.exitCode} />}
           <ToolMetadata call={call} />
           {imageCount > 0 && call.images && (
-            <ToolImageGallery images={call.images} threadId={threadId} onOpenFile={onOpenFile} resolveImage={resolveImage} />
+            <ToolImageGallery images={call.images} onOpenFile={onOpenFile} resolveImage={resolveImage} />
           )}
           {hasDiff && call.diff && <DiffPreview diff={call.diff} />}
           {hasOutput && call.output && <ShellOutputPreview output={call.output} />}
@@ -566,7 +608,6 @@ function ToolCallRow({
  */
 export const ToolCallGroup = memo(function ToolCallGroup({
   entry,
-  threadId,
   onOpenFile,
   resolveImage,
 }: {
@@ -648,7 +689,6 @@ export const ToolCallGroup = memo(function ToolCallGroup({
               key={call.id}
               call={call}
               defaultDetailOpen={true}
-              threadId={threadId}
               onOpenFile={onOpenFile}
               resolveImage={resolveImage}
             />
@@ -665,7 +705,6 @@ export const ToolCallGroup = memo(function ToolCallGroup({
                 key={call.id}
                 call={call}
                 defaultDetailOpen={true}
-                threadId={threadId}
                 onOpenFile={onOpenFile}
                 resolveImage={resolveImage}
               />
@@ -676,7 +715,6 @@ export const ToolCallGroup = memo(function ToolCallGroup({
                 key={call.id}
                 call={call}
                 defaultDetailOpen={call.category === "edit" || call.category === "command"}
-                threadId={threadId}
                 onOpenFile={onOpenFile}
                 resolveImage={resolveImage}
               />

@@ -8,7 +8,6 @@ import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
 import { WatchdogNotice } from "./WatchdogNotice";
 import { DateSep, ErrorLine, EventLine, FileCard, MessageTime, RetryableCard, RoutineReportLine, SubagentCard, ToolImage, useBotsByThread } from "./ChatRows";
 import { ToolCallGroup, type ToolImageResolver } from "./ToolCallGroup";
-import { assetKey, assetSource, isAssetSource } from "../lib/assetCopies";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { workspaceClient } from "../lib/workspaceTransport";
 import { DevServerPill, runningServers, useDevServers } from "./DevServers";
@@ -808,15 +807,9 @@ const ChatToolCallGroup = memo(function ChatToolCallGroup({
     async (image) => {
       if (image.kind === "workspace") {
         workspaceClient(threadId);
-        const resource = { _tag: "workspace-file" as const, threadId, path: image.path };
-        const source = await assetSource(() => workspaceAssetUrl(resource), assetKey(resource, threadId), { owner: `view:${threadId}` });
-        if (!isAssetSource(source)) throw new Error("Invalid asset response");
-        return source;
+        return workspaceAssetUrl({ _tag: "workspace-file", threadId, path: image.path });
       }
-      const resource = { _tag: "tool-output-image", threadId, itemId: image.itemId, index: image.index };
-      const source = await assetSource(() => assetUrl(resource), assetKey(resource), { owner: `view:${threadId}` });
-      if (!isAssetSource(source)) throw new Error("Invalid asset response");
-      return source;
+      return assetUrl({ _tag: "tool-output-image", threadId, itemId: image.itemId, index: image.index });
     },
     [threadId],
   );
