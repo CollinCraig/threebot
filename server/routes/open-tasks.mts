@@ -66,13 +66,13 @@ export function createOpenTasksRoutes({
         if (!slug || !SLUG.test(slug)) return answer(res, 400, { error: "Invalid bot slug" });
         const bot = await getBot(slug);
         if (!bot) return answer(res, 404, { error: "Bot not found" });
+        const instanceId = getInstanceId?.(bot.slug);
         if (!(await isHostedLocally(bot))) {
           return answer(res, 200, { tasks: [], available: false, reason: "remote" });
         }
         const includeClosed = url.searchParams.get("includeClosed") === "1" || url.searchParams.get("includeClosed") === "true";
         try {
           await assertSafeOpenTasksDir(stateDir, bot.workspaceRoot);
-          const instanceId = getInstanceId?.(bot.slug);
           const tasks = await readOpenTasks(stateDir, bot.slug, { includeClosed, instanceId });
           return answer(res, 200, { tasks });
         } catch {
@@ -99,12 +99,12 @@ export function createOpenTasksRoutes({
 
       const bot = await getBot(slug);
       if (!bot) return answer(res, 404, { error: "Bot not found" });
+      // Capture instanceId immediately at initial Bot lookup BEFORE any await (including local-host check
+      // and readBody) so a delete+recreate during those awaits is rejected inside the store lock.
+      const instanceId = getInstanceId?.(bot.slug);
       if (!(await isHostedLocally(bot))) {
         return answer(res, 409, { code: "remote", error: REMOTE_OPEN_TASKS });
       }
-      // Capture instanceId at initial Bot lookup BEFORE reading the body so a delete+recreate
-      // while the body streams in is rejected inside the store lock.
-      const instanceId = getInstanceId?.(bot.slug);
 
       if (requireJson) requireJson(req);
 

@@ -462,6 +462,70 @@ test("Resume handles outbox-queued prompts: completes PATCH automatically on del
     await Promise.resolve();
   });
   assert.equal(requests.filter((r) => r.method === "PATCH").length, patchesBeforeDiscard, "discarded outbox message must not flip task active");
+
+  // Case E: outbox delivers, outbox-triggered PATCH fails transiently (500) -> delivered receipt is preserved so clicking Resume retries ONLY the PATCH!
+  clearOutbox();
+  notices = [];
+  serverTasks = [{ ...samplePaused, status: "paused", updatedAt: "2026-12-15T10:25:00.000Z" }];
+  await render({ botSlug: "atlas", working: false, saveSignal: "item-reset-outbox-500:t12" });
+  const sendsBeforeTransient = resumed.length;
+  onResumeImpl = async (prompt, task, messageId) => {
+    queueOutboxMessage({ id: messageId, threadId: "thread-1", text: prompt, attachments: [], fresh: false });
+    resumed.push({ prompt, taskId: task.id, messageId });
+  };
+  await act(async () => {
+    buttons("Resume")[0]!.click();
+  });
+  assert.equal(resumed.length, sendsBeforeTransient + 1);
+  // Outbox delivers, but the automatic PATCH fails transiently with 500
+  patchInterceptor = () => Promise.resolve(json({ error: "Transient 500" }, 500));
+  await act(async () => {
+    await flushOutbox(async () => {}, () => true, "thread-1");
+    await Promise.resolve();
+  });
+  assert.match(host.textContent ?? "", /Paused/);
+  // Now user clicks Resume again -> MUST skip re-sending prompt and retry ONLY the PATCH!
+  patchInterceptor = null;
+  await act(async () => {
+    buttons("Resume")[0]!.click();
+  });
+  assert.equal(resumed.length, sendsBeforeTransient + 1, "must NOT re-send prompt after outbox delivery + transient PATCH 500");
+  assert.match(host.textContent ?? "", /In progress/);
+
+  // Case F: late outbox-triggered Resume PATCH response must NOT overwrite a newer Done mutation!
+  clearOutbox();
+  notices = [];
+  serverTasks = [{ ...samplePaused, status: "paused", updatedAt: "2026-12-15T10:30:00.000Z" }];
+  await render({ botSlug: "atlas", working: false, saveSignal: "item-reset-stale-outbox-patch:t13" });
+  await act(async () => {
+    buttons("Resume")[0]!.click();
+  });
+  let resolveOutboxPatch!: (res: Response) => void;
+  patchInterceptor = (_id, body) => {
+    if (body?.status === "active") {
+      return new Promise<Response>((resolve) => {
+        resolveOutboxPatch = resolve;
+      });
+    }
+    return null;
+  };
+  // Outbox delivers -> starts slow outbox-triggered PATCH (active)
+  await act(async () => {
+    await flushOutbox(async () => {}, () => true, "thread-1");
+    await Promise.resolve();
+  });
+  // While outbox PATCH is still in flight, user clicks Done -> succeeds and empties bar!
+  await act(async () => {
+    buttons("Done")[0]!.click();
+  });
+  assert.equal(host.querySelector("[data-open-tasks-bar]"), null);
+  // Now the late outbox-triggered Resume PATCH resolves with stale active task -> generation guard MUST drop it!
+  patchInterceptor = null;
+  await act(async () => {
+    resolveOutboxPatch(json({ task: { ...samplePaused, status: "active" }, tasks: [{ ...samplePaused, status: "active" }] }));
+    await Promise.resolve();
+  });
+  assert.equal(host.querySelector("[data-open-tasks-bar]"), null, "late outbox-triggered PATCH must not overwrite newer Done");
 });
 
 test("Resume aborts without dispatching chat work if fresh pre-check shows the task was already closed", async () => {

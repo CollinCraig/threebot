@@ -39,18 +39,39 @@ type QueuedResumeSettlement = {
   expectedUpdatedAt: string;
 };
 
-type SettlementListener = (botSlug: string, event: { kind: "updated"; tasks: OpenTask[]; taskId: string } | { kind: "dropped"; taskId: string } | { kind: "refresh"; taskId: string }) => void;
+type SettlementEvent =
+  | { kind: "updated"; tasks: OpenTask[]; taskId: string; gen: number }
+  | { kind: "settled-stale"; taskId: string }
+  | { kind: "patch-failed"; taskId: string; receipt: ResumeReceipt }
+  | { kind: "dropped"; taskId: string }
+  | { kind: "refresh"; taskId: string };
 
-// Module-level settlement registry so queued Resume prompts still complete their `PATCH` to `active`
-// even across Bot switches, component unmounts, or transient outbox failures followed by Retry.
+type SettlementListener = (botSlug: string, event: SettlementEvent) => void;
+
+// Module-level per-Bot mutation generation + settlement registry so queued Resume prompts still
+// complete their `PATCH` to `active` across Bot switches/unmounts/Retries while honoring the same
+// stale-response generation guard as direct Done/Dismiss/Resume mutations.
+const botGenerations = new Map<string, number>();
 const queuedResumeSettlements = new Map<string, QueuedResumeSettlement>();
+const retainedDeliveredReceipts = new Map<string, ResumeReceipt>();
 const settlementListeners = new Set<SettlementListener>();
 let stopQueuedResumeWatcher: (() => void) | null = null;
 
-function notifySettlementListeners(
-  botSlug: string,
-  event: { kind: "updated"; tasks: OpenTask[]; taskId: string } | { kind: "dropped"; taskId: string } | { kind: "refresh"; taskId: string },
-) {
+function currentBotGen(botSlug: string): number {
+  return botGenerations.get(botSlug) ?? 0;
+}
+
+function nextBotGen(botSlug: string): number {
+  const next = currentBotGen(botSlug) + 1;
+  botGenerations.set(botSlug, next);
+  return next;
+}
+
+function receiptKey(botSlug: string, taskId: string): string {
+  return `${botSlug}:${taskId}`;
+}
+
+function notifySettlementListeners(botSlug: string, event: SettlementEvent) {
   for (const listener of settlementListeners) {
     listener(botSlug, event);
   }
@@ -70,20 +91,51 @@ function processQueuedResumeSettlements() {
     if (state === "pending" || state === "failed") continue;
 
     queuedResumeSettlements.delete(messageId);
+    const key = receiptKey(entry.botSlug, entry.taskId);
     if (state === "delivered") {
+      const deliveredReceipt: ResumeReceipt = {
+        messageId: entry.messageId,
+        delivered: true,
+        expectedUpdatedAt: entry.expectedUpdatedAt,
+      };
+      retainedDeliveredReceipts.set(key, deliveredReceipt);
+      const patchGen = nextBotGen(entry.botSlug);
       void api
         .updateOpenTask(entry.botSlug, entry.taskId, {
           status: "active",
           expectedUpdatedAt: entry.expectedUpdatedAt,
         })
         .then((res) => {
-          notifySettlementListeners(entry.botSlug, { kind: "updated", tasks: res.tasks, taskId: entry.taskId });
+          retainedDeliveredReceipts.delete(key);
+          if (patchGen === currentBotGen(entry.botSlug)) {
+            const committedGen = nextBotGen(entry.botSlug);
+            notifySettlementListeners(entry.botSlug, {
+              kind: "updated",
+              tasks: res.tasks,
+              taskId: entry.taskId,
+              gen: committedGen,
+            });
+          } else {
+            notifySettlementListeners(entry.botSlug, { kind: "settled-stale", taskId: entry.taskId });
+          }
         })
-        .catch(() => {
-          notifySettlementListeners(entry.botSlug, { kind: "refresh", taskId: entry.taskId });
+        .catch((error) => {
+          const status = (error as { status?: number } | null | undefined)?.status;
+          if (status === 404 || status === 409) {
+            retainedDeliveredReceipts.delete(key);
+            notifySettlementListeners(entry.botSlug, { kind: "refresh", taskId: entry.taskId });
+          } else {
+            // Preserve the delivered receipt on transient PATCH failure so clicking Resume retries ONLY the PATCH.
+            notifySettlementListeners(entry.botSlug, {
+              kind: "patch-failed",
+              taskId: entry.taskId,
+              receipt: deliveredReceipt,
+            });
+          }
         });
     } else {
       // Explicitly discarded or cleared from outbox: drop without flipping task status.
+      retainedDeliveredReceipts.delete(key);
       notifySettlementListeners(entry.botSlug, { kind: "dropped", taskId: entry.taskId });
     }
   }
@@ -269,8 +321,8 @@ export function OpenTasksBar({
   botSlugRef.current = botSlug;
   const offlineRef = useRef(offline);
   offlineRef.current = offline;
-  // Monotonic generation bumped before and after every mutation and on bot switch so late GETs never overwrite newer PATCHes.
-  const generationRef = useRef(0);
+  // Monotonic generation bumped before and after every mutation and on bot switch so late GETs/PATCHes never overwrite newer state.
+  const generationRef = useRef(currentBotGen(botSlug));
   // Count of active PATCH mutations so any GET triggered during a mutation is deferred until it finishes.
   const pendingMutationsRef = useRef(0);
   // Set whenever a refresh is requested while a PATCH is in flight (or an in-flight GET is aborted by a failed PATCH).
@@ -304,7 +356,8 @@ export function OpenTasksBar({
     activeFetchRef.current?.abort();
     const controller = new AbortController();
     activeFetchRef.current = controller;
-    const startGen = generationRef.current;
+    const startGen = Math.max(generationRef.current, currentBotGen(currentBot));
+    generationRef.current = startGen;
     void api
       .openTasks(currentBot, controller.signal)
       .then((res) => {
@@ -312,6 +365,7 @@ export function OpenTasksBar({
           controller.signal.aborted ||
           pendingMutationsRef.current > 0 ||
           startGen !== generationRef.current ||
+          startGen !== currentBotGen(currentBot) ||
           botSlugRef.current !== currentBot
         ) {
           return;
@@ -332,15 +386,17 @@ export function OpenTasksBar({
       let shouldRefresh = false;
       pendingMutationsRef.current += 1;
       const hadInFlightGet = abortActiveFetch();
-      const patchGen = ++generationRef.current;
+      const patchGen = nextBotGen(targetBot);
+      generationRef.current = patchGen;
       try {
         const res = await api.updateOpenTask(targetBot, taskId, {
           status: "active",
           ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}),
         });
         resumeReceiptsRef.current.delete(taskId);
-        if (patchGen === generationRef.current) {
-          generationRef.current += 1;
+        retainedDeliveredReceipts.delete(receiptKey(targetBot, taskId));
+        if (patchGen === generationRef.current && patchGen === currentBotGen(targetBot)) {
+          generationRef.current = nextBotGen(targetBot);
           abortActiveFetch();
           setTasks(orderForDisplay(res.tasks));
         }
@@ -349,6 +405,7 @@ export function OpenTasksBar({
         const status = (patchError as { status?: number } | null | undefined)?.status;
         if (status === 404 || status === 409) {
           resumeReceiptsRef.current.delete(taskId);
+          retainedDeliveredReceipts.delete(receiptKey(targetBot, taskId));
           shouldRefresh = true;
         }
         throw patchError;
@@ -368,9 +425,18 @@ export function OpenTasksBar({
   useEffect(() => {
     const listener: SettlementListener = (settledBot, event) => {
       if (botSlugRef.current !== settledBot) return;
+      if (event.kind === "patch-failed") {
+        // Keep the delivered receipt intact on transient failure so clicking Resume retries ONLY the PATCH.
+        resumeReceiptsRef.current.set(event.taskId, event.receipt);
+        return;
+      }
       resumeReceiptsRef.current.delete(event.taskId);
       if (event.kind === "updated") {
-        generationRef.current += 1;
+        // Only apply if no newer local mutation superseded this outbox-triggered PATCH.
+        if (pendingMutationsRef.current > 0 || event.gen < generationRef.current || event.gen !== currentBotGen(settledBot)) {
+          return;
+        }
+        generationRef.current = event.gen;
         abortActiveFetch();
         setTasks(orderForDisplay(event.tasks));
       } else if (event.kind === "refresh") {
@@ -410,7 +476,7 @@ export function OpenTasksBar({
     prevSaveSignalRef.current = saveSignal;
 
     if (botChanged) {
-      generationRef.current += 1;
+      generationRef.current = nextBotGen(botSlug);
       activeFetchRef.current?.abort();
       activeFetchRef.current = null;
       refreshPendingRef.current = false;
@@ -449,13 +515,15 @@ export function OpenTasksBar({
     const targetBot = botSlug;
     pendingMutationsRef.current += 1;
     const hadInFlightGet = abortActiveFetch();
-    const patchGen = ++generationRef.current;
+    const patchGen = nextBotGen(targetBot);
+    generationRef.current = patchGen;
     try {
       const res = await api.updateOpenTask(targetBot, task.id, { status });
       resumeReceiptsRef.current.delete(task.id);
+      retainedDeliveredReceipts.delete(receiptKey(targetBot, task.id));
       dropQueuedResumeSettlementForTask(targetBot, task.id);
-      if (patchGen === generationRef.current) {
-        generationRef.current += 1;
+      if (patchGen === generationRef.current && patchGen === currentBotGen(targetBot)) {
+        generationRef.current = nextBotGen(targetBot);
         abortActiveFetch();
         setTasks(orderForDisplay(res.tasks));
       }
@@ -487,17 +555,21 @@ export function OpenTasksBar({
     setError(null);
     const targetBot = botSlug;
     // Key by task.id only so a refresh updating updatedAt never causes a failed-PATCH retry to double-send.
+    // Also check module-level retainedDeliveredReceipts in case an outbox-triggered PATCH failed transiently.
     const attemptKey = task.id;
-    let receipt = resumeReceiptsRef.current.get(attemptKey);
+    let receipt =
+      resumeReceiptsRef.current.get(attemptKey) ??
+      retainedDeliveredReceipts.get(receiptKey(targetBot, attemptKey));
     if (!receipt) {
       receipt = { messageId: makeResumeMessageId(), delivered: false };
-      resumeReceiptsRef.current.set(attemptKey, receipt);
     }
+    resumeReceiptsRef.current.set(attemptKey, receipt);
     try {
       let latestTask = task;
       if (!receipt.delivered) {
         // Fresh pre-check before dispatching chat work so already-closed/missing tasks are not resumed.
-        const precheckGen = generationRef.current;
+        const precheckGen = Math.max(generationRef.current, currentBotGen(targetBot));
+        generationRef.current = precheckGen;
         const fresh = await api.openTasks(targetBot);
         if (botSlugRef.current !== targetBot) return;
         const freshTasks = Array.isArray(fresh?.tasks) ? fresh.tasks : [];
@@ -506,8 +578,9 @@ export function OpenTasksBar({
         );
         if (!liveTask) {
           resumeReceiptsRef.current.delete(attemptKey);
-          if (precheckGen === generationRef.current && pendingMutationsRef.current === 0) {
-            generationRef.current += 1;
+          retainedDeliveredReceipts.delete(receiptKey(targetBot, attemptKey));
+          if (precheckGen === generationRef.current && precheckGen === currentBotGen(targetBot) && pendingMutationsRef.current === 0) {
+            generationRef.current = nextBotGen(targetBot);
             abortActiveFetch();
             setTasks(orderForDisplay(freshTasks));
           }

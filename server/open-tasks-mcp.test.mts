@@ -206,6 +206,7 @@ test("HTTP open-tasks routes support GET/PATCH, 409 reopen conflicts, and enforc
   const stateDir = await makeDir(t, "open-tasks-route-");
   let atlasInstanceId = "inst-initial";
   let onReadBody: (() => void) | null = null;
+  let onLocalEnvCheck: (() => void) | null = null;
   await upsertOpenTask(
     stateDir,
     "atlas",
@@ -219,13 +220,16 @@ test("HTTP open-tasks routes support GET/PATCH, 409 reopen conflicts, and enforc
     { instanceId: atlasInstanceId },
   );
 
-  const localBot = { slug: "atlas", workspaceRoot: "/unused/workspace", environmentId: "local" } as Bot;
+  const localBot = { slug: "atlas", workspaceRoot: "/unused/workspace", environmentId: "env-local" } as Bot;
   const remoteBot = { slug: "remote-bot", workspaceRoot: "/remote/path", environmentId: "env-other" } as Bot;
   const routes = createOpenTasksRoutes({
     stateDir,
     getBot: async (slug) => (slug === "atlas" ? localBot : slug === "remote-bot" ? remoteBot : null),
     getInstanceId: () => atlasInstanceId,
-    localEnvironmentId: async () => "env-local",
+    localEnvironmentId: async () => {
+      onLocalEnvCheck?.();
+      return "env-local";
+    },
     readBody: async (req) => {
       onReadBody?.();
       const chunks: Buffer[] = [];
@@ -322,6 +326,20 @@ test("HTTP open-tasks routes support GET/PATCH, 409 reopen conflicts, and enforc
     body: JSON.stringify({ status: "paused", expectedUpdatedAt: reopenedBody.task.updatedAt }),
   });
   assert.equal(freshPatchRes.status, 200);
+
+  // If the Bot is deleted/recreated during the local-host check (even BEFORE readBody), captured instanceId is rejected (409)
+  onLocalEnvCheck = () => {
+    atlasInstanceId = "inst-replaced-during-host-check";
+  };
+  const midHostCheckDeleteRes = await fetch(`${base}/api/bots/atlas/open-tasks/sync-docs`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ status: "done" }),
+  });
+  onLocalEnvCheck = null;
+  atlasInstanceId = "inst-initial";
+  assert.equal(midHostCheckDeleteRes.status, 409);
+  assert.equal(((await midHostCheckDeleteRes.json()) as { code: string }).code, "stale_task");
 
   // If the Bot is deleted/recreated while request body streams in, captured pre-readBody instanceId is rejected (409)
   onReadBody = () => {
