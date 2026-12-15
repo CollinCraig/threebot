@@ -729,7 +729,9 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
     await t3.dispatch({ type: "thread.fork", createdBy: "user", creationSource: "web", sourceThreadId: parentThreadId, targetThreadId: threadId, sourcePoint: { type: "latest_stable" }, sideChat: true, title: sideChatTitle(prompt) }, { timeoutMs: 30_000 });
     if (!await threadArrives(threadId)) throw new Error("The side chat didn't reach this device. Try again.");
     if (prompt) await sendMessage(bot.slug, prompt, [], threadId);
+    const previous = get().sideChat;
     set({ sideChat: { parentThreadId, threadId } });
+    if (previous && previous.threadId !== threadId) leaveSideChat(previous.threadId);
     return true;
   } catch (error) {
     discard();
@@ -740,18 +742,26 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
   }
 }
 
+/** Opens a side chat, or switches the open sheet to another one; the one left behind is put away like a closed one. */
 export function openSideChat(parentThreadId: string, threadId: string) {
+  const previous = get().sideChat;
   set({ sideChat: { parentThreadId, threadId } });
   void markThreadRead(threadId).catch(() => {});
+  if (previous && previous.threadId !== threadId) leaveSideChat(previous.threadId);
 }
 
 export function closeSideChat() {
   const open = get().sideChat;
   if (!open) return;
   set({ sideChat: null });
-  if (!get().threads[open.threadId]) return;
-  void markThreadRead(open.threadId).catch(() => {});
-  void dispatchThread({ type: "thread.delete", threadId: open.threadId, onlyIfUnused: true }).catch(() => {});
+  leaveSideChat(open.threadId);
+}
+
+/** A side chat that is no longer on screen: it was seen, and one never used goes away. */
+function leaveSideChat(threadId: string) {
+  if (!get().threads[threadId]) return;
+  void markThreadRead(threadId).catch(() => {});
+  void dispatchThread({ type: "thread.delete", threadId, onlyIfUnused: true }).catch(() => {});
 }
 
 export async function bringBackSideChat(threadId: string, parentThreadId: string, runId: string) {

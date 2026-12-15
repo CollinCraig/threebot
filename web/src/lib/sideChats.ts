@@ -45,10 +45,31 @@ export function bringBackRun(runs: Pick<Run, "id" | "ordinal" | "status">[]) {
   return runs.some((run) => run.ordinal > latest.ordinal && BLOCKS_BRING_BACK.includes(run.status)) ? null : latest;
 }
 
+export type SideChatState = "needs-you" | "working" | "replied";
+const STATE_TEXT: Record<SideChatState, string> = { "needs-you": "Needs you", working: "Working", replied: "Replied" };
+// The pill and the lists put what needs the user first, then fresh replies, then work still going.
+const STATE_RANK: Record<SideChatState, number> = { "needs-you": 0, replied: 1, working: 2 };
+
+/** What a side chat has to say right now; null keeps it out of the way. */
+export function sideChatState(thread: ThreadShell): SideChatState | null {
+  if (thread.pendingRuntimeRequest) return "needs-you";
+  if (threadBusy(thread)) return "working";
+  const finished = thread.latestRunCompletedAt;
+  return finished && (!thread.lastVisitedAt || finished > thread.lastVisitedAt) ? "replied" : null;
+}
+
 /** What the pill above the composer says about a closed side chat; null keeps it out of the way. */
 export function sideChatSignal(thread: ThreadShell) {
-  if (thread.pendingRuntimeRequest) return "Needs you";
-  if (threadBusy(thread)) return "Working";
-  const finished = thread.latestRunCompletedAt;
-  return finished && (!thread.lastVisitedAt || finished > thread.lastVisitedAt) ? "Replied" : null;
+  const state = sideChatState(thread);
+  return state ? STATE_TEXT[state] : null;
+}
+
+/** The side chats that have something to say, most urgent first (newest first within a state). */
+export function sideChatSignals(chats: ThreadShell[]) {
+  return chats
+    .flatMap((thread) => {
+      const state = sideChatState(thread);
+      return state ? [{ thread, state }] : [];
+    })
+    .sort((a, b) => STATE_RANK[a.state] - STATE_RANK[b.state]);
 }

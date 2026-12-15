@@ -45,7 +45,7 @@ import { markdownBlocks } from "../lib/streamingMarkdown";
 import { ownConversationRoutines, readRoutineReports, reportKey, routineThreadKey, type RoutineReport } from "../lib/routineReports";
 import { threadMode } from "../lib/routines";
 import { getTriggerDisplayModelName } from "../lib/modelTraits";
-import { SideChatPill, SideChatSheet } from "./SideChat";
+import { SideChatPill, SideChatSheet, SideChatsButton } from "./SideChat";
 import { ContextMeter, type ContextUsage } from "./ContextMeter";
 import { detectEmptyTurnFromTranscript } from "../lib/turnRecovery";
 import type { VerifiedOutputFile } from "./TurnRecovery";
@@ -535,6 +535,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           )}
           <ComputerReturnButton bot={bot} />
           <DevServerPill bot={bot} />
+          {threadId && !archived && <SideChatsButton bot={bot} threadId={threadId} compact={detailsOpen} />}
           <ChatActions key={threadId ?? bot.slug} bot={bot} threadId={threadId} archived={archived} offline={offline} />
         </div>
       </header>}
@@ -627,7 +628,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
         </button>
       )}
 
-      {threadId && !embedded && <SideChatPill parentThreadId={threadId} />}
+      {threadId && !embedded && <SideChatPill bot={bot} parentThreadId={threadId} />}
       {voiceChat && threadId && <VoiceDock bot={identity === bot ? bot : { ...bot, ...identity }} threadId={threadId} observation={voiceObservation} onEnd={() => setVoiceChat(false)} onFail={() => { toast(t("chat.needsConnection")); setVoiceChat(false); }} />}
       {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">{t("chat.archivedReadOnly")}</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} restoreTo={restoreTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat} onVoiceChat={async () => {
         if (!threadId || !voiceChatSupported()) return;

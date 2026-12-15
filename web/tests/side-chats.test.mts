@@ -15,7 +15,7 @@ const bundle = await buildOnce({
          export { modelSwitches } from ${JSON.stringify(`${src}lib/transcript.ts`)};
          export { isProjectEnrichment } from ${JSON.stringify(`${src}lib/threadFamily.ts`)};
          export { queuedSender } from ${JSON.stringify(`${src}lib/runtimeApi.ts`)};
-         export { bringBackSideChat, closeSideChat, saveFallbackModel, startSideChat, toast, useApp } from ${JSON.stringify(`${src}store.ts`)};
+         export { bringBackSideChat, closeSideChat, openSideChat, saveFallbackModel, startSideChat, toast, useApp } from ${JSON.stringify(`${src}store.ts`)};
          export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};`
       : undefined,
   }],
@@ -28,7 +28,7 @@ assert.ok(entry, "test bundle has an entry point");
 globalThis.localStorage = { getItem: () => null, setItem: () => {} } as Partial<Storage> as Storage;
 globalThis.window ??= { setTimeout, clearTimeout } as Partial<typeof globalThis.window> as typeof globalThis.window;
 const app = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
-const { bringBackRun, canStartSideChat, closeSideChat, isProjectEnrichment, modelSwitches, parseSideCommand, queuedSender, saveFallbackModel, sideChatSignal, sideChatTitle, sideChatsOf, startSideChat, t3, threadBusy, useApp } = app;
+const { bringBackRun, canStartSideChat, closeSideChat, isProjectEnrichment, openSideChat, modelSwitches, parseSideCommand, queuedSender, saveFallbackModel, sideChatSignal, sideChatTitle, sideChatsOf, startSideChat, t3, threadBusy, useApp } = app;
 
 const thread = (patch = {}) => ({ id: "t", title: "Side", status: "idle", activeRunId: null, pendingRuntimeRequest: null, archivedAt: null, updatedAt: "2026-11-02T10:00:00Z", lastVisitedAt: null, latestRunCompletedAt: null, lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "t" }, ...patch });
 const side = (patch = {}) => thread({ lineage: { parentThreadId: "main", relationshipToParent: "fork", rootThreadId: "main", sideChat: true }, ...patch });
@@ -123,6 +123,26 @@ test("an old server never gets a fork", async () => {
   const dispatch = mock.method(t3, "dispatch", async () => ({ sequence: 1 }));
   assert.equal(await startSideChat({ slug: "roka" }, "main"), false);
   assert.equal(dispatch.mock.callCount(), 0);
+});
+
+test("starting or switching to another side chat puts away the one on screen if it was never used", async () => {
+  const sent = [];
+  mock.method(t3, "dispatch", async (command) => {
+    sent.push(command);
+    if (command.type === "thread.fork") useApp.setState((s) => ({ threads: { ...s.threads, [command.targetThreadId]: side({ id: command.targetThreadId }) } }));
+    return { sequence: 1 };
+  });
+  useApp.setState((s) => ({ threads: { ...s.threads, x: side({ id: "x" }), y: side({ id: "y" }) }, sideChat: { parentThreadId: "main", threadId: "x" } }));
+  assert.equal(await startSideChat({ slug: "roka" }, "main"), true);
+  const fork = sent.find((command) => command.type === "thread.fork");
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: fork.targetThreadId });
+  assert.deepEqual(sent.filter((command) => command.type === "thread.delete").map((command) => [command.threadId, command.onlyIfUnused]), [["x", true]]);
+  openSideChat("main", "y");
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: "y" });
+  assert.deepEqual(sent.filter((command) => command.type === "thread.delete").map((command) => [command.threadId, command.onlyIfUnused]), [["x", true], [fork.targetThreadId, true]]);
+  // Opening the side chat already on screen keeps it.
+  openSideChat("main", "y");
+  assert.equal(sent.filter((command) => command.type === "thread.delete").length, 2);
 });
 
 test("closing only ever removes an unused side chat", async () => {
