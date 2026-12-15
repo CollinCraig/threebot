@@ -262,8 +262,14 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
         if (succeeded) {
           void refresh();
         } else {
+          const readbackRefreshGen = refreshGen.current;
           void api.access().then((next) => {
-            if (mutGen === accessMutationGen.current && accessMutationsInFlight.current === 0 && mounted.current) {
+            if (
+              mutGen === accessMutationGen.current
+              && readbackRefreshGen === refreshGen.current
+              && accessMutationsInFlight.current === 0
+              && mounted.current
+            ) {
               setAccess(next);
               setAccessError("");
             }
@@ -300,6 +306,7 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
   const cfChecks = accessChecking ? [checkingNotice("access", "Checking Cloudflare link status")] : cloudflareChecks(access, accessError, tunnelActionError);
   const tsReady = !accessChecking && !accessError && tsChecks.find((check) => check.id === "ts-https")?.status === "pass";
   const address = accessChecking || accessError ? null : phoneAddress(access, via);
+  const phoneTunnelError = via === "cloudflare" ? (tunnelActionError || access?.tunnel?.error || "") : "";
   const showTunnelRetry = !accessError && !access?.landingOnly && access?.password?.set && access.tunnel && (
     (access.tunnel.enabled && !access.tunnel.url) || Boolean(tunnelActionError) || Boolean(access.tunnel.error)
   );
@@ -352,14 +359,19 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
             ? { id: "phone-address", label: "There's an address your phone can open", status: "pass", detail: address.url }
             : via === "cloudflare" && access?.landingOnly
               ? { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "PUBLIC_LANDING_ONLY is enabled, so public Cloudflare links only serve the landing page and cannot open the Threebot app.", fix: "Switch to Tailscale, or unset PUBLIC_LANDING_ONLY in ~/.threebot/.env and restart Threebot.", docs: REMOTE_DOCS.cloudflare }
-              : via === "cloudflare"
-                ? { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "No Cloudflare link is running yet, so your phone has nothing to open.", fix: "Go back a step and turn on or retry the Cloudflare link.", docs: REMOTE_DOCS.cloudflare }
-                : { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "This Threebot has no remote address yet, so your phone has nothing to open.", fix: "Go back a step and finish Tailscale or switch to a Cloudflare link.", docs: REMOTE_DOCS.remote }],
+              : via === "cloudflare" && phoneTunnelError
+                ? { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: `The Cloudflare tunnel didn't start: ${phoneTunnelError}`, fix: "Check this computer can reach Cloudflare on outbound TCP port 7844, then choose Retry Cloudflare link below.", docs: REMOTE_DOCS.firewall }
+                : via === "cloudflare"
+                  ? { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "No Cloudflare link is running yet, so your phone has nothing to open.", fix: "Go back a step and turn on the Cloudflare link, or choose Retry Cloudflare link below.", docs: REMOTE_DOCS.cloudflare }
+                  : { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "This Threebot has no remote address yet, so your phone has nothing to open.", fix: "Go back a step and finish Tailscale or switch to a Cloudflare link.", docs: REMOTE_DOCS.remote }],
       body: <>
         {address && <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
           <QrCode url={address.url} className="size-36" />
           <div className="w-full min-w-0 flex-1"><CopyValue label="Address to open on your phone" value={address.url} device="phone" /></div>
         </div>}
+        {!accessChecking && !address && showTunnelRetry && via === "cloudflare" && (
+          <div><Pill variant="soft" disabled={busy !== null} onClick={() => void accessAction("tunnel", () => api.tunnel(true))}>{busy === "tunnel" ? "Retrying…" : "Retry Cloudflare link"}</Pill></div>
+        )}
         <Steps items={[
           ...(address?.kind === "tailscale" ? ["Install Tailscale on your phone and sign in with the same account as this computer."] : []),
           "Scan the QR code with the camera, or type the address into Safari (iPhone) or Chrome (Android).",

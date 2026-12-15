@@ -19,7 +19,7 @@ Not sure? Open **Settings → Machines**. The three cards at the top show a **Re
 | What it is | A web address for this Threebot that works away from this computer | A connection between two computers that both run T3 Code | A sync partnership between two computers that both run Threebot |
 | Use it when | You want to chat with your Bots, approve requests and get push notifications from your phone or another browser | You want Bots to run coding work, read files and move threads on another computer | You want the same Bots, memory and Vault on two computers, so you can resume on the other when one is off |
 | What it needs | Tailscale on this computer and your phone, or a Threebot password for a Cloudflare link | T3 Code on both computers, linked in T3 Code or paired directly | Threebot on both computers, each with a private HTTPS address (usually Tailscale) |
-| What you can do | Use the full app from anywhere: chat, approvals, Work, push | Pick where coding work runs, hand threads off, see files and live threads | Keep Bot profiles, memory, context snapshots and the encrypted Vault in sync, and switch or continue on the other node |
+| What you can do | Use the full app from anywhere: chat, approvals, Work, push | Pick where coding work runs, hand threads off, see files and live threads | Keep Bot profiles, memory, context snapshots and the encrypted Vault in sync, and use **Switch to** when a gateway goes offline (combine with T3 machine linking for **Continue on**) |
 | Where to set it up | Settings → Remote access | Settings → Machines → Machines | Settings → Machines → Threebot node sync & failover |
 
 ### 1. Remote access
@@ -174,7 +174,7 @@ After joining, nodes sync on their own; **Sync now** syncs immediately. To make 
 **What to try:**
 
 1. On that computer, run `threebot status`. If Threebot is stopped, start it with `threebot up`, or restart it with `threebot service restart`. `threebot doctor` prints a fix for anything else it finds.
-2. In **Settings → Remote access** on that computer, turn Tailscale off and on, so Tailscale points at the current port.
+2. On that computer, open **Settings → Machines → Guided setup** and choose **Repair Tailscale link** (or run `threebot tailscale on` / restart Tailscale). Avoid turning Tailscale off in **Settings → Remote access** if that computer hosts a shared failover URL (`svc:threebot`), because turning Tailscale off clears the saved Service.
 3. Make sure only one Threebot runs there and that port `3780` isn't taken by something else ([Gateway won't start](troubleshooting.md#gateway-won-t-start-or-port-3780-is-already-in-use)).
 4. Back on this computer, choose **Check again** in the guided setup, or reopen **Settings → Machines**.
 

@@ -409,31 +409,39 @@ export async function loadVault() {
   return items;
 }
 
+type MachinesLoadResult = Awaited<ReturnType<typeof api.machines>> | null;
 let machinesLoadGen = 0;
+let latestMachinesLoad: { gen: number; promise: Promise<MachinesLoadResult> } | null = null;
 
-export async function loadMachines(fresh = false) {
+export function loadMachines(fresh = false): Promise<MachinesLoadResult> {
   const gen = ++machinesLoadGen;
-  const result = await api.machines(fresh).catch(() => null);
-  if (gen !== machinesLoadGen) return result;
-  if (result) {
-    // Only a T3 that answered names this machine; "local" is a placeholder, so keep the last id seen.
-    const local = result.machines?.find((machine) => machine.local);
-    if (local?.status === "online") setLocalEnvironment(local.environmentId);
-    // A link opened before this answer named this machine by id: open it as the local thread it is.
-    const selected = get().selectedThreadId;
-    const target = selected ? threadTarget(selected) : null;
-    set({ machines: result.machines, ...(target && !target.environmentId && target.threadId !== selected ? { selectedThreadId: target.threadId } : {}) });
-    syncRemoteShells(result.machines);
-    syncRemoteTasks(result.machines);
-    // Remember peer Threebot URLs so this browser/PWA can fail over if this host goes down.
-    const nodes: Array<{ url: string; label: string; environmentId?: string }> = (result.machines ?? []).flatMap((m) =>
-      m.threebotUrl ? [{ url: m.threebotUrl, label: m.label, environmentId: m.environmentId }] : []);
-    if (typeof location !== "undefined" && location.origin.startsWith("http")) {
-      nodes.push({ url: location.origin, label: local?.label ?? location.hostname, environmentId: local?.environmentId });
+  const promise: Promise<MachinesLoadResult> = (async (): Promise<MachinesLoadResult> => {
+    const result = await api.machines(fresh).catch(() => null);
+    // If a newer loadMachines call started while this one was in flight, wait for and return that newer result
+    // instead of handing callers stale data as if it were fresh.
+    if (gen !== machinesLoadGen) return latestMachinesLoad && latestMachinesLoad.gen !== gen ? latestMachinesLoad.promise : null;
+    if (result) {
+      // Only a T3 that answered names this machine; "local" is a placeholder, so keep the last id seen.
+      const local = result.machines?.find((machine) => machine.local);
+      if (local?.status === "online") setLocalEnvironment(local.environmentId);
+      // A link opened before this answer named this machine by id: open it as the local thread it is.
+      const selected = get().selectedThreadId;
+      const target = selected ? threadTarget(selected) : null;
+      set({ machines: result.machines, ...(target && !target.environmentId && target.threadId !== selected ? { selectedThreadId: target.threadId } : {}) });
+      syncRemoteShells(result.machines);
+      syncRemoteTasks(result.machines);
+      // Remember peer Threebot URLs so this browser/PWA can fail over if this host goes down.
+      const nodes: Array<{ url: string; label: string; environmentId?: string }> = (result.machines ?? []).flatMap((m) =>
+        m.threebotUrl ? [{ url: m.threebotUrl, label: m.label, environmentId: m.environmentId }] : []);
+      if (typeof location !== "undefined" && location.origin.startsWith("http")) {
+        nodes.push({ url: location.origin, label: local?.label ?? location.hostname, environmentId: local?.environmentId });
+      }
+      if (nodes.length) rememberNodes(nodes);
     }
-    if (nodes.length) rememberNodes(nodes);
-  }
-  return result;
+    return result;
+  })();
+  latestMachinesLoad = { gen, promise };
+  return promise;
 }
 
 export function machineOf(threadId: string | null | undefined, machines = get().machines): Machine | undefined {

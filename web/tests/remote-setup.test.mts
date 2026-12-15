@@ -154,9 +154,14 @@ test("HelpTip closes on a click outside (restoring focus on non-focusable clicks
   assert.ok(button, "the link variant reads What's this?");
   await click(button);
   assert.match(document.body.textContent!, /A one-time code\./);
-  await act(async () => { document.getElementById("outside")!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }) as unknown as Event); });
+  await act(async () => {
+    document.getElementById("outside")!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }) as unknown as Event);
+    // Simulate Chrome's native mousedown default action blurring activeElement to document.body right after dispatch.
+    document.body.focus();
+  });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
   assert.equal(button.getAttribute("aria-expanded"), "false", "a click elsewhere closes it");
-  assert.equal(document.activeElement, button, "clicking a non-focusable area restores focus to the trigger");
+  assert.equal(document.activeElement, button, "clicking a non-focusable area restores focus to the trigger even after native blur");
 
   await click(button);
   assert.equal(button.getAttribute("aria-expanded"), "true");
@@ -250,6 +255,8 @@ test("every docs link points at a section that exists on threebot.dev/docs", () 
   assert.match(md, /outbound TCP 7844 \(HTTP\/2\)/, "documents Cloudflare HTTP/2 port 7844");
   assert.doesNotMatch(md, /Cloudflare links need outbound TCP 443/, "does not list port 443 for Cloudflare tunnel");
   assert.match(md, /\*\*Switch to\*\*[\s\S]*gateway itself is offline[\s\S]*\*\*Continue on\*\*[\s\S]*Node sync alone does not enable \*\*Continue on\*\*/, "failover section distinctly explains Switch to vs Continue on");
+  assert.doesNotMatch(md, /turn Tailscale off and on/i, "docs do not instruct turning Tailscale off and on (which clears shared failover Service)");
+  assert.match(HELP.nodeSync.body, /Switch to[\s\S]*Continue on also requires/, "nodeSync HelpTip aligns on Switch to vs Continue on");
   // Every heading in remote-connections.md generates identical anchors on GitHub Markdown and threebot.dev.
   const ghSlug = (text: string) => text.toLowerCase().replace(/[^\w\s-]/g, "").replace(/\s+/g, "-");
   const siteSlug = (text: string) => text.normalize("NFKD").replace(/[\u0300-\u036f]/gu, "").toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "");
@@ -605,7 +612,7 @@ test("landingOnly (PUBLIC_LANDING_ONLY) rejects quick-tunnel app QR and Tailscal
   assert.equal(labelled("QR code for https://public.trycloudflare.com"), null, "never renders an app QR for landingOnly quick tunnel");
 });
 
-test("loadMachines ignores older out-of-order responses so slower refreshes never overwrite newer store state", async () => {
+test("loadMachines ignores older out-of-order responses and never returns superseded stale data as fresh success", async () => {
   let resolveFirst!: (value: unknown) => void;
   let calls = 0;
   const newerPeer = machine("env-new", "Newer PC", { route: "linked" });
@@ -614,7 +621,9 @@ test("loadMachines ignores older out-of-order responses so slower refreshes neve
     if (url.startsWith("/api/machines")) {
       calls += 1;
       if (calls === 1) return new Promise((resolve) => { resolveFirst = resolve; });
-      return { machines: [mac, newerPeer], linksSupported: true };
+      if (calls === 2) return { machines: [mac, newerPeer], linksSupported: true };
+      if (calls === 3) return new Promise((resolve) => { resolveFirst = resolve; });
+      throw new Error("machines failed");
     }
     return {};
   };
@@ -622,8 +631,70 @@ test("loadMachines ignores older out-of-order responses so slower refreshes neve
   await loadMachines(true);
   assert.deepEqual(useApp.getState().machines.map((m: any) => m.environmentId), ["env-mac", "env-new"]);
   resolveFirst({ machines: [mac, stalePeer], linksSupported: true });
-  await firstPromise;
+  const firstResult = await firstPromise;
   assert.deepEqual(useApp.getState().machines.map((m: any) => m.environmentId), ["env-mac", "env-new"], "stale loadMachines response did not overwrite newer state");
+  assert.deepEqual(firstResult.machines.map((m: any) => m.environmentId), ["env-mac", "env-new"], "superseded call returns the newer result, not stale data");
+
+  // When a newer loadMachines call fails (returns null), the superseded call also returns null (never stale success).
+  const supersededPromise = loadMachines(true);
+  const failedResult = await loadMachines(true);
+  assert.equal(failedResult, null);
+  resolveFirst({ machines: [mac, stalePeer], linksSupported: true });
+  assert.equal(await supersededPromise, null, "superseded call does not report stale success when newer call failed");
+});
+
+test("mutation failure readback is ignored if a newer Check again already ran, and Cloudflare failure on phone step offers direct Retry", async () => {
+  let resolveFailureReadback!: (value: unknown) => void;
+  let resolveTunnelStart!: () => void;
+  let accessCalls = 0;
+  let tunnelCalls = 0;
+  let state: any = access({}, { password: { set: true, fromEnv: false }, tunnel: { enabled: false, url: null, error: null, available: true } });
+  gateway = ({ method, url }) => {
+    if (url === "/api/access/tunnel" && method === "POST") {
+      tunnelCalls += 1;
+      if (tunnelCalls === 1) {
+        return new Promise((_resolve, reject) => {
+          resolveTunnelStart = () => {
+            state = { ...state, tunnel: { enabled: true, url: null, error: "dial tcp:7844 refused", available: true } };
+            reject(new Error("dial tcp:7844 refused"));
+          };
+        });
+      }
+      state = { ...state, tunnel: { enabled: true, url: "https://recovered.trycloudflare.com", error: null, available: true } };
+      return state;
+    }
+    if (url === "/api/access") {
+      accessCalls += 1;
+      // Call #3 is the failure readback started right after tunnel call #1 rejects; delay it so Check again (#4) wins first.
+      if (accessCalls === 3) return new Promise((resolve) => { resolveFailureReadback = resolve; });
+      return state;
+    }
+    if (url === "/api/cluster/status") return { enabled: true, peers: [] };
+    if (url.startsWith("/api/machines")) return { machines: [mac], linksSupported: true };
+    return {};
+  };
+  await render(h(RemoteSetupWizard, { initialGoal: "remote", onClose: () => {} }));
+  await click(byText("button", "Use a Cloudflare link instead"));
+  // Start Cloudflare tunnel, then click Next onto the phone step before it fails.
+  await act(async () => { (byText("button", "Turn on Cloudflare link") as HTMLElement).click(); });
+  await click(byText("button", "Next"));
+  // Now the tunnel start rejects while we're on the phone step!
+  await act(async () => { resolveTunnelStart(); });
+  await settle();
+  assert.equal(status("phone-address"), "fail", "Cloudflare failure surfaces on the phone step");
+  assert.match(check("phone-address")!.textContent!, /dial tcp:7844 refused/);
+  assert.match(check("phone-address")!.textContent!, /TCP port 7844/);
+  assert.ok(byText("button", "Retry Cloudflare link"), "direct Retry button is shown right on the phone step");
+
+  // Simulate Check again (#4) succeeding with a healthy tunnel while the earlier failure readback (#3) is still delayed.
+  state = { ...state, tunnel: { enabled: true, url: "https://healthy.trycloudflare.com", error: null, available: true } };
+  await click(byText("button", "Check again"));
+  assert.equal(status("phone-address"), "pass");
+  assert.ok(labelled("QR code for https://healthy.trycloudflare.com"));
+  // Delayed failure readback (#3) now resolves with stale failing state -> MUST be ignored!
+  await act(async () => { resolveFailureReadback(access({}, { password: { set: true, fromEnv: false }, tunnel: { enabled: true, url: null, error: "stale error", available: true } })); });
+  await settle();
+  assert.equal(status("phone-address"), "pass", "stale failure readback cannot overwrite a newer passing Check again");
 });
 
 test("recheck races show Checking instead of stale Done, allow superseding a stalled check, and preserve mutations across Next", async () => {
@@ -868,6 +939,31 @@ test("Settings → Machines shows the comparison, a Guided setup button and What
   await click(byText("button", "Join another node"));
   assert.match(host.querySelector("form")!.textContent!, /You’re on the computer that joins/);
   assert.match(host.querySelector("form")!.textContent!, /codes work once, for 10 minutes/);
+});
+
+test("Settings → Machines clears its local join code when clusterStatus reloads with null or replaced activeJoinCode", async () => {
+  const expiryA = new Date(Date.now() + 10 * 60_000).toISOString();
+  const expiryB = new Date(Date.now() + 15 * 60_000).toISOString();
+  let clusterState: any = { enabled: true, peers: [], primaryUrl: "https://mac.tail1.ts.net", activeJoinCode: null };
+  gateway = ({ url }) => {
+    if (url.startsWith("/api/machines")) return { machines: [mac], linksSupported: true };
+    if (url === "/api/cluster/status") return clusterState;
+    if (url === "/api/cluster/join-code") {
+      clusterState = { ...clusterState, activeJoinCode: { expiresAt: expiryA } };
+      return { code: "TB-PANE11-222222-333333", expiresAt: expiryA, clusterId: "c1", primaryUrl: "https://mac.tail1.ts.net", primaryUrlAccess: "private" };
+    }
+    if (url.startsWith("/api/access")) return access(onTailnet);
+    return {};
+  };
+  await render(h(MachinesPane, { save: async () => true }));
+  await click(byText("button", "Generate join code"));
+  assert.ok(host.textContent!.includes("TB-PANE11-222222-333333"));
+
+  // Open and close Guided setup after another window replaced the join code -> reloadCluster clears stale local code!
+  clusterState = { ...clusterState, activeJoinCode: { expiresAt: expiryB } };
+  await click(byText("button", "Guided setup"));
+  await click(byText("button", "Close"));
+  assert.equal(host.textContent!.includes("TB-PANE11-222222-333333"), false, "replaced join code is cleared on clusterStatus reload");
 });
 
 test("Settings → Remote access explains each option and opens the guided setup for phone access", async () => {

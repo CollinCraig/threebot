@@ -112,6 +112,15 @@ function ClusterSyncGroup({ machines, cluster, reload }: { machines: Machine[]; 
   const [codeInput, setCodeInput] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // Clear any locally displayed join code once a reloaded clusterStatus shows it was redeemed, expired, or replaced.
+  useEffect(() => {
+    setJoinCode((current) => {
+      if (!current) return null;
+      if (!cluster?.enabled || !cluster.activeJoinCode || cluster.activeJoinCode.expiresAt !== current.expiresAt) return null;
+      return current;
+    });
+  }, [cluster]);
+
   if (!cluster?.enabled) return null;
 
   const { primaryUrl, primaryUrlAccess } = joinCode?.primaryUrl === undefined ? cluster : joinCode;

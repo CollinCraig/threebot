@@ -57,7 +57,7 @@ export type HelpTopic = { title: string; body: string; href?: string };
 export const HELP = {
   connectionTypes: {
     title: "Three ways to connect",
-    body: "Remote access opens this Threebot from your phone or another browser. T3 machine linking lets Bots do coding work on another computer that runs T3 Code. Threebot node sync keeps Bots, memory, context snapshots and Vault synced across two Threebot computers so you can switch to or continue on the other when one is off.",
+    body: "Remote access opens this Threebot from your phone or another browser. T3 machine linking lets Bots do coding work on another computer running T3 Code. Threebot node sync keeps Bots, memory, context snapshots and Vault synced across two Threebot computers so Switch to works when a gateway goes offline.",
     href: REMOTE_DOCS.types,
   },
   tailscale: {
@@ -107,7 +107,7 @@ export const HELP = {
   },
   nodeSync: {
     title: "Threebot node sync & failover",
-    body: "Connects two computers that both run Threebot (two \"nodes\"). Synced snapshots preserve Bot profiles, memory, context snapshots and the encrypted Vault on both; when a host is down, Threebot offers Switch to / Continue on to resume on the other node. Separate from T3 machine linking.",
+    body: "Connects two computers that both run Threebot (two \"nodes\"). Synced snapshots preserve Bot profiles, memory, context snapshots and the encrypted Vault on both, enabling Switch to when a Threebot gateway goes offline. Continue on also requires a reachable gateway plus an online local or directly linked T3 machine.",
     href: REMOTE_DOCS.nodes,
   },
   joinCode: {
@@ -211,7 +211,7 @@ export const CONNECTION_TYPES: readonly ConnectionType[] = [
     what: "A sync partnership between two computers that both run Threebot.",
     when: "You want the same Bots on two computers, so you can resume on the other when one is off.",
     needs: "Threebot on both computers, each with a private https address (usually Tailscale).",
-    can: "Keep Bot profiles, memory, context snapshots and the encrypted Vault in sync, and switch or continue on the other node.",
+    can: "Keep Bot profiles, memory, context snapshots and the encrypted Vault in sync, and use Switch to when a gateway goes offline.",
     docs: REMOTE_DOCS.nodes,
   },
 ];
@@ -456,7 +456,7 @@ export function gatewayChecks(machines: Machine[] | null, error?: string): Setup
     return [{
       id: "gateway", label: "The other Threebot answers", status: "fail",
       problem: `${first.label} is online, but its Threebot gateway didn't answer${code}${first.threebotUnreachableUrl ? ` at ${first.threebotUnreachableUrl}` : ""}. ${first.threebotHttpStatus === 502 ? "HTTP 502 usually means Tailscale forwards to a port where Threebot isn't running." : "Threebot may be stopped there, or a firewall blocks it."}`,
-      fix: `On ${first.label}, run threebot status, then threebot up or threebot service restart. Turn Tailscale off and on in its Settings → Remote access, then choose Check again here.`,
+      fix: `On ${first.label}, run threebot status, then threebot up or threebot service restart. Use Repair Tailscale link in Guided setup (or threebot tailscale on) rather than turning Tailscale off if it hosts a shared failover Service, then choose Check again here.`,
       docs: REMOTE_DOCS.http502,
     }];
   }

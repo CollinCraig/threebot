@@ -61,9 +61,14 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
   const wrap = useRef<HTMLSpanElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const popover = useRef<HTMLDivElement>(null);
+  const refocusRaf = useRef<number | null>(null);
   const id = useId();
   const popoverId = `help-${id}`;
   const titleId = `help-title-${id}`;
+
+  useEffect(() => () => {
+    if (refocusRaf.current !== null) cancelAnimationFrame(refocusRaf.current);
+  }, []);
 
   const isInside = useCallback((target: EventTarget | null) => {
     return target instanceof Node && (Boolean(wrap.current?.contains(target)) || Boolean(popover.current?.contains(target)));
@@ -140,7 +145,20 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
       if (isInside(event.target)) return;
       const focusWasInside = Boolean(popover.current?.contains(document.activeElement));
       const clickedFocusable = event.target instanceof Element && Boolean(event.target.closest('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'));
-      close(focusWasInside && !clickedFocusable);
+      if (focusWasInside && !clickedFocusable) {
+        close(true);
+        // Native pointerdown/mousedown default handling on non-focusable targets can blur focus to document.body
+        // right after this listener runs; restore focus to the trigger on the next frame if it got cleared.
+        if (refocusRaf.current !== null) cancelAnimationFrame(refocusRaf.current);
+        refocusRaf.current = requestAnimationFrame(() => {
+          refocusRaf.current = null;
+          if ((document.activeElement === document.body || document.activeElement === null) && button.current?.isConnected) {
+            button.current.focus({ preventScroll: true });
+          }
+        });
+      } else {
+        close(false);
+      }
     };
     window.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", onPointer, true);
