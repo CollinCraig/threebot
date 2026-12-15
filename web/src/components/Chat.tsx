@@ -337,7 +337,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   );
   const verifiedFiles = useMemo(() => extractVerifiedOutputFiles(runs, items), [runs, items]);
 
-  const { scroller, showJump, onScrollCapture, onUserScrollIntent, visibleEntries, hiddenCount, loadEarlier, revealEntry } = useChatScroll({ threadKey: threadId ?? `bot:${bot.slug}`, loaded: data?.loaded === true, entries });
+  const { scroller, showJump, onScrollCapture, onUserScrollIntent, scrollToLatest, scrollToEntry, visibleEntries, hiddenCount, loadEarlier, revealEntry } = useChatScroll({ threadKey: threadId ?? `bot:${bot.slug}`, loaded: data?.loaded === true, stale: data?.stale === true, entries });
   // Revert to before one of your messages, T3 Code style: only on a live, idle, local conversation.
   const remote = !!threadId && !!threadTarget(threadId).environmentId;
   const checkpoints = useRuntimeCheckpoints(threadId && !remote ? threadId : null);
@@ -471,7 +471,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     if (!entry) { setJumpStatus(t("chat.quote.originalUnavailable")); setJumpTarget(null); return; }
     const element = Array.from(scroller.current?.querySelectorAll<HTMLElement>("[data-chat-entry]") ?? []).find((node) => node.dataset.chatEntry === jumpTarget.id);
     if (!element) { revealEntry(jumpTarget.id); return; }
-    element.scrollIntoView({ block: "center" });
+    scrollToEntry(element, { block: "center" });
     element.focus({ preventScroll: true });
     element.classList.remove("chat-jump-highlight");
     void element.offsetWidth;
@@ -491,7 +491,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     if (!card && (data.stale || pendingRequest === requestFocus)) return;
     useApp.setState({ requestFocus: null });
     if (card) setJumpTarget({ id: card, reached: t("chat.quote.requestReached") });
-    else scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
+    else scrollToLatest("auto");
   }, [requestFocus, data?.loaded, data?.stale, entries, pendingRequest, t]);
   const citeTo = useRef<((quote: string) => void) | null>(null);
   const cite = useCallback((quote: string) => citeTo.current?.(quote), []);
@@ -542,10 +542,12 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       <div
         ref={scroller}
         onScrollCapture={onScrollCapture}
-        onWheelCapture={onUserScrollIntent}
+        onWheel={onUserScrollIntent}
         onPointerDownCapture={onUserScrollIntent}
+        onPointerMoveCapture={(event) => { if (event.buttons) onUserScrollIntent(event); }}
         onTouchStartCapture={onUserScrollIntent}
-        onKeyDownCapture={onUserScrollIntent}
+        onTouchMoveCapture={onUserScrollIntent}
+        onKeyDown={onUserScrollIntent}
         className="chat-scroller scroll-thin min-h-0 flex-1 overflow-y-auto"
       >
         <WorkspaceFileContext value={workspace}>
@@ -617,10 +619,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
 
       {showJump && (
         <button
-          onClick={() => {
-            const el = scroller.current;
-            if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-          }}
+          onClick={() => scrollToLatest("smooth")}
           className="absolute bottom-28 left-1/2 z-10 grid size-8 -translate-x-1/2 place-items-center rounded-full border border-line bg-elevated shadow-[var(--shadow-pop)]"
           aria-label={t("chat.scrollToLatest")}
         >
