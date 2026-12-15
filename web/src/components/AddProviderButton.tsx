@@ -185,9 +185,19 @@ export function ProviderConnect({
     if (!mounted.current || stale(shown.current)) return;
     show(session);
   };
+  /**
+   * An answer to something this card asked: like `showIfCurrent`, it lands only on the sign-in it was
+   * for, while that sign-in is unfinished. A late answer or failure (the live updates may have reached
+   * "Connected" meanwhile) changes nothing.
+   */
   const run = async (work: () => Promise<{ session: ProviderAuthSession } | null>, fixedError?: string) => {
-    try { const result = await work(); if (result) show(result.session); setAnswer(""); }
-    catch (error) { setState({ kind: "error", message: fixedError ?? (error instanceof Error ? error.message : "That didn't work. Try again.") }); }
+    const forSession = shown.current?.id;
+    try { const result = await work(); if (result) showIfCurrent(result.session); setAnswer(""); }
+    catch (error) {
+      const now = shown.current;
+      if (!mounted.current || (forSession !== undefined && (!now || now.id !== forSession || finished(now)))) return;
+      setState({ kind: "error", message: fixedError ?? (error instanceof Error ? error.message : "That didn't work. Try again.") });
+    }
   };
   const start = async (methodId?: string) => {
     setAnswer("");

@@ -308,6 +308,30 @@ test("a late read after a 409 can't undo a newer finished sign-in", async () => 
   } finally { await act(async () => root.unmount()); }
 });
 
+test("a late failed read after a 409 can't undo a newer finished sign-in either", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const GET = "/api/t3/providers/auth/auth-1";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  script[START] = [{ body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } }];
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    let release: () => void = () => {};
+    script[GET] = [{ status: 503, body: { error: "T3 Code couldn't do that right now." }, gate: new Promise<void>((resolve) => { release = resolve; }) }];
+    script[COMPLETE] = [{ status: 409, body: { error: "The sign-in page changed. Check it and paste again." } }];
+    await type(input("Paste the code"), "Zq81x#st4te");
+    await submit(input("Paste the code"));
+    current = session("signed-in", { kind: "done", account: null }, { updatedAt: 3 });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); await flush(); });
+    const card = () => document.querySelector('[data-provider="codex"]')!;
+    assert.match(card().textContent!, /Connected/);
+    await act(async () => { release(); await flush(); });
+    assert.match(card().textContent!, /Connected/, "still connected after the late failure");
+    assert.equal(card().querySelector("[role=alert]"), null);
+    assert.ok(![...card().querySelectorAll("button")].some((candidate) => candidate.textContent === "Try again"));
+  } finally { await act(async () => root.unmount()); }
+});
+
 test("a failed sign-in offers T3's other methods, and a provider T3 can't sign in to shows the manual steps", async () => {
   const methods = [{ id: "chatgpt", name: "ChatGPT", type: "agent" }, { id: "apiKey", name: "API key", type: "credentials" }];
   script[START] = [
