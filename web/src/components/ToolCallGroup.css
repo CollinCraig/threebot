@@ -1,4 +1,4 @@
-/* Grouped tool-call summary rows and inline diff / shell output previews. */
+/* Grouped tool-call summary rows and expandable verification details. */
 
 .tool-call-group {
   margin-block: 4px;
@@ -153,17 +153,6 @@
   box-shadow: inset 3px 0 0 var(--danger);
 }
 
-.tool-row-head {
-  display: flex;
-  min-width: 0;
-  min-height: 30px;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 9px;
-  font-size: 12.5px;
-  line-height: 17px;
-}
-
 .tool-row-trigger {
   display: flex;
   width: 100%;
@@ -178,6 +167,7 @@
   font-size: 12.5px;
   line-height: 17px;
   text-align: left;
+  cursor: pointer;
 }
 
 .tool-row-trigger:hover {
@@ -209,9 +199,30 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--fg);
+}
+
+.tool-row-trigger[aria-expanded="true"] .tool-row-label {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+}
+
+.tool-row-media-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--fg-muted);
+  font-size: 11px;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
 }
 
 .tool-row-badge {
@@ -230,19 +241,220 @@
 }
 
 .tool-row-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   border-top: 1px solid var(--border);
-  padding: 6px 8px 8px;
+  padding: 7px 8px 8px;
   min-width: 0;
 }
 
 .tool-row-error-text {
-  margin: 0 0 6px;
+  margin: 0;
   font-size: 12px;
   line-height: 17px;
   color: var(--danger);
   overflow-wrap: anywhere;
 }
 
+/* Full command block */
+.tool-command-wrap {
+  min-width: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+.tool-command-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.tool-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--fg-muted);
+}
+
+.tool-command-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tool-exit-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 15px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-exit-ok {
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+  color: var(--success);
+}
+
+.tool-exit-fail {
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
+}
+
+.tool-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-card-inner);
+  color: var(--fg-muted);
+  font-size: 11px;
+  line-height: 15px;
+  cursor: pointer;
+}
+
+.tool-copy-btn:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+.tool-copy-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tool-command-block {
+  margin: 0;
+  padding: 7px 10px;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 17px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* Structured path / target / input metadata */
+.tool-meta-list {
+  margin: 0;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  min-width: 0;
+}
+
+.tool-meta-item {
+  display: grid;
+  grid-template-columns: minmax(56px, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.tool-meta-key {
+  color: var(--fg-muted);
+  font-weight: 500;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.tool-meta-value {
+  margin: 0;
+  min-width: 0;
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.tool-meta-value.is-mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+/* Inline images / screenshots */
+.tool-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.tool-image-thumb {
+  display: inline-flex;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-app);
+  cursor: zoom-in;
+  line-height: 0;
+  max-width: 100%;
+}
+
+.tool-image-thumb:hover {
+  border-color: var(--border-strong);
+}
+
+.tool-image-thumb:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tool-image-thumb-img {
+  display: block;
+  max-width: 220px;
+  max-height: 150px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.tool-image-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-app);
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+button.tool-image-chip {
+  cursor: pointer;
+}
+
+button.tool-image-chip:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+/* Diff preview */
 .tool-diff {
   margin: 0;
   padding: 6px 0;
@@ -283,6 +495,7 @@
   color: var(--fg-muted);
 }
 
+/* Shell / tool output */
 .tool-shell-output {
   margin: 0;
   padding: 7px 10px;
@@ -299,11 +512,11 @@
   overflow-y: auto;
 }
 
-.tool-output-toggle {
+.tool-output-toggle,
+.tool-raw-toggle {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-top: 5px;
   padding: 2px 8px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -312,16 +525,44 @@
   font-size: 11.5px;
   line-height: 16px;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
 }
 
-.tool-output-toggle:hover {
+.tool-output-toggle {
+  margin-top: 5px;
+}
+
+.tool-output-toggle:hover,
+.tool-raw-toggle:hover {
   background: var(--bg-hover);
   color: var(--fg);
 }
 
-.tool-output-toggle:focus-visible {
+.tool-output-toggle:focus-visible,
+.tool-raw-toggle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* Raw step log */
+.tool-raw-wrap {
+  min-width: 0;
+}
+
+.tool-raw-log {
+  margin: 6px 0 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow-y: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {

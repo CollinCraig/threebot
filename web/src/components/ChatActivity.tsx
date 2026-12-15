@@ -125,33 +125,65 @@ function ActivityDetails({ id, activity }: { id: string; activity: ChatActivity 
             {activity.helpers.map((helper) => (
               <li key={helper.id} data-state="running">
                 <span className="chat-activity-dot" aria-hidden="true" />
-                <span className="min-w-0">
-                  <span className="block truncate">{helper.title ?? t("chat.activity.helperUntitled")}</span>
-                  {helper.progress && <span className="chat-activity-detail">{helper.progress}</span>}
+                <span className="min-w-0 flex-1">
+                  <span className="block chat-activity-step-title">{helper.title ?? t("chat.activity.helperUntitled")}</span>
+                  {helper.progress && <ExpandableDetail text={helper.progress} />}
                 </span>
               </li>
             ))}
           </ul>
         </section>
       )}
-      {activity.background && activity.phase !== "background" && <p>{t("chat.activity.backgroundNote")}</p>}
+      {activity.background && (
+        <section className="chat-activity-background" aria-label={t("chat.activity.background")}>
+          <p className="chat-activity-heading" aria-hidden="true">{t("chat.activity.background")}</p>
+          <p className="chat-activity-background-note">{t("chat.activity.backgroundNote")}</p>
+        </section>
+      )}
     </div>
+  );
+}
+
+const LONG_DETAIL_THRESHOLD = 72;
+
+function ExpandableDetail({ text, mono = false }: { text: string; mono?: boolean }) {
+  const isLong = text.length > LONG_DETAIL_THRESHOLD || text.includes("\n");
+  const [expanded, setExpanded] = useState(false);
+
+  if (!isLong) {
+    return (
+      <span className={clsx("chat-activity-detail", mono && "is-mono")} title={text}>
+        {text}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={clsx("chat-activity-detail", "chat-activity-detail-toggle", expanded && "is-expanded", mono && "is-mono")}
+      aria-expanded={expanded}
+      title={expanded ? undefined : text}
+      onClick={() => setExpanded((value) => !value)}
+    >
+      {text}
+    </button>
   );
 }
 
 function StepRow({ step }: { step: ActivityStep }) {
   const t = useT();
   const state = step.state === "running" ? t("chat.activity.stepRunning") : step.state === "failed" ? t("chat.activity.stepFailed") : t("chat.activity.stepDone");
+  const isMono = step.key === "chat.activity.commands" || step.key === "chat.activity.code" || step.key === "chat.activity.files" || step.key === "chat.activity.file";
   return (
     <li data-state={step.state}>
       <span className="chat-activity-dot" aria-hidden="true" />
-      <span className="min-w-0">
-        <span className="block truncate">
+      <span className="min-w-0 flex-1">
+        <span className="block chat-activity-step-title">
           {t(step.key)}
           {step.count > 1 && <span className="chat-activity-detail-inline"> {t("chat.activity.repeat", { count: step.count })}</span>}
           <span className="sr-only">, {state}</span>
         </span>
-        {step.detail && <span className="chat-activity-detail" title={step.detail}>{step.detail}</span>}
+        {step.detail && <ExpandableDetail text={step.detail} mono={isMono} />}
       </span>
     </li>
   );

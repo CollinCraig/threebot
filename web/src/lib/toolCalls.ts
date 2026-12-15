@@ -1,23 +1,44 @@
 import { shortToolName } from "./botMessages";
 import type { TurnItem } from "./types";
+import { workspaceFileKind, workspaceFilePath, workspaceLinkPath } from "./workspaceLinks";
 
 export type ToolCallCategory = "read" | "edit" | "command" | "search" | "tool";
+
+/** One structured input argument, already formatted for display (bounded, secrets redacted). */
+export type ToolCallInputField = { name: string; value: string };
+
+/**
+ * An image the tool looked at or produced. `url` is an already-safe `data:image/...` or `https:` source;
+ * `workspace` is a workspace-relative image path; `tool-output` is the Nth image T3 keeps for the item.
+ */
+export type ToolCallImage =
+  | { kind: "url"; src: string; alt: string }
+  | { kind: "workspace"; path: string; alt: string }
+  | { kind: "tool-output"; itemId: string; index: number; alt: string };
 
 export type ToolCallSummary = {
   id: string;
   category: ToolCallCategory;
   name: string;
+  /** Plain-English one-line summary, e.g. `Read site/wuhoo.js`, `Ran git status`, `Took a screenshot`. */
   label: string;
   status: "completed" | "failed";
   at?: string;
   filePath?: string;
   command?: string;
+  /** The full, untruncated thing the call acted on when it is not a file or command: a query, a URL, a title. */
+  target?: string;
   exitCode?: number | null;
   diff?: string;
   additions?: number;
   deletions?: number;
   output?: string;
   error?: string;
+  /** Structured input arguments not already shown as the command, path, target or diff. */
+  input?: ToolCallInputField[];
+  images?: ToolCallImage[];
+  /** Pretty-printed, sanitized and bounded JSON of the original step, to verify the summary against. */
+  raw?: string;
 };
 
 export type DiffLine = {
@@ -305,11 +326,424 @@ function errorSummaryOf(item: TurnItem, exitCode: number | null | undefined, out
   return undefined;
 }
 
+// ---------- plain-English labels ----------
+
+const LABEL_SUBJECT_LIMIT = 80;
+const LABEL_QUOTE_LIMIT = 60;
+
+/** Collapse whitespace and cap a label fragment; the full value always stays available in the detail. */
+function clip(value: string, limit = LABEL_SUBJECT_LIMIT): string {
+  const flat = value.replace(/\s+/g, " ").trim();
+  return flat.length > limit ? `${flat.slice(0, limit - 1).trimEnd()}…` : flat;
+}
+
+const quoted = (value: string) => `"${clip(value, LABEL_QUOTE_LIMIT)}"`;
+
+/** `bash -lc 'git status'` reads as `git status`: the wrapper is noise in a one-line label. */
+function unwrapShell(command: string): string {
+  const match = /^(?:\/usr\/bin\/env\s+)?(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1\s*$/.exec(command.trim());
+  return match ? match[2] : command;
+}
+
+/** A short readable preview of a command for its one-line label: the first line, unwrapped and capped. */
+export function commandPreview(command: string, limit = LABEL_SUBJECT_LIMIT): string {
+  const lines = unwrapShell(command).split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const first = clip(lines[0] ?? "", limit);
+  return lines.length > 1 && !first.endsWith("…") ? `${first} …` : first;
+}
+
+/** `slack_read_channel` → `slack read channel`. */
+export function friendlyToolName(name: string): string {
+  return name.replace(/[_-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/\s+/g, " ").trim().toLowerCase() || "tool";
+}
+
+/** The MCP server (or tool namespace) a tool came from, when the item or its name says so. */
+function toolServer(item: TurnItem, rawName: string): string | undefined {
+  const direct = firstString(item.server, item.serverName, item.mcpServer);
+  if (direct) return direct;
+  const parts = rawName.split(/__|\./).filter(Boolean);
+  if (parts.length < 2) return undefined;
+  const server = parts.at(-2);
+  return server && !/^(?:mcp|functions|tools?|default_api)$/i.test(server) ? server : undefined;
+}
+
+type FriendlyLabel = { label: string; target?: string; used: string[] };
+
+const URL_KEYS = ["url", "Url", "URL", "href", "uri", "link", "pageUrl"];
+const QUERY_KEYS = ["query", "Query", "q", "search", "searchTerm", "search_query", "pattern", "Pattern"];
+const TEXT_KEYS = ["text", "Text", "value", "Value"];
+
+function pick(input: Record<string, unknown> | null, keys: readonly string[]): { key: string; value: string } | undefined {
+  if (!input) return undefined;
+  for (const key of keys) {
+    const value = input[key];
+    if (typeof value === "string" && value.trim()) return { key, value: value.trim() };
+  }
+  return undefined;
+}
+
+/** Recognizable browser, memory, messaging and helper tools read as what they did; anything else as `Used <tool>`. */
+function friendlyToolLabel(name: string, rawName: string, input: Record<string, unknown> | null, item: TurnItem): FriendlyLabel {
+  const lower = name.toLowerCase();
+  const url = pick(input, URL_KEYS);
+  const query = pick(input, QUERY_KEYS);
+  const text = pick(input, TEXT_KEYS);
+  const usedUrl = url ? [url.key] : [];
+
+  if (/screenshot/.test(lower)) {
+    return { label: url ? `Took a screenshot of ${clip(url.value)}` : "Took a screenshot", ...(url ? { target: url.value } : {}), used: usedUrl };
+  }
+  if (url && /(?:^|_)(?:navigate|open|goto|go_to|visit|open_url|open_page|new_tab|load)(?:_|$)/.test(lower)) {
+    return { label: `Opened ${clip(url.value)}`, target: url.value, used: usedUrl };
+  }
+  if (/snapshot|browser_state|page_state|accessibility_tree|window_state|desktop_state/.test(lower)) {
+    return { label: url ? `Read the page at ${clip(url.value)}` : "Read the page", ...(url ? { target: url.value } : {}), used: usedUrl };
+  }
+  if (/click/.test(lower)) {
+    const what = pick(input, ["element", "selector", "ref", "label", "description", "text", "target", "name"]);
+    return { label: what ? `Clicked ${clip(what.value, LABEL_QUOTE_LIMIT)}` : "Clicked on the page", ...(what ? { target: what.value } : {}), used: what ? [what.key] : [] };
+  }
+  if (/type_text|(?:^|_)type$|(?:^|_)fill(?:_|$)|set_value|input_text/.test(lower)) {
+    return { label: text ? `Typed ${quoted(text.value)}` : "Typed text", ...(text ? { target: text.value } : {}), used: text ? [text.key] : [] };
+  }
+  if (/press_key|hotkey|key_press|send_keys/.test(lower)) {
+    const key = pick(input, ["key", "keys", "combo", "Key"]);
+    return { label: key ? `Pressed ${clip(key.value, 40)}` : "Pressed a key", used: key ? [key.key] : [] };
+  }
+  if (/scroll/.test(lower)) return { label: "Scrolled the page", used: [] };
+  if (/memory|remember|recall/.test(lower)) {
+    if (query) return { label: `Searched memory for ${quoted(query.value)}`, target: query.value, used: [query.key] };
+    if (/save|write|add|store|remember|update|create|put/.test(lower)) return { label: "Saved to memory", used: [] };
+    return { label: "Read memory", used: [] };
+  }
+  if (/send_message|post_message|send_email|send_mail|reply|t3_thread_send/.test(lower)) {
+    const to = pick(input, ["recipient", "Recipient", "to", "channel", "channel_id", "channelId", "threadId", "conversation"]);
+    return { label: to ? `Sent a message to ${clip(to.value, 40)}` : "Sent a message", ...(to ? { target: to.value } : {}), used: to ? [to.key] : [] };
+  }
+  if (/^(?:delegate_task|invoke_subagent|spawn_agent|t3_thread_launch|create_threads|run_workflow)$/.test(lower)) {
+    return { label: "Started a helper", used: [] };
+  }
+  if (/^(?:task_status|t3_thread_read|manage_subagents)$/.test(lower)) return { label: "Checked on a helper", used: [] };
+  if (/schedule/.test(lower)) return { label: "Scheduled a routine", used: [] };
+  if (/generate_image|image_gen|create_image|image-generator/.test(lower)) return { label: "Generated an image", used: [] };
+  if (url && /fetch|browse|read_url|get_url|download|scrape|crawl/.test(lower)) {
+    return { label: `Fetched ${clip(url.value)}`, target: url.value, used: usedUrl };
+  }
+  if (query && /search|find|lookup|query/.test(lower)) {
+    return { label: `Searched for ${quoted(query.value)}`, target: query.value, used: [query.key] };
+  }
+
+  const server = toolServer(item, rawName);
+  const friendly = friendlyToolName(name);
+  const label = server && !friendly.startsWith(friendlyToolName(server)) ? `Used ${friendly} (${server})` : `Used ${friendly}`;
+  const title = firstString(item.title);
+  const fallbackTarget = title && friendlyToolName(title) !== friendly ? { key: "", value: title } : url ?? pick(input, ["path", "file_path", "filePath"]) ?? query;
+  return { label, ...(fallbackTarget ? { target: fallbackTarget.value } : {}), used: fallbackTarget?.key ? [fallbackTarget.key] : [] };
+}
+
+// ---------- structured inputs ----------
+
+const SECRET_KEY_RE = /pass(?:word|wd|phrase)?$|secret|token|api[_-]?key|authorization|cookie|credential|private[_-]?key|session[_-]?key|^otp$|^pin$/i;
+const INPUT_VALUE_LIMIT = 2_000;
+const INPUT_FIELD_LIMIT = 24;
+
+function boundText(value: string, limit: number): string {
+  return value.length > limit ? `${value.slice(0, limit)}… [${value.length - limit} more characters]` : value;
+}
+
+function formatInputValue(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value === "string") return boundText(value, INPUT_VALUE_LIMIT);
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value) && value.every((entry) => ["string", "number", "boolean"].includes(typeof entry))) {
+    return boundText(value.join(", "), INPUT_VALUE_LIMIT);
+  }
+  try {
+    return boundText(JSON.stringify(sanitizeRaw(value, 0, ""), null, 2), INPUT_VALUE_LIMIT);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Display-ready input arguments, skipping the ones the row already shows and redacting secrets. */
+function inputFields(input: Record<string, unknown> | null, exclude: readonly string[]): ToolCallInputField[] | undefined {
+  if (!input) return undefined;
+  const skip = new Set(exclude);
+  const fields: ToolCallInputField[] = [];
+  for (const [name, value] of Object.entries(input)) {
+    if (skip.has(name)) continue;
+    const formatted = SECRET_KEY_RE.test(name) ? (value === undefined || value === null || value === "" ? undefined : "[redacted]") : formatInputValue(value);
+    if (formatted === undefined) continue;
+    fields.push({ name, value: formatted });
+    if (fields.length >= INPUT_FIELD_LIMIT) break;
+  }
+  return fields.length ? fields : undefined;
+}
+
+// ---------- raw step log ----------
+
+const RAW_STRING_LIMIT = 4_000;
+const RAW_ARRAY_LIMIT = 50;
+const RAW_KEY_LIMIT = 80;
+const RAW_DEPTH_LIMIT = 8;
+/** The raw log is bounded so a huge step can never freeze the DOM when opened. */
+export const RAW_LOG_LIMIT = 60_000;
+
+const BASE64_RE = /^[A-Za-z0-9+/=\s]+$/;
+
+function sanitizeRaw(value: unknown, depth: number, key: string): unknown {
+  if (key && SECRET_KEY_RE.test(key) && value !== undefined && value !== null && value !== "") return "[redacted]";
+  if (typeof value === "string") {
+    if (/^data:/i.test(value) && value.length > 256) {
+      const head = /^data:([^;,]{0,80})/i.exec(value)?.[1] || "binary";
+      return `[${head} data · ${value.length} characters omitted]`;
+    }
+    if (value.length > 1_024 && BASE64_RE.test(value.slice(0, 4_096)) && !/\s{2,}/.test(value.slice(0, 1_024))) {
+      return `[binary data · ${value.length} characters omitted]`;
+    }
+    return boundText(value, RAW_STRING_LIMIT);
+  }
+  if (value === null || typeof value !== "object") {
+    return typeof value === "bigint" ? String(value) : typeof value === "function" || typeof value === "symbol" ? undefined : value;
+  }
+  if (depth >= RAW_DEPTH_LIMIT) return Array.isArray(value) ? `[array · ${value.length} items]` : "[object]";
+  if (Array.isArray(value)) {
+    const items = value.slice(0, RAW_ARRAY_LIMIT).map((entry) => sanitizeRaw(entry, depth + 1, ""));
+    if (value.length > RAW_ARRAY_LIMIT) items.push(`… ${value.length - RAW_ARRAY_LIMIT} more items`);
+    return items;
+  }
+  const out: Record<string, unknown> = {};
+  const entries = Object.entries(value as Record<string, unknown>);
+  for (const [entryKey, entryValue] of entries.slice(0, RAW_KEY_LIMIT)) {
+    const sanitized = sanitizeRaw(entryValue, depth + 1, entryKey);
+    if (sanitized !== undefined) out[entryKey] = sanitized;
+  }
+  if (entries.length > RAW_KEY_LIMIT) out["…"] = `${entries.length - RAW_KEY_LIMIT} more keys`;
+  return out;
+}
+
+/** Pretty-printed, sanitized (secrets redacted, image bytes omitted) and bounded JSON of a turn item. */
+export function rawToolLog(item: unknown, limit = RAW_LOG_LIMIT): string {
+  let text: string;
+  try {
+    text = JSON.stringify(sanitizeRaw(item, 0, ""), null, 2) ?? "";
+  } catch {
+    return "[raw step could not be serialized]";
+  }
+  return text.length > limit ? `${text.slice(0, limit)}\n… [raw log truncated: ${text.length - limit} more characters]` : text;
+}
+
+// ---------- images ----------
+
+const IMAGE_LIMIT = 8;
+const DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,[A-Za-z0-9+/]+=*$/i;
+const IMAGE_MIME_RE = /^image\/(?:png|jpe?g|gif|webp|avif|bmp)$/i;
+
+/**
+ * Only raster `data:image/...;base64` and plain `https:` sources are ever drawn. Everything else
+ * (`javascript:`, `vbscript:`, `data:text/html`, SVG data, `http:`, `blob:`, `file:`) is rejected.
+ */
+export function safeImageSrc(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const src = value.trim();
+  if (!src) return null;
+  if (/^data:/i.test(src)) {
+    const compact = src.replace(/\s+/g, "");
+    return DATA_IMAGE_RE.test(compact) ? compact : null;
+  }
+  if (!/^https:\/\//i.test(src) || /[\x00-\x20\x7f\\]/.test(src)) return null;
+  try {
+    const url = new URL(src);
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A workspace-relative image path, or null when the path is outside the workspace or not an image. */
+function workspaceImagePath(path: string, workspaceRoot: string): string | null {
+  const normalized = path.trim();
+  if (!normalized) return null;
+  const rel = normalized.startsWith("/") || /^file:/i.test(normalized) ? workspaceLinkPath(normalized, workspaceRoot) : workspaceFilePath(normalized.replace(/^\.\//, ""));
+  return rel && workspaceFileKind(rel) === "image" ? rel : null;
+}
+
+function imageAlt(name: string, index: number, total: number): string {
+  return total > 1 ? `${name} image ${index + 1}` : `${name} image`;
+}
+
+function extractImages(item: TurnItem, workspaceRoot: string, readPath: string | undefined, name: string): ToolCallImage[] | undefined {
+  type Found = { kind: "url"; src: string } | { kind: "workspace"; path: string } | { kind: "tool-output"; index: number };
+  const found: Found[] = [];
+  const seen = new Set<string>();
+  const add = (image: Found) => {
+    if (found.length >= IMAGE_LIMIT) return;
+    const key = image.kind === "url" ? `u:${image.src.length}:${image.src.slice(0, 64)}:${image.src.slice(-64)}` : image.kind === "workspace" ? `w:${image.path}` : `t:${image.index}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    found.push(image);
+  };
+  const addReference = (value: unknown) => {
+    if (typeof value !== "string" || !value.trim()) return;
+    const src = safeImageSrc(value);
+    if (src) return add({ kind: "url", src });
+    if (/^[a-z][a-z\d+.-]*:/i.test(value.trim()) && !/^file:/i.test(value.trim())) return;
+    const path = workspaceImagePath(value, workspaceRoot);
+    if (path) add({ kind: "workspace", path });
+  };
+  // An image block T3 keeps for the item: draw its bytes when present, else ask T3 for the Nth image.
+  const addBlock = (value: unknown, index: number) => {
+    const block = asRecord(value);
+    if (!block) return false;
+    const type = typeof block.type === "string" ? block.type : "";
+    const source = asRecord(block.source);
+    const imageUrl = block.image_url ?? block.imageUrl;
+    if (type === "image" || type === "input_image" || type === "output_image" || type === "image_url" || source?.type === "base64") {
+      const mime = firstString(block.mimeType, block.mime_type, block.mediaType, block.media_type, source?.media_type, source?.mediaType) ?? "image/png";
+      const data = firstString(block.data, source?.data);
+      const url = firstString(typeof imageUrl === "string" ? imageUrl : asRecord(imageUrl)?.url, block.url, source?.url);
+      if (data && IMAGE_MIME_RE.test(mime)) {
+        const src = safeImageSrc(`data:${mime};base64,${data}`);
+        if (src) add({ kind: "url", src });
+      } else if (url) addReference(url);
+      else add({ kind: "tool-output", index });
+      return true;
+    }
+    return false;
+  };
+
+  const outputImages = Array.isArray(item.outputImages) ? item.outputImages : null;
+  if (outputImages?.length) {
+    outputImages.forEach((entry: unknown, index: number) => {
+      if (!addBlock({ type: "image", ...(asRecord(entry) ?? {}) }, index)) add({ kind: "tool-output", index });
+    });
+  } else {
+    let index = 0;
+    for (const container of [item.output, item.result]) {
+      const obj = asRecord(container);
+      const blocks = Array.isArray(container) ? container : Array.isArray(obj?.content) ? obj.content : null;
+      if (!blocks) continue;
+      for (const block of blocks.slice(0, 64)) if (addBlock(block, index)) index++;
+    }
+  }
+
+  const output = asRecord(item.output);
+  const input = asRecord(item.input);
+  for (const value of [
+    item.imageUrl,
+    item.image_url,
+    item.image,
+    item.dataUrl,
+    item.screenshot,
+    item.screenshotUrl,
+    item.screenshotPath,
+    output?.imageUrl,
+    output?.image_url,
+    output?.image,
+    output?.dataUrl,
+    output?.screenshot,
+    output?.screenshotUrl,
+    output?.screenshotPath,
+    input?.imageUrl,
+    input?.image_url,
+    input?.image,
+    input?.imagePath,
+  ]) {
+    addReference(value);
+  }
+  for (const value of [output?.path, output?.filePath, output?.file_path, input?.path, input?.filePath, input?.file_path]) {
+    if (typeof value !== "string") continue;
+    const path = workspaceImagePath(value, workspaceRoot);
+    if (path) add({ kind: "workspace", path });
+  }
+  for (const list of [item.attachments, output?.attachments, item.images, output?.images]) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list.slice(0, 32)) {
+      if (typeof entry === "string") { addReference(entry); continue; }
+      const attachment = asRecord(entry);
+      if (!attachment) continue;
+      const mime = firstString(attachment.mimeType, attachment.mime_type, attachment.contentType, attachment.type);
+      const ref = firstString(attachment.url, attachment.src, attachment.path, attachment.filePath);
+      const data = firstString(attachment.data);
+      if (data && mime && IMAGE_MIME_RE.test(mime)) {
+        const src = safeImageSrc(`data:${mime};base64,${data}`);
+        if (src) add({ kind: "url", src });
+      } else if (ref && (!mime || /^image\//i.test(mime) || workspaceFileKind(ref) === "image")) addReference(ref);
+    }
+  }
+
+  if (typeof item.viewedImagePath === "string" && item.viewedImagePath) {
+    const path = workspaceImagePath(item.viewedImagePath, workspaceRoot);
+    add(path ? { kind: "workspace", path } : { kind: "tool-output", index: 0 });
+  }
+  if (readPath) {
+    const path = workspaceImagePath(readPath, workspaceRoot);
+    if (path) add({ kind: "workspace", path });
+  }
+
+  if (!found.length) return undefined;
+  return found.map((image, index): ToolCallImage => {
+    const alt = imageAlt(name, index, found.length);
+    if (image.kind === "url") return { kind: "url", src: image.src, alt };
+    if (image.kind === "workspace") return { kind: "workspace", path: image.path, alt: image.path.split("/").at(-1) ?? alt };
+    return { kind: "tool-output", itemId: item.id, index: image.index, alt };
+  });
+}
+
+// ---------- summaries ----------
+
+const PATH_KEYS = ["path", "file_path", "filePath", "AbsolutePath", "Path", "TargetFile", "target", "file", "filename", "DirectoryPath", "SearchDirectory", "SearchPath", "dir", "directory"];
+const COMMAND_KEYS = ["command", "CommandLine", "cmd", "commandLine", "script"];
+const EDIT_CONTENT_KEYS = ["diff", "patch", "old_string", "new_string", "oldStr", "newStr", "oldString", "newString", "TargetContent", "ReplacementContent", "Target", "Replacement", "content", "Content", "CodeContent"];
+
+function withExtras(summary: ToolCallSummary, item: TurnItem, extras: { input?: ToolCallInputField[]; images?: ToolCallImage[] }): ToolCallSummary {
+  return {
+    ...summary,
+    ...(extras.input?.length ? { input: extras.input } : {}),
+    ...(extras.images?.length ? { images: extras.images } : {}),
+    raw: rawToolLog(item),
+  };
+}
+
+function listLabel(filePath: string): string {
+  return `Listed ${filePath.endsWith("/") ? filePath : `${filePath}/`}`;
+}
+
+function readVerb(lower: string, filePath: string, input: Record<string, unknown> | null): { label: string; target?: string; used: string[] } {
+  if (/^(?:list_dir|ls|list_directory|list_files)$/.test(lower)) return { label: listLabel(filePath), used: [] };
+  if (/^(?:find_by_name|glob)$/.test(lower)) {
+    const pattern = pick(input, ["Pattern", "pattern", "glob", "name", "query"]);
+    if (pattern) return { label: `Found files matching ${quoted(pattern.value)}`, target: pattern.value, used: [pattern.key] };
+    return { label: `Searched ${filePath}`, used: [] };
+  }
+  return { label: `Read ${filePath}`, used: [] };
+}
+
+function editVerb(lower: string, filePath: string, item: TurnItem, oldText: string | undefined, newText: string | undefined): string {
+  const kind = typeof item.kind === "string" ? item.kind.toLowerCase() : asRecord(item.kind)?.type;
+  if (kind === "delete" || kind === "remove") return `Deleted ${filePath}`;
+  if (kind === "add" || kind === "create" || /^(?:create_file|write_to_file)$/.test(lower) || (oldText === "" && newText)) return `Created ${filePath}`;
+  return `Edited ${filePath}`;
+}
+
+const summaryCache = new WeakMap<TurnItem, { root: string; status: string; updatedAt: unknown; summary: ToolCallSummary | null }>();
+
 /**
  * Normalize a terminal T3 tool-activity `TurnItem` into a `ToolCallSummary` for grouped display.
  * Returns `null` for non-tool items or items still running.
+ *
+ * Summaries are cached per item object (and its status), so a transcript rebuilt on every streamed
+ * token reuses the same summary objects and memoized rows compare them by identity.
  */
 export function toToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCallSummary | null {
+  const cached = summaryCache.get(item);
+  if (cached && cached.root === workspaceRoot && cached.status === item.status && cached.updatedAt === item.updatedAt) return cached.summary;
+  const summary = buildToolCallSummary(item, workspaceRoot);
+  summaryCache.set(item, { root: workspaceRoot, status: item.status, updatedAt: item.updatedAt, summary });
+  return summary;
+}
+
+function buildToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCallSummary | null {
   if (!isTerminalToolStatus(item.status)) return null;
   const at = item.completedAt ?? item.startedAt ?? item.updatedAt ?? undefined;
 
@@ -317,7 +751,7 @@ export function toToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCa
     const inputObj = asRecord(item.input);
     const command = firstString(
       item.command,
-      typeof item.input === "string" ? item.input : undefined,
+      typeof item.input === "string" && !inputObj ? item.input : undefined,
       inputObj?.command,
       inputObj?.CommandLine,
       inputObj?.cmd,
@@ -327,18 +761,20 @@ export function toToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCa
     const output = extractOutputText(item);
     const failed = isFailedItem(item, exitCode);
     const error = failed ? errorSummaryOf(item, exitCode, output) : undefined;
-    return {
+    const cwd = firstString(item.cwd, item.workingDirectory);
+    const fields = inputFields({ ...(cwd ? { cwd } : {}), ...(inputObj ?? {}) }, COMMAND_KEYS);
+    return withExtras({
       id: item.id,
       category: "command",
       name: "command_execution",
-      label: command,
+      label: `Ran ${commandPreview(command)}`,
       status: failed ? "failed" : "completed",
       ...(at ? { at } : {}),
       command,
       ...(exitCode !== undefined ? { exitCode } : {}),
       ...(output ? { output } : {}),
       ...(error ? { error } : {}),
-    };
+    }, item, { input: fields, images: extractImages(item, workspaceRoot, undefined, "Command") });
   }
 
   if (item.type === "file_change") {
@@ -352,37 +788,54 @@ export function toToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCa
     const failed = isFailedItem(item, undefined);
     const output = extractOutputText(item);
     const error = failed ? errorSummaryOf(item, undefined, output) : undefined;
-    return {
+    return withExtras({
       id: item.id,
       category: "edit",
       name: "file_change",
-      label: filePath,
+      label: editVerb("file_change", filePath, item, oldText, newText),
       status: failed ? "failed" : "completed",
       ...(at ? { at } : {}),
       filePath,
       ...(diff ? { diff } : {}),
       ...(counts && (counts.additions > 0 || counts.deletions > 0) ? { additions: counts.additions, deletions: counts.deletions } : {}),
       ...(error ? { error } : {}),
-    };
+    }, item, {});
   }
 
   if (item.type === "file_search" || item.type === "web_search") {
     const inputObj = asRecord(item.input);
-    const label = firstString(item.query, item.pattern, inputObj?.query, inputObj?.pattern, item.path, item.title)
-      ?? (item.type === "web_search" ? "Web search" : "Search files");
+    const action = asRecord(item.action);
+    const query = firstString(item.query, item.pattern, inputObj?.query, inputObj?.pattern, action?.query);
+    const url = firstString(action?.url, inputObj?.url);
+    const where = firstString(item.path, inputObj?.path);
+    const web = item.type === "web_search";
+    let label: string;
+    let target: string | undefined;
+    if (query) {
+      label = web ? `Searched the web for ${quoted(query)}` : `Searched for ${quoted(query)}${where ? ` in ${clip(relPath(where, workspaceRoot), 40)}` : ""}`;
+      target = query;
+    } else if (url) {
+      label = `Opened ${clip(url)}`;
+      target = url;
+    } else {
+      const title = firstString(item.title);
+      label = title ? clip(title) : web ? "Searched the web" : "Searched files";
+      target = title;
+    }
     const output = extractOutputText(item);
     const failed = isFailedItem(item, undefined);
     const error = failed ? errorSummaryOf(item, undefined, output) : undefined;
-    return {
+    return withExtras({
       id: item.id,
       category: "search",
       name: item.type,
       label,
       status: failed ? "failed" : "completed",
       ...(at ? { at } : {}),
+      ...(target ? { target } : {}),
       ...(output ? { output } : {}),
       ...(error ? { error } : {}),
-    };
+    }, item, { input: inputFields(inputObj, ["query", "pattern", "url"]), images: extractImages(item, workspaceRoot, undefined, web ? "Web search" : "Search") });
   }
 
   if (item.type === "dynamic_tool" || item.type === "tool_call" || item.type === "mcp_tool_call") {
@@ -390,10 +843,14 @@ export function toToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCa
     const name = shortToolName(rawName) || "tool";
     const lower = name.toLowerCase();
     const inputObj = asRecord(item.input);
+    const plainInput = typeof item.input === "string" && !inputObj && item.input.trim() ? item.input : undefined;
     const exitCode = extractExitCode(item);
     const output = extractOutputText(item);
     const failed = isFailedItem(item, exitCode);
     const error = failed ? errorSummaryOf(item, exitCode, output) : undefined;
+    const status: ToolCallSummary["status"] = failed ? "failed" : "completed";
+    const base = { id: item.id, name, status, ...(at ? { at } : {}) };
+    const friendly = friendlyToolName(name);
 
     if (READ_TOOL_RE.test(lower)) {
       const rawPath = firstString(
@@ -402,21 +859,23 @@ export function toToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCa
         inputObj?.filePath,
         inputObj?.AbsolutePath,
         inputObj?.Path,
+        inputObj?.DirectoryPath,
+        inputObj?.SearchDirectory,
         inputObj?.target,
+        plainInput,
         item.fileName,
         item.title,
       ) ?? name;
       const filePath = relPath(rawPath, workspaceRoot);
-      return {
-        id: item.id,
+      const verb = readVerb(lower, filePath, inputObj);
+      return withExtras({
+        ...base,
         category: "read",
-        name,
-        label: filePath,
-        status: failed ? "failed" : "completed",
-        ...(at ? { at } : {}),
+        label: verb.label,
         filePath,
+        ...(verb.target ? { target: verb.target } : {}),
         ...(error ? { error } : {}),
-      };
+      }, item, { input: inputFields(inputObj, [...PATH_KEYS, ...verb.used]), images: extractImages(item, workspaceRoot, rawPath, friendly) });
     }
 
     if (EDIT_TOOL_RE.test(lower)) {
@@ -430,23 +889,20 @@ export function toToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCa
         item.title,
       ) ?? name;
       const filePath = relPath(rawPath, workspaceRoot);
-      const diffStr = firstString(item.diffStr, item.diff, inputObj?.diff, inputObj?.patch);
+      const diffStr = firstString(item.diffStr, item.diff, inputObj?.diff, inputObj?.patch, plainInput);
       const oldText = rawString(item.oldStr, inputObj?.old_string, inputObj?.oldStr, inputObj?.TargetContent, inputObj?.Target);
-      const newText = rawString(item.newStr, inputObj?.new_string, inputObj?.newStr, inputObj?.ReplacementContent, inputObj?.Replacement, inputObj?.content, inputObj?.Content);
+      const newText = rawString(item.newStr, inputObj?.new_string, inputObj?.newStr, inputObj?.ReplacementContent, inputObj?.Replacement, inputObj?.content, inputObj?.Content, inputObj?.CodeContent);
       const diff = diffStr ?? (oldText !== undefined || newText !== undefined ? synthesizeUnifiedDiff(oldText ?? "", newText ?? "") : undefined);
       const counts = diff ? countDiffChanges(diff) : undefined;
-      return {
-        id: item.id,
+      return withExtras({
+        ...base,
         category: "edit",
-        name,
-        label: filePath,
-        status: failed ? "failed" : "completed",
-        ...(at ? { at } : {}),
+        label: editVerb(lower, filePath, item, oldText, newText),
         filePath,
         ...(diff ? { diff } : {}),
         ...(counts && (counts.additions > 0 || counts.deletions > 0) ? { additions: counts.additions, deletions: counts.deletions } : {}),
         ...(error ? { error } : {}),
-      };
+      }, item, { input: inputFields(inputObj, [...PATH_KEYS, ...(diff ? EDIT_CONTENT_KEYS : [])]) });
     }
 
     if (COMMAND_TOOL_RE.test(lower)) {
@@ -454,48 +910,71 @@ export function toToolCallSummary(item: TurnItem, workspaceRoot: string): ToolCa
         inputObj?.command,
         inputObj?.CommandLine,
         inputObj?.cmd,
-        typeof item.input === "string" ? item.input : undefined,
+        inputObj?.commandLine,
+        plainInput,
         item.title,
       ) ?? name;
-      return {
-        id: item.id,
+      return withExtras({
+        ...base,
         category: "command",
-        name,
-        label: command,
-        status: failed ? "failed" : "completed",
-        ...(at ? { at } : {}),
+        label: `Ran ${commandPreview(command)}`,
         command,
         ...(exitCode !== undefined ? { exitCode } : {}),
         ...(output ? { output } : {}),
         ...(error ? { error } : {}),
-      };
+      }, item, { input: inputFields(inputObj, COMMAND_KEYS), images: extractImages(item, workspaceRoot, undefined, "Command") });
     }
 
     if (SEARCH_TOOL_RE.test(lower)) {
-      const label = firstString(inputObj?.query, inputObj?.Query, inputObj?.pattern, inputObj?.url, item.title) ?? name;
-      return {
-        id: item.id,
+      const query = pick(inputObj, QUERY_KEYS);
+      const url = pick(inputObj, URL_KEYS);
+      const where = pick(inputObj, ["path", "Path", "SearchPath", "SearchDirectory", "directory", "dir"]);
+      const web = /web|^fetch$/.test(lower);
+      let label: string;
+      let target: string | undefined;
+      const used: string[] = [];
+      if (url && /fetch/.test(lower)) {
+        label = `Fetched ${clip(url.value)}`;
+        target = url.value;
+        used.push(url.key);
+      } else if (query) {
+        label = web
+          ? `Searched the web for ${quoted(query.value)}`
+          : `Searched for ${quoted(query.value)}${where ? ` in ${clip(relPath(where.value, workspaceRoot), 40)}` : ""}`;
+        target = query.value;
+        used.push(query.key);
+      } else if (url) {
+        label = `Fetched ${clip(url.value)}`;
+        target = url.value;
+        used.push(url.key);
+      } else if (plainInput) {
+        label = web ? `Searched the web for ${quoted(plainInput)}` : `Searched for ${quoted(plainInput)}`;
+        target = plainInput;
+      } else {
+        const title = firstString(item.title);
+        label = web ? "Searched the web" : title ? clip(title) : "Searched files";
+        target = title;
+      }
+      return withExtras({
+        ...base,
         category: "search",
-        name,
         label,
-        status: failed ? "failed" : "completed",
-        ...(at ? { at } : {}),
+        ...(target ? { target } : {}),
         ...(output ? { output } : {}),
         ...(error ? { error } : {}),
-      };
+      }, item, { input: inputFields(inputObj, used), images: extractImages(item, workspaceRoot, undefined, friendly) });
     }
 
-    const label = firstString(item.title, inputObj?.path, inputObj?.query, inputObj?.url) ?? name;
-    return {
-      id: item.id,
+    const recognized = friendlyToolLabel(name, rawName, inputObj, item);
+    const fields = inputFields(inputObj, recognized.used) ?? (plainInput ? [{ name: "input", value: boundText(plainInput, INPUT_VALUE_LIMIT) }] : undefined);
+    return withExtras({
+      ...base,
       category: "tool",
-      name,
-      label,
-      status: failed ? "failed" : "completed",
-      ...(at ? { at } : {}),
+      label: recognized.label,
+      ...(recognized.target ? { target: recognized.target } : {}),
       ...(output ? { output } : {}),
       ...(error ? { error } : {}),
-    };
+    }, item, { input: fields, images: extractImages(item, workspaceRoot, undefined, friendly) });
   }
 
   return null;

@@ -708,15 +708,38 @@ function stepKey(item: TurnItem): MessageKey | null {
   }
 }
 
-/** A short, human detail for the expanded panel: a file's name, or a tool's title when tool activity is shown. */
+const STEP_DETAIL_LIMIT = 2_000;
+const HELPER_PROGRESS_LIMIT = 500;
+
+function boundDetail(text: string, limit = STEP_DETAIL_LIMIT): string | null {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (!flat) return null;
+  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
+}
+
+/** A human detail for the expanded panel: a file's name, or full command/path/title when tool activity is shown. */
 function stepDetail(item: TurnItem, toolDetails: boolean): string | null {
   if (item.type === "file_change") {
-    const name = String(item.fileName ?? "").split(/[\\/]/).pop()?.trim();
-    return name ? name.slice(0, 80) : null;
+    const raw = String(item.fileName ?? "").trim();
+    if (!raw) return null;
+    if (toolDetails) return boundDetail(raw);
+    const name = raw.split(/[\\/]/).pop()?.trim();
+    return name ? boundDetail(name, 200) : null;
   }
   if (!toolDetails || item.type === "reasoning" || item.type === "assistant_message") return null;
-  const title = typeof item.title === "string" ? item.title.replace(/\s+/g, " ").trim() : "";
-  return title ? (title.length > 80 ? `${title.slice(0, 79)}…` : title) : null;
+  if (typeof item.title === "string" && item.title.trim()) return boundDetail(item.title);
+  if (typeof item.command === "string" && item.command.trim()) return boundDetail(item.command);
+  const input = parseInput(item);
+  if (typeof input === "string" && input.trim()) return boundDetail(input);
+  if (input && typeof input === "object") {
+    for (const key of ["command", "CommandLine", "cmd", "path", "file_path", "filePath", "query", "pattern", "url"]) {
+      const value = (input as Record<string, unknown>)[key];
+      if (typeof value === "string" && value.trim()) return boundDetail(value);
+    }
+  }
+  if (typeof item.query === "string" && item.query.trim()) return boundDetail(item.query);
+  if (typeof item.pattern === "string" && item.pattern.trim()) return boundDetail(item.pattern);
+  return null;
 }
 
 function stepState(status: unknown): ActivityStep["state"] {
@@ -732,8 +755,8 @@ function liveHelpers(items: readonly TurnItem[]): ActivityHelper[] {
     const id = String(item.subagentId ?? item.id);
     if (seen.has(id)) continue;
     seen.add(id);
-    const title = typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 80) : null;
-    const progress = typeof item.progress === "string" && item.progress.trim() ? item.progress.replace(/\s+/g, " ").trim().slice(0, 120) : null;
+    const title = typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 200) : null;
+    const progress = typeof item.progress === "string" ? boundDetail(item.progress, HELPER_PROGRESS_LIMIT) : null;
     helpers.push({ id, title, progress });
   }
   return helpers;

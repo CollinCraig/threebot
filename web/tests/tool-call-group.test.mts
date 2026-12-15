@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -36,7 +36,7 @@ const bundle = await buildOnce({
             export { createElement, act } from "react";
             export { createRoot } from "react-dom/client";
             export { ToolCallGroup } from ${JSON.stringify(`${src}components/ToolCallGroup.tsx`)};
-            export { buildEntries } from ${JSON.stringify(`${src}lib/transcript.ts`)};
+            export { buildEntries, stableEntries } from ${JSON.stringify(`${src}lib/transcript.ts`)};
             export * as toolCalls from ${JSON.stringify(`${src}lib/toolCalls.ts`)};`
           : undefined,
     },
@@ -47,7 +47,7 @@ const bundle = await buildOnce({
 const dir = await mkdtemp(join(tmpdir(), "bot-tool-call-group-"));
 const file = join(dir, "entry.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, ToolCallGroup, buildEntries, toolCalls } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, ToolCallGroup, buildEntries, stableEntries, toolCalls } = await import(pathToFileURL(file).href);
 after(async () => {
   for (const c of channels) {
     c.port1.close();
@@ -90,8 +90,8 @@ afterEach(async () => {
   document.body.replaceChildren();
 });
 
-const renderGroup = async (entry: unknown) => {
-  await act(async () => root.render(h(ToolCallGroup, { entry })));
+const renderGroup = async (entry: unknown, props: Record<string, unknown> = {}) => {
+  await act(async () => root.render(h(ToolCallGroup, { entry, ...props })));
 };
 const click = async (el: Element | null) => {
   assert.ok(el, "expected interactive element");
@@ -292,4 +292,344 @@ test("shell commands show last-12-line output tail by default with Show full out
   const shortRow = host.querySelector<HTMLElement>('[data-tool-id="cmd-short"]')!;
   assert.equal(shortRow.querySelector(".tool-output-toggle"), null);
   assert.equal(shortRow.querySelector(".tool-shell-output")?.textContent, "line 1\nline 2\nline 3");
+});
+
+test("toToolCallSummary generates plain-English one-line labels and preserves structured verification fields", () => {
+  const readSummary = toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: "r-1", toolName: "read_file", input: { path: "/repo/site/wuhoo.js", StartLine: 1, EndLine: 50 } }),
+    "/repo",
+  );
+  assert.equal(readSummary?.label, "Read site/wuhoo.js");
+  assert.equal(readSummary?.filePath, "site/wuhoo.js");
+  assert.deepEqual(readSummary?.input, [
+    { name: "StartLine", value: "1" },
+    { name: "EndLine", value: "50" },
+  ]);
+
+  const listSummary = toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: "l-1", toolName: "list_dir", input: { path: "/repo/src" } }),
+    "/repo",
+  );
+  assert.equal(listSummary?.label, "Listed src/");
+
+  const editSummary = toolCalls.toToolCallSummary(
+    makeItem("file_change", { id: "e-1", fileName: "/repo/site/wuhoo.js", oldStr: "a\n", newStr: "b\n" }),
+    "/repo",
+  );
+  assert.equal(editSummary?.label, "Edited site/wuhoo.js");
+
+  const createSummary = toolCalls.toToolCallSummary(
+    makeItem("file_change", { id: "e-2", fileName: "/repo/site/new.js", kind: "create", newStr: "export {};\n" }),
+    "/repo",
+  );
+  assert.equal(createSummary?.label, "Created site/new.js");
+
+  const searchSummary = toolCalls.toToolCallSummary(
+    makeItem("file_search", { id: "s-1", query: "hero" }),
+    "/repo",
+  );
+  assert.equal(searchSummary?.label, 'Searched for "hero"');
+  assert.equal(searchSummary?.target, "hero");
+
+  const webSummary = toolCalls.toToolCallSummary(
+    makeItem("web_search", { id: "w-1", query: "threebot release notes" }),
+    "/repo",
+  );
+  assert.equal(webSummary?.label, 'Searched the web for "threebot release notes"');
+
+  const cmdSummary = toolCalls.toToolCallSummary(
+    makeItem("command_execution", { id: "c-1", command: "bash -lc 'git status --short'", exitCode: 0 }),
+    "/repo",
+  );
+  assert.equal(cmdSummary?.label, "Ran git status --short");
+  assert.equal(cmdSummary?.command, "bash -lc 'git status --short'");
+
+  const navSummary = toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: "b-1", toolName: "browser_navigate", input: { url: "https://example.com/docs" } }),
+    "/repo",
+  );
+  assert.equal(navSummary?.label, "Opened https://example.com/docs");
+  assert.equal(navSummary?.target, "https://example.com/docs");
+
+  const shotSummary = toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: "b-2", toolName: "take_screenshot", input: {} }),
+    "/repo",
+  );
+  assert.equal(shotSummary?.label, "Took a screenshot");
+
+  const memSummary = toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: "m-1", toolName: "memory_search", input: { query: "deploy checklist" } }),
+    "/repo",
+  );
+  assert.equal(memSummary?.label, 'Searched memory for "deploy checklist"');
+
+  const mcpSummary = toolCalls.toToolCallSummary(
+    makeItem("mcp_tool_call", { id: "t-1", toolName: "mcp__github__list_issues", input: { state: "open" } }),
+    "/repo",
+  );
+  assert.equal(mcpSummary?.label, "Used list issues (github)");
+  assert.deepEqual(mcpSummary?.input, [{ name: "state", value: "open" }]);
+});
+
+test("every tool call row is expandable even without output, diff, or error, and reveals structured inputs and raw log", async () => {
+  const entries = buildEntries(
+    [
+      makeItem("dynamic_tool", {
+        id: "read-no-output",
+        ordinal: 1,
+        toolName: "read_file",
+        input: { path: "/repo/site/wuhoo.js", StartLine: 12, EndLine: 45, apiKey: "sk-live-secret-123" },
+      }),
+      makeItem("dynamic_tool", {
+        id: "bare-tool",
+        ordinal: 2,
+        toolName: "custom_ping",
+      }),
+    ],
+    ctx,
+  );
+  const group = entries.find((e: { kind: string }) => e.kind === "tool-group");
+  await renderGroup(group);
+
+  // Collapsed group renders no rows or raw logs up front.
+  assert.equal(host.querySelectorAll(".tool-row").length, 0);
+  assert.equal(host.querySelector(".tool-raw-log"), null);
+
+  await click(host.querySelector(".tool-group-trigger"));
+
+  const readRow = host.querySelector<HTMLElement>('[data-tool-id="read-no-output"]')!;
+  const readTrigger = readRow.querySelector<HTMLButtonElement>(".tool-row-trigger")!;
+  assert.ok(readTrigger, "read row without output is still an expandable button");
+  assert.equal(readTrigger.getAttribute("aria-expanded"), "false");
+  assert.equal(readRow.querySelector(".tool-row-detail"), null);
+
+  await click(readTrigger);
+  assert.equal(readTrigger.getAttribute("aria-expanded"), "true");
+  const detail = readRow.querySelector<HTMLElement>(".tool-row-detail")!;
+  assert.ok(detail);
+  assert.match(detail.textContent ?? "", /site\/wuhoo\.js/);
+  assert.match(detail.textContent ?? "", /StartLine/);
+  assert.match(detail.textContent ?? "", /12/);
+  assert.match(detail.textContent ?? "", /\[redacted\]/, "secret input values are redacted");
+  assert.doesNotMatch(detail.textContent ?? "", /sk-live-secret-123/);
+
+  // Raw log starts collapsed and toggles on demand, with secrets redacted.
+  const rawBtn = detail.querySelector<HTMLButtonElement>(".tool-raw-toggle")!;
+  assert.equal(rawBtn.getAttribute("aria-expanded"), "false");
+  assert.equal(detail.querySelector(".tool-raw-log"), null);
+  assert.match(rawBtn.textContent ?? "", /Raw log/);
+
+  await click(rawBtn);
+  assert.equal(rawBtn.getAttribute("aria-expanded"), "true");
+  assert.match(rawBtn.textContent ?? "", /Hide raw/);
+  const rawPre = detail.querySelector<HTMLElement>(".tool-raw-log")!;
+  assert.ok(rawPre);
+  assert.match(rawPre.textContent ?? "", /"read_file"/);
+  assert.match(rawPre.textContent ?? "", /"\[redacted\]"/);
+  assert.doesNotMatch(rawPre.textContent ?? "", /sk-live-secret-123/);
+
+  await click(rawBtn);
+  assert.equal(rawBtn.getAttribute("aria-expanded"), "false");
+  assert.equal(detail.querySelector(".tool-raw-log"), null);
+
+  // Even a bare tool with no input/output expands to reveal tool name + raw log.
+  const bareRow = host.querySelector<HTMLElement>('[data-tool-id="bare-tool"]')!;
+  const bareTrigger = bareRow.querySelector<HTMLButtonElement>(".tool-row-trigger")!;
+  await click(bareTrigger);
+  assert.match(bareRow.querySelector(".tool-row-detail")?.textContent ?? "", /custom_ping/);
+  assert.ok(bareRow.querySelector(".tool-raw-toggle"));
+});
+
+test("long commands display untruncated in a wrapping code block with exit code badge and working Copy button", async () => {
+  const longCommand =
+    "git log --graph --pretty=format:'%Cred%h%Creset -%C(yellow)%d%Creset %s %Cgreen(%cr) %C(bold blue)<%an>%Creset' --abbrev-commit --since='2 weeks ago' -- web/src/components/ToolCallGroup.tsx web/src/lib/toolCalls.ts";
+  let copiedText: string | null = null;
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text: string) => {
+        copiedText = text;
+      },
+    },
+  });
+
+  try {
+    const entries = buildEntries(
+      [
+        makeItem("command_execution", {
+          id: "cmd-very-long",
+          ordinal: 1,
+          command: longCommand,
+          exitCode: 0,
+        }),
+      ],
+      ctx,
+    );
+    const group = entries.find((e: { kind: string }) => e.kind === "tool-group");
+    await renderGroup(group);
+
+    await click(host.querySelector(".tool-group-trigger"));
+    const row = host.querySelector<HTMLElement>('[data-tool-id="cmd-very-long"]')!;
+    // Summary label is shortened while full command block keeps every character.
+    const labelText = row.querySelector(".tool-row-label")?.textContent ?? "";
+    assert.ok(labelText.startsWith("Ran git log "), `expected plain-English prefix, got: ${labelText}`);
+    assert.ok(labelText.length < longCommand.length, "row label stays concise");
+
+    const cmdBlock = row.querySelector<HTMLElement>(".tool-command-block")!;
+    assert.ok(cmdBlock);
+    assert.equal(cmdBlock.textContent, longCommand, "full command is never permanently truncated");
+
+    const exitBadge = row.querySelector<HTMLElement>(".tool-exit-badge")!;
+    assert.equal(exitBadge.textContent?.trim(), "exit 0");
+    assert.equal(exitBadge.dataset.exitCode, "0");
+
+    const copyBtn = row.querySelector<HTMLButtonElement>(".tool-copy-btn")!;
+    assert.ok(copyBtn);
+    await click(copyBtn);
+    assert.equal(copiedText, longCommand);
+    assert.match(copyBtn.textContent ?? "", /Copied/);
+  } finally {
+    if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+    else delete (navigator as unknown as Record<string, unknown>).clipboard;
+  }
+
+  // Verify CSS wrapping and scroll rules so long commands and outputs can never be trapped.
+  const css = await readFile(new URL("../src/components/ToolCallGroup.css", import.meta.url), "utf8");
+  assert.match(css, /\.tool-command-block\s*\{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere;/s);
+  assert.match(css, /\.tool-command-block\s*\{[^}]*overflow-y:\s*auto;/s);
+  assert.match(css, /\.tool-shell-output\s*\{[^}]*overflow-x:\s*auto;[^}]*overflow-y:\s*auto;/s);
+});
+
+test("image extraction renders safe inline thumbnails and workspace chips while blocking unsafe URIs", async () => {
+  const pngDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+  assert.equal(toolCalls.safeImageSrc(pngDataUrl), pngDataUrl);
+  assert.equal(toolCalls.safeImageSrc("https://cdn.example.com/shot.png"), "https://cdn.example.com/shot.png");
+  assert.equal(toolCalls.safeImageSrc("javascript:alert(1)"), null);
+  assert.equal(toolCalls.safeImageSrc("vbscript:msgbox(1)"), null);
+  assert.equal(toolCalls.safeImageSrc("data:text/html;base64,PHNjcmlwdD48L3NjcmlwdD4="), null);
+  assert.equal(toolCalls.safeImageSrc("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="), null);
+  assert.equal(toolCalls.safeImageSrc("http://insecure.example/a.png"), null);
+
+  const mcpShot = toolCalls.toToolCallSummary(
+    makeItem("mcp_tool_call", {
+      id: "mcp-shot",
+      ordinal: 1,
+      toolName: "browser_screenshot",
+      output: {
+        content: [
+          { type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==" },
+          { type: "image_url", image_url: { url: "javascript:alert(1)" } },
+        ],
+        imageUrl: "vbscript:evil()",
+      },
+    }),
+    "/repo",
+  );
+  assert.equal(mcpShot?.label, "Took a screenshot");
+  assert.equal(mcpShot?.images?.length, 1, "unsafe javascript:/vbscript: image URLs are filtered out");
+  assert.equal(mcpShot?.images?.[0].kind, "url");
+
+  const readImage = toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", {
+      id: "read-img",
+      ordinal: 2,
+      toolName: "read_file",
+      input: { path: "/repo/shots/hero.png" },
+    }),
+    "/repo",
+  );
+  assert.equal(readImage?.label, "Read shots/hero.png");
+  assert.deepEqual(readImage?.images, [{ kind: "workspace", path: "shots/hero.png", alt: "hero.png" }]);
+
+  // Traversal outside workspace is rejected.
+  const escapeImg = toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", {
+      id: "escape-img",
+      ordinal: 3,
+      toolName: "read_file",
+      input: { path: "/etc/passwd.png" },
+    }),
+    "/repo",
+  );
+  assert.equal(escapeImg?.images, undefined);
+
+  // Component-level defense-in-depth: even hand-crafted unsafe URLs never render as <img>.
+  const openedFiles: string[] = [];
+  const manualGroup = {
+    kind: "tool-group" as const,
+    id: "tg-images",
+    runId: "run-1",
+    calls: [
+      {
+        id: "img-call",
+        category: "tool" as const,
+        name: "browser_screenshot",
+        label: "Took a screenshot",
+        status: "completed" as const,
+        images: [
+          { kind: "url" as const, src: pngDataUrl, alt: "Safe screenshot" },
+          { kind: "url" as const, src: "javascript:alert(1)", alt: "XSS" },
+          { kind: "url" as const, src: "vbscript:msgbox(1)", alt: "VB" },
+          { kind: "workspace" as const, path: "shots/hero.png", alt: "hero.png" },
+        ],
+      },
+    ],
+  };
+
+  await renderGroup(manualGroup, { onOpenFile: (path: string) => openedFiles.push(path) });
+  await click(host.querySelector(".tool-group-trigger"));
+  const row = host.querySelector<HTMLElement>('[data-tool-id="img-call"]')!;
+  assert.match(row.querySelector(".tool-row-media-badge")?.getAttribute("aria-label") ?? "", /2 images/);
+
+  await click(row.querySelector(".tool-row-trigger"));
+  const imgs = [...row.querySelectorAll<HTMLImageElement>(".tool-image-thumb-img")];
+  assert.equal(imgs.length, 1, "only the safe raster data URL renders as an <img>");
+  assert.equal(imgs[0].getAttribute("src"), pngDataUrl);
+
+  const chip = row.querySelector<HTMLButtonElement>(".tool-image-chip");
+  assert.ok(chip, "workspace image renders clickable chip when no signed thread URL is active");
+  await click(chip);
+  assert.deepEqual(openedFiles, ["shots/hero.png"]);
+
+  // When resolveImage supplies a safe signed /t3/ asset URL, workspace & tool-output images render thumbnails,
+  // while rejecting unsafe resolved values like javascript:.
+  await renderGroup(manualGroup, {
+    threadId: "thread-1",
+    resolveImage: async (img: { kind: string; path?: string }) =>
+      img.kind === "workspace" ? "/t3/assets/signed-hero.png" : "javascript:alert(1)",
+  });
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  const resolvedImgs = [...host.querySelectorAll<HTMLImageElement>(".tool-image-thumb-img")].map((el) => el.getAttribute("src"));
+  assert.deepEqual(resolvedImgs, [pngDataUrl, "/t3/assets/signed-hero.png"]);
+});
+
+test("rawToolLog bounds huge payloads and omits inline base64 blobs, and cached summaries preserve memoized references", () => {
+  const proseChunk = "verified tool output line with spaces and punctuation; ".repeat(65);
+  const bounded = toolCalls.rawToolLog({
+    id: "big-1",
+    dataUrl: `data:image/png;base64,${"A".repeat(2_000)}`,
+    nested: Array.from({ length: 30 }, (_, i) => ({ idx: i, text: proseChunk })),
+  });
+  assert.ok(bounded.length <= toolCalls.RAW_LOG_LIMIT + 120, "raw log is cleanly bounded");
+  assert.match(bounded, /image\/png data · \d+ characters omitted/);
+  assert.match(bounded, /raw log truncated/);
+
+  const item = makeItem("dynamic_tool", {
+    id: "memo-1",
+    ordinal: 1,
+    toolName: "read_file",
+    input: { path: "/repo/src/index.ts" },
+  });
+  const first = toolCalls.toToolCallSummary(item, "/repo");
+  const second = toolCalls.toToolCallSummary(item, "/repo");
+  assert.equal(first, second, "unchanged item reuses exact ToolCallSummary object reference");
+
+  const prev = buildEntries([item], ctx);
+  const next = stableEntries(prev, buildEntries([item], ctx));
+  assert.equal(next, prev, "stableEntries preserves exact array identity for unchanged tool groups");
 });

@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { after, afterEach, beforeEach, test } from "node:test";
+import { MessageChannel } from "node:worker_threads";
+import { Window } from "happy-dom";
+import { buildOnce, domWindow, entryChunk } from "./support.mts";
+
+const channels: MessageChannel[] = [];
+globalThis.MessageChannel = class extends MessageChannel {
+  constructor() {
+    super();
+    channels.push(this);
+  }
+};
+const window = domWindow(new Window({ url: "http://chat-activity.test" }));
+for (const key of ["window", "document", "navigator", "localStorage", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "requestAnimationFrame", "cancelAnimationFrame"]) {
+  Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
+}
+globalThis.IntersectionObserver = class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof IntersectionObserver;
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+const src = fileURLToPath(new URL("../src/", import.meta.url));
+const bundle = await buildOnce({
+  configFile: false,
+  logLevel: "silent",
+  define: { "process.env.NODE_ENV": '"development"' },
+  plugins: [
+    {
+      name: "chat-activity-test-entry",
+      resolveId: (id) => (id.endsWith("virtual:chat-activity-tests") ? "\0chat-activity-tests" : undefined),
+      load: (id) =>
+        id === "\0chat-activity-tests"
+          ? `
+            export { createElement, act } from "react";
+            export { createRoot } from "react-dom/client";
+            export { ChatActivityLine } from ${JSON.stringify(`${src}components/ChatActivity.tsx`)};
+            export { describeActivity, withBackground } from ${JSON.stringify(`${src}lib/transcript.ts`)};`
+          : undefined,
+    },
+  ],
+  ssr: { noExternal: true },
+  build: { ssr: "virtual:chat-activity-tests", write: false, rollupOptions: { output: { codeSplitting: false } } },
+});
+const dir = await mkdtemp(join(tmpdir(), "bot-chat-activity-"));
+const file = join(dir, "entry.mjs");
+await writeFile(file, entryChunk(bundle).code);
+const { createElement: h, act, createRoot, ChatActivityLine, describeActivity, withBackground } = await import(pathToFileURL(file).href);
+after(async () => {
+  for (const c of channels) {
+    c.port1.close();
+    c.port2.close();
+  }
+  await window.happyDOM.close();
+  await rm(dir, { recursive: true, force: true });
+});
+
+let root: any;
+let host: HTMLElement;
+beforeEach(() => {
+  localStorage.clear();
+  host = document.createElement("main");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  document.body.replaceChildren();
+});
+
+const click = async (el: Element | null) => {
+  assert.ok(el, "expected interactive element");
+  await act(async () => {
+    el.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    await Promise.resolve();
+  });
+};
+
+const look = {
+  shape: "sphere",
+  color: "teal",
+  picture: undefined,
+  petdex: undefined,
+  animation: undefined,
+};
+
+test("describeActivity preserves long command and path details without 80-char clipping when toolDetails is on", () => {
+  const longCommand =
+    "npm --prefix web run test -- --test-name-pattern='long commands display untruncated in a wrapping code block with exit code badge'";
+  const run = { id: "run-1", ordinal: 1, status: "running", startedAt: "2026-12-08T10:00:00Z" };
+  const items = [
+    {
+      id: "cmd-1",
+      runId: "run-1",
+      ordinal: 1,
+      type: "command_execution",
+      status: "running",
+      title: null,
+      command: longCommand,
+      updatedAt: "2026-12-08T10:00:01Z",
+    },
+    {
+      id: "read-1",
+      runId: "run-1",
+      ordinal: 2,
+      type: "dynamic_tool",
+      toolName: "read_file",
+      status: "completed",
+      title: null,
+      input: { path: "/repo/web/src/components/deeply/nested/ToolCallGroup.tsx" },
+      updatedAt: "2026-12-08T10:00:02Z",
+    },
+  ];
+
+  const verbose = describeActivity({ items, run, toolDetails: true });
+  assert.equal(verbose?.steps[0].detail, longCommand, "long command is not truncated at 80 chars");
+  assert.equal(verbose?.steps[1].detail, "/repo/web/src/components/deeply/nested/ToolCallGroup.tsx");
+
+  const quiet = describeActivity({ items, run, toolDetails: false });
+  assert.equal(quiet?.steps[0].detail, null, "tool details stay hidden when toolDetails is false");
+});
+
+test("ChatActivityLine lets long step details and helper progress expand instead of permanently clipping them, and surfaces background work", async () => {
+  const longCommand =
+    "node --test --test-concurrency=1 --test-timeout=120000 web/tests/tool-call-group.test.mts web/tests/chat-activity.test.mts";
+  const longProgress =
+    "Checking all 14 files in web/src/components and verifying every screenshot thumbnail and raw tool log payload";
+
+  const run = { id: "run-1", ordinal: 1, status: "running", startedAt: "2026-12-08T10:00:00Z" };
+  const items = [
+    {
+      id: "cmd-long",
+      runId: "run-1",
+      ordinal: 1,
+      type: "command_execution",
+      status: "running",
+      title: null,
+      command: longCommand,
+      updatedAt: "2026-12-08T10:00:01Z",
+    },
+    {
+      id: "helper-1",
+      runId: "run-1",
+      ordinal: 2,
+      type: "subagent",
+      subagentId: "agent-verify",
+      status: "running",
+      title: "Verifier helper",
+      progress: longProgress,
+      updatedAt: "2026-12-08T10:00:02Z",
+    },
+  ];
+  const activity = withBackground(describeActivity({ items, run, toolDetails: true }), true);
+
+  await act(async () => {
+    root.render(h(ChatActivityLine, { ...look, threadId: null, activity, live: true }));
+  });
+
+  await click(host.querySelector(".chat-activity-toggle"));
+  const details = host.querySelector<HTMLElement>(".chat-activity-details")!;
+  assert.ok(details);
+
+  const toggles = [...details.querySelectorAll<HTMLButtonElement>(".chat-activity-detail-toggle")];
+  assert.equal(toggles.length, 2, "both long step detail and long helper progress render expandable toggles");
+  assert.equal(toggles[0].textContent, longCommand);
+  assert.equal(toggles[0].getAttribute("aria-expanded"), "false");
+  assert.equal(toggles[0].classList.contains("is-expanded"), false);
+
+  await click(toggles[0]);
+  assert.equal(toggles[0].getAttribute("aria-expanded"), "true");
+  assert.equal(toggles[0].classList.contains("is-expanded"), true);
+
+  assert.equal(toggles[1].textContent, longProgress);
+  await click(toggles[1]);
+  assert.equal(toggles[1].getAttribute("aria-expanded"), "true");
+
+  // Background work section is clearly surfaced.
+  const bgSection = details.querySelector(".chat-activity-background");
+  assert.ok(bgSection, "background activity section is visible");
+  assert.match(bgSection.textContent ?? "", /Background work is still running/);
+
+  // Background-only phase (no active run, no helpers) still shows a clear background note when expanded.
+  const bgOnly = withBackground(null, true);
+  await act(async () => {
+    root.render(h(ChatActivityLine, { ...look, threadId: null, activity: bgOnly, live: true }));
+  });
+  const bgDetails = host.querySelector<HTMLElement>(".chat-activity-details")!;
+  assert.ok(bgDetails.querySelector(".chat-activity-background"), "background-only activity details are never empty");
+  assert.match(bgDetails.textContent ?? "", /Background work is still running/);
+
+  // Verify CSS allows wrapping for short details and pre-wrap + scroll when expanded.
+  const css = await readFile(new URL("../src/components/ChatActivity.css", import.meta.url), "utf8");
+  assert.match(css, /\.chat-activity-detail\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/s);
+  assert.match(css, /\.chat-activity-detail-toggle\.is-expanded\s*\{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere;/s);
+});

@@ -7,7 +7,10 @@ import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
 import { WatchdogNotice } from "./WatchdogNotice";
 import { DateSep, ErrorLine, EventLine, FileCard, MessageTime, RetryableCard, RoutineReportLine, SubagentCard, ToolImage, useBotsByThread } from "./ChatRows";
-import { ToolCallGroup } from "./ToolCallGroup";
+import { ToolCallGroup, type ToolImageResolver } from "./ToolCallGroup";
+import { assetKey, assetSource, isAssetSource } from "../lib/assetCopies";
+import { workspaceAssetUrl } from "../lib/workspaceAssets";
+import { workspaceClient } from "../lib/workspaceTransport";
 import { DevServerPill, runningServers, useDevServers } from "./DevServers";
 import { ComputerReturnButton } from "./ComputerDock";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
@@ -32,7 +35,7 @@ import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Menu, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
-import { botMainThreadKey, botReferenceKey, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { assetUrl, botMainThreadKey, botReferenceKey, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
 import { threadKey, threadTarget } from "../lib/t3";
 import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
@@ -788,8 +791,36 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
     case "unknown":
       return <UnknownItemLine entry={entry} threadId={threadId} />;
     case "tool-group":
-      return showToolActivity ? <ToolCallGroup entry={entry} /> : null;
+      return showToolActivity ? <ChatToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} /> : null;
   }
+});
+
+const ChatToolCallGroup = memo(function ChatToolCallGroup({
+  entry,
+  threadId,
+  onOpenFile,
+}: {
+  entry: Extract<Entry, { kind: "tool-group" }>;
+  threadId: string;
+  onOpenFile: (path: string) => void;
+}) {
+  const resolveImage = useCallback<ToolImageResolver>(
+    async (image) => {
+      if (image.kind === "workspace") {
+        workspaceClient(threadId);
+        const resource = { _tag: "workspace-file" as const, threadId, path: image.path };
+        const source = await assetSource(() => workspaceAssetUrl(resource), assetKey(resource, threadId), { owner: `view:${threadId}` });
+        if (!isAssetSource(source)) throw new Error("Invalid asset response");
+        return source;
+      }
+      const resource = { _tag: "tool-output-image", threadId, itemId: image.itemId, index: image.index };
+      const source = await assetSource(() => assetUrl(resource), assetKey(resource), { owner: `view:${threadId}` });
+      if (!isAssetSource(source)) throw new Error("Invalid asset response");
+      return source;
+    },
+    [threadId],
+  );
+  return <ToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} resolveImage={resolveImage} />;
 });
 
 function BotReplyRow({
