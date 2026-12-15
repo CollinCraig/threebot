@@ -407,6 +407,7 @@ export function createPushNotifier({
   retryMs = 5_000,
   maxRetryMs = 60_000,
   firstRetryMs = 250,
+  stableConnectionMs = 10_000,
   random = Math.random,
   onRetryWait,
   log = (line: string) => console.log(line),
@@ -429,6 +430,12 @@ export function createPushNotifier({
   maxRetryMs?: number;
   /** The first wait after a drop, before jitter (250 to 500 ms by default); it doubles per failed try. */
   firstRetryMs?: number;
+  /**
+   * A connection that lived this long after its snapshot, or delivered a live event, was healthy:
+   * the next drop starts the quick retries over. One that drops right after its snapshot keeps
+   * backing off, so a crash-looping T3 is not hit every 250 to 500 ms.
+   */
+  stableConnectionMs?: number;
   random?: () => number;
   /** Told each reconnect wait, which the log no longer lists one by one. */
   onRetryWait?: (ms: number) => void;
@@ -458,8 +465,10 @@ export function createPushNotifier({
   let seeded = false;
   /** What the first snapshot after a drop caught up on, for the line that says the streams are back. */
   let gap: { ms: number; notices: number } | null = null;
-  /** Retries since a connection last delivered an event; the first after a drop waits the shortest. */
+  /** Retries since a connection was last healthy (see stableConnectionMs); the first after a drop waits the shortest. */
   let retries = 0;
+  /** When the last shell event arrived. A half-open socket goes quiet well before it closes. */
+  let lastEventAt: number | null = null;
   const QUICK_RETRIES = 6;
   const stamp = () => now().toISOString();
 
@@ -809,6 +818,9 @@ export function createPushNotifier({
   async function run() {
     while (!stopped) {
       let delivered = false;
+      /** When this connection's snapshot arrived, and whether a live event followed it. */
+      let connectedAt: number | null = null;
+      let live = false;
       try {
         const client = streams ? null : await connect();
         if (stopped) break;
@@ -858,8 +870,14 @@ export function createPushNotifier({
             });
           }
           const onShellEvent = (event: unknown) => {
-            if (delivered) { handle(event as ShellEvent); return; }
+            lastEventAt = now().getTime();
+            if (delivered) {
+              if ((event as ShellEvent)?.kind !== "snapshot") live = true;
+              handle(event as ShellEvent);
+              return;
+            }
             delivered = true;
+            connectedAt = lastEventAt;
             // The first event is the snapshot: catch up on the gap first, so the line below can say what it found.
             gap = null;
             handle(event as ShellEvent);
@@ -888,12 +906,20 @@ export function createPushNotifier({
       if (stopped) break;
       if (!delivered) failures += 1;
       // The gap starts at the first drop; a failed retry doesn't move it. Before the first snapshot
-      // there is nothing to catch up against.
-      if (seeded && droppedAt === null) droppedAt = now().getTime();
+      // there is nothing to catch up against. A half-open socket can sit silent for a while before
+      // the close arrives, so the gap starts a little before the last event when that is earlier;
+      // a thread created in that silence is then still new, and one already seen is in `previous`.
+      if (seeded && droppedAt === null) {
+        const at = now().getTime();
+        droppedAt = lastEventAt === null ? at : Math.min(at, lastEventAt - 5_000);
+      }
       // T3 drops idle sockets (about once a minute), so the first retry is quick: 250 to 500 ms,
       // doubling per failed try up to retryMs, with jitter to keep several gateways off the same
       // instant. A restart takes 5 to 15 s; past that, a longer outage backs off up to maxRetryMs.
-      if (delivered) retries = 0;
+      // Only a healthy connection starts the quick retries over: one that lived past
+      // stableConnectionMs (an idle drop about a minute in) or delivered a live event. A drop right
+      // after the snapshot keeps the backoff growing.
+      if (connectedAt !== null && (live || now().getTime() - connectedAt >= stableConnectionMs)) retries = 0;
       const delay = retries <= QUICK_RETRIES
         ? Math.round(Math.min(retryMs, firstRetryMs * 2 ** retries * (1 + random())))
         : Math.min(maxRetryMs, retryMs * 2 ** (retries - QUICK_RETRIES));

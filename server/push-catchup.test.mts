@@ -28,7 +28,7 @@ async function until(check: () => boolean, label = "condition") {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 /** A T3 client whose shell stream can be dropped, and a clock the test moves. */
-function harness(options: { retryMs?: number; maxRetryMs?: number; firstRetryMs?: number; random?: () => number } = {}) {
+function harness(options: { retryMs?: number; maxRetryMs?: number; firstRetryMs?: number; stableConnectionMs?: number; random?: () => number } = {}) {
   let handler: ((event: unknown) => void) | null = null;
   let drop: ((error?: Error) => void) | null = null;
   let connects = 0;
@@ -52,6 +52,7 @@ function harness(options: { retryMs?: number; maxRetryMs?: number; firstRetryMs?
     retryMs: options.retryMs ?? 50,
     ...(options.maxRetryMs ? { maxRetryMs: options.maxRetryMs } : {}),
     firstRetryMs: options.firstRetryMs ?? 1,
+    ...(options.stableConnectionMs !== undefined ? { stableConnectionMs: options.stableConnectionMs } : {}),
     random: options.random ?? (() => 0),
     now: () => new Date(clock),
     log: (line) => logs.push(line),
@@ -200,8 +201,9 @@ test("the first retry after a drop is short and jittered, then backs off up to r
   await t.reconnect();
   await t.reconnect();
   assert.deepEqual(t.waits.slice(1), [8, 16, 20]);
-  // A connection that delivered a snapshot was healthy: the next drop starts over.
+  // A connection that stayed up past stableConnectionMs (10 s by default, on the test clock) was healthy: the next drop starts over.
   t.snapshot([]);
+  t.advance(10_000);
   await t.reconnect();
   assert.equal(t.waits.at(-1), 4);
   const ended = t.logs.find((line) => line.includes("T3 shell stream ended: socket closed 1006"));
@@ -241,4 +243,72 @@ test("the default first retry is 250 to 500 ms, not the old flat 5 s", async () 
     assert.match(logs.find((line) => line.includes("reconnecting in"))!, new RegExp(`reconnecting in ${expected} ms`));
     notifier.stop();
   }
+});
+
+test("drops right after the snapshot keep backing off instead of retrying every 250 to 500 ms", async () => {
+  const t = harness({ firstRetryMs: 1, retryMs: 4, maxRetryMs: 20 });
+  void t.notifier.start();
+  await until(() => t.connects() === 1);
+  // A crash-looping T3: every connection sends its snapshot and drops at once.
+  for (let i = 0; i < 10; i += 1) {
+    t.snapshot([]);
+    await t.reconnect();
+  }
+  assert.deepEqual(t.waits, [1, 2, 4, 4, 4, 4, 4, 8, 16, 20]);
+  t.notifier.stop();
+});
+
+test("a connection that lasts past stableConnectionMs, or delivers a live event, resets to the quick retry", async () => {
+  const t = harness({ firstRetryMs: 1, retryMs: 50, stableConnectionMs: 1_000 });
+  void t.notifier.start();
+  await until(() => t.connects() === 1);
+  t.snapshot([]);
+  await t.reconnect();
+  t.snapshot([]);
+  t.advance(999);
+  await t.reconnect();
+  assert.deepEqual(t.waits, [1, 2], "999 ms is not stable yet");
+  t.snapshot([]);
+  t.advance(1_000);
+  await t.reconnect();
+  assert.equal(t.waits.at(-1), 1, "a stable connection starts over");
+  t.snapshot([]);
+  await t.reconnect();
+  assert.equal(t.waits.at(-1), 2);
+  // A live update after the snapshot also proves the connection worked.
+  t.snapshot([side("side-1", null)]);
+  t.update(side("side-1", null, { updatedAt: t.at() }));
+  await t.reconnect();
+  assert.equal(t.waits.at(-1), 1, "a live event starts over");
+  t.notifier.stop();
+});
+
+test("a half-open socket: a thread created in the silence before the close still notifies, once", async () => {
+  const t = harness();
+  void t.notifier.start();
+  await until(() => t.connects() === 1);
+  t.snapshot([side("known", "r-known", { updatedAt: t.at() })]);
+  const lastEvent = t.at();
+  // The socket goes quiet; T3 creates a thread 30 s later; the close only fires at 60 s.
+  const created = t.at(30_000);
+  t.advance(60_000);
+  await t.reconnect();
+  t.advance(400);
+  t.snapshot([
+    side("known", "r-known", { updatedAt: lastEvent }),
+    side("old", "r-old", { updatedAt: t.at(-3_600_000) }),
+    side("silent-gap", "r-new", { updatedAt: created }),
+  ]);
+  await until(() => t.sent.length >= 1, "the push for the thread created before the close");
+  await settle();
+  assert.deepEqual(t.sent.map((p) => p.tag), ["waiting:alpha:silent-gap"], "the known request and the old thread stay quiet");
+  await t.reconnect();
+  t.snapshot([
+    side("known", "r-known", { updatedAt: lastEvent }),
+    side("old", "r-old", { updatedAt: t.at(-3_600_000) }),
+    side("silent-gap", "r-new", { updatedAt: created }),
+  ]);
+  await settle();
+  assert.equal(t.sent.length, 1, "no duplicate after another drop");
+  t.notifier.stop();
 });
