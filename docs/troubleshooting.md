@@ -178,6 +178,8 @@ irm https://threebot.dev/install.ps1 | iex
 
 ## 6. Tailscale & Cloudflare Remote Access
 
+For gateway HTTP 502 errors between machines, node join codes and private vs. relay addresses, see [Remote connections → Troubleshooting](remote-connections.md#troubleshooting).
+
 ### Tailscale Serve issues
 
 - **"HTTPS is not enabled on your tailnet":** Turn on **MagicDNS** and **HTTPS Certificates** in [Tailscale Admin → DNS](https://login.tailscale.com/admin/dns), then retry **Settings → Remote access → Tailscale**.

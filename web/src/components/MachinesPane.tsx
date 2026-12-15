@@ -2,14 +2,19 @@
 // via T3's peerLinks.pairClient, where Bots do coding work, and Threebot peer-node sync/failover.
 import { useEffect, useState } from "react";
 import clsx from "clsx";
-import { Laptop, RefreshCw, Server, Sparkles } from "lucide-react";
-import { api } from "../lib/api";
+import { Compass, Laptop, RefreshCw, Server } from "lucide-react";
+import { api, type AccessState } from "../lib/api";
+import type { ClusterState, ConnectionKind } from "../lib/remoteSetup";
 import { copyText } from "../lib/t3";
 import type { CodingMachine, CodingWork, Machine } from "../lib/types";
 import { Group, Row, Select } from "./SettingsParts";
 import { Pill, Spinner } from "./ui";
 import { MACHINE_STATUS, machineDot } from "./MachineBadge";
 import { HostResourcesBadge } from "./HostResourcesBadge";
+import { ConnectionTypes } from "./ConnectionTypes";
+import { HelpTip, TitleWithHelp } from "./HelpTip";
+import { PairControl, threebotUnreachable } from "./MachinePairing";
+import { RemoteSetupWizard } from "./RemoteSetupWizard";
 import { loadMachines, refreshBots, toast, useApp } from "../store";
 
 export const LOCAL: CodingMachine = { environmentId: "local", label: "This machine" };
@@ -68,50 +73,6 @@ export function CodingWorkRows({ value, onChange, machines, inherit, inSettings 
   </>;
 }
 
-function PairRow({ machine }: { machine: Machine }) {
-  const [open, setOpen] = useState(false);
-  const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const autoPair = async () => {
-    setBusy(true);
-    try { await api.autoPairMachine(machine.environmentId); toast(`Connected directly to ${machine.label}`); await loadMachines(true); }
-    catch (error) { toast(error instanceof Error ? error.message : "Couldn't auto-connect"); setOpen(true); }
-    finally { setBusy(false); }
-  };
-  const pair = async () => {
-    setBusy(true);
-    try { await api.pairMachine(machine.environmentId, code.trim()); setOpen(false); setCode(""); toast(`Paired with ${machine.label}`); await loadMachines(true); }
-    catch (error) { toast(error instanceof Error ? error.message : "Couldn't pair"); }
-    finally { setBusy(false); }
-  };
-  const unpair = async () => {
-    setBusy(true);
-    try { await api.unpairMachine(machine.environmentId); await loadMachines(true); }
-    catch (error) { toast(error instanceof Error ? error.message : "Couldn't unpair"); }
-    finally { setBusy(false); }
-  };
-  if (machine.paired) return <Pill variant="ghost" disabled={busy} onClick={() => void unpair()}>Unpair</Pill>;
-  if (machine.route === "direct") return null;
-  if (open) {
-    return <form className="flex items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); void pair(); }}>
-      <input aria-label={`Pairing code from ${machine.label}`} autoFocus value={code} onChange={(e) => setCode(e.target.value)} placeholder="Pairing code" className="settings-input w-32" />
-      <Pill type="submit" disabled={busy || !code.trim()}>{busy ? "Pairing…" : "Pair"}</Pill>
-    </form>;
-  }
-  if (machine.canAutoPair) {
-    return <div className="flex items-center gap-1.5">
-      <Pill variant="soft" disabled={busy} onClick={() => void autoPair()} title="Connect directly using T3's peer link (no code needed)">
-        <Sparkles size={13} /> {busy ? "Connecting…" : "Connect"}
-      </Pill>
-    </div>;
-  }
-  return <Pill variant="soft" disabled={machine.status !== "online"} onClick={() => setOpen(true)} title={machine.status === "online" ? "Show files and live threads from this machine" : "Pair while the machine is online"}>Pair</Pill>;
-}
-
-function threebotUnreachable(machine: Machine) {
-  return machine.threebotHttpStatus ? `Threebot unreachable (HTTP ${machine.threebotHttpStatus})` : "Threebot unreachable";
-}
-
 function MachineRow({ machine }: { machine: Machine }) {
   const Icon = machine.laptop ? Laptop : Server;
   const unreachable = machine.threebotStatus === "unreachable";
@@ -137,23 +98,19 @@ function MachineRow({ machine }: { machine: Machine }) {
         {machine.local && <HostResourcesBadge />}
       </div>
       <div className="mt-0.5 text-[12.5px] text-muted">{details}</div>
-      {unreachable && <div className="mt-0.5 text-[12px] text-muted">On {machine.label}, restart Threebot or its background launcher and check the service and port.</div>}
-      <div className="mt-0.5 text-[12px] text-muted">{ROUTE[machine.route]}</div>
+      {unreachable && <div className="mt-0.5 flex items-center text-[12px] text-muted">On {machine.label}, restart Threebot or its background launcher and check the service and port.<HelpTip topic="gateway" /></div>}
+      <div className="mt-0.5 flex items-center text-[12px] text-muted">{ROUTE[machine.route]}{!machine.local && <HelpTip topic="route" />}</div>
     </div>
-    {!machine.local && <PairRow machine={machine} />}
+    {!machine.local && <PairControl machine={machine} />}
   </div>;
 }
 
-function ClusterSyncGroup({ machines }: { machines: Machine[] }) {
-  const [cluster, setCluster] = useState<Awaited<ReturnType<typeof api.clusterStatus>> | null>(null);
+function ClusterSyncGroup({ machines, cluster, reload }: { machines: Machine[]; cluster: ClusterState | null; reload: () => void }) {
   const [joinCode, setJoinCode] = useState<Awaited<ReturnType<typeof api.clusterCreateJoinCode>> | null>(null);
   const [joining, setJoining] = useState(false);
   const [peerUrl, setPeerUrl] = useState("");
   const [codeInput, setCodeInput] = useState("");
   const [busy, setBusy] = useState(false);
-
-  const reload = () => void api.clusterStatus().then(setCluster).catch(() => {});
-  useEffect(() => { reload(); }, []);
 
   if (!cluster?.enabled) return null;
 
@@ -197,7 +154,7 @@ function ClusterSyncGroup({ machines }: { machines: Machine[] }) {
     finally { setBusy(false); }
   };
 
-  return <Group title="Threebot node sync & failover">
+  return <Group title={<TitleWithHelp topic="nodeSync">Threebot node sync &amp; failover</TitleWithHelp>}>
     <div className="px-5 py-3.5 text-[12.5px] text-muted">
       Sync Bot profiles, memory, context snapshots and encrypted Vault between Threebot installations.
       Generate a code on your primary Threebot node. On the other machine, open <strong>Join another node</strong> and enter the primary node’s Threebot address and one-time code.
@@ -215,7 +172,7 @@ function ClusterSyncGroup({ machines }: { machines: Machine[] }) {
       <div className="space-y-2 border-t border-line px-5 py-3 text-[12.5px]">
         <div className="text-muted">On the other machine, use this address and one-time code within 10 minutes.</div>
         {primaryUrl ? <div className="flex flex-wrap items-center gap-2">
-          <span>{primaryUrlAccess === "private" ? "This node’s private address" : primaryUrlAccess === "public" ? "This node’s public address" : "This node’s address"}</span>
+          <span className="inline-flex items-center">{primaryUrlAccess === "private" ? "This node’s private address" : primaryUrlAccess === "public" ? "This node’s public address" : "This node’s address"}<HelpTip topic="primaryAddress" /></span>
           <span className="select-all break-all font-mono">{primaryUrl}</span>
           <Pill variant="soft" onClick={() => copy(primaryUrl, "Address copied")}>Copy address</Pill>
         </div> : <div className="text-muted">No private HTTPS address is configured for this node. Set one up in Remote access before joining from another machine.</div>}
@@ -224,11 +181,16 @@ function ClusterSyncGroup({ machines }: { machines: Machine[] }) {
         <div className="flex flex-wrap items-center gap-2">
           <span className="select-all font-mono text-[14px] font-medium">{joinCode.code}</span>
           <Pill variant="soft" onClick={() => copy(joinCode.code, "Code copied")}>Copy code</Pill>
+          <HelpTip topic="joinCode" />
         </div>
       </div>
     )}
     {joining && (
       <form className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3" onSubmit={(e) => { e.preventDefault(); void submitJoin(); }}>
+        <p className="w-full text-[12px] leading-5 text-muted">
+          You’re on the computer that joins. Paste the primary node’s address and the one-time code from its <strong>Generate join code</strong> panel, then choose Join.
+          This computer then syncs Bots, memory and the encrypted Vault with it. If joining fails, make a fresh code (codes work once, for 10 minutes) and check the address opens in a browser here.
+        </p>
         {candidates.length > 0 && <div className="flex w-full flex-wrap gap-2">
           {candidates.map(({ machine, url }) => <Pill key={machine.environmentId} variant="soft" type="button" aria-pressed={peerUrl === url} onClick={() => setPeerUrl(url)}>
             {machine.label} · <span className="break-all font-mono">{url}</span>
@@ -240,7 +202,9 @@ function ClusterSyncGroup({ machines }: { machines: Machine[] }) {
           </li>)}
         </ul>}
         <input type="url" aria-label="Primary Threebot HTTPS address" value={peerUrl} onChange={(e) => setPeerUrl(e.target.value)} placeholder="https://truenas.ts.net:8443" className="settings-input min-w-48 flex-1" />
+        <HelpTip topic="primaryAddress" />
         <input aria-label="Join code" value={codeInput} onChange={(e) => setCodeInput(e.target.value)} placeholder="TB-XXXXXX-..." className="settings-input w-44 font-mono" />
+        <HelpTip topic="joinCode" />
         <Pill type="submit" disabled={busy || !peerUrl.trim() || !codeInput.trim()}>{busy ? "Joining…" : "Join"}</Pill>
         <Pill variant="ghost" type="button" onClick={() => setJoining(false)}>Cancel</Pill>
       </form>
@@ -257,19 +221,34 @@ export function MachinesPane({ save }: { save: (patch: { codingWork: CodingWork 
   const machines = useApp((s) => s.machines);
   const settings = useApp((s) => s.settings);
   const [state, setState] = useState<{ loading: boolean; linksSupported: boolean }>({ loading: true, linksSupported: true });
-  useEffect(() => { void loadMachines(true).then((result) => setState({ loading: false, linksSupported: result?.linksSupported ?? false })); }, []);
+  const [cluster, setCluster] = useState<ClusterState | null>(null);
+  const [access, setAccess] = useState<AccessState | null>(null);
+  const [wizard, setWizard] = useState<{ goal: ConnectionKind | null } | null>(null);
+  const reloadCluster = () => void api.clusterStatus().then(setCluster).catch(() => {});
+  const reloadAccess = () => void api.access().then(setAccess).catch(() => setAccess(null));
+  useEffect(() => {
+    void loadMachines(true).then((result) => setState({ loading: false, linksSupported: result?.linksSupported ?? false }));
+    reloadCluster();
+    reloadAccess();
+  }, []);
   const list = machines ?? [];
   return <>
     <p className="mb-4 text-[13px] text-muted">T3 machine linking lets Bots run coding work and move threads between connected computers. This list also shows machines discovered on Tailscale.</p>
+    <div className="mb-4 flex flex-wrap items-center gap-2">
+      <Pill onClick={() => setWizard({ goal: null })}><Compass size={14} aria-hidden="true" />Guided setup</Pill>
+      <span className="text-[12.5px] text-muted">Step by step, with live checks on each device.</span>
+    </div>
+    <ConnectionTypes access={access} machines={machines} cluster={cluster} onSetUp={(goal) => setWizard({ goal })} />
     {!state.loading && !state.linksSupported && <div role="note" className="mb-4 rounded-xl bg-active p-3.5 text-[13px] text-muted">This T3 Code doesn't share its linked machines (it needs T3 Code 0.1.9 or later). Machines in T3_ENVIRONMENTS_FILE still work.</div>}
-    <Group title="Machines">
+    <Group title={<TitleWithHelp topic="machineLinking">Machines</TitleWithHelp>}>
       {machines === null ? <div role="status" className="grid h-20 place-items-center"><Spinner /></div> : list.map((machine) => <MachineRow key={machine.environmentId} machine={machine} />)}
       {machines !== null && list.length === 1 && <div className="px-5 py-3.5 text-[12.5px] text-muted">No other machines yet. Link one in T3 Code (Settings → Connections → Linked environments) and it shows up here.</div>}
     </Group>
-    <Group title="Where coding work runs">
+    <Group title={<TitleWithHelp topic="codingWork">Where coding work runs</TitleWithHelp>}>
       <CodingWorkRows inSettings value={settings?.codingWork ?? null} machines={list} onChange={(codingWork) => void save({ codingWork })} />
     </Group>
-    <ClusterSyncGroup machines={list} />
-    <p className="text-[12.5px] text-muted">Each Bot can choose differently in its details. Full-access T3 links connect directly in one click; manual pairing codes from <code>t3 auth pairing create</code> still work too.</p>
+    <ClusterSyncGroup machines={list} cluster={cluster} reload={reloadCluster} />
+    <p className="text-[12.5px] text-muted">Each Bot can choose differently in its details. Full-access T3 links connect directly in one click; manual pairing codes from <code>t3 auth pairing create</code> still work too.<HelpTip topic="pairingCode" /></p>
+    {wizard && <RemoteSetupWizard initialGoal={wizard.goal} onClose={() => { setWizard(null); reloadCluster(); reloadAccess(); void loadMachines(true); }} />}
   </>;
 }

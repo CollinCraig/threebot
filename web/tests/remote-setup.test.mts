@@ -1,0 +1,525 @@
+// Remote connections help (#403, #404): the "What's this?" HelpTip, the three-connection-types comparison and
+// its "Recommended for you" pick, the guided setup's three flows with live checks, and the docs anchors they
+// link to. Real React DOM and the real store; the gateway (fetch) is a stand-in that records what it was sent.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, afterEach, beforeEach, test } from "node:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { MessageChannel } from "node:worker_threads";
+import { Window } from "happy-dom";
+import { buildOnce, domWindow, entryChunk } from "./support.mts";
+
+const channels: MessageChannel[] = [];
+globalThis.MessageChannel = class extends MessageChannel { constructor() { super(); channels.push(this); } } as typeof MessageChannel;
+const window = domWindow(new Window({ url: "http://remote.test", width: 1024, height: 768 }));
+for (const key of ["window", "document", "navigator", "location", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "PointerEvent", "localStorage", "requestAnimationFrame", "cancelAnimationFrame", "IntersectionObserver"]) Object.defineProperty(globalThis, key, { configurable: true, value: window[key as keyof typeof window] });
+globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+window.HTMLElement.prototype.getClientRects = function (this: HTMLElement) { return (this.hidden ? [] : [{ width: 32, height: 32 }]) as unknown as DOMRectList; };
+class NoSocket { readyState = 0; send() {} close() {} }
+Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: NoSocket });
+
+const src = fileURLToPath(new URL("../src/", import.meta.url));
+const repo = fileURLToPath(new URL("../../", import.meta.url));
+const bundle = await buildOnce({
+  configFile: false, logLevel: "silent", define: { "process.env.NODE_ENV": '"development"' },
+  plugins: [{ name: "remote-setup-tests", resolveId: (id) => id.endsWith("virtual:remote-setup") ? "\0remote-setup" : undefined,
+    load: (id) => id === "\0remote-setup" ? `
+      export { createElement, act } from "react";
+      export { createRoot } from "react-dom/client";
+      export { HelpTip, placePopover } from ${JSON.stringify(`${src}components/HelpTip.tsx`)};
+      export { ConnectionTypes } from ${JSON.stringify(`${src}components/ConnectionTypes.tsx`)};
+      export { RemoteSetupWizard } from ${JSON.stringify(`${src}components/RemoteSetupWizard.tsx`)};
+      export { MachinesPane } from ${JSON.stringify(`${src}components/MachinesPane.tsx`)};
+      export { RemoteAccessPane } from ${JSON.stringify(`${src}components/RemoteAccessPane.tsx`)};
+      export { MobileDialog } from ${JSON.stringify(`${src}components/MobileDialog.tsx`)};
+      export { Modal } from ${JSON.stringify(`${src}components/ui.tsx`)};
+      export * as setup from ${JSON.stringify(`${src}lib/remoteSetup.ts`)};
+      export { useApp } from ${JSON.stringify(`${src}store.ts`)};` : undefined }],
+  ssr: { noExternal: true }, build: { ssr: "virtual:remote-setup", write: false },
+});
+const temp = await mkdtemp(join(tmpdir(), "bot-remote-setup-tests-"));
+const file = join(temp, "test.mjs");
+await writeFile(file, entryChunk(bundle).code);
+const { createElement: h, act, createRoot, HelpTip, placePopover, ConnectionTypes, RemoteSetupWizard, MachinesPane, RemoteAccessPane, MobileDialog, Modal, setup, useApp } = await import(pathToFileURL(file).href);
+const { REMOTE_DOCS, OTHER_DOCS, HELP, PAIRING_COMMAND } = setup;
+after(async () => { for (const c of channels) { c.port1.close(); c.port2.close(); } await window.happyDOM.close(); await rm(temp, { recursive: true, force: true }); });
+
+// ---------- the gateway ----------
+type Sent = { method: string; url: string; body?: any };
+let sent: Sent[] = [];
+let gateway: (request: Sent) => unknown = () => ({});
+globalThis.fetch = (async (input: unknown, init: RequestInit = {}) => {
+  const request: Sent = { method: init.method ?? "GET", url: String(input), ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) };
+  sent.push(request);
+  try { return new Response(JSON.stringify((await gateway(request)) ?? {}), { status: 200 }); }
+  catch (error) { return new Response(JSON.stringify({ error: (error as Error).message }), { status: 409 }); }
+}) as typeof fetch;
+const writes = () => sent.filter((request) => request.method !== "GET").map((request) => [request.method, request.url, request.body]);
+
+const machine = (environmentId: string, label: string, extra = {}) => ({ environmentId, label, local: false, status: "online", lastSeenAt: null, t3Version: "0.1.9", threebotVersion: null, laptop: false, route: "linked", paired: false, lastError: null, ...extra });
+const mac = machine("env-mac", "Mac", { local: true, route: "local" });
+const access = (tailscale: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({
+  password: { set: false, fromEnv: false }, cloudflareAccess: null, landingOnly: false,
+  tunnel: { enabled: false, url: null, error: null, available: true },
+  tailscale: { installed: true, running: true, needsLogin: false, authUrl: null, dnsName: "mac.tail1.ts.net", https: true, login: "me@example.com", enabled: false, fromEnv: false, users: ["me@example.com"], ...tailscale },
+  ...extra,
+});
+const onTailnet = { enabled: true, url: "https://mac.tail1.ts.net", serving: true };
+
+let root: any, host: HTMLElement;
+beforeEach(() => {
+  sent = []; gateway = () => ({});
+  useApp.setState({ bots: {}, machines: [mac], tasks: [], threadData: {}, settings: { codingWork: null } });
+  host = document.createElement("main"); document.body.append(host); root = createRoot(host);
+});
+afterEach(async () => { await act(async () => root.unmount()); document.body.replaceChildren(); });
+const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+const render = async (element: unknown) => { await act(async () => root.render(element)); await settle(); await settle(); };
+const click = async (element: Element | null | undefined) => { assert.ok(element, "the control is there"); await act(async () => (element as HTMLElement).click()); await settle(); await settle(); };
+const byText = (selector: string, text: string) => [...document.querySelectorAll<HTMLElement>(selector)].find((element) => element.textContent?.trim() === text);
+const labelled = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+const type = async (input: HTMLInputElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
+});
+const key = (name: string) => act(async () => { window.dispatchEvent(new window.KeyboardEvent("keydown", { key: name, bubbles: true }) as unknown as Event); });
+const check = (id: string) => document.querySelector<HTMLElement>(`[data-check="${id}"]`);
+const status = (id: string) => check(id)?.getAttribute("data-status");
+const stepDocs = () => document.querySelector<HTMLAnchorElement>("[data-step-docs]");
+const device = () => document.querySelector("[data-wizard-step] [data-device]")?.textContent;
+
+// ---------- HelpTip ----------
+test("HelpTip opens a labelled popover with plain-English help and a docs link, and Escape closes it and returns focus", async () => {
+  await render(h("div", null, h("span", null, "Tailscale"), h(HelpTip, { topic: "tailscale" }), h("button", { type: "button" }, "Elsewhere")));
+  const button = labelled("What's this? Tailscale") as HTMLButtonElement;
+  assert.ok(button, "the ? button has an accessible name");
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  const controls = button.getAttribute("aria-controls")!;
+  assert.ok(controls);
+  assert.equal(document.getElementById(controls), null, "the popover isn't in the page while closed");
+  assert.equal(host.textContent, "TailscaleElsewhere", "a closed HelpTip adds no text");
+
+  await click(button);
+  assert.equal(button.getAttribute("aria-expanded"), "true");
+  const popover = document.getElementById(controls)!;
+  assert.ok(popover, "aria-controls points at the open popover");
+  assert.equal(popover.getAttribute("role"), "dialog");
+  assert.equal(document.getElementById(popover.getAttribute("aria-labelledby")!)?.textContent, "Tailscale");
+  assert.match(popover.textContent!, /free app that joins your own devices into a private network/);
+  const link = popover.querySelector("a")!;
+  assert.equal(link.getAttribute("href"), REMOTE_DOCS.phone);
+  assert.equal(link.getAttribute("target"), "_blank");
+  assert.equal(link.getAttribute("rel"), "noreferrer");
+  assert.match(popover.style.position || "fixed", /fixed/);
+
+  link.focus();
+  await key("Escape");
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  assert.equal(document.getElementById(controls), null);
+  assert.equal(document.activeElement, button, "focus returns to the ? button");
+});
+
+test("HelpTip closes on a click outside, toggles on its button, and offers a \"What's this?\" link variant", async () => {
+  await render(h("div", null, h(HelpTip, { title: "Join code", href: REMOTE_DOCS.twoNodes, variant: "link" }, "A one-time code."), h("p", { id: "outside" }, "Outside")));
+  const button = byText("button", "What's this?")!;
+  assert.ok(button, "the link variant reads What's this?");
+  await click(button);
+  assert.match(document.body.textContent!, /A one-time code\./);
+  await act(async () => { document.getElementById("outside")!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }) as unknown as Event); });
+  assert.equal(button.getAttribute("aria-expanded"), "false", "a click elsewhere closes it");
+  await click(button);
+  assert.equal(button.getAttribute("aria-expanded"), "true");
+  await click(button);
+  assert.equal(button.getAttribute("aria-expanded"), "false", "the button toggles it closed");
+});
+
+test("Escape in a HelpTip inside a dialog closes only the popover", async () => {
+  let closed = 0;
+  await render(h(Modal, { title: "Settings", onClose: () => { closed += 1; } }, h(HelpTip, { topic: "nodeSync" })));
+  await click(labelled("What's this? Threebot node sync & failover"));
+  assert.match(document.body.textContent!, /Bot profiles, memory, context snapshots and the encrypted Vault/);
+  await key("Escape");
+  assert.equal(closed, 0, "the dialog stays open");
+  assert.doesNotMatch(document.body.textContent!, /Bot profiles, memory, context snapshots/);
+  await key("Escape");
+  assert.equal(closed, 1, "the next Escape closes the dialog");
+});
+
+test("the popover stays inside the viewport on desktop and phone screens", () => {
+  const box = (left: number, top: number, width = 20, height = 20) => ({ left, top, width, height, right: left + width, bottom: top + height });
+  assert.deepEqual(placePopover(box(500, 100), { width: 320, height: 120 }, { width: 1024, height: 768 }), { left: 350, top: 126, width: 320, placement: "below" });
+  const bottom = placePopover(box(500, 700), { width: 320, height: 120 }, { width: 1024, height: 768 });
+  assert.equal(bottom.placement, "above", "no room below: it opens above");
+  assert.equal(bottom.top, 700 - 6 - 120);
+  const edge = placePopover(box(1000, 100), { width: 320, height: 120 }, { width: 1024, height: 768 });
+  assert.equal(edge.left, 1024 - 320 - 8, "clamped to the right edge");
+  const phone = placePopover(box(10, 100), { width: 320, height: 120 }, { width: 320, height: 640 });
+  assert.equal(phone.width, 304, "never wider than the phone screen");
+  assert.equal(phone.left, 8);
+  const tiny = placePopover(box(10, 10), { width: 300, height: 500 }, { width: 360, height: 400 });
+  assert.ok(tiny.top >= 8, "a tall popover stays on screen");
+});
+
+test("every HelpTip topic is plain English with a docs link to an existing section", () => {
+  for (const [id, topic] of Object.entries(HELP) as [string, { title: string; body: string; href?: string }][]) {
+    assert.ok(topic.title.length > 2, `${id} has a title`);
+    assert.ok(topic.body.length >= 80 && topic.body.length <= 420, `${id} has a short explanation (${topic.body.length})`);
+    if (id !== "sideChat") assert.ok(topic.href?.startsWith("https://threebot.dev/docs/"), `${id} links to threebot.dev/docs`);
+  }
+});
+
+// ---------- docs anchors ----------
+test("every docs link points at a section that exists on threebot.dev/docs", () => {
+  const urls = [...Object.values(REMOTE_DOCS), ...Object.values(OTHER_DOCS)] as string[];
+  for (const url of urls) {
+    const match = /^https:\/\/threebot\.dev\/docs\/([a-z0-9-]+)\/(?:#([a-z0-9-]+))?$/.exec(url);
+    assert.ok(match, `${url} is a threebot.dev docs URL`);
+    const page = readFileSync(`${repo}web/public/welcome/docs/${match[1]}/index.html`, "utf8");
+    if (match[2]) assert.ok(page.includes(`id="${match[2]}"`), `${url} has a matching heading`);
+  }
+  const md = readFileSync(`${repo}docs/remote-connections.md`, "utf8");
+  for (const heading of ["## The three connection types", "## Glossary", "## Walkthrough: your phone over Tailscale", "## Walkthrough: a Mac and a Windows PC", "## Walkthrough: two Threebot nodes", "## Troubleshooting", "### Threebot unreachable (HTTP 502)", "### Tailscale HTTPS certificates", "### Firewall and port checks", "### Relay vs. private address"]) {
+    assert.ok(md.includes(heading), `the guide has "${heading}"`);
+  }
+  for (const term of ["**Tailscale.**", "**Cloudflare tunnel.**", "**Gateway.**", "**Node.**", "**Join code.**", "**Pairing code.**", "**Direct vs. linked route.**"]) assert.ok(md.includes(term), `the glossary defines ${term}`);
+  for (const where of ["**On this computer**", "**On your phone:**", "**On your other computer**", "**On the primary**", "**On the joining computer**"]) assert.ok(md.includes(where), `the walkthroughs say ${where}`);
+});
+
+// ---------- the comparison and its recommendation ----------
+const remoteOn = access(onTailnet);
+test("Recommended for you follows live state", () => {
+  const recommend = setup.recommendConnection;
+  assert.equal(recommend({ access: access(), machines: [mac], cluster: null })?.kind, "remote", "nothing reaches this Threebot yet");
+  assert.equal(recommend({ access: access({}, { tunnel: { enabled: true, url: "https://x.trycloudflare.com", error: null, available: true } }), machines: [mac], cluster: null })?.kind, "machines", "a Cloudflare link counts as remote access");
+  assert.equal(recommend({ access: remoteOn, machines: [mac, machine("env-pc", "PC", { route: "direct", threebotStatus: "detected", threebotUrl: "https://pc.tail1.ts.net" })], cluster: { enabled: true, peers: [] } })?.kind, "nodes", "another Threebot that doesn't sync yet");
+  assert.equal(recommend({ access: remoteOn, machines: [mac, machine("env-pc", "PC")], cluster: { enabled: true, peers: [] } })?.kind, "machines", "a linked computer that isn't direct");
+  assert.equal(recommend({ access: remoteOn, machines: [mac], cluster: { enabled: true, peers: [] } })?.kind, "machines", "remote access is on and no other computer yet");
+  assert.equal(recommend({ access: remoteOn, machines: [mac, machine("env-pc", "PC", { route: "direct", threebotStatus: "detected" })], cluster: { enabled: true, peers: [{ label: "PC", url: "https://pc", lastSyncedAt: null, lastError: null }] } }), null, "everything set up: no badge");
+  assert.equal(recommend({ access: null, machines: null, cluster: null }), null, "nothing known yet");
+  assert.equal(recommend({ access: {} as any, machines: null, cluster: null }), null, "an unexpected answer is treated as unknown");
+});
+
+test("the comparison shows three scannable cards, badges the recommendation and starts its setup", async () => {
+  const picked: string[] = [];
+  await render(h(ConnectionTypes, { access: access(), machines: [mac], cluster: null, onSetUp: (kind: string) => picked.push(kind) }));
+  const cards = [...host.querySelectorAll<HTMLElement>("[data-connection-type]")];
+  assert.deepEqual(cards.map((card) => card.dataset.connectionType), ["remote", "machines", "nodes"]);
+  for (const card of cards) {
+    for (const term of ["What it is", "Use it when", "It needs", "You can"]) assert.match(card.textContent!, new RegExp(term));
+  }
+  assert.deepEqual(cards.map((card) => card.hasAttribute("data-recommended")), [true, false, false]);
+  assert.match(cards[0].textContent!, /Recommended for you/);
+  assert.match(cards[0].textContent!, /Nothing can open this Threebot from another device yet/);
+  assert.deepEqual(cards.map((card) => card.querySelector("a")!.getAttribute("href")), [REMOTE_DOCS.remote, REMOTE_DOCS.machines, REMOTE_DOCS.nodes]);
+  await click(labelled("Set up T3 machine linking"));
+  assert.deepEqual(picked, ["machines"]);
+});
+
+// ---------- live checks ----------
+test("live checks explain what went wrong and what to try", () => {
+  const ids = (checks: { id: string; status: string }[]) => checks.map((c) => `${c.id}:${c.status}`);
+  assert.deepEqual(ids(setup.tailscaleChecks(access({ installed: false }))), ["ts-installed:fail", "ts-running:pending", "ts-https:pending", "ts-serving:pending"]);
+  const signedOut = setup.tailscaleChecks(access({ needsLogin: true }));
+  assert.equal(signedOut[1].status, "fail");
+  assert.match(signedOut[1].problem, /signed out/);
+  const noHttps = setup.tailscaleChecks(access({ https: false }));
+  assert.equal(noHttps[2].status, "fail");
+  assert.match(noHttps[2].fix, /MagicDNS and HTTPS Certificates/);
+  assert.equal(noHttps[2].docs, REMOTE_DOCS.https);
+  assert.deepEqual(ids(setup.tailscaleChecks(remoteOn)), ["ts-installed:pass", "ts-running:pass", "ts-https:pass", "ts-serving:pass"]);
+  assert.equal(setup.tailscaleChecks(access({ enabled: true, url: "https://mac.tail1.ts.net", serving: false }))[3].status, "fail");
+  assert.equal(setup.tailscaleChecks(null, "HTTP 500")[0].status, "fail");
+
+  const [gateway502] = setup.gatewayChecks([mac, machine("env-nas", "NAS", { threebotStatus: "unreachable", threebotHttpStatus: 502, threebotUnreachableUrl: "https://nas.tail1.ts.net:8443" })]);
+  assert.equal(gateway502.status, "fail");
+  assert.match(gateway502.problem, /NAS is online, but its Threebot gateway didn't answer \(HTTP 502\) at https:\/\/nas\.tail1\.ts\.net:8443/);
+  assert.match(gateway502.problem, /forwards to a port where Threebot isn't running/);
+  assert.match(gateway502.fix, /threebot status/);
+  assert.equal(gateway502.docs, REMOTE_DOCS.http502);
+
+  const [, publicAddress] = setup.nodeAddressChecks({ enabled: true, peers: [], primaryUrl: "https://gw.example", primaryUrlAccess: "public" });
+  assert.equal(publicAddress.status, "fail");
+  assert.match(publicAddress.fix, /THREEBOT_CLUSTER_PEER_ORIGINS/);
+  assert.equal(setup.nodeAddressChecks({ enabled: false, peers: [] })[0].status, "fail");
+  const [failing] = setup.peerSyncChecks({ enabled: true, peers: [{ label: "NAS", url: "https://nas", lastSyncedAt: null, lastError: "HTTP 502" }] });
+  assert.equal(failing.status, "fail");
+  assert.match(failing.problem, /Syncing with NAS failed: HTTP 502/);
+});
+
+// ---------- the guided setup ----------
+test("guided setup starts with the goal, badging the recommended one", async () => {
+  gateway = ({ url }) => url === "/api/access" ? access() : url === "/api/cluster/status" ? { enabled: true, peers: [] } : url.startsWith("/api/machines") ? { machines: [mac], linksSupported: true } : {};
+  await render(h(RemoteSetupWizard, { onClose: () => {} }));
+  const dialog = document.querySelector('[role="dialog"]')!;
+  assert.match(dialog.textContent!, /Guided setup/);
+  assert.match(dialog.textContent!, /Step 1 · Pick your goal/);
+  const goals = [...document.querySelectorAll<HTMLElement>("[data-goal]")];
+  assert.deepEqual(goals.map((goal) => goal.textContent!.split(/Recommended for you|Remote access:|T3 machine linking:|Threebot node sync/)[0]), [
+    "Open Threebot on my phone or another browser", "Connect another computer for coding & handoffs", "Sync Bots & failover across two Threebot computers",
+  ]);
+  assert.match(goals[0].textContent!, /Recommended for you/);
+  await click(goals[1]);
+  assert.equal(document.querySelector("[data-wizard-step]")!.getAttribute("data-wizard-step"), "machines-prepare");
+  await click(byText("button", "Back"));
+  assert.ok(document.querySelector('[data-goal="remote"]'), "Back returns to the goals");
+});
+
+test("phone setup: Tailscale checks fail with fixes, turn on from the guide, then the phone step shows the address to copy", async (t) => {
+  Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+  const writeText = t.mock.method(navigator.clipboard, "writeText", async (_value: string) => {});
+  let state: any = access({ installed: false });
+  gateway = ({ method, url }) => {
+    if (url === "/api/access/tailscale" && method === "POST") state = access(onTailnet);
+    if (url.startsWith("/api/access")) return state;
+    if (url === "/api/cluster/status") return { enabled: true, peers: [] };
+    if (url.startsWith("/api/machines")) return { machines: [mac], linksSupported: true };
+    return {};
+  };
+  let closed = false;
+  await render(h(RemoteSetupWizard, { initialGoal: "remote", onClose: () => { closed = true; } }));
+  assert.equal(device(), "On this computer");
+  assert.equal(status("ts-installed"), "fail");
+  assert.match(check("ts-installed")!.textContent!, /Needs a fix/);
+  assert.match(check("ts-installed")!.textContent!, /What went wrong: Tailscale isn't installed on this computer\./);
+  assert.match(check("ts-installed")!.textContent!, /What to try: Download Tailscale/);
+  assert.equal(byText("a", "Get Tailscale")?.getAttribute("href"), "https://tailscale.com/download");
+  assert.equal(status("ts-https"), "pending");
+  assert.equal(stepDocs()!.getAttribute("href"), REMOTE_DOCS.phone);
+
+  state = access({ https: false });
+  await click(byText("button", "Check again"));
+  assert.equal(status("ts-installed"), "pass");
+  assert.equal(status("ts-https"), "fail");
+  assert.ok(byText("a", "Open Tailscale DNS settings"));
+
+  state = access();
+  await click(byText("button", "Check again"));
+  assert.equal(status("ts-serving"), "pending");
+  await click(byText("button", "Turn on Tailscale for Threebot"));
+  assert.deepEqual(writes().at(-1), ["POST", "/api/access/tailscale", { on: true }]);
+  assert.equal(status("ts-serving"), "pass");
+  await click(labelled("Copy This computer's private address"));
+  assert.deepEqual(writeText.mock.calls.at(-1)!.arguments, ["https://mac.tail1.ts.net"]);
+
+  await click(byText("button", "Next"));
+  assert.equal(device(), "On your phone");
+  assert.equal(status("phone-address"), "pass");
+  assert.ok(labelled("QR code for https://mac.tail1.ts.net"));
+  assert.match(document.querySelector("[data-wizard-step]")!.textContent!, /Install Tailscale on your phone and sign in with the same account/);
+  assert.ok(document.querySelector('[data-copy-value="Address to open on your phone"] [data-device="phone"]'));
+  assert.equal(stepDocs()!.getAttribute("href"), REMOTE_DOCS.phone);
+  await click(byText("button", "Done"));
+  assert.equal(closed, true);
+});
+
+test("phone setup falls back to a Cloudflare link: password first, then the link", async () => {
+  let state: any = access({ installed: false });
+  gateway = ({ method, url, body }) => {
+    if (url === "/api/access/password" && method === "PUT") state = { ...state, password: { set: Boolean(body.password), fromEnv: false } };
+    if (url === "/api/access/tunnel" && method === "POST") state = { ...state, tunnel: { enabled: true, url: "https://quiet-river.trycloudflare.com", error: null, available: true } };
+    if (url.startsWith("/api/access")) return state;
+    if (url === "/api/cluster/status") return { enabled: true, peers: [] };
+    if (url.startsWith("/api/machines")) return { machines: [mac], linksSupported: true };
+    return {};
+  };
+  await render(h(RemoteSetupWizard, { initialGoal: "remote", onClose: () => {} }));
+  await click(byText("button", "Use a Cloudflare link instead"));
+  assert.equal(stepDocs()!.getAttribute("href"), REMOTE_DOCS.cloudflare);
+  assert.equal(status("cf-password"), "pending");
+  await type(labelled("Threebot password") as HTMLInputElement, "correct horse");
+  await click(byText("button", "Save password"));
+  assert.deepEqual(writes().at(-1), ["PUT", "/api/access/password", { password: "correct horse" }]);
+  assert.equal(status("cf-password"), "pass");
+  await click(byText("button", "Turn on Cloudflare link"));
+  assert.deepEqual(writes().at(-1), ["POST", "/api/access/tunnel", { on: true }]);
+  assert.equal(status("cf-link"), "pass");
+  await click(byText("button", "Next"));
+  assert.match(document.querySelector("[data-wizard-step]")!.textContent!, /Sign in with your Threebot password/);
+  assert.match(document.querySelector("[data-wizard-step]")!.textContent!, /changes when Threebot restarts/);
+});
+
+test("machine linking: per-device steps, live link checks, one-click Connect, the pairing command and where coding work runs", async (t) => {
+  Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+  const writeText = t.mock.method(navigator.clipboard, "writeText", async (_value: string) => {});
+  let peers: any[] = [];
+  gateway = ({ method, url, body }) => {
+    if (url === "/api/machines/env-pc/auto-pair") { peers = [machine("env-pc", "Windows PC", { route: "direct", paired: false })]; return { environmentId: "env-pc", baseUrl: "https://pc" }; }
+    if (url.startsWith("/api/machines")) return { machines: [mac, ...peers], linksSupported: true };
+    if (url === "/api/settings" && method === "PUT") return { codingWork: body.codingWork };
+    if (url.startsWith("/api/access")) return access(onTailnet);
+    if (url === "/api/cluster/status") return { enabled: true, peers: [] };
+    return {};
+  };
+  await render(h(RemoteSetupWizard, { initialGoal: "machines", onClose: () => {} }));
+  assert.equal(device(), "On your other computer");
+  assert.match(document.querySelector("[data-wizard-step]")!.textContent!, /Install and open T3 Code/);
+  assert.equal(stepDocs()!.getAttribute("href"), REMOTE_DOCS.macWindows);
+
+  await click(byText("button", "Next"));
+  assert.equal(device(), "On this computer");
+  assert.match(document.querySelector("[data-wizard-step]")!.textContent!, /Settings → Connections → Linked environments/);
+  assert.equal(status("peer-found"), "pending");
+  peers = [machine("env-pc", "Windows PC", { status: "asleep", canAutoPair: true })];
+  await click(byText("button", "Check again"));
+  assert.equal(status("peer-found"), "pass");
+  assert.equal(status("peer-online"), "fail");
+  assert.match(check("peer-online")!.textContent!, /What to try: Wake the other computer/);
+  peers = [machine("env-pc", "Windows PC", { canAutoPair: true })];
+  await click(byText("button", "Check again"));
+  assert.equal(status("peer-online"), "pass");
+
+  await click(byText("button", "Next"));
+  assert.equal(stepDocs()!.getAttribute("href"), REMOTE_DOCS.pairing);
+  assert.equal(status("peer-direct"), "pending");
+  assert.match(document.querySelector('[data-wizard-machine="env-pc"]')!.textContent!, /Through T3's link/);
+  const command = document.querySelector<HTMLElement>('[data-copy-value="Command for a pairing code"]')!;
+  assert.equal(command.querySelector("[data-device]")!.textContent, "On your other computer");
+  assert.match(command.textContent!, new RegExp(PAIRING_COMMAND));
+  await click(labelled("Copy Command for a pairing code"));
+  assert.deepEqual(writeText.mock.calls.at(-1)!.arguments, [PAIRING_COMMAND]);
+  await click(byText("button", "Connect"));
+  assert.ok(writes().some(([method, path]) => method === "POST" && path === "/api/machines/env-pc/auto-pair"));
+  await click(byText("button", "Check again"));
+  assert.equal(status("peer-direct"), "pass");
+
+  await click(byText("button", "Next"));
+  assert.equal(status("coding-work"), "pending");
+  await click(byText("button", "Use Windows PC for coding work"));
+  assert.deepEqual(writes().at(-1), ["PUT", "/api/settings", { codingWork: { preferred: { environmentId: "env-pc", label: "Windows PC" }, fallback: { environmentId: "local", label: "This machine" } } }]);
+  assert.equal(status("coding-work"), "pass");
+  assert.ok(byText("button", "Done"), "the last step finishes the guide");
+});
+
+test("node sync: private address check, join code with copyable values, HTTP 502 explained, and joining from here", async () => {
+  let cluster: any = { enabled: true, peers: [], primaryUrl: "https://nas.tail1.ts.net:8443", primaryUrlAccess: "private" };
+  let others: any[] = [machine("env-lap", "Laptop", { threebotStatus: "unreachable", threebotHttpStatus: 502, threebotUnreachableUrl: "https://laptop.tail1.ts.net:8443" })];
+  gateway = ({ url, body }) => {
+    if (url === "/api/cluster/status") return cluster;
+    if (url === "/api/cluster/join-code") return { code: "TB-ABCDEF-123456-ZYXWVU", expiresAt: "2026-12-15T12:00:00.000Z", clusterId: "c1", primaryUrl: cluster.primaryUrl, primaryUrlAccess: "private" };
+    if (url === "/api/cluster/join") {
+      cluster = { ...cluster, peers: [{ id: "nas", label: "NAS", url: body.peerUrl, lastSyncedAt: null, lastError: null }] };
+      return { clusterId: "c1", peer: { id: "nas", label: "NAS", url: body.peerUrl }, synced: { pulled: 3, pushed: 1 } };
+    }
+    if (url.startsWith("/api/machines")) return { machines: [mac, ...others], linksSupported: true };
+    if (url.startsWith("/api/access")) return access(onTailnet);
+    return {};
+  };
+  await render(h(RemoteSetupWizard, { initialGoal: "nodes", onClose: () => {} }));
+  assert.equal(device(), "On both computers");
+  assert.equal(status("cluster"), "pass");
+  assert.equal(status("node-address"), "pass");
+  assert.equal(stepDocs()!.getAttribute("href"), REMOTE_DOCS.twoNodes);
+
+  await click(byText("button", "Next"));
+  assert.equal(device(), "On this computer (the primary)");
+  assert.equal(status("gateway"), "fail");
+  assert.match(check("gateway")!.textContent!, /Laptop is online, but its Threebot gateway didn't answer \(HTTP 502\)/);
+  assert.equal(check("gateway")!.querySelector("a")!.getAttribute("href"), REMOTE_DOCS.http502);
+  assert.equal(status("join-code"), "pending");
+  await click(byText("button", "Generate join code"));
+  assert.deepEqual(writes().at(-1), ["POST", "/api/cluster/join-code", {}]);
+  assert.equal(status("join-code"), "pass");
+  assert.match(document.querySelector('[data-copy-value="Join code"]')!.textContent!, /TB-ABCDEF-123456-ZYXWVU/);
+  assert.match(document.querySelector('[data-copy-value="Primary node\'s address"]')!.textContent!, /nas\.tail1\.ts\.net:8443/);
+  others = [machine("env-lap", "Laptop", { threebotStatus: "detected", threebotUrl: "https://laptop.tail1.ts.net:8443", threebotVersion: "0.1.57" })];
+  await click(byText("button", "Check again"));
+  assert.equal(status("gateway"), "pass");
+
+  await click(byText("button", "Next"));
+  assert.equal(device(), "On your other computer");
+  assert.equal(status("peer-sync"), "pending");
+  assert.match(document.querySelector("[data-wizard-step]")!.textContent!, /Join from the computer whose Vault is still empty/);
+  await click(byText("button", "Is this the computer that joins? Join from here"));
+  await click(byText("button", "Laptop · https://laptop.tail1.ts.net:8443"));
+  assert.equal((labelled("Primary node's address") as HTMLInputElement).value, "https://laptop.tail1.ts.net:8443");
+  await type(labelled("Primary node's address") as HTMLInputElement, "https://nas.tail1.ts.net:8443");
+  await type(labelled("Join code from the primary") as HTMLInputElement, "TB-ABCDEF-123456-ZYXWVU");
+  await click(byText("button", "Join"));
+  assert.deepEqual(writes().find(([, path]) => path === "/api/cluster/join"), ["POST", "/api/cluster/join", { peerUrl: "https://nas.tail1.ts.net:8443", code: "TB-ABCDEF-123456-ZYXWVU" }]);
+  assert.equal(status("peer-sync"), "pass");
+  assert.ok(byText("button", "Sync now"));
+});
+
+test("node sync without a private address sends you to remote access first", async () => {
+  gateway = ({ url }) => {
+    if (url === "/api/cluster/status") return { enabled: true, peers: [], primaryUrl: null };
+    if (url.startsWith("/api/machines")) return { machines: [mac], linksSupported: true };
+    if (url.startsWith("/api/access")) return access();
+    return {};
+  };
+  await render(h(RemoteSetupWizard, { initialGoal: "nodes", onClose: () => {} }));
+  assert.equal(status("node-address"), "fail");
+  assert.match(check("node-address")!.textContent!, /Turn on Tailscale in Settings → Remote access/);
+  await click(byText("button", "Set up remote access first"));
+  assert.equal(document.querySelector("[data-wizard-step]")!.getAttribute("data-wizard-step"), "remote-tailscale");
+});
+
+test("every step of every flow says which device and links to its section of the guide", async () => {
+  gateway = ({ url }) => url === "/api/cluster/status" ? { enabled: true, peers: [] } : url.startsWith("/api/machines") ? { machines: [mac], linksSupported: true } : url.startsWith("/api/access") ? access() : {};
+  for (const [goal, count] of [["remote", 2], ["machines", 4], ["nodes", 3]] as const) {
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render(h(RemoteSetupWizard, { initialGoal: goal, onClose: () => {} }));
+    for (let index = 0; index < count; index += 1) {
+      assert.match(device() ?? "", /^On (this computer|your other computer|your phone|both computers)/, `${goal} step ${index + 1} names its device`);
+      assert.ok(stepDocs()!.getAttribute("href")!.startsWith(REMOTE_DOCS.guide), `${goal} step ${index + 1} links the guide`);
+      assert.match(document.body.textContent!, new RegExp(`Step ${index + 2} of ${count + 1}`));
+      if (index < count - 1) await click(byText("button", "Next"));
+    }
+  }
+});
+
+// ---------- the panes ----------
+test("Settings → Machines shows the comparison, a Guided setup button and What's this? help", async () => {
+  gateway = ({ url }) => {
+    if (url.startsWith("/api/machines")) return { machines: [mac, machine("env-pc", "PC")], linksSupported: true };
+    if (url === "/api/cluster/status") return { enabled: true, peers: [], primaryUrl: "https://mac.tail1.ts.net" };
+    if (url.startsWith("/api/access")) return access(onTailnet);
+    return {};
+  };
+  await render(h(MachinesPane, { save: async () => true }));
+  for (const topic of ["machineLinking", "codingWork", "nodeSync", "route", "pairingCode"]) assert.ok(host.querySelector(`[data-help-topic="${topic}"]`), `${topic} help`);
+  assert.equal(host.querySelector('[data-connection-type="machines"]')!.hasAttribute("data-recommended"), true, "a linked, not direct computer recommends linking");
+  await click(labelled("Set up T3 machine linking"));
+  assert.equal(document.querySelector("[data-wizard-step]")!.getAttribute("data-wizard-goal"), "machines");
+  await click(labelled("Close"));
+  assert.equal(document.querySelector("[data-wizard-step]"), null);
+  await click(byText("button", "Guided setup"));
+  assert.ok(document.querySelector('[data-wizard-goal="pick"]'));
+  await click(byText("button", "Close"));
+  await click(byText("button", "Join another node"));
+  assert.match(host.querySelector("form")!.textContent!, /You’re on the computer that joins/);
+  assert.match(host.querySelector("form")!.textContent!, /codes work once, for 10 minutes/);
+});
+
+test("Settings → Remote access explains each option and opens the guided setup for phone access", async () => {
+  gateway = ({ url }) => url.startsWith("/api/access") ? access(onTailnet) : url === "/api/cluster/status" ? { enabled: true, peers: [] } : url.startsWith("/api/machines") ? { machines: [mac], linksSupported: true } : {};
+  await render(h(RemoteAccessPane));
+  for (const topic of ["tailscale", "password", "cloudflareLink", "cloudflareAccess", "connectionTypes"]) assert.ok(host.querySelector(`[data-help-topic="${topic}"]`), `${topic} help`);
+  assert.equal(byText("a", "Guide")?.getAttribute("href"), OTHER_DOCS.cloudflareAccess, "Cloudflare Access links the threebot.dev guide");
+  await click(labelled("What's this? Cloudflare Access"));
+  assert.equal(byText("a", "Read the guide")!.getAttribute("href"), OTHER_DOCS.cloudflareAccess);
+  await click(byText("button", "Guided setup"));
+  assert.equal(document.querySelector("[data-wizard-step]")!.getAttribute("data-wizard-step"), "remote-tailscale");
+  await click(labelled("Close"));
+  await click(byText("button", "Compare connection types"));
+  assert.equal(useApp.getState().settingsPane, "machines");
+});
+
+test("Get Threebot for mobile says what it needs, where to find it, what happens next and what to do if it fails", async () => {
+  gateway = () => access();
+  useApp.setState({ dialog: "mobile" });
+  await render(h(MobileDialog));
+  const text = document.querySelector('[role="dialog"]')!.textContent!;
+  assert.match(text, /Your phone needs an https address that reaches this computer/);
+  assert.match(text, /Where: Both options are switched on in Settings → Remote access on this computer/);
+  assert.match(text, /What happens next: Come back here and a QR code appears/);
+  assert.match(text, /If it fails:/);
+  assert.equal(byText("a", "step-by-step guide")!.getAttribute("href"), REMOTE_DOCS.phone);
+  assert.ok(document.querySelector('[data-help-topic="tailscale"]'));
+  assert.ok(document.querySelector('[data-help-topic="cloudflareLink"]'));
+});

@@ -12,6 +12,7 @@ import {
 import type { Provider } from "../lib/types";
 import { useT3Features } from "../lib/t3Extensions";
 import { useT } from "../i18n";
+import { HelpTip } from "./HelpTip";
 
 export type { RoutineAdvanced } from "../../../shared/routine-advanced.mts";
 export const EMPTY_ROUTINE_ADVANCED: RoutineAdvanced = { fallbackModels: [], gateScript: null };
@@ -53,7 +54,7 @@ export function RoutineAdvancedFields({ value, onChange, providers, primary, isW
     <div className="space-y-4" data-routine-advanced>
       {showFallbacks && (
         <fieldset className="space-y-2">
-          <legend className="text-[13px] font-medium">{t("routine.fallback.title")}</legend>
+          <legend className="inline-flex items-center text-[13px] font-medium">{t("routine.fallback.title")}<HelpTip topic="fallbackModels" /></legend>
           <p className="text-[12px] text-muted">{t("routine.fallback.desc", { models: MAX_FALLBACK_MODELS, providers: MAX_FALLBACK_FAMILIES })}</p>
           {value.fallbackModels.map((ref, index) => (
             <div key={`${keyOf(ref)}-${index}`} className="flex items-center gap-1">
@@ -89,7 +90,7 @@ export function RoutineAdvancedFields({ value, onChange, providers, primary, isW
 
       {showGate && (
         <fieldset className="space-y-2">
-          <legend className="text-[13px] font-medium">Gate script</legend>
+          <legend className="inline-flex items-center text-[13px] font-medium">Gate script<HelpTip topic="gateScript" /></legend>
           <p className="text-[12px] text-muted" id={`${id}-gate-help`}>
             Runs in the routine&apos;s worktree or project folder before each scheduled run (not manual tests or webhooks).
             Exit 0 to start the routine; any non-zero exit skips it at 0 tokens.

@@ -1,0 +1,429 @@
+// Plain-English help for Threebot's connection types: docs links, the "Recommended for you" pick and the
+// live checks the guided setup runs. Pure functions over what the gateway already reports (api.access(),
+// api.machines(), api.clusterStatus()), so the panes, the wizard and the tests share one source of truth.
+import type { AccessState } from "./api";
+import type { Machine } from "./types";
+
+export const DOCS_ORIGIN = "https://threebot.dev/docs";
+
+/** A page (and optional section) on threebot.dev/docs. Anchors match the ids sync-docs.mts gives headings. */
+export function docsUrl(slug: string, anchor?: string) {
+  return `${DOCS_ORIGIN}/${slug}/${anchor ? `#${anchor}` : ""}`;
+}
+
+const guide = (anchor?: string) => docsUrl("remote-connections", anchor);
+
+/** Sections of docs/remote-connections.md the app links to. */
+export const REMOTE_DOCS = {
+  guide: guide(),
+  types: guide("the-three-connection-types"),
+  remote: guide("1-remote-access"),
+  machines: guide("2-t3-machine-linking"),
+  nodes: guide("3-threebot-node-sync-failover"),
+  glossary: guide("glossary"),
+  wizard: guide("guided-setup-in-the-app"),
+  phone: guide("walkthrough-your-phone-over-tailscale"),
+  cloudflare: guide("fallback-a-cloudflare-link"),
+  failoverUrl: guide("shared-failover-url"),
+  macWindows: guide("walkthrough-a-mac-and-a-windows-pc"),
+  pairing: guide("direct-pairing-with-a-code"),
+  twoNodes: guide("walkthrough-two-threebot-nodes"),
+  troubleshooting: guide("troubleshooting"),
+  http502: guide("threebot-unreachable-http-502"),
+  https: guide("tailscale-https-certificates"),
+  firewall: guide("firewall-and-port-checks"),
+  relay: guide("relay-vs-private-address"),
+  joinCode: guide("join-code-rejected-or-expired"),
+  linkedRoute: guide("machine-stays-on-the-linked-route"),
+} as const;
+
+/** Every docs section a HelpTip or wizard step can point at, outside the remote-connections guide. */
+export const OTHER_DOCS = {
+  phoneAccess: docsUrl("phone-access"),
+  cloudflareAccess: docsUrl("cloudflare-access"),
+  vault: docsUrl("architecture", "vault"),
+  gateScripts: docsUrl("routines", "zero-token-gate-scripts"),
+  fallbackModels: docsUrl("routines", "fallback-model-chains"),
+  backupModel: docsUrl("routines", "backup-model-for-bots"),
+  apps: docsUrl("mcp", "settings-apps"),
+} as const;
+
+export type HelpTopic = { title: string; body: string; href?: string };
+
+/**
+ * The "What's this?" text across the app. Each entry is short, non-technical and defines its own jargon,
+ * so a HelpTip makes sense even when it's the first one someone opens.
+ */
+export const HELP = {
+  connectionTypes: {
+    title: "Three ways to connect",
+    body: "Remote access opens this Threebot from your phone or another browser. T3 machine linking lets Bots do coding work on another computer that runs T3 Code. Threebot node sync keeps your Bots, memory and Vault the same on two computers that both run Threebot, so one can take over when the other is off.",
+    href: REMOTE_DOCS.types,
+  },
+  tailscale: {
+    title: "Tailscale",
+    body: "Tailscale is a free app that joins your own devices into a private network (a \"tailnet\"). Turning it on here gives this Threebot a fixed https address that only devices signed in to your Tailscale account can open. Install it on this computer and your phone with the same account.",
+    href: REMOTE_DOCS.phone,
+  },
+  tailscaleService: {
+    title: "Shared failover URL",
+    body: "One permanent address shared by two or more computers that run Threebot. Tailscale sends you to whichever one is up, so your phone keeps working when one computer is off. Tailscale calls this a \"Service\", and only tagged machines (set in the Tailscale admin console) can host one.",
+    href: REMOTE_DOCS.failoverUrl,
+  },
+  cloudflareLink: {
+    title: "Cloudflare link",
+    body: "A Cloudflare tunnel gives this computer a public https address without opening ports on your router. It works from any network with no account, but anyone with the link sees your sign-in page, so it needs a password. The address changes every time Threebot restarts.",
+    href: REMOTE_DOCS.cloudflare,
+  },
+  password: {
+    title: "Threebot password",
+    body: "The password guards public links such as a Cloudflare link: anyone who opens the link has to enter it first. Tailscale links don't need it, because only your own devices can reach them. Changing it signs out every other device.",
+    href: REMOTE_DOCS.cloudflare,
+  },
+  cloudflareAccess: {
+    title: "Cloudflare Access",
+    body: "Puts Threebot on your own domain, such as bot.example.com, and asks for a Google sign-in instead of a password. Only the email addresses you list can open it. It takes about 15 minutes to set up in Cloudflare and Google.",
+    href: OTHER_DOCS.cloudflareAccess,
+  },
+  machineLinking: {
+    title: "T3 machine linking",
+    body: "Connects T3 Code on this computer to T3 Code on another one, such as a Mac and a Windows PC. Bots can then run repos, builds and tests there, and you can move threads between them. You link machines in T3 Code under Settings → Connections → Linked environments.",
+    href: REMOTE_DOCS.machines,
+  },
+  route: {
+    title: "Direct vs. linked route",
+    body: "How Threebot reaches another computer. \"Through T3's link\" (linked) relays through T3 Code: Threebot can read and message threads there. \"Direct\" is Threebot's own connection: live threads, files, MCP servers and handoffs all work. Choose Connect, or Pair with a code, to go direct.",
+    href: REMOTE_DOCS.machines,
+  },
+  codingWork: {
+    title: "Where coding work runs",
+    body: "Picks the computer Bots use for coding work: cloning repos, building and running tests. If that computer is asleep or offline, the work goes to the fallback instead. Each Bot can override this in its details.",
+    href: REMOTE_DOCS.macWindows,
+  },
+  pairingCode: {
+    title: "Pairing code",
+    body: "A one-time code that gives Threebot a direct connection to T3 Code on another computer. On that computer, open a terminal and run t3 auth pairing create, then paste the code here. It's different from a node join code.",
+    href: REMOTE_DOCS.pairing,
+  },
+  nodeSync: {
+    title: "Threebot node sync & failover",
+    body: "Connects two computers that both run Threebot (two \"nodes\"). They copy Bot profiles, memory, context snapshots and the encrypted Vault to each other, so either one can run your Bots, and one takes over when the other is off. This is separate from T3 machine linking.",
+    href: REMOTE_DOCS.nodes,
+  },
+  joinCode: {
+    title: "Join code",
+    body: "A one-time code made on the primary node. On the other computer, open Join another node and enter it together with the primary's address. It works once and expires after 10 minutes, so make a new one if joining fails.",
+    href: REMOTE_DOCS.twoNodes,
+  },
+  primaryAddress: {
+    title: "Primary address",
+    body: "The https address the other computer uses to reach this Threebot, usually its Tailscale address. It has to be private (only your devices can reach it) unless you allow a public one on purpose. If none shows, turn on Tailscale in Remote access first.",
+    href: REMOTE_DOCS.relay,
+  },
+  gateway: {
+    title: "Threebot gateway",
+    body: "The Threebot server on a computer (what threebot up starts). \"Threebot unreachable (HTTP 502)\" means the computer is online but its gateway didn't answer, usually because Threebot stopped or Tailscale points at an old port. Restart Threebot on that computer, then check again.",
+    href: REMOTE_DOCS.http502,
+  },
+  vault: {
+    title: "Vault",
+    body: "An encrypted store for logins, API tokens and contact details that all your Bots share. Bots can type a saved password into a website without ever seeing it. It's saved encrypted on this computer, and on your other Threebot if you set up node sync.",
+    href: OTHER_DOCS.vault,
+  },
+  gateScript: {
+    title: "Gate script",
+    body: "A small shell script that runs before each scheduled run and decides whether the routine is worth starting. Exit 0 to run; any other exit skips the run without using any AI tokens. Handy for \"only run when something changed\".",
+    href: OTHER_DOCS.gateScripts,
+  },
+  fallbackModels: {
+    title: "Fallback models",
+    body: "Backup models tried in order when the routine's own model is out of usage, rate limited or down, so a scheduled run still happens. You can mix providers, such as Claude then GPT.",
+    href: OTHER_DOCS.fallbackModels,
+  },
+  backupModel: {
+    title: "Backup model",
+    body: "A second model your Bots switch to when their own model is out of usage or unavailable, so a reply still arrives. Turn it off to have Bots wait instead.",
+    href: OTHER_DOCS.backupModel,
+  },
+  apps: {
+    title: "Apps & MCP servers",
+    body: "Apps give your Bots tools, such as reading your calendar or searching GitHub. Most apps are MCP servers: small programs that speak a standard tool protocol (Model Context Protocol). Some sign in with your account the first time a Bot uses them.",
+    href: OTHER_DOCS.apps,
+  },
+  sideChat: {
+    title: "Side chat",
+    body: "A quick conversation off to the side of a Bot's main chat, for a question or a detour that shouldn't clutter it. Bring back sends the side chat's answer into your next message to the Bot.",
+  },
+} as const satisfies Record<string, HelpTopic>;
+
+export type HelpTopicId = keyof typeof HELP;
+
+// ---------- the three connection types ----------
+
+export type ConnectionKind = "remote" | "machines" | "nodes";
+
+export type ClusterState = {
+  enabled: boolean;
+  peers: Array<{ id?: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null }>;
+  primaryUrl?: string | null;
+  primaryUrlAccess?: "private" | "public" | "unverified" | null;
+};
+
+export type ConnectionType = {
+  kind: ConnectionKind;
+  title: string;
+  /** The wizard's goal for this type, in the user's own words. */
+  goal: string;
+  what: string;
+  when: string;
+  needs: string;
+  can: string;
+  docs: string;
+};
+
+export const CONNECTION_TYPES: readonly ConnectionType[] = [
+  {
+    kind: "remote",
+    title: "Remote access",
+    goal: "Open Threebot on my phone or another browser",
+    what: "A web address for this Threebot that works away from this computer.",
+    when: "You want your Bots on your phone or another browser.",
+    needs: "Tailscale on this computer and your phone, or a password for a Cloudflare link.",
+    can: "Chat, approve requests and get push notifications from anywhere.",
+    docs: REMOTE_DOCS.remote,
+  },
+  {
+    kind: "machines",
+    title: "T3 machine linking",
+    goal: "Connect another computer for coding & handoffs",
+    what: "A connection between two computers that both run T3 Code, such as a Mac and a Windows PC.",
+    when: "You want Bots to code, build and test on another computer.",
+    needs: "T3 Code on both computers, linked in T3 Code or paired with a code.",
+    can: "Pick where coding work runs and move threads between computers.",
+    docs: REMOTE_DOCS.machines,
+  },
+  {
+    kind: "nodes",
+    title: "Threebot node sync & failover",
+    goal: "Sync Bots & failover across two Threebot computers",
+    what: "A sync partnership between two computers that both run Threebot.",
+    when: "You want the same Bots on two computers, and one to take over when the other is off.",
+    needs: "Threebot on both computers, each with a private https address (usually Tailscale).",
+    can: "Keep Bot profiles, memory, context snapshots and the encrypted Vault in sync.",
+    docs: REMOTE_DOCS.nodes,
+  },
+];
+
+/** Whether anything can open this Threebot from another device. `null` while the state is unknown. */
+export function remoteAccessOn(access: AccessState | null | undefined): boolean | null {
+  if (!access || typeof access !== "object" || !access.tailscale) return null;
+  const ts = access.tailscale;
+  const tailscale = Boolean((ts.enabled || ts.fromEnv) && ts.url && ts.serving !== false);
+  const tunnel = Boolean(access.tunnel?.enabled && access.tunnel.url);
+  return tailscale || tunnel || Boolean(access.cloudflareAccess);
+}
+
+export type Recommendation = { kind: ConnectionKind; reason: string };
+
+/**
+ * "Recommended for you", from live state: remote access first while nothing reaches this Threebot, then
+ * whichever of linking or node sync the machines already on the network are ready for.
+ */
+export function recommendConnection({ access, machines, cluster }: {
+  access: AccessState | null | undefined; machines: Machine[] | null | undefined; cluster: ClusterState | null | undefined;
+}): Recommendation | null {
+  const remote = remoteAccessOn(access);
+  if (remote === false) return { kind: "remote", reason: "Nothing can open this Threebot from another device yet." };
+  const others = (machines ?? []).filter((machine) => !machine.local);
+  const peers = cluster?.peers ?? [];
+  if (cluster?.enabled && peers.length === 0 && others.some((machine) => machine.threebotStatus === "detected")) {
+    return { kind: "nodes", reason: "Another computer on your network runs Threebot, but the two don't sync yet." };
+  }
+  if (others.some((machine) => machine.route === "linked" || machine.route === "none")) {
+    return { kind: "machines", reason: "A linked computer isn't connected directly yet, so files and handoffs don't work there." };
+  }
+  if (machines && others.length === 0) {
+    return remote === null ? null : { kind: "machines", reason: "Remote access is on. Next, link another computer so Bots can code there." };
+  }
+  return null;
+}
+
+// ---------- live checks ----------
+
+export type CheckStatus = "pass" | "pending" | "fail";
+export type SetupCheck = {
+  id: string;
+  label: string;
+  status: CheckStatus;
+  /** Shown under a passing or pending check. */
+  detail?: string;
+  /** For a failing check: what went wrong, in plain English. */
+  problem?: string;
+  /** For a failing or pending check: what to try next. */
+  fix?: string;
+  docs?: string;
+};
+
+const unknownAccess = (error?: string): SetupCheck => ({
+  id: "access", label: "Read this computer's remote access", status: error ? "fail" : "pending",
+  ...(error ? { problem: `Threebot couldn't read its remote access settings: ${error}`, fix: "Make sure Threebot is still running on this computer, then choose Check again." } : { detail: "Checking…" }),
+});
+
+/** Tailscale on this computer, from installed to serving this Threebot. Later checks wait on earlier ones. */
+export function tailscaleChecks(access: AccessState | null, error?: string): SetupCheck[] {
+  if (!access?.tailscale) return [unknownAccess(error)];
+  const ts = access.tailscale;
+  const checks: SetupCheck[] = [];
+  const installed = ts.installed || ts.fromEnv;
+  checks.push(installed
+    ? { id: "ts-installed", label: "Tailscale is installed on this computer", status: "pass" }
+    : { id: "ts-installed", label: "Tailscale is installed on this computer", status: "fail", problem: "Tailscale isn't installed on this computer.", fix: "Download Tailscale from tailscale.com/download, install it and sign in. Use the same account on your phone.", docs: REMOTE_DOCS.phone });
+  const running = installed && (ts.fromEnv || (ts.running !== false && !ts.needsLogin));
+  checks.push(!installed
+    ? { id: "ts-running", label: "Tailscale is signed in and running", status: "pending", detail: "Waiting for Tailscale to be installed." }
+    : running
+      ? { id: "ts-running", label: "Tailscale is signed in and running", status: "pass", ...(ts.login ? { detail: `Signed in as ${ts.login}.` } : {}) }
+      : ts.needsLogin
+        ? { id: "ts-running", label: "Tailscale is signed in and running", status: "fail", problem: "Tailscale is signed out on this computer.", fix: "Open Tailscale and sign in, with the same account you'll use on your phone.", docs: REMOTE_DOCS.phone }
+        : { id: "ts-running", label: "Tailscale is signed in and running", status: "fail", problem: ts.error?.trim() ? `Threebot couldn't reach Tailscale: ${ts.error.trim()}` : "Tailscale isn't running on this computer.", fix: "Start the Tailscale app (on Linux: sudo systemctl start tailscaled), then choose Check again.", docs: REMOTE_DOCS.firewall });
+  checks.push(!running
+    ? { id: "ts-https", label: "HTTPS certificates are on for your tailnet", status: "pending", detail: "Waiting for Tailscale to run." }
+    : ts.fromEnv || ts.https
+      ? { id: "ts-https", label: "HTTPS certificates are on for your tailnet", status: "pass" }
+      : { id: "ts-https", label: "HTTPS certificates are on for your tailnet", status: "fail", problem: "HTTPS certificates are off, so Tailscale can't give Threebot an https address. Phones need https to install Threebot and get notifications.", fix: "In the Tailscale admin console, open DNS and turn on MagicDNS and HTTPS Certificates, then choose Check again.", docs: REMOTE_DOCS.https });
+  const ready = running && (ts.fromEnv || ts.https);
+  const serving = (ts.enabled || ts.fromEnv) && ts.url;
+  checks.push(!ready
+    ? { id: "ts-serving", label: "Threebot is on your tailnet", status: "pending", detail: "Waiting for the steps above." }
+    : serving && ts.serving !== false
+      ? { id: "ts-serving", label: "Threebot is on your tailnet", status: "pass", detail: `Your private address is ${ts.url}.` }
+      : serving
+        ? { id: "ts-serving", label: "Threebot is on your tailnet", status: "fail", problem: "Tailscale isn't serving Threebot's address right now.", fix: "Turn Tailscale off and on again in Settings → Remote access, so it points at Threebot's current port.", docs: REMOTE_DOCS.http502 }
+        : { id: "ts-serving", label: "Threebot is on your tailnet", status: "pending", detail: "Tailscale is ready. Turn it on for Threebot below." });
+  return checks;
+}
+
+/** A Cloudflare quick tunnel: a password first, then the link. */
+export function cloudflareChecks(access: AccessState | null, error?: string): SetupCheck[] {
+  if (!access?.tunnel || !access.password) return [unknownAccess(error)];
+  const tunnel = access.tunnel;
+  return [
+    access.password.set
+      ? { id: "cf-password", label: "A Threebot password is set", status: "pass" }
+      : { id: "cf-password", label: "A Threebot password is set", status: "pending", detail: "Anyone with a public link sees the sign-in page, so set a password first.", fix: "Enter a password of at least 8 characters below." },
+    !access.password.set
+      ? { id: "cf-link", label: "The Cloudflare link is running", status: "pending", detail: "Waiting for a password." }
+      : tunnel.url
+        ? { id: "cf-link", label: "The Cloudflare link is running", status: "pass", detail: `Your public address is ${tunnel.url}.` }
+        : tunnel.error
+          ? { id: "cf-link", label: "The Cloudflare link is running", status: "fail", problem: `The Cloudflare tunnel didn't start: ${tunnel.error}`, fix: "Check this computer can reach the internet on port 443, then turn the link off and on again.", docs: REMOTE_DOCS.firewall }
+          : tunnel.enabled
+            ? { id: "cf-link", label: "The Cloudflare link is running", status: "pending", detail: "Starting a fresh link…" }
+            : { id: "cf-link", label: "The Cloudflare link is running", status: "pending", detail: "Turn on the Cloudflare link below." },
+  ];
+}
+
+/** The address a phone opens, best first. */
+export function phoneAddress(access: AccessState | null): { url: string; kind: "tailscale" | "cloudflare" | "domain" } | null {
+  if (!access?.tailscale) return null;
+  const ts = access.tailscale;
+  if ((ts.enabled || ts.fromEnv) && ts.url && ts.serving !== false) return { url: ts.url, kind: "tailscale" };
+  if (access.cloudflareAccess?.url) return { url: access.cloudflareAccess.url, kind: "domain" };
+  if (access.tunnel?.url) return { url: access.tunnel.url, kind: "cloudflare" };
+  return null;
+}
+
+const others = (machines: Machine[] | null) => (machines ?? []).filter((machine) => !machine.local);
+
+/** T3 machine linking: another computer shows up, is awake, and has a direct route. */
+export function machineLinkChecks(machines: Machine[] | null): SetupCheck[] {
+  if (machines === null) return [{ id: "machines", label: "Read the machines T3 Code knows", status: "pending", detail: "Checking…" }];
+  const peers = others(machines);
+  const online = peers.filter((machine) => machine.status === "online");
+  const direct = peers.filter((machine) => machine.route === "direct");
+  const checks: SetupCheck[] = [
+    peers.length
+      ? { id: "peer-found", label: "Another computer is linked", status: "pass", detail: peers.map((machine) => machine.label).join(", ") }
+      : { id: "peer-found", label: "Another computer is linked", status: "pending", detail: "No other computer yet.", fix: "In T3 Code on this computer, open Settings → Connections → Linked environments and link the other computer. It shows up here within a few seconds.", docs: REMOTE_DOCS.macWindows },
+  ];
+  if (!peers.length) return checks;
+  checks.push(online.length
+    ? { id: "peer-online", label: "It's online", status: "pass", detail: online.map((machine) => machine.label).join(", ") }
+    : { id: "peer-online", label: "It's online", status: "fail", problem: `${peers.map((machine) => machine.label).join(", ")} ${peers.length === 1 ? "is" : "are"} asleep or offline, so Threebot can't reach ${peers.length === 1 ? "it" : "them"}.`, fix: "Wake the other computer and make sure T3 Code is open there. If it's on another network, check Tailscale is running on both computers.", docs: REMOTE_DOCS.firewall });
+  checks.push(direct.length
+    ? { id: "peer-direct", label: "It's connected directly", status: "pass", detail: `${direct.map((machine) => machine.label).join(", ")}: live threads, files, MCP & handoffs.` }
+    : peers.some((machine) => machine.route === "none")
+      ? { id: "peer-direct", label: "It's connected directly", status: "fail", problem: "The link to the other computer has expired.", fix: "Link it again in T3 Code (Settings → Connections → Linked environments), or pair with a code from t3 auth pairing create.", docs: REMOTE_DOCS.linkedRoute }
+      : { id: "peer-direct", label: "It's connected directly", status: "pending", detail: "Linked through T3: Threebot can read and message threads, but not open files or hand threads off.", fix: "Choose Connect below, or Pair with a code from t3 auth pairing create.", docs: REMOTE_DOCS.pairing });
+  return checks;
+}
+
+/** Another Threebot on the network: found, or found but its gateway doesn't answer (HTTP 502). */
+export function gatewayChecks(machines: Machine[] | null): SetupCheck[] {
+  if (machines === null) return [];
+  const peers = others(machines);
+  const detected = peers.filter((machine) => machine.threebotStatus === "detected");
+  const unreachable = peers.filter((machine) => machine.threebotStatus === "unreachable");
+  if (detected.length) {
+    return [{ id: "gateway", label: "The other Threebot answers", status: "pass", detail: detected.map((machine) => `${machine.label}${machine.threebotVersion ? ` (Threebot ${machine.threebotVersion})` : ""}`).join(", ") }];
+  }
+  if (unreachable.length) {
+    const first = unreachable[0];
+    const code = first.threebotHttpStatus ? ` (HTTP ${first.threebotHttpStatus})` : "";
+    return [{
+      id: "gateway", label: "The other Threebot answers", status: "fail",
+      problem: `${first.label} is online, but its Threebot gateway didn't answer${code}${first.threebotUnreachableUrl ? ` at ${first.threebotUnreachableUrl}` : ""}. ${first.threebotHttpStatus === 502 ? "HTTP 502 usually means Tailscale forwards to a port where Threebot isn't running." : "Threebot may be stopped there, or a firewall blocks it."}`,
+      fix: `On ${first.label}, run threebot status, then threebot up or threebot service restart. Turn Tailscale off and on in its Settings → Remote access, then choose Check again here.`,
+      docs: REMOTE_DOCS.http502,
+    }];
+  }
+  return [{ id: "gateway", label: "The other Threebot answers", status: "pending", detail: peers.length ? "No Threebot found on your other computers yet." : "No other computer found yet.", fix: "Install Threebot on the other computer, run threebot up, and turn on Tailscale there. You can also paste its address by hand when you join.", docs: REMOTE_DOCS.twoNodes }];
+}
+
+/** Node sync on this computer: available, with a private address the other node can reach. */
+export function nodeAddressChecks(cluster: ClusterState | null, error?: string): SetupCheck[] {
+  if (!cluster) {
+    return [{ id: "cluster", label: "Node sync is available", status: error ? "fail" : "pending",
+      ...(error ? { problem: `Threebot couldn't read its node sync status: ${error}`, fix: "Make sure Threebot is still running on this computer, then choose Check again." } : { detail: "Checking…" }) }];
+  }
+  if (!cluster.enabled) {
+    return [{ id: "cluster", label: "Node sync is available", status: "fail", problem: "Node sync isn't turned on in this Threebot.", fix: "Update Threebot to the latest version on both computers (Settings → Updates), then choose Check again.", docs: REMOTE_DOCS.nodes }];
+  }
+  const checks: SetupCheck[] = [{ id: "cluster", label: "Node sync is available", status: "pass" }];
+  if (!cluster.primaryUrl) {
+    checks.push({ id: "node-address", label: "This computer has a private https address", status: "fail", problem: "This Threebot has no https address another computer can reach.", fix: "Turn on Tailscale in Settings → Remote access on this computer (and on the other one), then choose Check again.", docs: REMOTE_DOCS.phone });
+  } else if (cluster.primaryUrlAccess === "public") {
+    checks.push({ id: "node-address", label: "This computer has a private https address", status: "fail", problem: `${cluster.primaryUrl} is a public address, and node sync only joins private ones unless you allow a public one on purpose.`, fix: "Use this computer's Tailscale address instead, or set THREEBOT_CLUSTER_PEER_ORIGINS on each node to the other node's exact https origin and restart.", docs: REMOTE_DOCS.relay });
+  } else if (cluster.primaryUrlAccess === "unverified") {
+    checks.push({ id: "node-address", label: "This computer has a private https address", status: "fail", problem: `Threebot couldn't look up ${cluster.primaryUrl} to check it's private.`, fix: "Check Tailscale's MagicDNS is on and this computer can resolve its own name, then choose Check again.", docs: REMOTE_DOCS.relay });
+  } else {
+    checks.push({ id: "node-address", label: "This computer has a private https address", status: "pass", detail: cluster.primaryUrl });
+  }
+  return checks;
+}
+
+/** Whether this node syncs with a peer, and the last error if it doesn't. */
+export function peerSyncChecks(cluster: ClusterState | null): SetupCheck[] {
+  if (!cluster?.enabled) return [];
+  const failing = cluster.peers.filter((peer) => peer.lastError);
+  if (!cluster.peers.length) {
+    return [{ id: "peer-sync", label: "The two nodes sync", status: "pending", detail: "No peer node yet.", fix: "Join from the other computer with the address and code above, or join from here if this is the computer that joins." }];
+  }
+  if (failing.length) {
+    return [{ id: "peer-sync", label: "The two nodes sync", status: "fail", problem: `Syncing with ${failing[0].label} failed: ${failing[0].lastError}`, fix: "Make sure Threebot runs on both computers and each one's address opens in a browser on the other, then choose Sync now.", docs: REMOTE_DOCS.firewall }];
+  }
+  return [{ id: "peer-sync", label: "The two nodes sync", status: "pass", detail: cluster.peers.map((peer) => peer.label).join(", ") }];
+}
+
+/** HTTPS origins of other Threebots T3 found, to pick as the primary's address when joining. */
+export function joinCandidates(machines: Machine[] | null): Array<{ machine: Machine; url: string }> {
+  return others(machines).flatMap((machine) => {
+    if (machine.threebotStatus !== "detected" || !machine.threebotUrl) return [];
+    try {
+      const url = new URL(machine.threebotUrl);
+      return url.protocol === "https:" && url.origin === machine.threebotUrl ? [{ machine, url: url.origin }] : [];
+    } catch { return []; }
+  });
+}
+
+export const PAIRING_COMMAND = "t3 auth pairing create";

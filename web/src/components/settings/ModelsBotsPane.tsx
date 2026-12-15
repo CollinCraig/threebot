@@ -8,6 +8,7 @@ import { BotImportPreview } from "../BotArchive";
 import { ModelPicker } from "../ModelPicker";
 import { Group, Row } from "../SettingsParts";
 import { Pill } from "../ui";
+import { TitleWithHelp } from "../HelpTip";
 import { SettingsSave } from "./SettingsContext";
 import type { ModelSelection, Settings } from "../../lib/types";
 
@@ -40,7 +41,7 @@ function BackupModelRow() {
   const t = useT();
   const fallback = useApp((state) => state.fallbackModel);
   const change = (selection: ModelSelection | null) => saveFallbackModel(selection).catch((error) => toast(error instanceof Error ? error.message : "Couldn't save the backup model"));
-  return <Row title={t("settings.models.backupTitle")} desc={t("settings.models.backupDesc")}>
+  return <Row title={<TitleWithHelp topic="backupModel">{t("settings.models.backupTitle")}</TitleWithHelp>} desc={t("settings.models.backupDesc")}>
     <div className="backup-model-actions flex items-center gap-2">
       <ModelPicker value={fallback} onChange={(selection) => void change(selection)} />
       {fallback && <Pill variant="ghost" onClick={() => void change(null)}>{t("settings.models.backupTurnOff")}</Pill>}
