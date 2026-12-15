@@ -43,7 +43,10 @@ A linked machine reaches Threebot in one of two ways (the **route**):
 
 ### 3. Threebot node sync and failover
 
-Node sync connects two **Threebot** installations (two nodes). Synced snapshots preserve Bot profiles, memory, context snapshots, shared skills and the encrypted Vault across both computers. Takeover is not automatic: when a host is down, Threebot offers **Switch to** (to open the other node) and **Continue on** (to resume a Bot on the other node from its latest synced snapshot).
+Node sync connects two **Threebot** installations (two nodes). Synced snapshots preserve Bot profiles, memory, context snapshots, shared skills and the encrypted Vault across both computers. Takeover is not automatic, and the two outage actions work in different situations:
+
+- **Switch to** appears when the current Threebot gateway itself is offline. It opens the other online Threebot node so you can keep working with the synced state.
+- **Continue on** appears when the current Threebot gateway is still reachable, the Bot's host machine is asleep or offline, and another local or directly connected T3 environment is online. Node sync alone does not enable **Continue on** — it requires T3 machine linking (a direct route) or the local T3 environment.
 
 Node sync is separate from machine linking: linking shares **T3 Code** work between computers; node sync shares **Threebot's own data** between two Threebots. Two nodes are often linked machines too, but don't have to be.
 
@@ -172,7 +175,7 @@ After joining, nodes sync on their own; **Sync now** syncs immediately. To make 
 
 1. On that computer, run `threebot status`. If Threebot is stopped, start it with `threebot up`, or restart it with `threebot service restart`. `threebot doctor` prints a fix for anything else it finds.
 2. In **Settings → Remote access** on that computer, turn Tailscale off and on, so Tailscale points at the current port.
-3. Make sure only one Threebot runs there and that port `3780` isn't taken by something else ([Gateway will not start](troubleshooting.md#gateway-will-not-start-or-port-3780-is-already-in-use)).
+3. Make sure only one Threebot runs there and that port `3780` isn't taken by something else ([Gateway won't start](troubleshooting.md#gateway-won-t-start-or-port-3780-is-already-in-use)).
 4. Back on this computer, choose **Check again** in the guided setup, or reopen **Settings → Machines**.
 
 ### Tailscale HTTPS certificates
@@ -198,4 +201,4 @@ Join codes work once and expire after 10 minutes. Generate a new one on the prim
 
 If **Connect** isn't offered or fails, the T3 link isn't full access, or the other computer is asleep. Wake it, then pair with a code from `t3 auth pairing create` ([Direct pairing with a code](#direct-pairing-with-a-code)). Machines need T3 Code 0.1.9 or later to appear in **Settings → Machines** through T3's link.
 
-More connection problems: [Troubleshooting → Tailscale and Cloudflare remote access](troubleshooting.md#6-tailscale-and-cloudflare-remote-access).
+More connection problems: [Troubleshooting → Tailscale & Cloudflare Remote Access](troubleshooting.md#6-tailscale-cloudflare-remote-access).

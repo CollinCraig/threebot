@@ -409,8 +409,12 @@ export async function loadVault() {
   return items;
 }
 
+let machinesLoadGen = 0;
+
 export async function loadMachines(fresh = false) {
+  const gen = ++machinesLoadGen;
   const result = await api.machines(fresh).catch(() => null);
+  if (gen !== machinesLoadGen) return result;
   if (result) {
     // Only a T3 that answered names this machine; "local" is a placeholder, so keep the last id seen.
     const local = result.machines?.find((machine) => machine.local);

@@ -235,7 +235,7 @@ export function remoteAccessOn(access: AccessState | null | undefined): boolean 
   if (!access || typeof access !== "object" || !access.tailscale || access.localOnly) return null;
   const ts = access.tailscale;
   const tailscale = Boolean((ts.enabled || ts.fromEnv) && ts.url && ts.serving !== false);
-  const tunnel = Boolean(access.tunnel?.enabled && access.tunnel.url);
+  const tunnel = Boolean(!access.landingOnly && access.tunnel?.enabled && access.tunnel.url);
   const cloudflareAccess = Boolean(access.cloudflareAccess?.url);
   return tailscale || tunnel || cloudflareAccess;
 }
@@ -302,7 +302,7 @@ const localOnlyAccessCheck = (): SetupCheck => ({
 });
 
 /** Tailscale on this computer, from installed to serving this Threebot. Later checks wait on earlier ones. */
-export function tailscaleChecks(access: AccessState | null, error?: string): SetupCheck[] {
+export function tailscaleChecks(access: AccessState | null, error?: string, actionError?: string): SetupCheck[] {
   if (error) return [unknownAccess(error)];
   if (!access?.tailscale) return [unknownAccess()];
   if (access.localOnly) return [localOnlyAccessCheck()];
@@ -329,32 +329,40 @@ export function tailscaleChecks(access: AccessState | null, error?: string): Set
   const serving = (ts.enabled || ts.fromEnv) && ts.url;
   checks.push(!ready
     ? { id: "ts-serving", label: "Threebot is on your tailnet", status: "pending", detail: "Waiting for the steps above." }
-    : serving && ts.serving !== false
-      ? { id: "ts-serving", label: "Threebot is on your tailnet", status: "pass", detail: `Your private address is ${ts.url}.` }
-      : serving
-        ? { id: "ts-serving", label: "Threebot is on your tailnet", status: "fail", problem: "Tailscale isn't serving Threebot's address right now.", fix: "Turn Tailscale off and on again in Settings → Remote access, so it points at Threebot's current port.", docs: REMOTE_DOCS.http502 }
-        : { id: "ts-serving", label: "Threebot is on your tailnet", status: "pending", detail: "Tailscale is ready. Turn it on for Threebot below." });
+    : actionError
+      ? { id: "ts-serving", label: "Threebot is on your tailnet", status: "fail", problem: `Couldn't turn on Tailscale for Threebot: ${actionError}`, fix: "Check Tailscale is running and try again below.", docs: REMOTE_DOCS.http502 }
+      : serving && ts.serving !== false
+        ? { id: "ts-serving", label: "Threebot is on your tailnet", status: "pass", detail: `Your private address is ${ts.url}.` }
+        : serving
+          ? { id: "ts-serving", label: "Threebot is on your tailnet", status: "fail", problem: "Tailscale isn't serving Threebot's address right now.", fix: "Choose Repair Tailscale link below to re-register Threebot's Tailscale Serve route without affecting any shared failover URL.", docs: REMOTE_DOCS.http502 }
+          : { id: "ts-serving", label: "Threebot is on your tailnet", status: "pending", detail: "Tailscale is ready. Turn it on for Threebot below." });
   return checks;
 }
 
 /** A Cloudflare quick tunnel: a password first, then the link. */
-export function cloudflareChecks(access: AccessState | null, error?: string): SetupCheck[] {
+export function cloudflareChecks(access: AccessState | null, error?: string, actionError?: string): SetupCheck[] {
   if (error) return [unknownAccess(error)];
   if (!access?.tunnel || !access.password) return [unknownAccess()];
   if (access.localOnly) return [localOnlyAccessCheck()];
+  if (access.landingOnly) {
+    return [
+      { id: "cf-landing-only", label: "The Cloudflare link serves the Threebot app", status: "fail", problem: "This Threebot runs with PUBLIC_LANDING_ONLY enabled, so public Cloudflare links only serve the landing page and cannot open the app on your phone.", fix: "Use Tailscale instead, or unset PUBLIC_LANDING_ONLY in ~/.threebot/.env and restart Threebot.", docs: REMOTE_DOCS.cloudflare },
+    ];
+  }
   const tunnel = access.tunnel;
+  const tunnelFailure = actionError || tunnel.error || "";
   return [
     access.password.set
       ? { id: "cf-password", label: "A Threebot password is set", status: "pass" }
       : { id: "cf-password", label: "A Threebot password is set", status: "pending", detail: "Anyone with a public link sees the sign-in page, so set a password first.", fix: "Enter a password of at least 8 characters below." },
     !access.password.set
       ? { id: "cf-link", label: "The Cloudflare link is running", status: "pending", detail: "Waiting for a password." }
-      : tunnel.enabled && tunnel.url
-        ? { id: "cf-link", label: "The Cloudflare link is running", status: "pass", detail: `Your public address is ${tunnel.url}.` }
-        : tunnel.error
-          ? { id: "cf-link", label: "The Cloudflare link is running", status: "fail", problem: `The Cloudflare tunnel didn't start: ${tunnel.error}`, fix: "Check this computer can reach Cloudflare on outbound TCP port 7844, then choose Restart Cloudflare link below.", docs: REMOTE_DOCS.firewall }
+      : tunnelFailure
+        ? { id: "cf-link", label: "The Cloudflare link is running", status: "fail", problem: `The Cloudflare tunnel didn't start: ${tunnelFailure}`, fix: "Check this computer can reach Cloudflare on outbound TCP port 7844, then choose Retry Cloudflare link below.", docs: REMOTE_DOCS.firewall }
+        : tunnel.enabled && tunnel.url
+          ? { id: "cf-link", label: "The Cloudflare link is running", status: "pass", detail: `Your public address is ${tunnel.url}.` }
           : tunnel.enabled
-            ? { id: "cf-link", label: "The Cloudflare link is running", status: "pending", detail: "The Cloudflare link isn't running yet.", fix: "Wait a moment and choose Check again, or choose Restart Cloudflare link below.", docs: REMOTE_DOCS.firewall }
+            ? { id: "cf-link", label: "The Cloudflare link is running", status: "pending", detail: "The Cloudflare link isn't running yet.", fix: "Wait a moment and choose Check again, or choose Retry Cloudflare link below.", docs: REMOTE_DOCS.firewall }
             : { id: "cf-link", label: "The Cloudflare link is running", status: "pending", detail: "Turn on the Cloudflare link below." },
   ];
 }
@@ -363,13 +371,13 @@ export function cloudflareChecks(access: AccessState | null, error?: string): Se
 export function phoneAddress(access: AccessState | null, via?: RemoteVia): { url: string; kind: "tailscale" | "cloudflare" | "domain" } | null {
   if (!access?.tailscale || access.localOnly) return null;
   if (via === "cloudflare") {
-    return access.tunnel?.enabled && access.tunnel.url ? { url: access.tunnel.url, kind: "cloudflare" } : null;
+    return !access.landingOnly && access.tunnel?.enabled && access.tunnel.url ? { url: access.tunnel.url, kind: "cloudflare" } : null;
   }
   const ts = access.tailscale;
   if ((ts.enabled || ts.fromEnv) && ts.url && ts.serving !== false) return { url: ts.url, kind: "tailscale" };
   if (access.cloudflareAccess?.url) return { url: access.cloudflareAccess.url, kind: "domain" };
   if (via === "tailscale") return null;
-  if (access.tunnel?.enabled && access.tunnel.url) return { url: access.tunnel.url, kind: "cloudflare" };
+  if (!access.landingOnly && access.tunnel?.enabled && access.tunnel.url) return { url: access.tunnel.url, kind: "cloudflare" };
   return null;
 }
 

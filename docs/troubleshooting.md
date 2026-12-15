@@ -146,7 +146,7 @@ irm https://threebot.dev/install.ps1 | iex
 - Both `Threebot-Setup-<version>.exe` and `Threebot-<version>-win64.zip` install into `%LOCALAPPDATA%\Programs\Threebot` with a bundled `node.exe` and no admin/UAC prompt.
 - Auto-start uses a Startup folder shortcut (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Threebot Gateway.lnk`) launching `%THREEBOT_HOME%\threebot-serve.cmd`, not Task Scheduler.
 
-### Gateway will not start or port 3780 is already in use
+### Gateway won't start or port 3780 is already in use
 
 1. Check `%THREEBOT_HOME%\logs\gateway.log` and `%THREEBOT_HOME%\gateway.pid`.
 2. Verify what holds port 3780:
@@ -176,7 +176,7 @@ irm https://threebot.dev/install.ps1 | iex
 
 ---
 
-## 6. Tailscale and Cloudflare remote access
+## 6. Tailscale & Cloudflare Remote Access
 
 For gateway HTTP 502 errors between machines, node join codes and private vs. relay addresses, see [Remote connections → Troubleshooting](remote-connections.md#troubleshooting).
 

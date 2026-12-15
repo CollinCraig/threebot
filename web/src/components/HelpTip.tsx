@@ -138,7 +138,9 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
     };
     const onPointer = (event: PointerEvent | MouseEvent) => {
       if (isInside(event.target)) return;
-      close(false);
+      const focusWasInside = Boolean(popover.current?.contains(document.activeElement));
+      const clickedFocusable = event.target instanceof Element && Boolean(event.target.closest('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'));
+      close(focusWasInside && !clickedFocusable);
     };
     window.addEventListener("keydown", onKey, true);
     document.addEventListener("pointerdown", onPointer, true);
