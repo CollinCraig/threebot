@@ -641,7 +641,10 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           offline={offline}
           queued={hasQueuedOutbox}
           saveSignal={openTasksSaveSignal}
-          onResume={(prompt, _task, messageId) => sendMessage(bot.slug, prompt, [], threadId, messageId)}
+          onResume={async (prompt, _task, messageId) => {
+            await sendMessage(bot.slug, prompt, [], threadId, messageId);
+            return outboxSnapshot().some((item) => item.id === messageId) ? "queued" : "delivered";
+          }}
           onNotify={toast}
         />
       )}

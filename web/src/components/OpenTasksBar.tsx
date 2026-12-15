@@ -4,6 +4,7 @@ import { Check, ChevronDown, ListTodo, Pause, Play, X } from "lucide-react";
 import { useT } from "../i18n";
 import { api, type OpenTask } from "../lib/api";
 import { shortToolName } from "../lib/botMessages";
+import { outboxSnapshot } from "../lib/outbox";
 import type { TurnItem } from "../lib/types";
 import { Pill, Spinner } from "./ui";
 
@@ -15,8 +16,11 @@ export type OpenTasksBarProps = {
   queued?: boolean;
   /** Changes whenever an `open_tasks_save` tool call completes in the transcript. */
   saveSignal?: string;
-  /** Sends a concise message to the Bot to continue a task, with a stable idempotency `messageId`. */
-  onResume: (prompt: string, task: OpenTask, messageId: string) => Promise<void> | void;
+  /**
+   * Sends a concise message to the Bot to continue a task, with a stable idempotency `messageId`.
+   * Return `"queued"` if the message was only queued locally (e.g. offline outbox) instead of delivered.
+   */
+  onResume: (prompt: string, task: OpenTask, messageId: string) => Promise<"delivered" | "queued" | void> | "delivered" | "queued" | void;
   /** Optional notification callback (e.g. toast) when a task was already closed before Resume. */
   onNotify?: (message: string) => void;
   className?: string;
@@ -189,12 +193,14 @@ export function OpenTasksBar({
   botSlugRef.current = botSlug;
   // Monotonic generation bumped before and after every mutation and on bot switch so late GETs never overwrite newer PATCHes.
   const generationRef = useRef(0);
-  // Count of active PATCH mutations so any GET started before or during a mutation is dropped.
+  // Count of active PATCH mutations so any GET triggered during a mutation is deferred until it finishes.
   const pendingMutationsRef = useRef(0);
+  // Set whenever a refresh is requested while a PATCH is in flight so concurrent MCP saves are not lost.
+  const refreshPendingRef = useRef(false);
   const activeFetchRef = useRef<AbortController | null>(null);
   // Remains true until a non-aborted initial fetch is issued (re-armed if Strict Mode cleanup aborts mount 1's GET).
   const needsFetchRef = useRef(true);
-  // Per-task-attempt delivery receipts kept until PATCH to `active` also succeeds so retries never double-send.
+  // Per-task delivery receipts keyed by `task.id` only, kept until PATCH to `active` also succeeds.
   const resumeReceiptsRef = useRef(new Map<string, ResumeReceipt>());
   const prevWorkingRef = useRef(working);
   const prevSaveSignalRef = useRef(saveSignal);
@@ -203,17 +209,19 @@ export function OpenTasksBar({
 
   const fetchTasks = useCallback(() => {
     if (offline || typeof fetch !== "function") return;
+    if (pendingMutationsRef.current > 0) {
+      refreshPendingRef.current = true;
+      return;
+    }
     activeFetchRef.current?.abort();
     const controller = new AbortController();
     activeFetchRef.current = controller;
     const startGen = generationRef.current;
-    const startedDuringMutation = pendingMutationsRef.current > 0;
     void api
       .openTasks(botSlug, controller.signal)
       .then((res) => {
         if (
           controller.signal.aborted ||
-          startedDuringMutation ||
           pendingMutationsRef.current > 0 ||
           startGen !== generationRef.current
         ) {
@@ -259,6 +267,7 @@ export function OpenTasksBar({
       generationRef.current += 1;
       activeFetchRef.current?.abort();
       activeFetchRef.current = null;
+      refreshPendingRef.current = false;
       resumeReceiptsRef.current.clear();
       needsFetchRef.current = true;
       setTasks([]);
@@ -297,6 +306,7 @@ export function OpenTasksBar({
     const patchGen = ++generationRef.current;
     try {
       const res = await api.updateOpenTask(targetBot, task.id, { status });
+      resumeReceiptsRef.current.delete(task.id);
       if (patchGen === generationRef.current) {
         generationRef.current += 1;
         activeFetchRef.current?.abort();
@@ -314,6 +324,10 @@ export function OpenTasksBar({
       pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1);
       inFlight.current = false;
       setBusy(null);
+      if (pendingMutationsRef.current === 0 && refreshPendingRef.current && botSlugRef.current === targetBot) {
+        refreshPendingRef.current = false;
+        fetchTasks();
+      }
     }
   };
 
@@ -324,7 +338,8 @@ export function OpenTasksBar({
     setBusy({ id: task.id, action: "resume" });
     setError(null);
     const targetBot = botSlug;
-    const attemptKey = `${task.id}:${task.updatedAt}`;
+    // Key by task.id only so a refresh updating updatedAt never causes a failed-PATCH retry to double-send.
+    const attemptKey = task.id;
     let receipt = resumeReceiptsRef.current.get(attemptKey);
     if (!receipt) {
       receipt = { messageId: makeResumeMessageId(), delivered: false };
@@ -356,8 +371,19 @@ export function OpenTasksBar({
         }
         latestTask = liveTask;
 
-        // Send the resume message FIRST so a failed send never prematurely flips the task to active.
-        await onResume(buildResumePrompt(latestTask), latestTask, receipt.messageId);
+        // Send the resume message FIRST so a failed or locally queued send never prematurely flips the task to active.
+        const sendResult = await onResume(buildResumePrompt(latestTask), latestTask, receipt.messageId);
+        const wasQueued =
+          sendResult === "queued" ||
+          outboxSnapshot().some((item) => item.id === receipt.messageId);
+        if (wasQueued) {
+          if (botSlugRef.current === targetBot) {
+            const notice = t("chat.openTasks.resumeQueued", { title: latestTask.title });
+            if (onNotify) onNotify(notice);
+            else setError(notice);
+          }
+          return;
+        }
         receipt.delivered = true;
         if (botSlugRef.current !== targetBot) return;
       }
@@ -395,7 +421,9 @@ export function OpenTasksBar({
     } finally {
       inFlight.current = false;
       setBusy(null);
-      if (shouldRefresh && botSlugRef.current === targetBot) {
+      const needsRefresh = shouldRefresh || refreshPendingRef.current;
+      if (pendingMutationsRef.current === 0 && needsRefresh && botSlugRef.current === targetBot) {
+        refreshPendingRef.current = false;
         fetchTasks();
       }
     }

@@ -20,7 +20,7 @@ export const OPEN_TASKS_MAX_OPEN = 20;
 export const OPEN_TASKS_MAX_CLOSED = 10;
 /** Maximum number of recently closed task ID tombstones retained to block stale recreations. */
 export const OPEN_TASKS_MAX_CLOSED_IDS = 200;
-/** Default retention window for closed tasks and tombstones before pruning (14 days). */
+/** Default retention window for closed task bodies before pruning from the displayed list (14 days). */
 export const OPEN_TASKS_CLOSED_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 /** Maximum characters for a task title. */
 export const OPEN_TASK_TITLE_MAX = 160;
@@ -140,18 +140,64 @@ export function safeOpenTasksBotSlug(value: unknown): string {
   return value;
 }
 
+/** Returns true if either path is identical to or nested inside the other. */
+export function pathsOverlap(a: string, b: string): boolean {
+  return (
+    isPathInside(a, b, { allowRoot: true }) ||
+    isPathInside(b, a, { allowRoot: true })
+  );
+}
+
 /**
- * Resolves the gateway-owned open-tasks state directory outside `botsRoot`, mirroring
- * `bot-policies.json` so Bot workspace writers can never tamper with open-tasks files or symlinks.
+ * Resolves the gateway-owned open-tasks state directory outside `botsRoot` and any excluded
+ * directories (such as adopted Bot workspaces). Checks overlap against the final candidate
+ * directory itself, not just its parent, so `BOTS_ROOT=<THREEBOT_HOME>/open-tasks` or an
+ * adopted workspace overlapping `<THREEBOT_HOME>/open-tasks` falls back cleanly.
  */
-export function resolveOpenTasksDir(botsRoot: string, vaultKeyFile: string, dataRoot: string): string {
-  const candidates = [path.dirname(vaultKeyFile), dataRoot, path.dirname(path.resolve(botsRoot))];
-  for (const dir of candidates) {
-    if (!isPathInside(botsRoot, dir, { allowRoot: true })) {
-      return path.join(dir, "open-tasks");
-    }
+export function resolveOpenTasksDir(
+  botsRoot: string,
+  vaultKeyFile: string,
+  dataRoot: string,
+  excludedDirs: readonly string[] = [],
+): string {
+  const blocked = [botsRoot, ...excludedDirs].filter(Boolean);
+  const overlapsBlocked = (candidate: string) => blocked.some((dir) => pathsOverlap(candidate, dir));
+
+  const baseDirs = [path.dirname(vaultKeyFile), dataRoot, path.dirname(path.resolve(botsRoot))];
+  const candidates: string[] = [];
+  for (const dir of baseDirs) {
+    candidates.push(path.join(dir, "open-tasks"));
+    candidates.push(path.join(dir, ".threebot-open-tasks"));
   }
-  return path.join(path.dirname(path.resolve(botsRoot)), ".threebot-open-tasks");
+  candidates.push(path.join(path.dirname(path.resolve(botsRoot)), ".threebot-open-tasks-state"));
+
+  for (const candidate of candidates) {
+    if (!overlapsBlocked(candidate)) return candidate;
+  }
+  throw new OpenTaskStorageError(
+    "Unable to place gateway open-tasks storage outside BOTS_ROOT and Bot workspaces.",
+  );
+}
+
+/**
+ * Verifies that `stateDir` does not overlap a Bot's writable workspace (checked both lexically
+ * and against realpaths when both directories exist on disk).
+ */
+export async function assertSafeOpenTasksDir(
+  stateDir: string,
+  botWorkspaceRoot?: string | null,
+): Promise<void> {
+  if (!botWorkspaceRoot) return;
+  if (pathsOverlap(stateDir, botWorkspaceRoot)) {
+    throw new OpenTaskStorageError("Open-tasks storage overlaps the Bot's workspace.");
+  }
+  const [realState, realWorkspace] = await Promise.all([
+    fs.realpath(path.resolve(stateDir)).catch(() => null),
+    fs.realpath(path.resolve(botWorkspaceRoot)).catch(() => null),
+  ]);
+  if (realState && realWorkspace && pathsOverlap(realState, realWorkspace)) {
+    throw new OpenTaskStorageError("Open-tasks storage overlaps the Bot's workspace.");
+  }
 }
 
 /**
@@ -295,23 +341,25 @@ export function pruneOldClosedTasks(
 }
 
 /**
- * Keeps at most `maxEntries` recently closed task ID tombstones within the retention window so
- * stale saves cannot recreate a task whose closed body was pruned beyond `OPEN_TASKS_MAX_CLOSED`.
+ * Keeps at most `maxEntries` recently closed task ID tombstones (evicting only the oldest once
+ * the cap is exceeded, or optionally past `maxAgeMs` when explicitly supplied) so stale saves
+ * cannot recreate a closed task even after its body is pruned beyond `OPEN_TASKS_MAX_CLOSED`.
  */
 export function pruneClosedIds(
   closedIds: Readonly<Record<string, string>>,
   {
     maxEntries = OPEN_TASKS_MAX_CLOSED_IDS,
-    maxAgeMs = OPEN_TASKS_CLOSED_MAX_AGE_MS,
+    maxAgeMs,
     now = Date.now(),
   }: { maxEntries?: number; maxAgeMs?: number; now?: number } = {},
 ): Record<string, string> {
-  const cutoff = now - Math.max(0, maxAgeMs);
+  const cutoff = maxAgeMs !== undefined ? now - Math.max(0, maxAgeMs) : null;
   const kept = Object.entries(closedIds)
     .filter(([id, closedAt]) => {
       if (!OPEN_TASK_ID.test(id)) return false;
       const ts = Date.parse(closedAt);
-      return Number.isFinite(ts) && ts >= cutoff;
+      if (!Number.isFinite(ts)) return false;
+      return cutoff === null ? true : ts >= cutoff;
     })
     .sort(([idA, atA], [idB, atB]) => {
       const diff = Date.parse(atB) - Date.parse(atA);
@@ -319,7 +367,11 @@ export function pruneClosedIds(
       return idA.localeCompare(idB);
     })
     .slice(0, Math.max(0, maxEntries));
-  return Object.fromEntries(kept);
+  const out = Object.create(null) as Record<string, string>;
+  for (const [id, closedAt] of kept) {
+    out[id] = closedAt;
+  }
+  return out;
 }
 
 function validateStoredEntry(raw: unknown): OpenTask | null {
@@ -357,11 +409,12 @@ function validateStoredEntry(raw: unknown): OpenTask | null {
 }
 
 function parseStoredClosedIds(raw: unknown, strict: boolean): Record<string, string> | null {
-  if (raw === undefined) return {};
+  const empty = Object.create(null) as Record<string, string>;
+  if (raw === undefined) return empty;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return strict ? null : {};
+    return strict ? null : empty;
   }
-  const out: Record<string, string> = {};
+  const out = Object.create(null) as Record<string, string>;
   for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
     if (!OPEN_TASK_ID.test(id) || typeof value !== "string" || Number.isNaN(Date.parse(value))) {
       if (strict) return null;
@@ -414,11 +467,12 @@ async function readRawTasks(
   { maxFileBytes = OPEN_TASKS_MAX_FILE_BYTES, strict = false }: { maxFileBytes?: number; strict?: boolean } = {},
 ): Promise<ReadTasksResult> {
   const file = openTasksFile(stateDir, botSlug);
+  const emptyClosedIds = () => Object.create(null) as Record<string, string>;
   try {
     await verifyStateDir(stateDir);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return { kind: "missing", tasks: [], closedIds: {} };
+      return { kind: "missing", tasks: [], closedIds: emptyClosedIds() };
     }
     throw error;
   }
@@ -429,7 +483,7 @@ async function readRawTasks(
       if (error.code === "ENOENT") return null;
       throw error;
     });
-    if (!lstat) return { kind: "missing", tasks: [], closedIds: {} };
+    if (!lstat) return { kind: "missing", tasks: [], closedIds: emptyClosedIds() };
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
       throw new OpenTaskStorageError("The open-tasks file isn't a regular file.");
     }
@@ -440,7 +494,7 @@ async function readRawTasks(
     fh = await fs.open(file, fsConstants.O_RDONLY | NOFOLLOW | NONBLOCK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return { kind: "missing", tasks: [], closedIds: {} };
+    if (code === "ENOENT") return { kind: "missing", tasks: [], closedIds: emptyClosedIds() };
     if (code === "ELOOP" || code === "EISDIR") {
       throw new OpenTaskStorageError("The open-tasks file isn't a regular file.");
     }
@@ -589,7 +643,10 @@ function buildNextClosedIds(
   tasks: readonly OpenTask[],
   nowMs: number,
 ): Record<string, string> {
-  const merged: Record<string, string> = { ...priorClosedIds };
+  const merged = Object.create(null) as Record<string, string>;
+  for (const [id, closedAt] of Object.entries(priorClosedIds)) {
+    merged[id] = closedAt;
+  }
   for (const task of tasks) {
     if (isOpenStatus(task.status)) {
       delete merged[task.id];
@@ -598,6 +655,35 @@ function buildNextClosedIds(
     }
   }
   return pruneClosedIds(merged, { now: nowMs });
+}
+
+/**
+ * Deletes a Bot's gateway-owned open-tasks file (e.g. when deleting/releasing a Bot or before
+ * initializing a fresh Bot with a reused slug). Returns true if a file was removed.
+ */
+export async function deleteBotOpenTasks(stateDir: string, botSlug: string): Promise<boolean> {
+  const safeSlug = safeOpenTasksBotSlug(botSlug);
+  const file = openTasksFile(stateDir, safeSlug);
+  return withFileLock(file, async () => {
+    try {
+      await verifyStateDir(stateDir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+    const stat = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!stat) return false;
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new OpenTaskStorageError("The open-tasks file isn't a regular file.");
+    }
+    await fs.unlink(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    return true;
+  });
 }
 
 /**
@@ -652,16 +738,16 @@ export async function upsertOpenTask(
     const requestedStatus = input.status as OpenTaskStatus | undefined;
     const status: OpenTaskStatus = requestedStatus ?? current?.status ?? "active";
 
-    // Prevent stale updates from silently reopening a task the user already marked done/cancelled,
+    // Prevent stale updates from silently reopening or recreating a task that was already closed,
     // even if its closed task body was pruned beyond OPEN_TASKS_MAX_CLOSED.
     if (current && !isOpenStatus(current.status) && isOpenStatus(status) && !reopen) {
       throw new OpenTaskConflictError(
         `Task "${current.id}" is already ${current.status}. Pass reopen: true to reopen a closed task.`,
       );
     }
-    if (!current && explicitId && explicitId in activeClosedIds && isOpenStatus(status) && !reopen) {
+    if (!current && explicitId && Object.hasOwn(activeClosedIds, explicitId) && !reopen) {
       throw new OpenTaskConflictError(
-        `Task "${explicitId}" was recently closed. Pass reopen: true to reopen a closed task.`,
+        `Task "${explicitId}" was already closed. Pass reopen: true to reopen a closed task.`,
       );
     }
 
@@ -671,7 +757,7 @@ export async function upsertOpenTask(
     if (!id) {
       for (let tries = 0; tries < 5; tries++) {
         const candidate = generateOpenTaskId(title);
-        if (!existing.some((item) => item.id === candidate) && !(candidate in activeClosedIds)) {
+        if (!existing.some((item) => item.id === candidate) && !Object.hasOwn(activeClosedIds, candidate)) {
           id = candidate;
           break;
         }
@@ -745,9 +831,9 @@ export async function patchOpenTask(
     const activeClosedIds = pruneClosedIds(read.closedIds, { now: nowMs });
     const index = existing.findIndex((item) => item.id === safeId);
     if (index === -1) {
-      if (safeId in activeClosedIds && requestedStatus !== undefined && isOpenStatus(requestedStatus) && !reopen) {
+      if (Object.hasOwn(activeClosedIds, safeId) && !reopen) {
         throw new OpenTaskConflictError(
-          `Task "${safeId}" was recently closed. Pass reopen: true to reopen a closed task.`,
+          `Task "${safeId}" was already closed. Pass reopen: true to reopen a closed task.`,
         );
       }
       return null;

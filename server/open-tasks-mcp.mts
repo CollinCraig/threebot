@@ -3,6 +3,7 @@
 // resolves the caller via `context.botFor(args.threadId)` so one credential can never read or
 // mutate another Bot's gateway-owned open-tasks store.
 import {
+  assertSafeOpenTasksDir,
   OPEN_TASK_FIELD_MAX,
   OPEN_TASK_STATUSES,
   OPEN_TASK_TITLE_MAX,
@@ -109,6 +110,7 @@ export function createOpenTasksTools({
       if (bot.slug !== context.auth.botSlug) {
         return toolError("That threadId belongs to another Bot. Use your own main thread id from AGENTS.md.");
       }
+      await assertSafeOpenTasksDir(stateDir, bot.workspaceRoot);
       switch (name) {
         case "open_tasks_list": {
           if (args.includeClosed !== undefined && typeof args.includeClosed !== "boolean") {

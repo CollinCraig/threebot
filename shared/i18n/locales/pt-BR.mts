@@ -365,6 +365,7 @@ export const catalog: MessageCatalog = {
   "chat.openTasks.updateError": "Não foi possível atualizar \"{title}\".",
   "chat.openTasks.resumeError": "Não foi possível retomar \"{title}\".",
   "chat.openTasks.alreadyClosed": "\"{title}\" já foi concluída.",
+  "chat.openTasks.resumeQueued": "A retomada de \"{title}\" ficou na fila até reconectar.",
   "chat.attachments.count": "{count, plural, zero {# anexos} one {# anexo} other {# anexos}}",
   "chat.attachments.uploading": "Enviando…",
   "chat.attachments.failed": "Falha no envio",

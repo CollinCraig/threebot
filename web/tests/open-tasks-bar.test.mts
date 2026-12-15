@@ -52,6 +52,7 @@ const bundle = await buildOnce({
              export { createRoot } from 'react-dom/client';
              export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
              export { default as esCatalog } from ${JSON.stringify(join(webRoot, "../shared/i18n/locales/es.mts"))};
+             export { clearOutbox, queueOutboxMessage } from ${JSON.stringify(src + "lib/outbox.ts")};
              export { OpenTasksBar, buildResumePrompt, openTasksSaveSignature } from ${JSON.stringify(src + "components/OpenTasksBar.tsx")};`
           : undefined,
     },
@@ -67,7 +68,7 @@ const bundle = await buildOnce({
 const temp = await mkdtemp(join(tmpdir(), "bot-open-tasks-bar-tests-"));
 const file = join(temp, "test.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, StrictMode, createRoot, I18nProvider, esCatalog, OpenTasksBar, buildResumePrompt, openTasksSaveSignature } = await import(
+const { createElement: h, act, StrictMode, createRoot, I18nProvider, esCatalog, clearOutbox, queueOutboxMessage, OpenTasksBar, buildResumePrompt, openTasksSaveSignature } = await import(
   pathToFileURL(file).href
 );
 
@@ -100,7 +101,7 @@ let requests: Array<{ url: string; method: string; body?: unknown }>;
 let events: string[];
 let resumed: Array<{ prompt: string; taskId: string; messageId: string }>;
 let notices: string[];
-let onResumeImpl: (prompt: string, task: MockTask, messageId: string) => Promise<void>;
+let onResumeImpl: (prompt: string, task: MockTask, messageId: string) => Promise<"delivered" | "queued" | void>;
 let getInterceptor: ((url: string, init: RequestInit) => Promise<Response> | null) | null;
 let patchInterceptor: ((id: string, body: Record<string, unknown> | undefined) => Promise<Response> | null) | null;
 
@@ -125,6 +126,7 @@ const sampleActive: MockTask = {
 };
 
 beforeEach(() => {
+  clearOutbox();
   serverTasks = [];
   requests = [];
   events = [];
@@ -326,16 +328,50 @@ test("Resume pre-checks fresh status, reuses messageId on send retry, and skips 
   assert.match(host.querySelector('[role="alert"]')?.textContent ?? "", /Temporary storage glitch/);
   assert.match(host.textContent ?? "", /Paused/);
 
-  // 3. Third attempt: PATCH succeeds -> MUST NOT re-send chat prompt, only retries PATCH!
+  // 3. Before retrying PATCH, a background GET refreshes updatedAt -> receipt keyed by task.id MUST still skip re-sending!
+  serverTasks = [{ ...samplePaused, updatedAt: "2026-12-15T09:59:00.000Z" }];
+  await render({ working: false, saveSignal: "item-updated-at:t9" });
+
   patchInterceptor = null;
   await act(async () => {
     buttons("Resume")[0]!.click();
   });
 
-  assert.equal(resumed.length, 1, "must NOT double-send chat prompt when delivery receipt is already marked delivered");
+  assert.equal(resumed.length, 1, "must NOT double-send chat prompt even after updatedAt changes between failed PATCH and retry");
   assert.deepEqual(events, ["send:migrate-auth", "patch:migrate-auth:active", "patch:migrate-auth:active"]);
   assert.equal(resumed[0]?.prompt, buildResumePrompt(samplePaused));
   assert.match(host.textContent ?? "", /In progress/);
+});
+
+test("Resume does NOT mark task active when sendMessage queues the prompt locally in outbox", async () => {
+  serverTasks = [samplePaused];
+  await render({ working: false });
+
+  // Case A: sendMessage writes the prompt into local outbox and resolves without throwing
+  onResumeImpl = async (prompt, task, messageId) => {
+    queueOutboxMessage({ id: messageId, threadId: "thread-1", text: prompt, attachments: [], fresh: false });
+    resumed.push({ prompt, taskId: task.id, messageId });
+  };
+  await act(async () => {
+    buttons("Resume")[0]!.click();
+  });
+
+  assert.equal(resumed.length, 1);
+  assert.equal(requests.filter((r) => r.method === "PATCH").length, 0, "must not flip task active when prompt was only queued locally");
+  assert.match(host.textContent ?? "", /Paused/);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0]!, /Migrate OAuth callback.*queued/u);
+
+  // Case B: onResume explicitly returns "queued"
+  clearOutbox();
+  notices = [];
+  onResumeImpl = async () => "queued";
+  await act(async () => {
+    buttons("Resume")[0]!.click();
+  });
+  assert.equal(requests.filter((r) => r.method === "PATCH").length, 0);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0]!, /Migrate OAuth callback.*queued/u);
 });
 
 test("Resume aborts without dispatching chat work if fresh pre-check shows the task was already closed", async () => {
@@ -396,7 +432,8 @@ test("discards late GETs started before OR during an in-flight PATCH so stale GE
   });
   assert.equal(host.querySelector("[data-open-tasks-bar]"), null, "GET started before PATCH must not resurrect completed task");
 
-  // Case B: GET starts DURING an in-flight PATCH and resolves AFTER PATCH succeeds
+  // Case B: A refresh (e.g. concurrent MCP open_tasks_save adding sampleActive) arrives DURING an in-flight PATCH:
+  // It is deferred while PATCH runs and immediately runs ONE fresh GET after PATCH finishes so concurrent saves are never lost!
   serverTasks = [samplePaused];
   await render({ working: false, saveSignal: "item-reset:t2" });
   assert.ok(host.querySelector("[data-open-tasks-bar]"));
@@ -412,30 +449,26 @@ test("discards late GETs started before OR during an in-flight PATCH so stale GE
     buttons("Done")[0]!.click();
   });
 
-  // While PATCH is in flight, trigger a GET via saveSignal that returns stale pre-PATCH list
-  let resolveDuringGet!: (res: Response) => void;
-  getInterceptor = () =>
-    new Promise<Response>((resolve) => {
-      resolveDuringGet = resolve;
-    });
-  await render({ working: false, saveSignal: "item-during-patch:t3" });
-  getInterceptor = null;
+  const getsBeforeConcurrentSave = requests.filter((r) => r.method === "GET").length;
 
-  // PATCH finishes first, removing the task
+  // While PATCH is in flight, a concurrent MCP save adds sampleActive and bumps saveSignal
+  serverTasks = [{ ...samplePaused, status: "done" }, sampleActive];
+  await render({ working: false, saveSignal: "item-during-patch:t3" });
+
+  // No racing GET should fire while PATCH is still in flight
+  assert.equal(requests.filter((r) => r.method === "GET").length, getsBeforeConcurrentSave);
+
+  // PATCH finishes with pre-MCP-save response (`tasks: []`), then deferred refresh fires immediately and loads sampleActive!
   patchInterceptor = null;
-  serverTasks = [{ ...samplePaused, status: "done" }];
   await act(async () => {
     resolvePatch(json({ task: { ...samplePaused, status: "done" }, tasks: [] }));
     await Promise.resolve();
   });
-  assert.equal(host.querySelector("[data-open-tasks-bar]"), null);
 
-  // Now the GET that started DURING the PATCH resolves with stale pre-PATCH data -> MUST be ignored!
-  await act(async () => {
-    resolveDuringGet(json({ tasks: [samplePaused] }));
-    await Promise.resolve();
-  });
-  assert.equal(host.querySelector("[data-open-tasks-bar]"), null, "GET started during PATCH must not overwrite PATCH result");
+  assert.equal(requests.filter((r) => r.method === "GET").length, getsBeforeConcurrentSave + 1, "must run one fresh GET after PATCH completes");
+  assert.ok(host.querySelector("[data-open-tasks-bar]"), "concurrent MCP save must appear after PATCH finishes");
+  assert.match(host.textContent ?? "", /Draft changelog/);
+  assert.ok(!(host.textContent ?? "").includes("Migrate OAuth callback"));
 });
 
 test("Done and Dismiss update via PATCH immediately without sending a chat message", async () => {

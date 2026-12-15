@@ -365,6 +365,7 @@ export const catalog: MessageCatalog = {
   "chat.openTasks.updateError": "无法更新“{title}”。",
   "chat.openTasks.resumeError": "无法继续“{title}”。",
   "chat.openTasks.alreadyClosed": "“{title}”已关闭。",
+  "chat.openTasks.resumeQueued": "“{title}”的恢复消息已排队，将在重新连接后发送。",
   "chat.attachments.count": "{count, plural, other {# 个附件}}",
   "chat.attachments.uploading": "正在上传…",
   "chat.attachments.failed": "上传失败",

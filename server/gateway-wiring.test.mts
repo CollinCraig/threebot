@@ -398,6 +398,36 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     assert.equal(openTasksLoaded.json.tasks[0].id, "task-wired-check-a1b2c3d4");
     await assert.rejects(() => fs.stat(path.join(botsRoot, slug, ".bot", "open-tasks.json")));
 
+    // Deleting a Bot clears its gateway open-tasks file so recreating the same slug never sees stale tasks
+    const tempBotRes = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "Temp Open Tasks" }) });
+    assert.equal(tempBotRes.status, 200);
+    const tempSlug = tempBotRes.json.slug as string;
+    const tempTasksFile = path.join(rootDir, "open-tasks", `${tempSlug}.json`);
+    await fs.writeFile(
+      tempTasksFile,
+      JSON.stringify({
+        version: 1,
+        tasks: [
+          {
+            id: "task-temp-cleanup-11223344",
+            title: "Should vanish on delete",
+            status: "paused",
+            createdAt: "2026-12-15T10:00:00.000Z",
+            updatedAt: "2026-12-15T10:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    assert.equal((await api(`/api/bots/${tempSlug}/open-tasks`)).json.tasks.length, 1);
+    const delTemp = await api(`/api/bots/${tempSlug}`, { method: "DELETE" });
+    assert.equal(delTemp.status, 200);
+    await assert.rejects(() => fs.stat(tempTasksFile), "gateway open-tasks file must be removed on Bot deletion");
+    const recreatedTemp = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "Temp Open Tasks" }) });
+    assert.equal(recreatedTemp.status, 200);
+    assert.equal(recreatedTemp.json.slug, tempSlug);
+    assert.deepEqual((await api(`/api/bots/${tempSlug}/open-tasks`)).json.tasks, []);
+    await api(`/api/bots/${tempSlug}`, { method: "DELETE" });
+
     const mcpDocsCall = await fetch(`${gateway.url}/mcp/bot`, {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json", authorization: botAuthHeader },

@@ -5,6 +5,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { isPathInside } from "./fs-safe.mts";
 import {
+  assertSafeOpenTasksDir,
+  deleteBotOpenTasks,
   generateOpenTaskId,
   OPEN_TASK_FIELD_MAX,
   OPEN_TASK_TITLE_MAX,
@@ -18,6 +20,7 @@ import {
   OpenTaskValidationError,
   openTasksFile,
   patchOpenTask,
+  pathsOverlap,
   pruneClosedIds,
   pruneOldClosedTasks,
   readOpenTasks,
@@ -34,7 +37,7 @@ async function makeStateDir(t: import("node:test").TestContext): Promise<string>
   return dir;
 }
 
-test("resolveOpenTasksDir chooses a gateway-owned directory strictly outside botsRoot", () => {
+test("resolveOpenTasksDir chooses a gateway-owned directory strictly outside botsRoot and adopted workspaces", async (t) => {
   const dataRoot = path.resolve("/tmp/threebot-home");
   const botsRoot = path.join(dataRoot, "bots");
   const vaultKeyFile = path.join(dataRoot, ".vault-key");
@@ -47,6 +50,63 @@ test("resolveOpenTasksDir chooses a gateway-owned directory strictly outside bot
   const fallback = resolveOpenTasksDir(botsRoot, path.join(botsRoot, ".vault-key"), dataRoot);
   assert.equal(fallback, path.join(dataRoot, "open-tasks"));
   assert.equal(isPathInside(botsRoot, fallback, { allowRoot: true }), false);
+
+  // Regression: BOTS_ROOT=<THREEBOT_HOME>/open-tasks (or nested inside it) MUST NOT overlap the resolved dir
+  const botsAtOpenTasks = path.join(dataRoot, "open-tasks");
+  const nonOverlapping = resolveOpenTasksDir(botsAtOpenTasks, vaultKeyFile, dataRoot);
+  assert.equal(pathsOverlap(nonOverlapping, botsAtOpenTasks), false);
+  assert.equal(nonOverlapping, path.join(dataRoot, ".threebot-open-tasks"));
+
+  const botsInsideOpenTasks = path.join(dataRoot, "open-tasks", "nested");
+  const nonOverlappingNested = resolveOpenTasksDir(botsInsideOpenTasks, vaultKeyFile, dataRoot);
+  assert.equal(pathsOverlap(nonOverlappingNested, botsInsideOpenTasks), false);
+  assert.equal(nonOverlappingNested, path.join(dataRoot, ".threebot-open-tasks"));
+
+  // Regression: adopted Bot workspace overlapping <THREEBOT_HOME>/open-tasks falls back cleanly
+  const adoptedAtOpenTasks = path.join(dataRoot, "open-tasks");
+  const avoidingAdopted = resolveOpenTasksDir(botsRoot, vaultKeyFile, dataRoot, [adoptedAtOpenTasks]);
+  assert.equal(pathsOverlap(avoidingAdopted, adoptedAtOpenTasks), false);
+  assert.equal(pathsOverlap(avoidingAdopted, botsRoot), false);
+
+  // assertSafeOpenTasksDir rejects equal, parent, or child workspace overlaps
+  const tmpState = await makeStateDir(t);
+  await assert.rejects(() => assertSafeOpenTasksDir(tmpState, tmpState), OpenTaskStorageError);
+  await assert.rejects(() => assertSafeOpenTasksDir(tmpState, path.dirname(tmpState)), OpenTaskStorageError);
+  await assert.rejects(() => assertSafeOpenTasksDir(tmpState, path.join(tmpState, "sub")), OpenTaskStorageError);
+});
+
+test("deleteBotOpenTasks removes a Bot's open-tasks file and supports clean slug reuse", async (t) => {
+  const stateDir = await makeStateDir(t);
+  assert.equal(await deleteBotOpenTasks(stateDir, "atlas"), false);
+
+  await upsertOpenTask(stateDir, "atlas", { id: "old-task", title: "Belonged to deleted bot" });
+  assert.equal((await readOpenTasks(stateDir, "atlas")).length, 1);
+
+  assert.equal(await deleteBotOpenTasks(stateDir, "atlas"), true);
+  assert.equal(await deleteBotOpenTasks(stateDir, "atlas"), false);
+  assert.deepEqual(await readOpenTasks(stateDir, "atlas"), []);
+});
+
+test("task ids matching Object.prototype properties (like 'constructor') do not trigger false tombstone conflicts", async (t) => {
+  const stateDir = await makeStateDir(t);
+  const slug = "atlas";
+
+  const created = await upsertOpenTask(stateDir, slug, { id: "constructor", title: "Build constructor helper" });
+  assert.equal(created.created, true);
+  assert.equal(created.task.id, "constructor");
+
+  const updated = await upsertOpenTask(stateDir, slug, { id: "constructor", status: "paused", nextStep: "Add tests" });
+  assert.equal(updated.created, false);
+  assert.equal(updated.task.status, "paused");
+
+  const patched = await patchOpenTask(stateDir, slug, "constructor", { status: "done" });
+  assert.equal(patched?.task.status, "done");
+
+  // Once genuinely closed, reopening without reopen: true IS properly rejected
+  await assert.rejects(
+    () => upsertOpenTask(stateDir, slug, { id: "constructor", title: "Build constructor helper", status: "active" }),
+    (error: unknown) => error instanceof OpenTaskConflictError && error.code === "closed_task",
+  );
 });
 
 test("readOpenTasks returns empty list for missing, corrupt, or oversized files while writes refuse to overwrite unreadable or malformed stores", async (t) => {
@@ -292,15 +352,36 @@ test("prevents stale updates from silently reopening done, cancelled, or pruned 
   assert.equal(stored.tasks.some((x: { id: string }) => x.id === "ship-pr"), false, "closed body should be pruned past display cap");
   assert.equal(typeof stored.closedIds?.["ship-pr"], "string", "tombstone must remain in closedIds");
 
-  // Stale upsert with the pruned closed id MUST still be refused without reopen: true
+  // Stale upsert with the pruned closed id MUST still be refused without reopen: true — for BOTH open AND closed statuses
   await assert.rejects(
     () => upsertOpenTask(stateDir, slug, { id: "ship-pr", title: "Stale recreation attempt" }, { now }),
     (error: unknown) => error instanceof OpenTaskConflictError && error.code === "closed_task" && /reopen: true/u.test(error.message),
   );
   await assert.rejects(
+    () => upsertOpenTask(stateDir, slug, { id: "ship-pr", title: "Stale done save", status: "done" }, { now }),
+    (error: unknown) => error instanceof OpenTaskConflictError && error.code === "closed_task",
+  );
+  await assert.rejects(
+    () => upsertOpenTask(stateDir, slug, { id: "ship-pr", title: "Stale cancelled save", status: "cancelled" }, { now }),
+    (error: unknown) => error instanceof OpenTaskConflictError && error.code === "closed_task",
+  );
+  await assert.rejects(
     () => patchOpenTask(stateDir, slug, "ship-pr", { status: "active" }, { now }),
     (error: unknown) => error instanceof OpenTaskConflictError && error.code === "closed_task",
   );
+  await assert.rejects(
+    () => patchOpenTask(stateDir, slug, "ship-pr", { status: "done" }, { now }),
+    (error: unknown) => error instanceof OpenTaskConflictError && error.code === "closed_task",
+  );
+
+  // Tombstone retention persists past 14 days while under the 200-entry cap
+  clock += 30 * 24 * 60 * 60 * 1000;
+  await assert.rejects(
+    () => upsertOpenTask(stateDir, slug, { id: "ship-pr", title: "Stale save 30 days later", status: "active" }, { now }),
+    (error: unknown) => error instanceof OpenTaskConflictError && error.code === "closed_task",
+  );
+  const stillNotRecreated = JSON.parse(await readFile(openTasksFile(stateDir, slug), "utf8"));
+  assert.equal(stillNotRecreated.tasks.some((x: { id: string }) => x.id === "ship-pr"), false);
 
   // Explicit reopen: true recreates it and clears the tombstone
   const resurrected = await upsertOpenTask(
@@ -384,17 +465,22 @@ test("enforces max 20 open tasks, prunes closed tasks + tombstones by age/count,
   assert.equal(pruned.filter((x) => x.status === "done" || x.status === "cancelled").length, OPEN_TASKS_MAX_CLOSED);
   assert.ok(!pruned.some((x) => x.id === "expired-done"));
 
-  // Direct pruneClosedIds check: respects both 14-day retention and OPEN_TASKS_MAX_CLOSED_IDS cap
-  const rawClosedIds: Record<string, string> = {
-    "expired-tombstone": new Date(baseTime - OPEN_TASKS_CLOSED_MAX_AGE_MS - 1_000).toISOString(),
-  };
+  // Direct pruneClosedIds check: retains older entries under cap, evicts oldest past OPEN_TASKS_MAX_CLOSED_IDS
+  const underCap = pruneClosedIds(
+    { "old-tombstone": new Date(baseTime - 60 * 86_400_000).toISOString() },
+    { now: baseTime },
+  );
+  assert.equal(Object.hasOwn(underCap, "old-tombstone"), true, "tombstones under the cap are retained past 14 days");
+  assert.equal(Object.getPrototypeOf(underCap), null, "closedIds must use a null-prototype map");
+
+  const rawClosedIds: Record<string, string> = {};
   for (let i = 0; i < OPEN_TASKS_MAX_CLOSED_IDS + 25; i++) {
     rawClosedIds[`tomb-${i}`] = new Date(baseTime - i * 1_000).toISOString();
   }
   const prunedIds = pruneClosedIds(rawClosedIds, { now: baseTime });
   assert.equal(Object.keys(prunedIds).length, OPEN_TASKS_MAX_CLOSED_IDS);
-  assert.equal(prunedIds["expired-tombstone"], undefined);
-  assert.ok("tomb-0" in prunedIds);
+  assert.ok(Object.hasOwn(prunedIds, "tomb-0"));
+  assert.equal(Object.hasOwn(prunedIds, `tomb-${OPEN_TASKS_MAX_CLOSED_IDS + 24}`), false, "oldest tombstones evicted past cap");
 });
 
 test("rejects invalid slugs, invalid ids, secret-shaped raw ids, field bounds, control chars, secrets, and symlinks", async (t) => {

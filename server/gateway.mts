@@ -364,10 +364,13 @@ const fileSnapshots = createFileSnapshots({
   log: (message, error) => console.error(message, error ?? ""),
 });
 
+const existingAdoptedDirs = (await readAdopted(cfg.botsRoot).catch(() => [])).map((entry) => entry.path);
+const openTasksDir = resolveOpenTasksDir(cfg.botsRoot, cfg.vaultKeyFile, dataRoot, existingAdoptedDirs);
+
 let provisioner: ReturnType<typeof startProvisioner> | null = null;
 const botWorkspace = createBotWorkspace({
   here, dataRoot, botsRoot: cfg.botsRoot, appDir, port: cfg.port, botMcpUrl: cfg.botMcpUrl, botMcpToken,
-  vaultKeyFile: cfg.vaultKeyFile, db, events, executorConfig, executorLabOn, environmentPool, projectsClient,
+  vaultKeyFile: cfg.vaultKeyFile, openTasksDir, db, events, executorConfig, executorLabOn, environmentPool, projectsClient,
   fileSnapshots, mcpTokenBroker, requireLocalT3, localEnvironmentId,
   shellThreads: (omitIdleSubagents, environmentId) => botEnvs.shellThreads(omitIdleSubagents, environmentId, { fresh: true }),
   listMachines: (opts) => cluster.machines.list(opts),
@@ -448,7 +451,6 @@ const actions = createReviewedActions({
 });
 const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson });
 
-const openTasksDir = resolveOpenTasksDir(cfg.botsRoot, cfg.vaultKeyFile, dataRoot);
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
   appDir, openTasksDir, appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
   settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, feedbackTools, draftTools: reviewTools(actions), recordAudit,

@@ -365,6 +365,7 @@ export const en = {
   "chat.openTasks.updateError": "Couldn't update \"{title}\".",
   "chat.openTasks.resumeError": "Couldn't resume \"{title}\".",
   "chat.openTasks.alreadyClosed": "\"{title}\" is already closed.",
+  "chat.openTasks.resumeQueued": "Resume for \"{title}\" is queued until reconnected.",
   "chat.attachments.count": "{count, plural, one {# attachment} other {# attachments}}",
   "chat.attachments.uploading": "Uploading…",
   "chat.attachments.failed": "Upload failed",

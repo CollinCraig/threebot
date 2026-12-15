@@ -77,6 +77,7 @@ import {
 import { extractOwnerLockedLines, guardMemoryWrite } from "./memory-guard.mts";
 import { isAllowedSyncPath } from "./node-sync.mts";
 import { objectAvatarPatch } from "./object-avatars.mts";
+import { deleteBotOpenTasks, pathsOverlap, resolveOpenTasksDir } from "./open-tasks.mts";
 import { budgetProjectInstructions, warnProjectInstructions, type CodexInstructionFile } from "./project-instructions.mts";
 import {
   adoptRemoteProject,
@@ -139,6 +140,7 @@ export interface BotWorkspaceDeps {
   botMcpUrl: string;
   botMcpToken: string;
   vaultKeyFile: string;
+  openTasksDir?: string;
   db: ThreebotDb;
   events: EventStream;
   executorConfig: ExecutorConfiguration;
@@ -168,6 +170,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     botMcpUrl,
     botMcpToken,
     vaultKeyFile,
+    openTasksDir,
     db,
     events,
     executorConfig,
@@ -195,6 +198,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     botsRoot,
     fsync: !underNodePermissions,
   });
+  const effectiveOpenTasksDir = openTasksDir ?? resolveOpenTasksDir(botsRoot, vaultKeyFile, dataRoot);
 
   function botDir(slug: string) {
     if (!SLUG_RE.test(slug)) throw Object.assign(new Error("bad slug"), { status: 400 });
@@ -777,6 +781,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       const log = path.join(dir, "memory", "log.md");
       if (!existsSync(log)) await writeInside(dir, "memory/log.md", `# Work log\n\n`);
       if (!existsSync(sharedMemoryFile)) await writeInside(appDir, "shared-memory.md", "# Shared facts (all Bots)\n\n");
+      await deleteBotOpenTasks(effectiveOpenTasksDir, slug).catch(() => {});
       if (hasPolicyChanges) await policyStore.set(slug, policyPatch);
       const savedBot = await mainBots.save(slug, {
         name: cleaned.name,
@@ -896,6 +901,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           await fs.mkdir(path.join(dir, "memory"), { recursive: true });
           await fs.mkdir(path.join(dir, "library"), { recursive: true });
           await writeInside(dir, "memory/MEMORY.md", `# ${adoption.project.title} memory\n\n`);
+          await deleteBotOpenTasks(effectiveOpenTasksDir, slug).catch(() => {});
           if (hasPolicyChanges) await policyStore.set(slug, policyPatch);
           const saved = await withBotPolicy(await mainBots.save(slug, {
             ...adoption.patch,
@@ -929,6 +935,16 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       throw Object.assign(new Error("That project is already a Bot."), { status: 409 });
     }
     if (within(botsRoot, dir)) throw Object.assign(new Error("Projects in the Bots folder are Bots already."), { status: 409 });
+    const [realDir, realOpenTasksDir] = await Promise.all([
+      fs.realpath(path.resolve(dir)).catch(() => path.resolve(dir)),
+      fs.realpath(path.resolve(effectiveOpenTasksDir)).catch(() => path.resolve(effectiveOpenTasksDir)),
+    ]);
+    if (pathsOverlap(dir, effectiveOpenTasksDir) || pathsOverlap(realDir, realOpenTasksDir)) {
+      throw Object.assign(
+        new Error("That folder overlaps Threebot's internal open-tasks storage and can't be adopted as a Bot."),
+        { status: 409 },
+      );
+    }
     if (!(await fs.stat(dir).then((stat) => stat.isDirectory(), () => false))) {
       throw Object.assign(new Error("That project's folder isn't on this machine."), { status: 409 });
     }
@@ -961,6 +977,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       await writeInside(data, "memory/log.md", `# Work log\n\n`);
       if (!existsSync(sharedMemoryFile)) await writeInside(appDir, "shared-memory.md", "# Shared facts (all Bots)\n\n");
       await registerAdopted(botsRoot, entry);
+      await deleteBotOpenTasks(effectiveOpenTasksDir, slug).catch(() => {});
       if (hasPolicyChanges) await policyStore.set(slug, policyPatch);
       await mainBots.save(slug, {
         name,
@@ -1026,6 +1043,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           archive = await archiveAdoptedData(botsRoot, entry);
           await unregisterAdopted(botsRoot, entry.slug);
           await policyStore.remove(slug).catch(() => {});
+          await deleteBotOpenTasks(effectiveOpenTasksDir, slug).catch(() => {});
         });
       } finally {
         releasing.delete(slug);
@@ -1040,6 +1058,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     const existing = await getBot(slug).catch(() => null);
     const bots = await mainBots.remove(slug);
     await policyStore.remove(slug).catch(() => {});
+    await deleteBotOpenTasks(effectiveOpenTasksDir, slug).catch(() => {});
     mcpTokenBroker.revokeBot(slug);
     if (existing?.projectId) {
       void clearBotMcpViaT3({

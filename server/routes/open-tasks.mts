@@ -4,7 +4,14 @@
 // Mounted inside `authenticatedHandlers` in `server/gateway.mts` (behind session auth + same-origin checks).
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Bot } from "../main-bot.mts";
-import { OpenTaskConflictError, OpenTaskValidationError, patchOpenTask, readOpenTasks, safeOpenTaskId } from "../open-tasks.mts";
+import {
+  assertSafeOpenTasksDir,
+  OpenTaskConflictError,
+  OpenTaskValidationError,
+  patchOpenTask,
+  readOpenTasks,
+  safeOpenTaskId,
+} from "../open-tasks.mts";
 
 type ReadBody = (req: IncomingMessage, limit?: number) => Promise<any>;
 
@@ -62,6 +69,7 @@ export function createOpenTasksRoutes({
         }
         const includeClosed = url.searchParams.get("includeClosed") === "1" || url.searchParams.get("includeClosed") === "true";
         try {
+          await assertSafeOpenTasksDir(stateDir, bot.workspaceRoot);
           const tasks = await readOpenTasks(stateDir, bot.slug, { includeClosed });
           return answer(res, 200, { tasks });
         } catch {
@@ -106,6 +114,7 @@ export function createOpenTasksRoutes({
       }
 
       try {
+        await assertSafeOpenTasksDir(stateDir, bot.workspaceRoot);
         const updated = await patchOpenTask(stateDir, bot.slug, taskId, {
           status: body.status,
           title: body.title,
