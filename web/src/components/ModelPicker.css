@@ -105,24 +105,63 @@ html .bot-modal-backdrop.model-picker-backdrop.is-anchored > [data-bot-modal].mo
 .model-search::placeholder { color: var(--fg-faint); }
 .model-search::-webkit-search-cancel-button { display: none; }
 
-.model-tab-strip {
+.model-tab-nav {
   position: relative;
   display: flex;
   flex-shrink: 0;
+  align-items: center;
+  --mp-strip-fade: 36px;
+  --mp-tab-h: 30px;
+}
+.model-tab-strip {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
   gap: 6px;
   overflow-x: auto;
-  padding: 2px 12px 8px;
+  padding: 4px 12px 8px;
   scroll-padding-inline: 12px;
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 24px), transparent);
-  mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 24px), transparent);
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
 }
 .model-tab-strip::-webkit-scrollbar { display: none; }
+/* Only the edge(s) that actually overflow fade, so pills are never clipped at rest. 4px top padding keeps focus rings whole. */
+.model-tab-nav[data-overflow-left="true"] .model-tab-strip {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--mp-strip-fade), #000 100%);
+  mask-image: linear-gradient(to right, transparent, #000 var(--mp-strip-fade), #000 100%);
+}
+.model-tab-nav[data-overflow-right="true"] .model-tab-strip {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - var(--mp-strip-fade)), transparent);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - var(--mp-strip-fade)), transparent);
+}
+.model-tab-nav[data-overflow-left="true"][data-overflow-right="true"] .model-tab-strip {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--mp-strip-fade), #000 calc(100% - var(--mp-strip-fade)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 var(--mp-strip-fade), #000 calc(100% - var(--mp-strip-fade)), transparent);
+}
+.model-tab-scroll {
+  position: absolute;
+  top: calc(4px + var(--mp-tab-h) / 2);
+  z-index: 1;
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  transform: translateY(-50%);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--fg-muted);
+  box-shadow: var(--shadow-pop);
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.model-tab-scroll.is-left { left: 8px; }
+.model-tab-scroll.is-right { right: 8px; }
+.model-tab-scroll:hover { background: var(--bg-hover); color: var(--fg); border-color: var(--border-strong); }
 .model-tab {
   display: inline-flex;
   max-width: 220px;
-  height: 30px;
+  height: var(--mp-tab-h);
   flex-shrink: 0;
   align-items: center;
   gap: 6px;
@@ -142,6 +181,13 @@ html .bot-modal-backdrop.model-picker-backdrop.is-anchored > [data-bot-modal].mo
 .model-tab[aria-selected="true"] .model-tab-quota { color: inherit; opacity: 0.9; }
 
 /* ---- Model list ----------------------------------------------------------------------------- */
+.mp-tabpanel {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  overflow: hidden auto;
+}
 .model-list {
   display: flex;
   min-height: 96px;
@@ -369,8 +415,11 @@ html .bot-modal-backdrop.model-picker-backdrop.is-anchored > [data-bot-modal].mo
 
 /* ---- Thumbs: 44px targets on phones and touch tablets --------------------------------------- */
 @media (max-width: 639px), (pointer: coarse) {
+  /* Touch scrolls by thumb: no arrow clutter, just a faint edge hint where tabs actually overflow. */
+  .model-tab-nav { --mp-strip-fade: 22px; --mp-tab-h: 44px; }
+  .model-tab-scroll { display: none; }
   .model-search { height: 44px; font-size: 16px; }
-  .model-tab { height: 44px; padding-inline: 14px; font-size: 13px; }
+  .model-tab { padding-inline: 14px; font-size: 13px; }
   .model-row { min-height: 48px; }
   .model-star { width: 44px; height: 44px; }
   .mp-signin { min-height: 40px; padding-inline: 12px; }
