@@ -327,12 +327,15 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     const slug = createdBot.json.slug as string;
     assert.equal(slug, "atlas");
 
-    // Verify AGENTS.md includes docsBotInstructionsSection
+    // Verify AGENTS.md includes docsBotInstructionsSection and Open tasks instructions
     const agentsMd = await fs.readFile(path.join(botsRoot, slug, "AGENTS.md"), "utf8");
     assert.match(agentsMd, /## Threebot documentation/);
     assert.match(agentsMd, /threebot_docs/);
+    assert.match(agentsMd, /## Open tasks/);
+    assert.match(agentsMd, /open_tasks_save/);
+    assert.match(agentsMd, /open_tasks_list/);
 
-    // Extract per-bot workspace token from .mcp.json and verify threebot_docs MCP tool over /mcp/bot
+    // Extract per-bot workspace token from .mcp.json and verify threebot_docs + open_tasks_* MCP tools over /mcp/bot
     const mcpJson = JSON.parse(await fs.readFile(path.join(botsRoot, slug, ".mcp.json"), "utf8"));
     const botAuthHeader = mcpJson.mcpServers.bot.headers.Authorization as string;
     assert.ok(botAuthHeader.startsWith("Bearer "));
@@ -345,6 +348,67 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     assert.equal(mcpList.status, 200);
     const mcpListJson = (await mcpList.json()) as { result: { tools: Array<{ name: string }> } };
     assert.ok(mcpListJson.result.tools.some((t) => t.name === "threebot_docs"), "threebot_docs tool must be exposed on /mcp/bot");
+    assert.ok(mcpListJson.result.tools.some((t) => t.name === "open_tasks_list"), "open_tasks_list tool must be exposed on /mcp/bot");
+    assert.ok(mcpListJson.result.tools.some((t) => t.name === "open_tasks_save"), "open_tasks_save tool must be exposed on /mcp/bot");
+
+    // Verify open-tasks MCP rejects legacy shared bearer token on /mcp/bot
+    const legacyOpenTasksCall = await fetch(`${gateway.url}/mcp/bot`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json", authorization: `Bearer ${BOT_MCP_TOKEN}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "open_tasks_list", arguments: { threadId: "missing" } } }),
+    });
+    assert.equal(legacyOpenTasksCall.status, 200);
+    const legacyOpenTasksJson = (await legacyOpenTasksCall.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    assert.equal(legacyOpenTasksJson.result.isError, true);
+    assert.match(legacyOpenTasksJson.result.content[0]!.text, /Bot's own MCP credentials/u);
+
+    // Verify open-tasks HTTP routes through the live gateway (GET + PATCH + cross-origin guard)
+    const openTasksEmpty = await api(`/api/bots/${slug}/open-tasks`);
+    assert.equal(openTasksEmpty.status, 200);
+    assert.deepEqual(openTasksEmpty.json.tasks, []);
+
+    const crossSitePatch = await fetch(`${gateway.url}/api/bots/${slug}/open-tasks/demo`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", origin: "https://evil.example" },
+      body: JSON.stringify({ status: "done" }),
+    });
+    assert.equal(crossSitePatch.status, 403);
+
+    // Ensure open-tasks storage is gateway-owned under THREEBOT_HOME/open-tasks (instance-bound), never in bot workspace `.bot/`
+    const openTasksEmptyCheck = await api(`/api/bots/${slug}/open-tasks`);
+    assert.equal(openTasksEmptyCheck.status, 200);
+    assert.deepEqual(openTasksEmptyCheck.json.tasks, []);
+    await assert.rejects(() => fs.stat(path.join(botsRoot, slug, ".bot", "open-tasks.json")));
+
+    // Deleting a Bot rotates its instance id & clears any gateway open-tasks file so recreating the same slug never sees stale tasks
+    const tempBotRes = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "Temp Open Tasks" }) });
+    assert.equal(tempBotRes.status, 200);
+    const tempSlug = tempBotRes.json.slug as string;
+    const legacyTasksFile = path.join(rootDir, "open-tasks", `${tempSlug}.json`);
+    await fs.mkdir(path.dirname(legacyTasksFile), { recursive: true });
+    await fs.writeFile(
+      legacyTasksFile,
+      JSON.stringify({
+        version: 1,
+        tasks: [
+          {
+            id: "task-temp-cleanup-11223344",
+            title: "Should vanish on delete",
+            status: "paused",
+            createdAt: "2026-12-15T10:00:00.000Z",
+            updatedAt: "2026-12-15T10:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    const delTemp = await api(`/api/bots/${tempSlug}`, { method: "DELETE" });
+    assert.equal(delTemp.status, 200);
+    await assert.rejects(() => fs.stat(legacyTasksFile), "gateway open-tasks file must be removed on Bot deletion");
+    const recreatedTemp = await api("/api/bots", { method: "POST", body: JSON.stringify({ name: "Temp Open Tasks" }) });
+    assert.equal(recreatedTemp.status, 200);
+    assert.equal(recreatedTemp.json.slug, tempSlug);
+    assert.deepEqual((await api(`/api/bots/${tempSlug}/open-tasks`)).json.tasks, []);
+    await api(`/api/bots/${tempSlug}`, { method: "DELETE" });
 
     const mcpDocsCall = await fetch(`${gateway.url}/mcp/bot`, {
       method: "POST",

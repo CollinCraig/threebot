@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
 import { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Copy, Download, Globe, Monitor, Ellipsis, Share2, Sparkles } from "lucide-react";
@@ -25,6 +25,8 @@ import { parseItemLink } from "../lib/projects";
 import { ChatMessageActions } from "./ChatMessageActions";
 import { ChatAttachmentList } from "./ChatAttachments";
 import { ChatComposer } from "./ChatComposer";
+import { OpenTasksBar, openTasksSaveSignature } from "./OpenTasksBar";
+import { outboxSnapshot, subscribeOutbox } from "../lib/outbox";
 import { ChatBanners } from "./ChatBanners";
 import { MessageImages } from "./ImageViewer";
 import { voiceChatSupported } from "./voiceSettings";
@@ -339,6 +341,9 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     [working, archived, offline, data?.loaded, data?.stale, runs, items],
   );
   const verifiedFiles = useMemo(() => extractVerifiedOutputFiles(runs, items), [runs, items]);
+  const openTasksSaveSignal = useMemo(() => openTasksSaveSignature(items), [items]);
+  const outboxEntries = useSyncExternalStore(subscribeOutbox, outboxSnapshot, outboxSnapshot);
+  const hasQueuedOutbox = Boolean(threadId) && outboxEntries.some((item) => item.threadId === threadId);
 
   const { scroller, showJump, onScrollCapture, onUserScrollIntent, scrollToLatest, scrollToEntry, visibleEntries, hiddenCount, loadEarlier, revealEntry } = useChatScroll({ threadKey: threadId ?? `bot:${bot.slug}`, loaded: data?.loaded === true, stale: data?.stale === true, entries });
   // Revert to before one of your messages, T3 Code style: only on a live, idle, local conversation.
@@ -632,6 +637,20 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
 
       {threadId && !embedded && <SideChatPill parentThreadId={threadId} />}
       {voiceChat && threadId && <VoiceDock bot={identity === bot ? bot : { ...bot, ...identity }} threadId={threadId} observation={voiceObservation} onEnd={() => setVoiceChat(false)} onFail={() => { toast(t("chat.needsConnection")); setVoiceChat(false); }} />}
+      {threadId && !embedded && !isChild && !archived && (
+        <OpenTasksBar
+          botSlug={bot.slug}
+          working={working}
+          offline={offline}
+          queued={hasQueuedOutbox}
+          saveSignal={openTasksSaveSignal}
+          onResume={async (prompt, _task, messageId) => {
+            await sendMessage(bot.slug, prompt, [], threadId, messageId);
+            return outboxSnapshot().some((item) => item.id === messageId) ? "queued" : "delivered";
+          }}
+          onNotify={toast}
+        />
+      )}
       {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">{t("chat.archivedReadOnly")}</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} restoreTo={restoreTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat} onVoiceChat={async () => {
         if (!threadId || !voiceChatSupported()) return;
         // Fetch the dock while the microphone prompt is up.
