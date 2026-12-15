@@ -41,10 +41,11 @@ export function safeUrl(value: unknown): string | null {
  * the provider), so the app shows no "I've signed in" button; `consent` asks the app to accept the browser
  * interaction before it opens the page. `callbackKind` says what a `pasteCallback` step takes back: the
  * address the sign-in page ended on (`"url"`, the default when absent) or a one-time code (`"code"`, e.g.
- * Claude signed in remotely on T3 Code 0.1.17+). Either way it goes to T3 as `callbackUrl`.
+ * Claude signed in remotely on T3 Code 0.1.17+). Either way it goes to T3 as `callbackUrl`. `interactionId`
+ * is T3's id for the browser interaction, so a replacement with the same page reads as a new step.
  */
 export type ProviderAuthStep =
-  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; callbackKind?: "url" | "code"; consent?: boolean; auto?: true }
+  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; callbackKind?: "url" | "code"; interactionId?: string; consent?: boolean; auto?: true }
   | { kind: "device-code"; userCode: string; verificationUri: string; expiresAt: string | null; auto?: true }
   | { kind: "api-key"; label: string; helpUrl: string | null }
   | { kind: "credentials"; fields: Array<{ name: string; label: string; secret: boolean }> }
@@ -154,7 +155,7 @@ function readInteraction(raw: unknown, expiresAt: string | null): { ref: Provide
     const acceptsCallback = raw.acceptsCallback === true && (raw.callbackKind === undefined || callbackKind !== undefined);
     return {
       ref: { id, type: "browser", fields: [], acceptsCallback },
-      step: { kind: "oauth", authorizationUrl, pasteCallback: acceptsCallback, ...(callbackKind ? { callbackKind } : {}), consent: raw.requiresConsent === true, auto: true },
+      step: { kind: "oauth", authorizationUrl, pasteCallback: acceptsCallback, ...(callbackKind ? { callbackKind } : {}), interactionId: id, consent: raw.requiresConsent === true, auto: true },
     };
   }
   if (raw.type === "deviceCode") {
@@ -721,11 +722,26 @@ export function createProviderAuthSessions(input: {
   const ttlMs = input.ttlMs ?? 15 * 60_000;
   const maxSessions = input.maxSessions ?? 20;
   /**
-   * `codeSubmitted`: a one-time code went to T3 for this flow. For the rest of the flow (whatever T3 asks
-   * next), T3's failure and progress words are replaced with fixed text, since they could repeat the code.
+   * One session here: what the app sees, which T3 sign-in it follows, who listens, and T3's subscription.
    */
-  type Entry = { session: ProviderAuthSession; target: ProviderAuthTarget | null; listeners: Set<ProviderAuthListener>; stream: T3StreamHandle | null; codeSubmitted?: boolean };
+  type Entry = { session: ProviderAuthSession; target: ProviderAuthTarget | null; listeners: Set<ProviderAuthListener>; stream: T3StreamHandle | null };
   const sessions = new Map<string, Entry>();
+  /**
+   * T3 flows (`instanceId` + `flowId`) a one-time code went to. For the rest of such a flow, whatever T3
+   * asks next and whichever session here is attached to it (`start` can re-attach to a live flow), T3's
+   * failure and progress words are replaced with fixed text, since they could repeat the code. Dropped
+   * when the flow ends; bounded, oldest first.
+   */
+  const codeFlows = new Set<string>();
+  const flowKey = (target: ProviderAuthTarget | null) => target?.shape === "instance" ? `${target.instanceId}\u0000${target.flowId}` : null;
+  const codeSent = (entry: Entry) => { const key = flowKey(entry.target); return key !== null && codeFlows.has(key); };
+  function markCodeSent(entry: Entry) {
+    const key = flowKey(entry.target);
+    if (key === null) return;
+    codeFlows.delete(key);
+    codeFlows.add(key);
+    while (codeFlows.size > 256) codeFlows.delete(codeFlows.values().next().value!);
+  }
 
   function sweep() {
     for (const [id, entry] of sessions) {
@@ -767,11 +783,13 @@ export function createProviderAuthSessions(input: {
     if (state.methods.length && JSON.stringify(state.methods) !== JSON.stringify(entry.session.methods) && !isAuthFinished(entry.session.status)) {
       entry.session = { ...entry.session, methods: state.methods };
     }
-    if (state.phase === "cancelled") return apply(id, { type: "cancel" });
+    if (state.phase === "cancelled") { codeFlows.delete(flowKey(entry.target)!); return apply(id, { type: "cancel" }); }
     let step = state.step;
-    if (entry.codeSubmitted) {
+    if (codeSent(entry)) {
       if (state.phase === "failed" || step?.kind === "error") step = { kind: "error", message: CODE_REJECTED };
       else if (step?.kind === "progress") step = { kind: "progress", message: "Checking the sign-in…" };
+      // T3 never reopens a finished flow: its mark can go.
+      if (state.phase === "succeeded" || state.phase === "failed") codeFlows.delete(flowKey(entry.target)!);
     }
     return step ? apply(id, { type: "step", step }) : entry.session;
   }
@@ -892,7 +910,7 @@ export function createProviderAuthSessions(input: {
       return apply(id, {
         type: "fail",
         message: error instanceof T3FeatureUnsupportedError ? error.message
-          : quiet ? "T3 Code didn't accept that. Check it and try again." : failText(error, "The sign-in didn't finish. Try again."),
+          : quiet || codeSent(entry) ? CODE_REJECTED : failText(error, "The sign-in didn't finish. Try again."),
       });
     }
   }
@@ -912,7 +930,7 @@ export function createProviderAuthSessions(input: {
       if (!callbackUrl?.trim()) throw failure(pasteHint);
     }
     // Marked before anything reaches T3, so a failure streamed in while the call is open is covered too.
-    if (codeKind) entry.codeSubmitted = true;
+    if (codeKind) markCodeSent(entry);
     const before = entry.session;
     if (apply(id, { type: "complete" }) === before) throw failure("This sign-in isn't waiting.", 409);
     const pasted = callbackUrl?.trim() || undefined;
@@ -920,7 +938,7 @@ export function createProviderAuthSessions(input: {
       return applyReply(id, await rpc.providerAuth.complete(entry.target ?? target, pasted));
     } catch (error) {
       // A one-time code can survive safeAuthMessage (short, or cut by T3), so T3's words never follow one.
-      const message = codeKind && !(error instanceof T3FeatureUnsupportedError) ? CODE_REJECTED : failText(error, "The sign-in didn't finish. Try again.");
+      const message = (codeKind || codeSent(entry)) && !(error instanceof T3FeatureUnsupportedError) ? CODE_REJECTED : failText(error, "The sign-in didn't finish. Try again.");
       return apply(id, { type: "fail", message });
     }
   }

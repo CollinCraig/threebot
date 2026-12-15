@@ -66,27 +66,34 @@ function TerminalStep({ step, onSend }: { step: Extract<ProviderAuthStep, { kind
 
 /**
  * The paste-back for a browser sign-in: the address the page ended on, or a one-time code (T3 Code 0.1.17+,
- * e.g. Claude signed in remotely). Its parent keys it by session, paste kind and page, so a new one starts
- * empty on its first render and a pasted code can never show in a plain address field, even for a frame.
+ * e.g. Claude signed in remotely). Its parent keys it by session, interaction, paste kind and page, so a new
+ * one starts empty on its first render and a pasted code can never show in a plain address field, even for a
+ * frame. The code field is uncontrolled: the code stays in the input alone, never in React state or the
+ * DOM's `value` attribute.
  */
 function OAuthCallbackForm({ callbackKind, onComplete }: { callbackKind?: "url" | "code"; onComplete: (value: string) => Promise<void> }) {
-  const [value, setValue] = useState("");
+  const code = callbackKind === "code";
+  const [value, setValue] = useState(""); // the address
+  const [hasCode, setHasCode] = useState(false);
+  const codeInput = useRef<HTMLInputElement | null>(null);
   return (
     <form className="flex gap-2" data-auth-step="callback" onSubmit={(event) => {
       event.preventDefault();
       // Taken out of the field before the call: a failed or cancelled sign-in leaves nothing behind.
-      const pasted = value.trim();
+      const pasted = (code ? codeInput.current?.value ?? "" : value).trim();
+      if (codeInput.current) codeInput.current.value = "";
+      setHasCode(false);
       setValue("");
-      void onComplete(pasted);
+      if (pasted) void onComplete(pasted);
     }}>
-      {callbackKind === "code" ? (
-        <input type="password" autoComplete="off" spellCheck={false} aria-label="Paste the code" value={value} onChange={(event) => setValue(event.target.value)} placeholder="Paste the code"
+      {code ? (
+        <input ref={codeInput} type="password" autoComplete="off" spellCheck={false} aria-label="Paste the code" defaultValue="" onChange={(event) => setHasCode(event.target.value.trim() !== "")} placeholder="Paste the code"
           className={inputClass} />
       ) : (
         <input aria-label="Address the sign-in page ended on" value={value} onChange={(event) => setValue(event.target.value)} placeholder="Paste the address you ended on"
           className={inputClass} />
       )}
-      <Pill type="submit" disabled={!value.trim()}>Finish</Pill>
+      <Pill type="submit" disabled={code ? !hasCode : !value.trim()}>Finish</Pill>
     </form>
   );
 }
@@ -284,7 +291,7 @@ export function ProviderConnect({
                 </a>
               )}
               {step.pasteCallback ? (
-                <OAuthCallbackForm key={`${session.id}:${step.callbackKind ?? "url"}:${step.authorizationUrl}`} callbackKind={step.callbackKind}
+                <OAuthCallbackForm key={`${session.id}:${step.interactionId ?? ""}:${step.callbackKind ?? "url"}:${step.authorizationUrl}`} callbackKind={step.callbackKind}
                   onComplete={(value) => run(() => t3Extensions.authComplete(session.id, value), step.callbackKind === "code" ? "That didn't work. Check the code and try again." : undefined)} />
               ) : step.auto ? (
                 <p className="text-[12.5px] text-muted" role="status">{t("providers.connect.autoWaiting")}</p>

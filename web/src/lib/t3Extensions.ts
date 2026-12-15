@@ -97,9 +97,10 @@ async function tracked<T>(id: T3FeatureId, work: () => Promise<T>): Promise<T> {
 /**
  * `auto`: T3 finishes the step by itself (no "I've signed in" button). `consent`: accept before opening the page.
  * `callbackKind`: what a `pasteCallback` step takes back, the final address (`"url"`, the default) or a one-time code.
+ * `interactionId`: T3's id for the browser interaction; a replacement with the same page is still a new step.
  */
 export type ProviderAuthStep =
-  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; callbackKind?: "url" | "code"; consent?: boolean; auto?: true }
+  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; callbackKind?: "url" | "code"; interactionId?: string; consent?: boolean; auto?: true }
   | { kind: "device-code"; userCode: string; verificationUri: string; expiresAt: string | null; auto?: true }
   | { kind: "api-key"; label: string; helpUrl: string | null }
   | { kind: "credentials"; fields: Array<{ name: string; label: string; secret: boolean }> }

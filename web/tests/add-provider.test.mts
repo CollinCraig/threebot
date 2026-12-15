@@ -215,8 +215,8 @@ test("a pasted code never lingers: cleared on submit, a rejected submit shows fi
   const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
   const poll = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); await flush(); });
   script[START] = [
-    { body: { supported: true, session: session("waiting", oauth({ callbackKind: "code" })) } },
-    { body: { supported: true, session: session("waiting", oauth({ callbackKind: "code" })) } },
+    { body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } },
+    { body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } },
   ];
   script[COMPLETE] = [{ status: 400, body: { error: "Invalid code Zq81x#st4te" } }];
   script[CANCEL] = [{ body: { session: session("cancelled", null) } }];
@@ -224,11 +224,22 @@ test("a pasted code never lingers: cleared on submit, a rejected submit shows fi
   try {
     await click(button("Connect Codex (work)"));
     await type(input("Paste the code"), "Zq81x#st4te");
+    // The code field is uncontrolled: what was typed is in the input only, not in the DOM's markup.
+    assert.equal(input("Paste the code").value, "Zq81x#st4te");
+    assert.doesNotMatch(document.body.innerHTML, /Zq81x|st4te/);
+    assert.equal(button("Finish").disabled, false);
     await submit(input("Paste the code"));
     assert.deepEqual(bodyOf(COMPLETE), { callbackUrl: "Zq81x#st4te" });
     assert.equal(document.querySelector("[role=alert]")?.textContent, "That didn't work. Check the code and try again.");
     assert.doesNotMatch(document.body.innerHTML, /Zq81x|st4te/, "neither the code nor the gateway's words about it");
     await poll(); // the sign-in is still waiting at T3: its step comes back, empty
+    assert.equal(input("Paste the code").value, "");
+    assert.equal(button("Finish").disabled, true);
+
+    // T3 replaces the interaction with one for the same page and kind: a fresh, empty field.
+    await type(input("Paste the code"), "Zq81x");
+    current = session("waiting", oauth({ callbackKind: "code", interactionId: "b2" }));
+    await poll();
     assert.equal(input("Paste the code").value, "");
 
     // T3 moves on to an address while a code is half typed: the address field starts empty.

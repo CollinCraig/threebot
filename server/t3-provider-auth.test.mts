@@ -64,7 +64,7 @@ test("a browser interaction: consent, then the pasted callback, then T3's stream
   const { fake, auth } = setup();
   const session = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
   fake.interact("claudeAgent", { type: "browser", id: "browser-1", url: "https://claude.example.test/oauth?state=s", requiresConsent: true, acceptsCallback: true });
-  assert.deepEqual(auth.get(session.id)?.step, { kind: "oauth", authorizationUrl: "https://claude.example.test/oauth?state=s", pasteCallback: true, consent: true, auto: true });
+  assert.deepEqual(auth.get(session.id)?.step, { kind: "oauth", authorizationUrl: "https://claude.example.test/oauth?state=s", pasteCallback: true, interactionId: "browser-1", consent: true, auto: true });
 
   await assert.rejects(auth.respond(session.id, "a pasted value"), /continues on the provider's page/);
   const accepted = await auth.respond(session.id, { action: "accept" });
@@ -84,7 +84,7 @@ test("T3 0.1.17 callbackKind \"code\": the step asks for a code, and the pasted 
   const { fake, auth } = setup();
   const session = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent", callbackMode: "client" });
   fake.interact("claudeAgent", { type: "browser", id: "browser-1", url: "https://claude.example.test/oauth?state=s", requiresConsent: false, acceptsCallback: true, callbackKind: "code" });
-  assert.deepEqual(auth.get(session.id)?.step, { kind: "oauth", authorizationUrl: "https://claude.example.test/oauth?state=s", pasteCallback: true, callbackKind: "code", consent: false, auto: true });
+  assert.deepEqual(auth.get(session.id)?.step, { kind: "oauth", authorizationUrl: "https://claude.example.test/oauth?state=s", pasteCallback: true, callbackKind: "code", interactionId: "browser-1", consent: false, auto: true });
 
   await assert.rejects(auth.complete(session.id), (error: Error) => error.message === "Paste the code from the sign-in page.");
   await assert.rejects(auth.complete(session.id, "   "), (error: Error) => error.message === "Paste the code from the sign-in page.");
@@ -121,9 +121,9 @@ test("callbackKind \"code\": a thrown rejection shows fixed text, whether or not
     assert.deepEqual([rejected.status, rejected.error], ["failed", CODE_REJECTED]);
     assert.doesNotMatch(JSON.stringify(rejected), /oneTime|Zq81x|st4te|Invalid/);
   }
-  // A URL paste keeps T3's (link-scrubbed) detail, as before.
-  const url = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
-  fake.interact("claudeAgent", { ...codeStep("u1"), callbackKind: "url" });
+  // A URL paste on a flow that never took a code keeps T3's (link-scrubbed) detail, as before.
+  const url = await auth.start({ provider: "claudeAgent", instanceId: "claudeWork" });
+  fake.interact("claudeWork", { ...codeStep("u1"), callbackKind: "url" });
   assert.equal((await auth.complete(url.id, "http://localhost:1/cb?code=abc")).error, "Invalid code http://");
 });
 
@@ -163,6 +163,75 @@ test("callbackKind \"code\": once a code is sent, the flow keeps fixed text even
   assert.equal(auth.get(other.id)?.error, "Your plan doesn't include Codex.");
 });
 
+test("callbackKind \"code\": later address completions and consent rejections in that flow show fixed text too", async () => {
+  const completions = new Map<string, number>();
+  const fake = createFakeT3ProviderAuth();
+  const rpc = createT3ExtendedRpc({
+    call: async (tag, payload) => {
+      const instanceId = (payload as { instanceId: string }).instanceId;
+      if (tag === "provider.auth.complete") {
+        completions.set(instanceId, (completions.get(instanceId) ?? 0) + 1);
+        if (completions.get(instanceId)! > 1) throw setupError(instanceId, "complete", "Code Zq81x#st4te was already used");
+      }
+      if (tag === "provider.auth.respond") throw setupError("claudeAgent", "respond", "Consent refused for Zq81x#st4te");
+      return fake.call(tag, payload);
+    },
+    stream: fake.stream,
+  });
+  const auth = createProviderAuthSessions({ rpc });
+  const viaUrl = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
+  fake.interact("claudeAgent", codeStep("b1"));
+  assert.equal((await auth.complete(viaUrl.id, "Zq81x#st4te")).status, "verifying");
+  fake.interact("claudeAgent", { ...codeStep("u1"), callbackKind: "url" });
+  const urlFailed = await auth.complete(viaUrl.id, "http://localhost:1/cb?code=new");
+  assert.deepEqual([urlFailed.status, urlFailed.error], ["failed", CODE_REJECTED]);
+  assert.doesNotMatch(JSON.stringify(urlFailed), /Zq81x|st4te/);
+
+  const viaConsent = await auth.start({ provider: "claudeAgent", instanceId: "claudeWork" });
+  fake.interact("claudeWork", codeStep("b2"));
+  assert.equal((await auth.complete(viaConsent.id, "Zq81x#st4te")).status, "verifying");
+  fake.interact("claudeWork", { type: "browser", id: "b3", url: "https://claude.example.test/again", requiresConsent: true });
+  const consentFailed = await auth.respond(viaConsent.id, { action: "accept" });
+  assert.deepEqual([consentFailed.status, consentFailed.error], ["failed", CODE_REJECTED]);
+  assert.doesNotMatch(JSON.stringify(consentFailed), /Zq81x|st4te/);
+
+  // Consent on a flow that never took a code keeps T3's words.
+  const plain = await auth.start({ provider: "codex", instanceId: "codex" });
+  fake.interact("codex", { type: "browser", id: "b4", url: "https://auth.example.test/go", requiresConsent: true });
+  assert.equal((await auth.respond(plain.id, { action: "accept" })).error, "Consent refused for Zq81x#st4te");
+});
+
+test("callbackKind \"code\": a new session re-attached to the same T3 flow keeps the fixed text", async () => {
+  const { fake, auth } = setup();
+  const first = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
+  fake.interact("claudeAgent", codeStep("b1"));
+  assert.equal((await auth.complete(first.id, "Zq81x#st4te")).status, "verifying");
+  // T3 keeps one live flow per account: starting again hands back flow-1 to a fresh session here.
+  const second = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
+  assert.notEqual(second.id, first.id);
+  assert.equal(lastSent(fake, "provider.auth.subscribe")?.instanceId, "claudeAgent");
+  fake.fail("claudeAgent", "Token exchange failed for Zq81x#st4te");
+  assert.deepEqual([auth.get(second.id)?.status, auth.get(second.id)?.error], ["failed", CODE_REJECTED]);
+  assert.doesNotMatch(JSON.stringify(auth.get(second.id)), /Zq81x|st4te/);
+  // The finished flow's mark is gone: the next flow on the account shows T3's words again.
+  const third = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
+  fake.fail("claudeAgent", "Your plan doesn't include Claude Code.");
+  assert.equal(auth.get(third.id)?.error, "Your plan doesn't include Claude Code.");
+});
+
+test("a replacement browser interaction with the same page and kind is a new step", async () => {
+  const { fake, auth } = setup();
+  const session = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
+  fake.interact("claudeAgent", codeStep("b1"));
+  const heard: Array<string | undefined> = [];
+  auth.listen(session.id, (next) => heard.push((next.step as { interactionId?: string } | null)?.interactionId));
+  fake.interact("claudeAgent", codeStep("b1"));
+  assert.deepEqual(heard, [], "T3 repeating the same interaction is no change");
+  fake.interact("claudeAgent", codeStep("b2"));
+  assert.deepEqual(heard, ["b2"]);
+  assert.equal((auth.get(session.id)?.step as { interactionId?: string }).interactionId, "b2");
+});
+
 test("callbackKind: \"url\" and no callbackKind keep the address prompt; an unknown kind takes no paste at all", async () => {
   const { fake, auth } = setup();
   const url = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
@@ -171,13 +240,13 @@ test("callbackKind: \"url\" and no callbackKind keep the address prompt; an unkn
   await assert.rejects(auth.complete(url.id), (error: Error) => error.message === "Paste the address the sign-in page ended on.");
   fake.interact("claudeAgent", { type: "browser", id: "o", url: "https://claude.example.test/oauth", requiresConsent: false, acceptsCallback: true });
   const step = auth.get(url.id)?.step;
-  assert.deepEqual(step, { kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true });
+  assert.deepEqual(step, { kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, interactionId: "o", consent: false, auto: true });
   assert.equal(Object.hasOwn(step!, "callbackKind"), false, "no callbackKind key for an older T3");
   await assert.rejects(auth.complete(url.id), (error: Error) => error.message === "Paste the address the sign-in page ended on.");
 
   // A future kind could be any credential: no paste field, and nothing goes to T3's complete.
   fake.publish("claudeAgent", { interaction: { type: "browser", id: "f", url: "https://claude.example.test/oauth", requiresConsent: false, acceptsCallback: true, callbackKind: "pigeon" } as never });
-  assert.deepEqual(auth.get(url.id)?.step, { kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: false, consent: false, auto: true });
+  assert.deepEqual(auth.get(url.id)?.step, { kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: false, interactionId: "f", consent: false, auto: true });
   await assert.rejects(auth.complete(url.id, "whatever"), (error: Error & { status?: number }) => error.status === 409 && /finishes on its own/.test(error.message));
   assert.equal(fake.sent.filter(([tag]) => tag === "provider.auth.complete").length, 0);
   const state = readT3AuthState({ instanceId: "c", phase: "waiting", flowId: "f", interaction: { type: "browser", id: "i", url: "https://x.example.test/", requiresConsent: false, acceptsCallback: true, callbackKind: "pigeon" } });
