@@ -125,6 +125,7 @@ test("describeActivity prefers string input/command/script over generic title an
       type: "command_execution",
       status: "running",
       title: longTitleCommand,
+      input: { path: "/repo" },
       updatedAt: "2026-12-08T10:00:03Z",
     },
     {
@@ -165,7 +166,7 @@ test("describeActivity prefers string input/command/script over generic title an
   const verbose = describeActivity({ items, run, toolDetails: true });
   assert.equal(verbose?.steps[0].detail, longCommand, "full recorded command is never clipped at 16k chars");
   assert.equal(verbose?.steps[1].detail, "git status --porcelain", "dynamic command tool prefers string input over generic title");
-  assert.equal(verbose?.steps[2].detail, longTitleCommand, "title-only command is not clipped at 2,000 chars");
+  assert.equal(verbose?.steps[2].detail, longTitleCommand, "command_execution keeps title ahead of input.path and does not clip at 2,000 chars");
   assert.equal(verbose?.steps[3].detail, "set -e\necho from-script", "input.script is preserved over generic title");
   assert.equal(verbose?.steps[4].detail, "/repo/web/src/components/deeply/nested/ToolCallGroup.tsx");
   assert.equal(verbose?.steps[5].detail, "src/config.ts", "non-command tool prefers plain-string input over generic title");

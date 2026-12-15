@@ -796,13 +796,33 @@ test("raw logs are lazy, enforce traversal budgets, and redact secrets inside JS
   assert.match(paddedJsonRaw, /"apiKey": "\[redacted\]"/);
   assert.match(paddedJsonRaw, /"brokenPadded": "\[omitted: unparsed JSON payload\]"/);
 
+  // Ordinary bracket-prefixed log lines stay intact (never misclassified as unparsed JSON arrays).
+  const bracketLogsRaw = toolCalls.formatRawToolItem({
+    info: "[INFO] Build complete",
+    err: "[ERROR] Failed to connect",
+    dated: "[2026-12-15] Server ready",
+    withEmbedded: '[INFO] Done {"tokens":["fixture-token"]}',
+    jsonArray: '   [ {"apiKey": "sk-arr-secret"} ]',
+    truncatedArray: '  [{"apiKey": "sk-arr-trunc',
+  });
+  assert.match(bracketLogsRaw, /"\[INFO\] Build complete"/);
+  assert.match(bracketLogsRaw, /"\[ERROR\] Failed to connect"/);
+  assert.match(bracketLogsRaw, /"\[2026-12-15\] Server ready"/);
+  assert.doesNotMatch(bracketLogsRaw, /fixture-token/);
+  assert.doesNotMatch(bracketLogsRaw, /sk-arr-secret/);
+  assert.doesNotMatch(bracketLogsRaw, /sk-arr-trunc/);
+  assert.match(bracketLogsRaw, /"truncatedArray": "\[omitted: unparsed JSON payload\]"/);
+
   // Embedded JSON objects/arrays (including array values like "tokens":["fixture-token"]) and Bearer/token pairs
-  // inside plain log lines are parsed/redacted safely; truncated embedded JSON fails closed.
+  // inside plain log lines are parsed/redacted once (no double-redaction of already-sanitized JSON); truncated embedded JSON fails closed.
   const embeddedLogRaw = toolCalls.formatRawToolItem({
-    output: 'INFO {"tokens":["fixture-token"],"apiKey":"sk-log-secret","pin":4321,"ok":true} Authorization: Bearer eyJSecretToken123 GET /x?token=tok_query_99&page=2',
+    output: 'INFO {"tokens":["fixture-token"],"message":"token=fixture","apiKey":"sk-log-secret","pin":4321,"ok":true} Authorization: Bearer eyJSecretToken123 GET /x?token=tok_query_99&page=2',
     truncatedLog: 'WARN {"tokens":["leaked-array-token"',
   });
   assert.doesNotMatch(embeddedLogRaw, /fixture-token/);
+  assert.doesNotMatch(embeddedLogRaw, /token=fixture/);
+  assert.doesNotMatch(embeddedLogRaw, /\[redacted\]\]/, "already-sanitized embedded JSON must not be double-redacted");
+  assert.match(embeddedLogRaw, /token=\[redacted\]/);
   assert.doesNotMatch(embeddedLogRaw, /leaked-array-token/);
   assert.doesNotMatch(embeddedLogRaw, /sk-log-secret/);
   assert.doesNotMatch(embeddedLogRaw, /4321/);

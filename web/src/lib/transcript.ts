@@ -752,6 +752,9 @@ function stepDetail(item: TurnItem, toolDetails: boolean): string | null {
   if (typeof item.input === "string" && !inputObj && item.input.trim()) {
     return isCommandItem ? item.input : boundDetail(item.input);
   }
+  if (isCommandItem && typeof item.title === "string" && item.title.trim()) {
+    return item.title;
+  }
   if (inputObj) {
     for (const key of ["path", "file_path", "filePath", "query", "pattern", "url"]) {
       const value = inputObj[key];
@@ -759,7 +762,7 @@ function stepDetail(item: TurnItem, toolDetails: boolean): string | null {
     }
   }
   if (typeof item.title === "string" && item.title.trim()) {
-    return isCommandItem ? item.title : boundDetail(item.title);
+    return boundDetail(item.title);
   }
   if (typeof item.query === "string" && item.query.trim()) return boundDetail(item.query);
   if (typeof item.pattern === "string" && item.pattern.trim()) return boundDetail(item.pattern);

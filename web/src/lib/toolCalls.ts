@@ -461,10 +461,38 @@ function boundText(value: string, limit: number): string {
   return value.length > limit ? `${value.slice(0, limit)}… [${value.length - limit} more characters]` : value;
 }
 
-function firstNonWhitespaceIndex(value: string): number {
-  let i = 0;
+function firstNonWhitespaceIndex(value: string, from = 0): number {
+  let i = from;
   while (i < value.length && value.charCodeAt(i) <= 32) i++;
   return i;
+}
+
+function lastNonWhitespaceChar(value: string): string {
+  for (let i = value.length - 1; i >= 0; i--) {
+    if (value.charCodeAt(i) > 32) return value[i];
+  }
+  return "";
+}
+
+function isStandaloneJsonCandidate(value: string, start: number): boolean {
+  if (start >= value.length) return false;
+  const first = value[start];
+  if (first === "{") return true;
+  if (first !== "[") return false;
+  const next = firstNonWhitespaceIndex(value, start + 1);
+  if (next >= value.length) return false;
+  const ch = value[next];
+  // Structured JSON arrays (`[{...`, `[[...`, `["...`, `[]`) are always treated as JSON (even if truncated).
+  if (ch === "{" || ch === "[" || ch === '"' || ch === "]") return true;
+  // Scalar JSON arrays (`[1, 2]`, `[true]`, `[-1]`, `[null]`): require closing `]` when non-oversized
+  // so ordinary bracket-prefixed logs like `[2026-12-15] Build complete` stay plain text.
+  const isScalarStart =
+    ch === "-" ||
+    (ch >= "0" && ch <= "9") ||
+    /^(?:true|false|null)(?:[\s,\]]|$)/.test(value.slice(next, next + 6));
+  if (!isScalarStart) return false;
+  if (value.length - start > RAW_JSON_PARSE_LIMIT) return true;
+  return lastNonWhitespaceChar(value) === "]";
 }
 
 function findBalancedJsonEnd(text: string, start: number): number {
@@ -496,14 +524,41 @@ function findBalancedJsonEnd(text: string, start: number): number {
   return -1;
 }
 
+/** Redacts credentials on a non-JSON plain-text segment without touching already-sanitized JSON blocks. */
+function redactPlainTextSegment(segment: string): string {
+  if (!segment) return segment;
+  let out = segment;
+  if (out.includes('"') && out.includes(":")) {
+    out = out.replace(/"([^"\\]{1,64})"(\s*:\s*)"(?:\\.|[^"\\])*(?:"|$)/g, (match, key: string, sep: string) =>
+      SECRET_KEY_RE.test(key) ? `"${key}"${sep}"[redacted]"` : match,
+    );
+    out = out.replace(/"([^"\\]{1,64})"(\s*:\s*)(?:-?\d+(?:\.\d+)?|true|false)\b/g, (match, key: string, sep: string) =>
+      SECRET_KEY_RE.test(key) ? `"${key}"${sep}"[redacted]"` : match,
+    );
+  }
+  if (/bearer\s+/i.test(out)) {
+    out = out.replace(/\b(Bearer\s+)(?!\[redacted\])[A-Za-z0-9._~+/=-]{6,}/gi, "$1[redacted]");
+  }
+  if (out.includes("=") || out.includes(":")) {
+    out = out.replace(
+      /\b([A-Za-z_][A-Za-z0-9_.-]{1,40})(\s*[=:]\s*)(?:Basic\s+)?(\[redacted\]|[^\s"',;}\]&]+)/g,
+      (match, key: string, sep: string, val: string) =>
+        SECRET_KEY_RE.test(key) && val !== "[redacted]" ? `${key}${sep}[redacted]` : match,
+    );
+  }
+  return out;
+}
+
 /**
- * Scans an already length-bounded plain string for embedded JSON objects/arrays (e.g. log lines
- * like `INFO {"tokens":["..."]}`), parses & recursively redacts them, and fails closed when an
- * embedded JSON-like fragment cannot be parsed safely.
+ * Redacts embedded credentials on an already length-bounded plain string:
+ * - Embedded JSON objects/arrays (`INFO {"tokens":["..."]}`) are parsed and recursively sanitized once.
+ * - Non-JSON prefix/suffix segments around embedded JSON receive plain-text credential redaction only,
+ *   avoiding double-redaction of already-sanitized JSON output.
  */
-function redactEmbeddedJson(text: string): string {
-  if (!text.includes("{") && !text.includes("[")) return text;
+function redactPlainStringSecrets(text: string): string {
+  if (!text.includes("{") && !text.includes("[")) return redactPlainTextSegment(text);
   let out = "";
+  let plainStart = 0;
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
@@ -514,64 +569,35 @@ function redactEmbeddedJson(text: string): string {
         try {
           const parsed: unknown = JSON.parse(candidate);
           if (parsed && typeof parsed === "object") {
+            out += redactPlainTextSegment(text.slice(plainStart, i));
             const budget: SanitizeBudget = { chars: RAW_STRING_LIMIT, nodes: 120, truncated: false };
             const sanitized = sanitizeRaw(parsed, 0, "", budget, new WeakSet());
             out += JSON.stringify(sanitized);
             i = end + 1;
+            plainStart = i;
             continue;
           }
         } catch {
-          // Malformed embedded object/array containing sensitive key names fails closed.
-          if (ch === "{" && (candidate.includes(":") || SECRET_KEY_RE.test(candidate))) {
+          if ((ch === "{" && (candidate.includes(":") || SECRET_KEY_RE.test(candidate))) || (ch === "[" && SECRET_KEY_RE.test(candidate))) {
+            out += redactPlainTextSegment(text.slice(plainStart, i));
             out += "[omitted: embedded JSON]";
             i = end + 1;
-            continue;
-          }
-          if (ch === "[" && SECRET_KEY_RE.test(candidate)) {
-            out += "[omitted: embedded JSON]";
-            i = end + 1;
+            plainStart = i;
             continue;
           }
         }
       } else {
-        // Unbalanced/truncated JSON fragment inside a sliced log line: fail closed if JSON-like or sensitive.
         const rest = text.slice(i);
         if (ch === "{" || /^\[\s*[\[{"']/.test(rest) || SECRET_KEY_RE.test(rest)) {
+          out += redactPlainTextSegment(text.slice(plainStart, i));
           out += "[omitted: embedded JSON]";
           return out;
         }
       }
     }
-    out += ch;
     i++;
   }
-  return out;
-}
-
-/**
- * Redacts embedded credentials (embedded JSON objects/arrays, Bearer/Basic tokens, sensitive key=value pairs)
- * on an already length-bounded plain string.
- */
-function redactPlainStringSecrets(value: string): string {
-  let out = redactEmbeddedJson(value);
-  if (out.includes('"') && out.includes(":")) {
-    out = out.replace(/"([^"\\]{1,64})"(\s*:\s*)"(?:\\.|[^"\\])*(?:"|$)/g, (match, key: string, sep: string) =>
-      SECRET_KEY_RE.test(key) ? `"${key}"${sep}"[redacted]"` : match,
-    );
-    out = out.replace(/"([^"\\]{1,64})"(\s*:\s*)(?:-?\d+(?:\.\d+)?|true|false)\b/g, (match, key: string, sep: string) =>
-      SECRET_KEY_RE.test(key) ? `"${key}"${sep}"[redacted]"` : match,
-    );
-  }
-  if (/bearer\s+/i.test(out)) {
-    out = out.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, "$1[redacted]");
-  }
-  if (out.includes("=") || out.includes(":")) {
-    out = out.replace(
-      /\b([A-Za-z_][A-Za-z0-9_.-]{1,40})(\s*[=:]\s*)(?:Basic\s+)?([^\s"',;}\]&]+)/g,
-      (match, key: string, sep: string, val: string) =>
-        SECRET_KEY_RE.test(key) && val !== "[redacted]" ? `${key}${sep}[redacted]` : match,
-    );
-  }
+  if (plainStart < text.length) out += redactPlainTextSegment(text.slice(plainStart));
   return out;
 }
 
@@ -583,9 +609,7 @@ function sanitizeJsonLikeString(
 ): unknown | undefined {
   if (value === "[redacted]") return undefined;
   const start = firstNonWhitespaceIndex(value);
-  if (start >= value.length) return undefined;
-  const first = value[start];
-  if (first !== "{" && first !== "[") return undefined;
+  if (!isStandaloneJsonCandidate(value, start)) return undefined;
   const bodyLen = value.length - start;
   if (bodyLen > RAW_JSON_PARSE_LIMIT || depth >= RAW_DEPTH_LIMIT) {
     budget.truncated = true;
@@ -598,7 +622,7 @@ function sanitizeJsonLikeString(
       return sanitizeRaw(parsed, depth + 1, "", budget, seen);
     }
   } catch {
-    // Fail closed: any string starting with `{` or `[` that cannot be parsed & recursively redacted is omitted.
+    // Fail closed: standalone JSON-like payloads that cannot be parsed & recursively redacted are omitted.
     budget.truncated = true;
     return "[omitted: unparsed JSON payload]";
   }
@@ -609,7 +633,7 @@ function formatInputValue(value: unknown): string | undefined {
   if (value === undefined || value === null || value === "") return undefined;
   if (typeof value === "string") {
     const start = firstNonWhitespaceIndex(value);
-    if (start < value.length && (value[start] === "{" || value[start] === "[")) {
+    if (isStandaloneJsonCandidate(value, start)) {
       const budget: SanitizeBudget = { chars: INPUT_VALUE_LIMIT, nodes: 120, truncated: false };
       const sanitized = sanitizeJsonLikeString(value, 0, budget, new WeakSet());
       if (typeof sanitized === "string") return sanitized;
