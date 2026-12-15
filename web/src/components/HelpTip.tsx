@@ -171,13 +171,30 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
           }
         };
         clearPendingFocus();
-        const onTrailingClick = () => {
+        const cleanupTrailing = () => {
           restoreClickCleanup.current?.();
           restoreClickCleanup.current = null;
+        };
+        const onTrailingClick = () => {
+          cleanupTrailing();
           restoreIfBlurred();
         };
+        const cancelTimer = setTimeout(cleanupTrailing, 500);
+        const timerHandle: unknown = cancelTimer;
+        if (timerHandle && typeof timerHandle === "object" && "unref" in timerHandle && typeof (timerHandle as { unref?: unknown }).unref === "function") {
+          (timerHandle as { unref: () => void }).unref();
+        }
         document.addEventListener("click", onTrailingClick, true);
-        restoreClickCleanup.current = () => document.removeEventListener("click", onTrailingClick, true);
+        document.addEventListener("pointercancel", cleanupTrailing, true);
+        document.addEventListener("touchmove", cleanupTrailing, true);
+        document.addEventListener("pointerdown", cleanupTrailing, true);
+        restoreClickCleanup.current = () => {
+          clearTimeout(cancelTimer);
+          document.removeEventListener("click", onTrailingClick, true);
+          document.removeEventListener("pointercancel", cleanupTrailing, true);
+          document.removeEventListener("touchmove", cleanupTrailing, true);
+          document.removeEventListener("pointerdown", cleanupTrailing, true);
+        };
         refocusRaf.current = requestAnimationFrame(() => {
           refocusRaf.current = null;
           restoreIfBlurred();

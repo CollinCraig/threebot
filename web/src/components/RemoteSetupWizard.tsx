@@ -275,6 +275,8 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
             ) {
               setAccess(next);
               setAccessError("");
+              if (next.tailscale?.enabled && next.tailscale.serving !== false) setTailscaleActionError("");
+              if (next.tunnel?.enabled && next.tunnel.url) setTunnelActionError("");
             }
           }).catch(() => {});
         }
@@ -311,7 +313,9 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
   const address = accessChecking || accessError ? null : phoneAddress(access, via);
   const phoneTunnelError = via === "cloudflare" ? (tunnelActionError || access?.tunnel?.error || "") : "";
   const showTunnelRetry = !access?.landingOnly && (
-    Boolean(tunnelActionError) || (!accessError && Boolean(access?.password?.set && access.tunnel && ((access.tunnel.enabled && !access.tunnel.url) || Boolean(access.tunnel.error))))
+    Boolean(tunnelActionError)
+    || Boolean(access?.tunnel?.error)
+    || (!accessError && Boolean(access?.password?.set && access.tunnel?.enabled && !access.tunnel.url))
   );
   const remoteSteps: Step[] = localOnly ? [
     {

@@ -105,18 +105,18 @@ function MachineRow({ machine }: { machine: Machine }) {
   </div>;
 }
 
-function ClusterSyncGroup({ machines, cluster, reload, bumpClusterGen, currentClusterGen }: {
+function ClusterSyncGroup({ machines, cluster, reload, bumpClusterGen }: {
   machines: Machine[];
   cluster: ClusterState | null;
   reload: () => void;
   bumpClusterGen: () => number;
-  currentClusterGen: () => number;
 }) {
   const [joinCode, setJoinCode] = useState<Awaited<ReturnType<typeof api.clusterCreateJoinCode>> | null>(null);
   const [joining, setJoining] = useState(false);
   const [peerUrl, setPeerUrl] = useState("");
   const [codeInput, setCodeInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const makeCodeGenRef = useRef(0);
 
   // Clear any locally displayed join code once a reloaded clusterStatus shows it was redeemed, expired, or replaced.
   useEffect(() => {
@@ -142,10 +142,14 @@ function ClusterSyncGroup({ machines, cluster, reload, bumpClusterGen, currentCl
 
   const makeCode = async () => {
     setBusy(true);
-    const gen = bumpClusterGen();
+    const codeGen = ++makeCodeGenRef.current;
+    bumpClusterGen();
     try {
       const created = await api.clusterCreateJoinCode();
-      if (gen === currentClusterGen()) setJoinCode(created);
+      if (codeGen === makeCodeGenRef.current) {
+        bumpClusterGen();
+        setJoinCode(created);
+      }
     }
     catch (e) { toast(e instanceof Error ? e.message : "Couldn't create join code"); }
     finally { setBusy(false); }
@@ -245,7 +249,6 @@ export function MachinesPane({ save }: { save: (patch: { codingWork: CodingWork 
   const [wizard, setWizard] = useState<{ goal: ConnectionKind | null } | null>(null);
   const clusterGenRef = useRef(0);
   const bumpClusterGen = () => ++clusterGenRef.current;
-  const currentClusterGen = () => clusterGenRef.current;
   const reloadCluster = () => {
     const gen = ++clusterGenRef.current;
     void api.clusterStatus().then((next) => {
@@ -274,7 +277,7 @@ export function MachinesPane({ save }: { save: (patch: { codingWork: CodingWork 
     <Group title={<TitleWithHelp topic="codingWork">Where coding work runs</TitleWithHelp>}>
       <CodingWorkRows inSettings value={settings?.codingWork ?? null} machines={list} onChange={(codingWork) => void save({ codingWork })} />
     </Group>
-    <ClusterSyncGroup machines={list} cluster={cluster} reload={reloadCluster} bumpClusterGen={bumpClusterGen} currentClusterGen={currentClusterGen} />
+    <ClusterSyncGroup machines={list} cluster={cluster} reload={reloadCluster} bumpClusterGen={bumpClusterGen} />
     <p className="text-[12.5px] text-muted">Each Bot can choose differently in its details. Full-access T3 links connect directly in one click; manual pairing codes from <code>t3 auth pairing create</code> still work too.<HelpTip topic="pairingCode" /></p>
     {wizard && <RemoteSetupWizard initialGoal={wizard.goal} onClose={() => { setWizard(null); reloadCluster(); reloadAccess(); void loadMachines(true); }} />}
   </>;

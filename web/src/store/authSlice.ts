@@ -410,20 +410,27 @@ export async function loadVault() {
 }
 
 type MachinesLoadResult = Awaited<ReturnType<typeof api.machines>> | null;
-let machinesLoadGen = 0;
-let latestMachinesLoad: { gen: number; promise: Promise<MachinesLoadResult> } | null = null;
-let activeFreshMachinesLoad: { gen: number; promise: Promise<MachinesLoadResult> } | null = null;
+let machinesLoadSeq = 0;
+let latestFreshSeq = 0;
+let activeFreshCount = 0;
+let latestMachinesLoad: { seq: number; promise: Promise<MachinesLoadResult> } | null = null;
+let latestFreshLoad: { seq: number; promise: Promise<MachinesLoadResult> } | null = null;
 
 export function loadMachines(fresh = false): Promise<MachinesLoadResult> {
   // Never let a non-fresh cached read supersede an in-flight forced probe.
-  if (!fresh && activeFreshMachinesLoad) return activeFreshMachinesLoad.promise;
-  const gen = ++machinesLoadGen;
+  if (!fresh && activeFreshCount > 0 && latestFreshLoad) return latestFreshLoad.promise;
+  const seq = ++machinesLoadSeq;
+  if (fresh) {
+    latestFreshSeq = seq;
+    activeFreshCount += 1;
+  }
   const promise: Promise<MachinesLoadResult> = (async (): Promise<MachinesLoadResult> => {
     try {
       const result = await api.machines(fresh).catch(() => null);
       // If a newer loadMachines call started while this one was in flight, wait for and return that newer result
       // instead of handing callers stale data as if it were fresh.
-      if (gen !== machinesLoadGen) return latestMachinesLoad && latestMachinesLoad.gen !== gen ? latestMachinesLoad.promise : null;
+      if (seq !== machinesLoadSeq) return latestMachinesLoad && latestMachinesLoad.seq !== seq ? latestMachinesLoad.promise : null;
+      if (!fresh && seq < latestFreshSeq && latestFreshLoad) return latestFreshLoad.promise;
       if (result) {
         // Only a T3 that answered names this machine; "local" is a placeholder, so keep the last id seen.
         const local = result.machines?.find((machine) => machine.local);
@@ -444,11 +451,14 @@ export function loadMachines(fresh = false): Promise<MachinesLoadResult> {
       }
       return result;
     } finally {
-      if (fresh && activeFreshMachinesLoad?.gen === gen) activeFreshMachinesLoad = null;
+      if (fresh) {
+        activeFreshCount = Math.max(0, activeFreshCount - 1);
+        if (activeFreshCount === 0 && latestFreshLoad?.seq === seq) latestFreshLoad = null;
+      }
     }
   })();
-  latestMachinesLoad = { gen, promise };
-  if (fresh) activeFreshMachinesLoad = { gen, promise };
+  latestMachinesLoad = { seq, promise };
+  if (fresh) latestFreshLoad = { seq, promise };
   return promise;
 }
 
