@@ -62,13 +62,20 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
   const button = useRef<HTMLButtonElement>(null);
   const popover = useRef<HTMLDivElement>(null);
   const refocusRaf = useRef<number | null>(null);
+  const openFocusRaf = useRef<number | null>(null);
+  const restoreClickCleanup = useRef<(() => void) | null>(null);
   const id = useId();
   const popoverId = `help-${id}`;
   const titleId = `help-title-${id}`;
 
-  useEffect(() => () => {
-    if (refocusRaf.current !== null) cancelAnimationFrame(refocusRaf.current);
+  const clearPendingFocus = useCallback(() => {
+    if (refocusRaf.current !== null) { cancelAnimationFrame(refocusRaf.current); refocusRaf.current = null; }
+    if (openFocusRaf.current !== null) { cancelAnimationFrame(openFocusRaf.current); openFocusRaf.current = null; }
+    restoreClickCleanup.current?.();
+    restoreClickCleanup.current = null;
   }, []);
+
+  useEffect(() => clearPendingFocus, [clearPendingFocus]);
 
   const isInside = useCallback((target: EventTarget | null) => {
     return target instanceof Node && (Boolean(wrap.current?.contains(target)) || Boolean(popover.current?.contains(target)));
@@ -89,24 +96,33 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
     box.style.maxHeight = "";
     const height = box.offsetHeight;
     const { left, top, maxHeight } = placePopover(anchor, { width, height }, { width: window.innerWidth, height: window.innerHeight });
+    // Unhide synchronously in the DOM too so initial focus() works on first paint (browsers ignore focus on visibility:hidden).
+    box.style.left = `${left}px`;
+    box.style.top = `${top}px`;
+    box.style.maxHeight = `${maxHeight}px`;
+    box.style.visibility = "visible";
     setStyle({ left, top, width, maxHeight, visibility: "visible" });
   }, []);
 
   useLayoutEffect(() => {
     if (!open) return;
+    clearPendingFocus();
     place();
+    popover.current?.focus({ preventScroll: true });
+    openFocusRaf.current = requestAnimationFrame(() => {
+      openFocusRaf.current = null;
+      if (popover.current?.isConnected && !popover.current.contains(document.activeElement)) {
+        popover.current.focus({ preventScroll: true });
+      }
+    });
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
+      if (openFocusRaf.current !== null) { cancelAnimationFrame(openFocusRaf.current); openFocusRaf.current = null; }
     };
-  }, [open, place]);
-
-  useEffect(() => {
-    if (!open) return;
-    popover.current?.focus({ preventScroll: true });
-  }, [open]);
+  }, [open, place, clearPendingFocus]);
 
   useEffect(() => {
     if (!open) return;
@@ -147,14 +163,24 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
       const clickedFocusable = event.target instanceof Element && Boolean(event.target.closest('a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'));
       if (focusWasInside && !clickedFocusable) {
         close(true);
-        // Native pointerdown/mousedown default handling on non-focusable targets can blur focus to document.body
-        // right after this listener runs; restore focus to the trigger on the next frame if it got cleared.
-        if (refocusRaf.current !== null) cancelAnimationFrame(refocusRaf.current);
-        refocusRaf.current = requestAnimationFrame(() => {
-          refocusRaf.current = null;
+        // Chromium mouse clicks and touch compatibility mousedown events can blur activeElement back to document.body
+        // after pointerdown; restore focus on the trailing click (or next frame if no click follows).
+        const restoreIfBlurred = () => {
           if ((document.activeElement === document.body || document.activeElement === null) && button.current?.isConnected) {
             button.current.focus({ preventScroll: true });
           }
+        };
+        clearPendingFocus();
+        const onTrailingClick = () => {
+          restoreClickCleanup.current?.();
+          restoreClickCleanup.current = null;
+          restoreIfBlurred();
+        };
+        document.addEventListener("click", onTrailingClick, true);
+        restoreClickCleanup.current = () => document.removeEventListener("click", onTrailingClick, true);
+        refocusRaf.current = requestAnimationFrame(() => {
+          refocusRaf.current = null;
+          restoreIfBlurred();
         });
       } else {
         close(false);
@@ -168,7 +194,7 @@ export function HelpTip({ topic, title, children, href, variant = "icon", label,
       document.removeEventListener("pointerdown", onPointer, true);
       document.removeEventListener("mousedown", onPointer, true);
     };
-  }, [open, close, isInside]);
+  }, [open, close, isInside, clearPendingFocus]);
 
   const handleBlur = (event: React.FocusEvent) => {
     const next = event.relatedTarget;

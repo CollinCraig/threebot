@@ -128,6 +128,7 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
   const [codeInput, setCodeInput] = useState("");
 
   const refreshGen = useRef(0);
+  const accessGenRef = useRef(0);
   const accessMutationGen = useRef(0);
   const accessAppliedGen = useRef(0);
   const accessMutationsInFlight = useRef(0);
@@ -141,6 +142,7 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
     return () => {
       mounted.current = false;
       refreshGen.current += 1;
+      accessGenRef.current += 1;
       accessMutationGen.current += 1;
       clusterMutationGen.current += 1;
     };
@@ -148,6 +150,7 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
 
   const refresh = async () => {
     const gen = ++refreshGen.current;
+    const accessGen = ++accessGenRef.current;
     const startAccessMutGen = accessMutationGen.current;
     const startAccessAppliedGen = accessAppliedGen.current;
     const startClusterMutGen = clusterMutationGen.current;
@@ -159,7 +162,7 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
       await Promise.all([
         withTimeout(api.access(), REFRESH_TIMEOUT_MS, "Timed out reading remote access.").then(
           (next) => {
-            if (gen !== refreshGen.current || !mounted.current) return;
+            if (gen !== refreshGen.current || accessGen !== accessGenRef.current || !mounted.current) return;
             if (accessMutationsInFlight.current === 0 && startAccessMutGen === accessMutationGen.current && startAccessAppliedGen === accessAppliedGen.current) {
               setAccess(next);
               setAccessError("");
@@ -169,7 +172,7 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
             setAccessChecking(false);
           },
           (error) => {
-            if (gen !== refreshGen.current || !mounted.current) return;
+            if (gen !== refreshGen.current || accessGen !== accessGenRef.current || !mounted.current) return;
             if (accessMutationsInFlight.current === 0 && startAccessMutGen === accessMutationGen.current && startAccessAppliedGen === accessAppliedGen.current) {
               setAccessError(message(error, "Couldn't read remote access"));
             }
@@ -262,11 +265,11 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
         if (succeeded) {
           void refresh();
         } else {
-          const readbackRefreshGen = refreshGen.current;
+          const readGen = ++accessGenRef.current;
           void api.access().then((next) => {
             if (
-              mutGen === accessMutationGen.current
-              && readbackRefreshGen === refreshGen.current
+              readGen === accessGenRef.current
+              && mutGen === accessMutationGen.current
               && accessMutationsInFlight.current === 0
               && mounted.current
             ) {
@@ -307,8 +310,8 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
   const tsReady = !accessChecking && !accessError && tsChecks.find((check) => check.id === "ts-https")?.status === "pass";
   const address = accessChecking || accessError ? null : phoneAddress(access, via);
   const phoneTunnelError = via === "cloudflare" ? (tunnelActionError || access?.tunnel?.error || "") : "";
-  const showTunnelRetry = !accessError && !access?.landingOnly && access?.password?.set && access.tunnel && (
-    (access.tunnel.enabled && !access.tunnel.url) || Boolean(tunnelActionError) || Boolean(access.tunnel.error)
+  const showTunnelRetry = !access?.landingOnly && (
+    Boolean(tunnelActionError) || (!accessError && Boolean(access?.password?.set && access.tunnel && ((access.tunnel.enabled && !access.tunnel.url) || Boolean(access.tunnel.error))))
   );
   const remoteSteps: Step[] = localOnly ? [
     {
@@ -353,14 +356,14 @@ export function RemoteSetupWizard({ onClose, initialGoal = null }: { onClose: ()
       id: "remote-phone", title: "Open Threebot on your phone", device: "phone", docs: via === "cloudflare" ? REMOTE_DOCS.cloudflare : REMOTE_DOCS.phone,
       checks: [accessChecking
         ? checkingNotice("access", "Checking remote address")
-        : accessError
-          ? unknownAccess(accessError)
-          : address
-            ? { id: "phone-address", label: "There's an address your phone can open", status: "pass", detail: address.url }
-            : via === "cloudflare" && access?.landingOnly
-              ? { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "PUBLIC_LANDING_ONLY is enabled, so public Cloudflare links only serve the landing page and cannot open the Threebot app.", fix: "Switch to Tailscale, or unset PUBLIC_LANDING_ONLY in ~/.threebot/.env and restart Threebot.", docs: REMOTE_DOCS.cloudflare }
-              : via === "cloudflare" && phoneTunnelError
-                ? { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: `The Cloudflare tunnel didn't start: ${phoneTunnelError}`, fix: "Check this computer can reach Cloudflare on outbound TCP port 7844, then choose Retry Cloudflare link below.", docs: REMOTE_DOCS.firewall }
+        : via === "cloudflare" && !access?.landingOnly && phoneTunnelError
+          ? { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: `The Cloudflare tunnel didn't start: ${phoneTunnelError}`, fix: "Check this computer can reach Cloudflare on outbound TCP port 7844, then choose Retry Cloudflare link below.", docs: REMOTE_DOCS.firewall }
+          : accessError
+            ? unknownAccess(accessError)
+            : address
+              ? { id: "phone-address", label: "There's an address your phone can open", status: "pass", detail: address.url }
+              : via === "cloudflare" && access?.landingOnly
+                ? { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "PUBLIC_LANDING_ONLY is enabled, so public Cloudflare links only serve the landing page and cannot open the Threebot app.", fix: "Switch to Tailscale, or unset PUBLIC_LANDING_ONLY in ~/.threebot/.env and restart Threebot.", docs: REMOTE_DOCS.cloudflare }
                 : via === "cloudflare"
                   ? { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "No Cloudflare link is running yet, so your phone has nothing to open.", fix: "Go back a step and turn on the Cloudflare link, or choose Retry Cloudflare link below.", docs: REMOTE_DOCS.cloudflare }
                   : { id: "phone-address", label: "There's an address your phone can open", status: "fail", problem: "This Threebot has no remote address yet, so your phone has nothing to open.", fix: "Go back a step and finish Tailscale or switch to a Cloudflare link.", docs: REMOTE_DOCS.remote }],

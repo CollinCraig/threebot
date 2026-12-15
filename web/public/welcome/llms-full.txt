@@ -725,7 +725,7 @@ Not sure? Open **Settings → Machines**. The three cards at the top show a **Re
 | What it is | A web address for this Threebot that works away from this computer | A connection between two computers that both run T3 Code | A sync partnership between two computers that both run Threebot |
 | Use it when | You want to chat with your Bots, approve requests and get push notifications from your phone or another browser | You want Bots to run coding work, read files and move threads on another computer | You want the same Bots, memory and Vault on two computers, so you can resume on the other when one is off |
 | What it needs | Tailscale on this computer and your phone, or a Threebot password for a Cloudflare link | T3 Code on both computers, linked in T3 Code or paired directly | Threebot on both computers, each with a private HTTPS address (usually Tailscale) |
-| What you can do | Use the full app from anywhere: chat, approvals, Work, push | Pick where coding work runs, hand threads off, see files and live threads | Keep Bot profiles, memory, context snapshots and the encrypted Vault in sync, and use **Switch to** when a gateway goes offline (combine with T3 machine linking for **Continue on**) |
+| What you can do | Use the full app from anywhere: chat, approvals, Work, push | Pick where coding work runs, hand threads off, see files and live threads | Keep Bot profiles, memory, context snapshots and the encrypted Vault in sync, and use **Switch to** when a Threebot gateway goes offline (**Continue on** is separate — see T3 machine linking) |
 | Where to set it up | Settings → Remote access | Settings → Machines → Machines | Settings → Machines → Threebot node sync & failover |
 
 ##### 1. Remote access
@@ -752,7 +752,7 @@ A linked machine reaches Threebot in one of two ways (the **route**):
 Node sync connects two **Threebot** installations (two nodes). Synced snapshots preserve Bot profiles, memory, context snapshots, shared skills and the encrypted Vault across both computers. Takeover is not automatic, and the two outage actions work in different situations:
 
 - **Switch to** appears when the current Threebot gateway itself is offline. It opens the other online Threebot node so you can keep working with the synced state.
-- **Continue on** appears when the current Threebot gateway is still reachable, the Bot's host machine is asleep or offline, and another local or directly connected T3 environment is online. Node sync alone does not enable **Continue on** — it requires T3 machine linking (a direct route) or the local T3 environment.
+- **Continue on** appears when the current Threebot gateway is still reachable, the Bot's current host machine is asleep or offline, and another local or directly linked T3 machine is online. Node sync is not a prerequisite for **Continue on** — it relies on a reachable gateway and an online local or directly linked T3 machine.
 
 Node sync is separate from machine linking: linking shares **T3 Code** work between computers; node sync shares **Threebot's own data** between two Threebots. Two nodes are often linked machines too, but don't have to be.
 

@@ -107,7 +107,7 @@ export const HELP = {
   },
   nodeSync: {
     title: "Threebot node sync & failover",
-    body: "Connects two computers that both run Threebot (two \"nodes\"). Synced snapshots preserve Bot profiles, memory, context snapshots and the encrypted Vault on both, enabling Switch to when a Threebot gateway goes offline. Continue on also requires a reachable gateway plus an online local or directly linked T3 machine.",
+    body: "Connects two computers that both run Threebot (two \"nodes\"). Synced snapshots copy Bot profiles, memory, context snapshots and the encrypted Vault between both, enabling Switch to when a gateway goes offline. Continue on is separate: it needs a reachable gateway, the Bot's host offline, and an online local or directly linked T3 machine.",
     href: REMOTE_DOCS.nodes,
   },
   joinCode: {
@@ -341,6 +341,11 @@ export function tailscaleChecks(access: AccessState | null, error?: string, acti
 
 /** A Cloudflare quick tunnel: a password first, then the link. */
 export function cloudflareChecks(access: AccessState | null, error?: string, actionError?: string): SetupCheck[] {
+  if (actionError && !access?.landingOnly) {
+    return [
+      { id: "cf-link", label: "The Cloudflare link is running", status: "fail", problem: `The Cloudflare tunnel didn't start: ${actionError}`, fix: "Check this computer can reach Cloudflare on outbound TCP port 7844, then choose Retry Cloudflare link below.", docs: REMOTE_DOCS.firewall },
+    ];
+  }
   if (error) return [unknownAccess(error)];
   if (!access?.tunnel || !access.password) return [unknownAccess()];
   if (access.localOnly) return [localOnlyAccessCheck()];
@@ -350,7 +355,7 @@ export function cloudflareChecks(access: AccessState | null, error?: string, act
     ];
   }
   const tunnel = access.tunnel;
-  const tunnelFailure = actionError || tunnel.error || "";
+  const tunnelFailure = tunnel.error || "";
   return [
     access.password.set
       ? { id: "cf-password", label: "A Threebot password is set", status: "pass" }

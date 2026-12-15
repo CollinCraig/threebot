@@ -1,6 +1,6 @@
 // Settings → Machines: every machine T3 links or Tailscale discovers, zero-code direct pairing
 // via T3's peerLinks.pairClient, where Bots do coding work, and Threebot peer-node sync/failover.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { Compass, Laptop, RefreshCw, Server } from "lucide-react";
 import { api, type AccessState } from "../lib/api";
@@ -105,7 +105,13 @@ function MachineRow({ machine }: { machine: Machine }) {
   </div>;
 }
 
-function ClusterSyncGroup({ machines, cluster, reload }: { machines: Machine[]; cluster: ClusterState | null; reload: () => void }) {
+function ClusterSyncGroup({ machines, cluster, reload, bumpClusterGen, currentClusterGen }: {
+  machines: Machine[];
+  cluster: ClusterState | null;
+  reload: () => void;
+  bumpClusterGen: () => number;
+  currentClusterGen: () => number;
+}) {
   const [joinCode, setJoinCode] = useState<Awaited<ReturnType<typeof api.clusterCreateJoinCode>> | null>(null);
   const [joining, setJoining] = useState(false);
   const [peerUrl, setPeerUrl] = useState("");
@@ -136,7 +142,11 @@ function ClusterSyncGroup({ machines, cluster, reload }: { machines: Machine[]; 
 
   const makeCode = async () => {
     setBusy(true);
-    try { setJoinCode(await api.clusterCreateJoinCode()); }
+    const gen = bumpClusterGen();
+    try {
+      const created = await api.clusterCreateJoinCode();
+      if (gen === currentClusterGen()) setJoinCode(created);
+    }
     catch (e) { toast(e instanceof Error ? e.message : "Couldn't create join code"); }
     finally { setBusy(false); }
   };
@@ -233,7 +243,15 @@ export function MachinesPane({ save }: { save: (patch: { codingWork: CodingWork 
   const [cluster, setCluster] = useState<ClusterState | null>(null);
   const [access, setAccess] = useState<AccessState | null>(null);
   const [wizard, setWizard] = useState<{ goal: ConnectionKind | null } | null>(null);
-  const reloadCluster = () => void api.clusterStatus().then(setCluster).catch(() => {});
+  const clusterGenRef = useRef(0);
+  const bumpClusterGen = () => ++clusterGenRef.current;
+  const currentClusterGen = () => clusterGenRef.current;
+  const reloadCluster = () => {
+    const gen = ++clusterGenRef.current;
+    void api.clusterStatus().then((next) => {
+      if (gen === clusterGenRef.current) setCluster(next);
+    }).catch(() => {});
+  };
   const reloadAccess = () => void api.access().then(setAccess).catch(() => setAccess(null));
   useEffect(() => {
     void loadMachines(true).then((result) => setState({ loading: false, linksSupported: result?.linksSupported ?? false }));
@@ -256,7 +274,7 @@ export function MachinesPane({ save }: { save: (patch: { codingWork: CodingWork 
     <Group title={<TitleWithHelp topic="codingWork">Where coding work runs</TitleWithHelp>}>
       <CodingWorkRows inSettings value={settings?.codingWork ?? null} machines={list} onChange={(codingWork) => void save({ codingWork })} />
     </Group>
-    <ClusterSyncGroup machines={list} cluster={cluster} reload={reloadCluster} />
+    <ClusterSyncGroup machines={list} cluster={cluster} reload={reloadCluster} bumpClusterGen={bumpClusterGen} currentClusterGen={currentClusterGen} />
     <p className="text-[12.5px] text-muted">Each Bot can choose differently in its details. Full-access T3 links connect directly in one click; manual pairing codes from <code>t3 auth pairing create</code> still work too.<HelpTip topic="pairingCode" /></p>
     {wizard && <RemoteSetupWizard initialGoal={wizard.goal} onClose={() => { setWizard(null); reloadCluster(); reloadAccess(); void loadMachines(true); }} />}
   </>;

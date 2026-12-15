@@ -156,10 +156,10 @@ test("HelpTip closes on a click outside (restoring focus on non-focusable clicks
   assert.match(document.body.textContent!, /A one-time code\./);
   await act(async () => {
     document.getElementById("outside")!.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true }) as unknown as Event);
-    // Simulate Chrome's native mousedown default action blurring activeElement to document.body right after dispatch.
+    // Simulate Chrome's native mousedown default action blurring activeElement to document.body, followed by click.
     document.body.focus();
+    document.getElementById("outside")!.dispatchEvent(new window.MouseEvent("click", { bubbles: true }) as unknown as Event);
   });
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
   assert.equal(button.getAttribute("aria-expanded"), "false", "a click elsewhere closes it");
   assert.equal(document.activeElement, button, "clicking a non-focusable area restores focus to the trigger even after native blur");
 
@@ -254,9 +254,9 @@ test("every docs link points at a section that exists on threebot.dev/docs", () 
   for (const where of ["**On this computer**", "**On your phone:**", "**On your other computer**", "**On the primary**", "**On the joining computer**"]) assert.ok(md.includes(where), `the walkthroughs say ${where}`);
   assert.match(md, /outbound TCP 7844 \(HTTP\/2\)/, "documents Cloudflare HTTP/2 port 7844");
   assert.doesNotMatch(md, /Cloudflare links need outbound TCP 443/, "does not list port 443 for Cloudflare tunnel");
-  assert.match(md, /\*\*Switch to\*\*[\s\S]*gateway itself is offline[\s\S]*\*\*Continue on\*\*[\s\S]*Node sync alone does not enable \*\*Continue on\*\*/, "failover section distinctly explains Switch to vs Continue on");
+  assert.match(md, /\*\*Switch to\*\*[\s\S]*gateway itself is offline[\s\S]*\*\*Continue on\*\*[\s\S]*Node sync is not a prerequisite for \*\*Continue on\*\*/, "failover section distinctly explains Switch to vs Continue on");
   assert.doesNotMatch(md, /turn Tailscale off and on/i, "docs do not instruct turning Tailscale off and on (which clears shared failover Service)");
-  assert.match(HELP.nodeSync.body, /Switch to[\s\S]*Continue on also requires/, "nodeSync HelpTip aligns on Switch to vs Continue on");
+  assert.match(HELP.nodeSync.body, /Switch to[\s\S]*Continue on is separate/, "nodeSync HelpTip aligns on Switch to vs Continue on");
   // Every heading in remote-connections.md generates identical anchors on GitHub Markdown and threebot.dev.
   const ghSlug = (text: string) => text.toLowerCase().replace(/[^\w\s-]/g, "").replace(/\s+/g, "-");
   const siteSlug = (text: string) => text.normalize("NFKD").replace(/[\u0300-\u036f]/gu, "").toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "");
@@ -641,6 +641,22 @@ test("loadMachines ignores older out-of-order responses and never returns supers
   assert.equal(failedResult, null);
   resolveFirst({ machines: [mac, stalePeer], linksSupported: true });
   assert.equal(await supersededPromise, null, "superseded call does not report stale success when newer call failed");
+
+  // A non-fresh loadMachines(false) must never supersede an in-flight forced loadMachines(true) probe.
+  let resolveFresh!: (value: unknown) => void;
+  let cachedCalls = 0;
+  gateway = ({ url }) => {
+    if (url === "/api/machines?fresh=1") return new Promise((resolve) => { resolveFresh = resolve; });
+    if (url === "/api/machines") { cachedCalls += 1; return { machines: [mac, stalePeer], linksSupported: true }; }
+    return {};
+  };
+  const freshPromise = loadMachines(true);
+  const cachedPromise = loadMachines(false);
+  assert.equal(cachedCalls, 0, "loadMachines(false) reuses in-flight fresh probe instead of superseding it");
+  resolveFresh({ machines: [mac, newerPeer], linksSupported: true });
+  const [freshRes, cachedRes] = await Promise.all([freshPromise, cachedPromise]);
+  assert.deepEqual(freshRes.machines.map((m: any) => m.environmentId), ["env-mac", "env-new"]);
+  assert.deepEqual(cachedRes.machines.map((m: any) => m.environmentId), ["env-mac", "env-new"]);
 });
 
 test("mutation failure readback is ignored if a newer Check again already ran, and Cloudflare failure on phone step offers direct Retry", async () => {
@@ -686,7 +702,16 @@ test("mutation failure readback is ignored if a newer Check again already ran, a
   assert.match(check("phone-address")!.textContent!, /TCP port 7844/);
   assert.ok(byText("button", "Retry Cloudflare link"), "direct Retry button is shown right on the phone step");
 
-  // Simulate Check again (#4) succeeding with a healthy tunnel while the earlier failure readback (#3) is still delayed.
+  // Simulate Check again (#4) failing status read -> known Cloudflare startup failure + TCP 7844 + Retry STAY visible!
+  const prevGateway = gateway;
+  gateway = (req) => req.url === "/api/access" ? (() => { throw new Error("status 503"); })() : prevGateway(req);
+  await click(byText("button", "Check again"));
+  assert.equal(status("phone-address"), "fail", "Cloudflare startup error stays visible even if status read fails");
+  assert.match(check("phone-address")!.textContent!, /TCP port 7844/);
+  assert.ok(byText("button", "Retry Cloudflare link"), "Retry Cloudflare link stays visible even when status read fails");
+  gateway = prevGateway;
+
+  // Simulate Check again succeeding with a healthy tunnel while the earlier failure readback (#3) is still delayed.
   state = { ...state, tunnel: { enabled: true, url: "https://healthy.trycloudflare.com", error: null, available: true } };
   await click(byText("button", "Check again"));
   assert.equal(status("phone-address"), "pass");
@@ -964,6 +989,31 @@ test("Settings → Machines clears its local join code when clusterStatus reload
   await click(byText("button", "Guided setup"));
   await click(byText("button", "Close"));
   assert.equal(host.textContent!.includes("TB-PANE11-222222-333333"), false, "replaced join code is cleared on clusterStatus reload");
+
+  // Conversely, a delayed reloadCluster from closing Guided setup must NOT erase a join code generated right after!
+  let resolveDelayedReload!: (value: unknown) => void;
+  let statusCalls = 0;
+  gateway = ({ url }) => {
+    if (url.startsWith("/api/machines")) return { machines: [mac], linksSupported: true };
+    if (url === "/api/cluster/status") {
+      statusCalls += 1;
+      if (statusCalls === 2) return new Promise((resolve) => { resolveDelayedReload = resolve; });
+      return clusterState;
+    }
+    if (url === "/api/cluster/join-code") {
+      clusterState = { ...clusterState, activeJoinCode: { expiresAt: expiryB } };
+      return { code: "TB-FRESH9-999999-888888", expiresAt: expiryB, clusterId: "c1", primaryUrl: "https://mac.tail1.ts.net", primaryUrlAccess: "private" };
+    }
+    if (url.startsWith("/api/access")) return access(onTailnet);
+    return {};
+  };
+  await click(byText("button", "Guided setup"));
+  await click(byText("button", "Close"));
+  await click(byText("button", "Generate join code"));
+  assert.ok(host.textContent!.includes("TB-FRESH9-999999-888888"));
+  await act(async () => { resolveDelayedReload({ ...clusterState, activeJoinCode: null }); });
+  await settle();
+  assert.ok(host.textContent!.includes("TB-FRESH9-999999-888888"), "delayed reloadCluster from closing wizard cannot wipe a freshly generated join code");
 });
 
 test("Settings → Remote access explains each option and opens the guided setup for phone access", async () => {
