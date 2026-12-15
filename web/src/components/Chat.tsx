@@ -7,7 +7,8 @@ import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
 import { WatchdogNotice } from "./WatchdogNotice";
 import { DateSep, ErrorLine, EventLine, FileCard, MessageTime, RetryableCard, RoutineReportLine, SubagentCard, ToolImage, useBotsByThread } from "./ChatRows";
-import { ToolCallGroup, type ToolImageResolver } from "./ToolCallGroup";
+import { isCanonicalAssetUrl, ToolCallGroup, type ToolImageResolver } from "./ToolCallGroup";
+import { assetKey, assetSource } from "../lib/assetCopies";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { workspaceClient } from "../lib/workspaceTransport";
 import { DevServerPill, runningServers, useDevServers } from "./DevServers";
@@ -806,10 +807,28 @@ const ChatToolCallGroup = memo(function ChatToolCallGroup({
   const resolveImage = useCallback<ToolImageResolver>(
     async (image) => {
       if (image.kind === "workspace") {
-        workspaceClient(threadId);
-        return workspaceAssetUrl({ _tag: "workspace-file", threadId, path: image.path });
+        const resource = { _tag: "workspace-file", threadId, path: image.path } as const;
+        return assetSource(
+          async () => {
+            workspaceClient(threadId);
+            const signed = await workspaceAssetUrl(resource);
+            if (!isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
+            return signed;
+          },
+          assetKey(resource, threadId),
+          { owner: `view:${threadId}` },
+        );
       }
-      return assetUrl({ _tag: "tool-output-image", threadId, itemId: image.itemId, index: image.index });
+      const resource = { _tag: "tool-output-image", threadId, itemId: image.itemId, index: image.index } as const;
+      return assetSource(
+        async () => {
+          const signed = await assetUrl(resource);
+          if (!isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
+          return signed;
+        },
+        assetKey(resource, threadId),
+        { owner: `view:${threadId}` },
+      );
     },
     [threadId],
   );

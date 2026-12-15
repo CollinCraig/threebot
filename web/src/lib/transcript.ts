@@ -722,6 +722,8 @@ function boundDetail(text: string, limit = STEP_DETAIL_LIMIT): string | null {
   return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
 }
 
+const COMMAND_ACTIVITY_TOOL_RE = /^(?:run_command|bash|shell|exec|execute_command|terminal|run_shell_command|command)$/i;
+
 /** A human detail for the expanded panel: a file's name, or full command/path/title when tool activity is shown. */
 function stepDetail(item: TurnItem, toolDetails: boolean): string | null {
   if (item.type === "file_change") {
@@ -733,22 +735,30 @@ function stepDetail(item: TurnItem, toolDetails: boolean): string | null {
   }
   if (!toolDetails || item.type === "reasoning" || item.type === "assistant_message") return null;
   const input = parseInput(item);
+  const inputObj = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : null;
+  const isCommandItem =
+    item.type === "command_execution" ||
+    ((item.type === "dynamic_tool" || item.type === "tool_call" || item.type === "mcp_tool_call") &&
+      COMMAND_ACTIVITY_TOOL_RE.test(shortTool(toolName(item))));
+
   // Prefer the exact recorded command without clipping so long commands stay fully verifiable on expand.
   if (typeof item.command === "string" && item.command.trim()) return item.command;
-  if (input && typeof input === "object") {
+  if (inputObj) {
     for (const key of ["command", "CommandLine", "cmd", "commandLine", "script"]) {
-      const value = (input as Record<string, unknown>)[key];
+      const value = inputObj[key];
       if (typeof value === "string" && value.trim()) return value;
     }
   }
-  if (item.type === "command_execution" && typeof item.input === "string" && item.input.trim()) {
+  if (isCommandItem && typeof item.input === "string" && !inputObj && item.input.trim()) {
     return item.input;
   }
-  if (typeof item.title === "string" && item.title.trim()) return boundDetail(item.title);
+  if (typeof item.title === "string" && item.title.trim()) {
+    return isCommandItem ? item.title : boundDetail(item.title);
+  }
   if (typeof input === "string" && input.trim()) return input;
-  if (input && typeof input === "object") {
+  if (inputObj) {
     for (const key of ["path", "file_path", "filePath", "query", "pattern", "url"]) {
-      const value = (input as Record<string, unknown>)[key];
+      const value = inputObj[key];
       if (typeof value === "string" && value.trim()) return boundDetail(value);
     }
   }

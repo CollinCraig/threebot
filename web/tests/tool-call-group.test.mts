@@ -627,8 +627,14 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
   await click(chip);
   assert.deepEqual(openedFiles, ["shots/hero.png"]);
 
-  // Canonical asset route validation rejects broad /api/ or /t3/ paths, traversal, and external URLs.
-  assert.equal(isCanonicalAssetUrl("/api/file-snapshots/snap-1"), true);
+  // Canonical asset route validation allows two-segment /api/file-snapshots/<sha256>/<filename>
+  // and rejects single-segment snapshots, broad /api/ or /t3/ paths, traversal, and external URLs.
+  const sha = "a".repeat(64);
+  const snapshotUrl = `/api/file-snapshots/${sha}/hero.png`;
+  assert.equal(isCanonicalAssetUrl(snapshotUrl), true);
+  assert.equal(isCanonicalAssetUrl(`/api/file-snapshots/${sha}/my%20shot.png`), true);
+  assert.equal(isCanonicalAssetUrl("/api/file-snapshots/snap-1"), false);
+  assert.equal(isCanonicalAssetUrl("/api/file-snapshots/not-a-sha/hero.png"), false);
   assert.equal(isCanonicalAssetUrl("/api/workspace-file?path=shots/hero.png"), true);
   assert.equal(isCanonicalAssetUrl("/api/bots/dev/file?path=shots/hero.png"), true);
   assert.equal(isCanonicalAssetUrl("/t3/assets/signed-1"), true);
@@ -645,7 +651,8 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
   assert.equal(isCanonicalAssetUrl("//evil.example/a.png"), false);
 
   // Resolved canonical URLs fetch with redirect:"error", verify raster MIME, create & revoke blob URLs,
-  // and reject broad /api/ paths, redirects, and SVG responses.
+  // accept cached offline blob: URLs without revoking shared cache handles, and reject broad /api/ paths,
+  // redirects, and SVG responses.
   const originalFetch = globalThis.fetch;
   const originalCreateObjectURL = URL.createObjectURL;
   const originalRevokeObjectURL = URL.revokeObjectURL;
@@ -684,7 +691,7 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
     await renderGroup(manualGroup, {
       threadId: "thread-1",
       resolveImage: async (img: { kind: string; path?: string }) =>
-        img.kind === "workspace" ? "/api/file-snapshots/signed-hero" : "/api/settings",
+        img.kind === "workspace" ? snapshotUrl : "/api/settings",
     });
     await act(async () => {
       await Promise.resolve();
@@ -692,9 +699,27 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
       await Promise.resolve();
       await Promise.resolve();
     });
-    assert.deepEqual(fetchCalls, [{ url: "/api/file-snapshots/signed-hero", redirect: "error" }]);
+    assert.deepEqual(fetchCalls, [{ url: snapshotUrl, redirect: "error" }]);
     const resolvedImgs = [...host.querySelectorAll<HTMLImageElement>(".tool-image-thumb-img")].map((el) => el.getAttribute("src"));
     assert.deepEqual(resolvedImgs, [pngDataUrl, "blob:tool-call-test-1"]);
+
+    // Offline cached blob: URL from assetCopies renders directly with no fetch and is not revoked on unmount.
+    fetchCalls.length = 0;
+    await renderGroup(manualGroup, {
+      threadId: "thread-1",
+      resolveImage: async (img: { kind: string }) =>
+        img.kind === "workspace" ? "blob:offline-cached-thumb" : "/t3/attachments/svg-shot",
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    assert.deepEqual(fetchCalls, [{ url: "/t3/attachments/svg-shot", redirect: "error" }]);
+    const cachedImgs = [...host.querySelectorAll<HTMLImageElement>(".tool-image-thumb-img")].map((el) => el.getAttribute("src"));
+    assert.deepEqual(cachedImgs, [pngDataUrl, "blob:offline-cached-thumb"]);
+    assert.deepEqual(revokedUrls, ["blob:tool-call-test-1"], "owned fetch blob URL is revoked when replaced");
 
     // Redirected or SVG responses on canonical routes are rejected and never rendered as <img>.
     fetchCalls.length = 0;
@@ -713,7 +738,7 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
     assert.ok(fetchCalls.every((c) => c.redirect === "error"), "every resolved asset fetch sets redirect:error");
     const afterBadImgs = [...host.querySelectorAll<HTMLImageElement>(".tool-image-thumb-img")].map((el) => el.getAttribute("src"));
     assert.deepEqual(afterBadImgs, [pngDataUrl], "redirected and SVG responses never render as <img>");
-    assert.deepEqual(revokedUrls, ["blob:tool-call-test-1"], "previous blob URL is revoked on re-resolve/unmount");
+    assert.deepEqual(revokedUrls, ["blob:tool-call-test-1"], "shared offline blob URL is never revoked by thumbnail unmount");
   } finally {
     globalThis.fetch = originalFetch;
     URL.createObjectURL = originalCreateObjectURL;
@@ -761,6 +786,23 @@ test("raw logs are lazy, enforce traversal budgets, and redact secrets inside JS
   assert.match(raw, /"token": "\[redacted\]"/);
   assert.match(raw, /"bypass": true/);
 
+  // Leading-whitespace JSON (>64 leading spaces) is still detected and redacted (or fails closed when unparsed).
+  const paddedJsonRaw = toolCalls.formatRawToolItem({
+    input: `${" \n\t".repeat(40)}{"apiKey": "sk-padded-secret", "ok": true}`,
+  });
+  assert.doesNotMatch(paddedJsonRaw, /sk-padded-secret/);
+  assert.match(paddedJsonRaw, /"apiKey": "\[redacted\]"/);
+
+  // Embedded JSON snippets and Bearer/token pairs inside plain log lines are redacted on the sliced string.
+  const embeddedLogRaw = toolCalls.formatRawToolItem({
+    output: 'INFO {"apiKey":"sk-log-secret","pin":4321,"ok":true} Authorization: Bearer eyJSecretToken123 GET /x?token=tok_query_99&page=2',
+  });
+  assert.doesNotMatch(embeddedLogRaw, /sk-log-secret/);
+  assert.doesNotMatch(embeddedLogRaw, /4321/);
+  assert.doesNotMatch(embeddedLogRaw, /eyJSecretToken123/);
+  assert.doesNotMatch(embeddedLogRaw, /tok_query_99/);
+  assert.match(embeddedLogRaw, /page=2/);
+
   // Malformed/truncated JSON-like strings fail closed instead of falling back to partial regex redaction.
   const malformedRaw = toolCalls.formatRawToolItem({
     input: '{"apiKey": "sk-truncated-secret", "pin": 9876, "token": "tok-truncated',
@@ -768,18 +810,24 @@ test("raw logs are lazy, enforce traversal budgets, and redact secrets inside JS
   assert.doesNotMatch(malformedRaw, /sk-truncated-secret/);
   assert.doesNotMatch(malformedRaw, /9876/);
   assert.doesNotMatch(malformedRaw, /tok-truncated/);
-  assert.match(malformedRaw, /\[omitted: unparsed JSON\]/);
+  assert.match(malformedRaw, /\[omitted: unparsed JSON payload\]/);
 
   // Oversized JSON-like strings fail closed without leaking secrets or parsing huge payloads.
   const hugeJson = `{"secret": 999888, "pad": "${"hello world ".repeat(25_000)}"}`;
   const hugeJsonRaw = toolCalls.formatRawToolItem({ input: hugeJson });
   assert.doesNotMatch(hugeJsonRaw, /999888/);
-  assert.match(hugeJsonRaw, /\[omitted: JSON payload exceeded redaction budget\]/);
+  assert.match(hugeJsonRaw, /\[omitted: unparsed JSON payload\]/);
 
   // Deeply nested JSON strings exceeding RAW_DEPTH_LIMIT fail closed as well.
   const deepObj: Record<string, unknown> = { a: { b: { c: { d: { e: { f: { g: { h: '{"password": "deep-secret"}' } } } } } } } };
   const deepRaw = toolCalls.formatRawToolItem(deepObj);
   assert.doesNotMatch(deepRaw, /deep-secret/);
+
+  // Oversized object keys are truncated to 160 chars and charged against the character budget before insertion.
+  const hugeKey = "k".repeat(20_000);
+  const oversizedKeyRaw = toolCalls.formatRawToolItem({ [hugeKey]: "val" }, 1_000);
+  assert.ok(oversizedKeyRaw.length < 500, "oversized key is capped well within budget");
+  assert.match(oversizedKeyRaw, /k{160}…/);
 
   // Wide objects stop iterating keys at RAW_KEY_LIMIT without eagerly reading all values via Object.entries.
   let wideGetterReads = 0;
@@ -895,20 +943,36 @@ test("buildEntries routes tool_call, mcp_tool_call, preview screenshots, and rea
   assert.equal(readRow.querySelector(".tool-shell-output")?.textContent, "export const greeting = 'hello';");
 });
 
-test("dynamic command tools preserve item.command and input.script without dropping distinct script metadata", () => {
+test("dynamic command tools preserve item.command and unclipped distinct input.script in its own full code block", async () => {
+  const longScript = `set -euo pipefail\n${"echo script-step-line\n".repeat(150)}echo script-end`;
+  assert.ok(longScript.length > 2_000);
+
   const fromItemCommand = toolCalls.toToolCallSummary(
     makeItem("dynamic_tool", {
       id: "dyn-cmd-1",
       toolName: "run_command",
       title: "Run command",
       command: "npm run typecheck",
-      input: { script: "echo extra-script" },
+      input: { script: longScript },
     }),
     "/repo",
   );
   assert.equal(fromItemCommand?.command, "npm run typecheck");
+  assert.equal(fromItemCommand?.script, longScript, "distinct script is preserved in full without 2,000-char clipping");
   assert.equal(fromItemCommand?.label, "Ran npm run typecheck");
-  assert.deepEqual(fromItemCommand?.input, [{ name: "script", value: "echo extra-script" }]);
+  assert.equal(fromItemCommand?.input, undefined, "script is not duplicated into clipped metadata");
+
+  // Component renders both full Command and full Script code blocks.
+  await renderGroup({
+    kind: "tool-group",
+    id: "tg-script",
+    runId: "run-1",
+    calls: [fromItemCommand],
+  });
+  await click(host.querySelector(".tool-group-trigger"));
+  const blocks = [...host.querySelectorAll<HTMLElement>(".tool-command-block")].map((el) => el.textContent);
+  assert.deepEqual(blocks, ["npm run typecheck", longScript]);
+  assert.ok(host.querySelector('[data-command-kind="script"] .tool-copy-btn'));
 
   const fromInputScript = toolCalls.toToolCallSummary(
     makeItem("dynamic_tool", {
@@ -920,6 +984,7 @@ test("dynamic command tools preserve item.command and input.script without dropp
     "/repo",
   );
   assert.equal(fromInputScript?.command, "set -euo pipefail\necho hello");
+  assert.equal(fromInputScript?.script, undefined);
   assert.equal(fromInputScript?.label, "Ran set -euo pipefail …");
   assert.deepEqual(fromInputScript?.input, [{ name: "cwd", value: "/repo" }]);
 });

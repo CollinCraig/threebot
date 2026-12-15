@@ -57,7 +57,15 @@ function CategoryIcon({ category, failed }: { category: ToolCallCategory; failed
   }
 }
 
-function CommandBlock({ command, exitCode }: { command: string; exitCode?: number | null }) {
+function CommandBlock({
+  command,
+  exitCode,
+  heading = "Command",
+}: {
+  command: string;
+  exitCode?: number | null;
+  heading?: string;
+}) {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const timerRef = useRef<number | null>(null);
 
@@ -78,13 +86,14 @@ function CommandBlock({ command, exitCode }: { command: string; exitCode?: numbe
   };
 
   const hasExit = typeof exitCode === "number" && Number.isFinite(exitCode);
+  const noun = heading.toLowerCase();
   const copyLabel = copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy";
-  const copyAria = copyState === "copied" ? "Copied command" : copyState === "failed" ? "Could not copy command" : "Copy command";
+  const copyAria = copyState === "copied" ? `Copied ${noun}` : copyState === "failed" ? `Could not copy ${noun}` : `Copy ${noun}`;
 
   return (
-    <div className="tool-command-wrap">
+    <div className="tool-command-wrap" data-command-kind={noun}>
       <div className="tool-command-head">
-        <span className="tool-section-label">Command</span>
+        <span className="tool-section-label">{heading}</span>
         <div className="tool-command-actions">
           {hasExit && (
             <span
@@ -111,11 +120,11 @@ function CommandBlock({ command, exitCode }: { command: string; exitCode?: numbe
             <span>{copyLabel}</span>
           </button>
           <span className="sr-only" role="status" aria-live="polite">
-            {copyState === "copied" ? "Command copied to clipboard." : copyState === "failed" ? "Could not copy command to clipboard." : ""}
+            {copyState === "copied" ? `${heading} copied to clipboard.` : copyState === "failed" ? `Could not copy ${noun} to clipboard.` : ""}
           </span>
         </div>
       </div>
-      <pre className="tool-command-block scroll-thin" dir="ltr" aria-label="Full command">
+      <pre className="tool-command-block scroll-thin" dir="ltr" aria-label={`Full ${noun}`}>
         <code>{command}</code>
       </pre>
     </div>
@@ -204,11 +213,11 @@ function DirectImageThumb({ src, alt }: { src: string; alt: string }) {
 const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpeg|gif|webp|avif)$/;
 const MAX_RESOLVED_IMAGE_BYTES = 16 * 1024 * 1024;
 const CANONICAL_ASSET_URL_RE =
-  /^(?:\/api\/file-snapshots\/[^/?#\\]+|\/api\/workspace-file(?:\/[^?#\\]+)?|\/api\/bots\/[^/?#\\]+\/file(?:\/[^?#\\]+)?|\/t3(?:\/environments\/[^/?#\\]+)?\/(?:api\/assets|assets|attachments)\/[^?#\\]+)(?:\?[^#\\]*)?$/;
+  /^(?:\/api\/file-snapshots\/[a-f0-9]{64}\/[^/?#\\]+|\/api\/workspace-file(?:\/[^?#\\]+)?|\/api\/bots\/[^/?#\\]+\/file(?:\/[^?#\\]+)?|\/t3(?:\/environments\/[^/?#\\]+)?\/(?:api\/assets|assets|attachments)\/[^?#\\]+)(?:\?[^#\\]*)?$/i;
 
 /**
- * Accepts only canonical local workspace/attachment asset endpoints — never broad `/api/` or `/t3/`
- * prefixes, traversal segments, protocol-relative URLs, or external origins.
+ * Accepts only canonical local workspace/attachment/snapshot asset endpoints — never broad `/api/`
+ * or `/t3/` prefixes, traversal segments, protocol-relative URLs, or external origins.
  */
 export function isCanonicalAssetUrl(url: string): boolean {
   if (!url || /[\x00-\x1f\x7f\\]/.test(url)) return false;
@@ -220,6 +229,7 @@ export function isCanonicalAssetUrl(url: string): boolean {
 /**
  * Resolves a thumbnail source without letting the browser follow HTTP redirects:
  * - Raster `data:image/(png|jpeg|jpg|gif|webp|avif);base64,...` URIs render directly.
+ * - Trusted same-origin `blob:` URLs from `assetCopies` offline cache render directly without revoking shared handles.
  * - Canonical local asset URLs are fetched with `redirect: "error"`, checked for raster MIME type,
  *   and converted to a same-origin `blob:` object URL that the caller revokes on unmount.
  */
@@ -229,6 +239,7 @@ async function loadSafeResolvedImage(
 ): Promise<{ url: string; revoke: boolean }> {
   const safeData = safeImageSrc(source);
   if (safeData) return { url: safeData, revoke: false };
+  if (source.startsWith("blob:")) return { url: source, revoke: false };
   if (!isCanonicalAssetUrl(source)) throw new Error("Non-canonical asset URL rejected");
 
   const response = await fetch(source, {
@@ -589,6 +600,7 @@ function ToolCallRow({
         <div id={detailId} className="tool-row-detail">
           {hasError && <p className="tool-row-error-text" role="status">{call.error}</p>}
           {call.command && <CommandBlock command={call.command} exitCode={call.exitCode} />}
+          {call.script && <CommandBlock command={call.script} heading="Script" />}
           <ToolMetadata call={call} />
           {imageCount > 0 && call.images && (
             <ToolImageGallery images={call.images} onOpenFile={onOpenFile} resolveImage={resolveImage} />

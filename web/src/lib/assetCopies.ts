@@ -94,10 +94,10 @@ async function keepPicture(key: string, signed: string, owner: string | undefine
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_PATIENCE_MS);
   try {
-    const response = await fetch(signed, { credentials: "same-origin", signal: controller.signal });
+    const response = await fetch(signed, { credentials: "same-origin", redirect: "error", signal: controller.signal });
     const type = (response.headers.get("content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
     // Not keeping it: stop the transfer, the browser loads the signed URL itself.
-    if (!response.ok || !RASTER.test(type) || !response.body || Number(response.headers.get("content-length") ?? "0") > IMAGE_LIMIT) {
+    if (!response.ok || response.redirected || !RASTER.test(type) || !response.body || Number(response.headers.get("content-length") ?? "0") > IMAGE_LIMIT) {
       controller.abort();
       return null;
     }

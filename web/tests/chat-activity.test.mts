@@ -90,9 +90,11 @@ const look = {
   animation: undefined,
 };
 
-test("describeActivity prefers actual command/script over generic title and preserves very long commands (>16k chars) when toolDetails is on", () => {
+test("describeActivity prefers string input/command/script over generic title and preserves unclipped title-only commands (>2k chars)", () => {
   const longCommand = `echo start\n${"flag --arg=value ".repeat(1_200)}\necho end`;
+  const longTitleCommand = `git log ${"--grep=pattern ".repeat(200)}--stat`;
   assert.ok(longCommand.length > 16_000);
+  assert.ok(longTitleCommand.length > 2_000);
   const run = { id: "run-1", ordinal: 1, status: "running", startedAt: "2026-12-08T10:00:00Z" };
   const items = [
     {
@@ -106,33 +108,55 @@ test("describeActivity prefers actual command/script over generic title and pres
       updatedAt: "2026-12-08T10:00:01Z",
     },
     {
-      id: "script-1",
+      id: "dyn-str-1",
       runId: "run-1",
       ordinal: 2,
+      type: "dynamic_tool",
+      toolName: "run_command",
+      status: "running",
+      title: "Run command",
+      input: "git status --porcelain",
+      updatedAt: "2026-12-08T10:00:02Z",
+    },
+    {
+      id: "title-only-1",
+      runId: "run-1",
+      ordinal: 3,
+      type: "command_execution",
+      status: "running",
+      title: longTitleCommand,
+      updatedAt: "2026-12-08T10:00:03Z",
+    },
+    {
+      id: "script-1",
+      runId: "run-1",
+      ordinal: 4,
       type: "dynamic_tool",
       toolName: "bash",
       status: "running",
       title: "Shell",
       input: { script: "set -e\necho from-script" },
-      updatedAt: "2026-12-08T10:00:02Z",
+      updatedAt: "2026-12-08T10:00:04Z",
     },
     {
       id: "read-1",
       runId: "run-1",
-      ordinal: 3,
+      ordinal: 5,
       type: "mcp_tool_call",
       toolName: "read_file",
       status: "completed",
       title: null,
       input: { path: "/repo/web/src/components/deeply/nested/ToolCallGroup.tsx" },
-      updatedAt: "2026-12-08T10:00:03Z",
+      updatedAt: "2026-12-08T10:00:05Z",
     },
   ];
 
   const verbose = describeActivity({ items, run, toolDetails: true });
   assert.equal(verbose?.steps[0].detail, longCommand, "full recorded command is never clipped at 16k chars");
-  assert.equal(verbose?.steps[1].detail, "set -e\necho from-script", "input.script is preserved over generic title");
-  assert.equal(verbose?.steps[2].detail, "/repo/web/src/components/deeply/nested/ToolCallGroup.tsx");
+  assert.equal(verbose?.steps[1].detail, "git status --porcelain", "dynamic command tool prefers string input over generic title");
+  assert.equal(verbose?.steps[2].detail, longTitleCommand, "title-only command is not clipped at 2,000 chars");
+  assert.equal(verbose?.steps[3].detail, "set -e\necho from-script", "input.script is preserved over generic title");
+  assert.equal(verbose?.steps[4].detail, "/repo/web/src/components/deeply/nested/ToolCallGroup.tsx");
 
   const quiet = describeActivity({ items, run, toolDetails: false });
   assert.equal(quiet?.steps[0].detail, null, "tool details stay hidden when toolDetails is false");
