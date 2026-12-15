@@ -251,20 +251,29 @@ export function createRoutineHistoryRoutes({
   let healthy = false; let pending: Promise<unknown> = Promise.resolve(); const stamps = new Map<string, string | null | undefined>(); const threads = new Map<string, ShellThread>();
   const generations = new Map<string, number>(); const forceFresh = new Set<string>(); const inFlight = new Map<string, { promise: Promise<void>; fresh: boolean }>();
   const work = new Map<string, ShellThread>(); let workers = 0;
+  const slotWaiters = new Set<() => void>();
+  const wakeWaiters = () => {
+    for (const wake of [...slotWaiters]) wake();
+    slotWaiters.clear();
+  };
+  const waitForProgress = () => new Promise<void>((resolve) => { slotWaiters.add(resolve); });
   let session = 0;
   let closeCount = 0;
   const enqueue = (thread: ShellThread) => {
     if (!tasks.some((task) => task.projectId === thread.projectId)) return;
-    if (!forceFresh.has(thread.id) && stamps.get(thread.id) === thread.updatedAt) return;
+    if (!forceFresh.has(thread.id) && stamps.has(thread.id) && stamps.get(thread.id) === thread.updatedAt) return;
     work.set(thread.id, thread);
     pump();
   };
-  const invalidateThread = (threadId: string) => {
+  const invalidateThread = (threadId: string, fallback?: ShellThread) => {
     generations.set(threadId, (generations.get(threadId) ?? 0) + 1);
     stamps.delete(threadId);
     forceFresh.add(threadId);
-    const thread = threads.get(threadId);
-    if (thread) enqueue(thread);
+    const thread = threads.get(threadId) ?? fallback;
+    if (thread) {
+      work.set(thread.id, thread);
+      pump();
+    }
   };
   const recentProjectThreads = (task: RoutineTask) => {
     if (!task.projectId) return [];
@@ -297,6 +306,7 @@ export function createRoutineHistoryRoutes({
       if (inFlight.get(key) === entry) inFlight.delete(key);
       workers--;
       pump();
+      wakeWaiters();
     });
     entry.promise = promise;
     inFlight.set(key, entry);
@@ -310,50 +320,54 @@ export function createRoutineHistoryRoutes({
       }
       if (!picked) break;
       const [key, thread] = picked;
-      if (!forceFresh.has(key) && stamps.get(key) === thread.updatedAt) {
+      if (!forceFresh.has(key) && stamps.has(key) && stamps.get(key) === thread.updatedAt) {
         work.delete(key);
         continue;
       }
       void readThread(thread);
     }
   };
-  const settleThread = async (threadId: string): Promise<void> => {
-    for (let pass = 0; pass < 64 && connection; pass += 1) {
+  const settleThread = async (threadId: string, fallback?: ShellThread): Promise<void> => {
+    while (connection) {
       const active = inFlight.get(threadId);
       if (active) {
         await active.promise;
         continue;
       }
-      const thread = threads.get(threadId);
-      if (!connection || !thread) break;
-      if (forceFresh.has(threadId) || work.has(threadId)) {
-        await readThread(thread);
+      const thread = threads.get(threadId) ?? fallback;
+      if (!thread || (!forceFresh.has(threadId) && !work.has(threadId))) break;
+      // Route through pump() so every interactive and background read shares the 2-worker cap.
+      if (!work.has(threadId)) work.set(threadId, thread);
+      pump();
+      const started = inFlight.get(threadId);
+      if (started) {
+        await started.promise;
         continue;
       }
-      break;
-    }
-    // Never exit while a fresh completion read is still queued or in flight.
-    while (connection && (inFlight.get(threadId)?.fresh || forceFresh.has(threadId))) {
-      const active = inFlight.get(threadId);
-      if (active) {
-        await active.promise;
-        continue;
-      }
-      const thread = threads.get(threadId);
-      if (!connection || !thread) break;
-      await readThread(thread);
+      if (!connection || (!work.has(threadId) && !forceFresh.has(threadId))) break;
+      await waitForProgress();
     }
   };
-  const ensureFreshIfActive = async (taskId: string, threadId: string): Promise<void> => {
-    await settleThread(threadId);
-    if (!connection || !threads.has(threadId)) return;
+  const ensureFreshIfActive = async (taskId: string, threadId: string, projectId?: string | null): Promise<void> => {
+    const fallback: ShellThread = { id: threadId, projectId: projectId ?? null, updatedAt: null };
+    await settleThread(threadId, fallback);
+    if (!connection) return;
     const latest = (await history.latest([taskId]))[taskId];
     if (!latest || !ACTIVE_EXECUTION.has(latest.status)) return;
     // Coalesce onto an already-running or queued fresh read instead of invalidating it.
     if (!inFlight.get(threadId)?.fresh && !forceFresh.has(threadId)) {
-      invalidateThread(threadId);
+      invalidateThread(threadId, fallback);
     }
-    await settleThread(threadId);
+    await settleThread(threadId, fallback);
+  };
+  const runBounded = async <T,>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>) => {
+    let cursor = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (cursor < items.length) {
+        const next = items[cursor++];
+        await fn(next);
+      }
+    }));
   };
   // A new-thread routine has no stored thread id. When its page is opened, read only the handful of
   // threads that changed around its last dispatch, newest first, and stop at the first execution it
@@ -369,8 +383,10 @@ export function createRoutineHistoryRoutes({
         if (!connection) break;
         await settleThread(thread.id);
         if (!connection) break;
-        if (forceFresh.has(thread.id) || stamps.get(thread.id) !== thread.updatedAt) {
-          await readThread(thread);
+        if (forceFresh.has(thread.id) || !stamps.has(thread.id) || stamps.get(thread.id) !== thread.updatedAt) {
+          work.set(thread.id, thread);
+          pump();
+          await settleThread(thread.id);
         }
         const rows = (await history.get(task.id)).rows.filter((row) => row.source === 'execution');
         const matched = Number.isFinite(dispatchSince)
@@ -386,13 +402,13 @@ export function createRoutineHistoryRoutes({
     const reported = reportedRoutineRunStatus(task);
     const expectsTerminal = reported === 'succeeded' || reported === 'failed';
     if (task.threadId) {
-      if (expectsTerminal) await ensureFreshIfActive(task.id, task.threadId);
+      if (expectsTerminal) await ensureFreshIfActive(task.id, task.threadId, task.projectId);
       else await settleThread(task.threadId);
       return;
     }
     const latest = (await history.latest([task.id]))[task.id];
     if (latest?.threadId) {
-      if (expectsTerminal) await ensureFreshIfActive(task.id, latest.threadId);
+      if (expectsTerminal) await ensureFreshIfActive(task.id, latest.threadId, task.projectId);
       else await settleThread(latest.threadId);
     }
     await findRunThread(task);
@@ -511,6 +527,7 @@ export function createRoutineHistoryRoutes({
         const oldTasks = taskStream; const oldShell = shellStream;
         taskStream = null; shellStream = null;
         cancel(oldTasks); cancel(oldShell);
+        wakeWaiters();
       };
       openedTasks.done.then(stopped, stopped);
       openedShell.done.then(stopped, stopped);
@@ -531,7 +548,12 @@ export function createRoutineHistoryRoutes({
         try {
           if (connection) await pending;
           let latest = await history.latest(ids);
-          if (connection) {
+          const hasActive = ids.some((taskId) => Boolean(latest[taskId] && ACTIVE_EXECUTION.has(latest[taskId].status)));
+          if (hasActive && !connection) {
+            await ready().catch(() => {});
+            if (connection) await pending;
+          }
+          if (connection && hasActive) {
             const staleTargets = ids
               .map((taskId) => tasks.find((entry) => entry.id === taskId))
               .filter((target): target is RoutineTask => {
@@ -541,7 +563,7 @@ export function createRoutineHistoryRoutes({
                 return Boolean((reported === 'succeeded' || reported === 'failed') && row && ACTIVE_EXECUTION.has(row.status));
               });
             if (staleTargets.length) {
-              await Promise.all(staleTargets.map((target) => refreshTaskThreads(target)));
+              await runBounded(staleTargets, 2, (target) => refreshTaskThreads(target));
               latest = await history.latest(ids);
             }
           }
@@ -576,6 +598,7 @@ export function createRoutineHistoryRoutes({
       generations.clear();
       forceFresh.clear();
       inFlight.clear();
+      wakeWaiters();
       cancel(oldTasks);
       cancel(oldShell);
     },

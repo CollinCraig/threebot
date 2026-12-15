@@ -873,3 +873,146 @@ test('GET /api/routine-history/latest recovers from a stale running row with unc
   assert.equal(calls, 3);
   assert.equal(latest.tasks['task-latest-recover']?.status, 'completed');
 });
+
+test('GET /api/routine-history/latest refreshes a persisted running row after gateway restart without prior stream connection', async (t) => {
+  const { file, history } = await fixture(t);
+  const restartTask = { ...task, id: 'task-restart', threadId: 'thread-restart', lastRunStatus: 'succeeded' };
+  const proj = (status: string) => ({
+    messages: [{ id: 'scheduled-task-message:task-restart:1:scheduled', scheduledTaskId: 'task-restart' }],
+    runs: [{ id: 'run-restart', threadId: 'thread-restart', userMessageId: 'scheduled-task-message:task-restart:1:scheduled', requestedAt: '2026-10-31T12:00:00Z', startedAt: '2026-10-31T12:00:01Z', status }],
+  });
+  // Persist a running row on disk before the restarted route handler ever connects.
+  await history.consumeProjection(proj('running'), new Set(['task-restart']));
+
+  let streamOpens = 0;
+  let projectionCalls = 0;
+  const client = {
+    stream(tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      streamOpens += 1;
+      queueMicrotask(() => onItem(
+        tag === 'scheduledTasks.subscribe'
+          ? { tasks: [restartTask] }
+          : { kind: 'snapshot', snapshot: { threads: [{ id: 'thread-restart', projectId: 'project', updatedAt: 'u1' }] } },
+      ));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    async call() {
+      projectionCalls += 1;
+      return proj('failed');
+    },
+  };
+  const routes = createRoutineHistoryRoutes({ rpc: async () => client, file });
+  const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { routes.close(); server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const res = await (await fetch(`${base}/api/routine-history/latest?tasks=task-restart`)).json();
+  assert.ok(streamOpens >= 1, 'persisted active row must connect to observe current task status');
+  assert.ok(projectionCalls >= 1, 'terminal task with persisted active row must refresh projection');
+  assert.equal(res.tasks['task-restart']?.status, 'failed');
+  assert.equal(res.tasks['task-restart']?.consecutiveFailures, 1);
+});
+
+test('settleThread drains 65+ sequential shell updates followed by a completion read without stopping early', async (t) => {
+  const { file } = await fixture(t);
+  const listeners = new Map<string, (event: unknown) => void>();
+  const resolvers: Array<(value: unknown) => void> = [];
+  const boundTask = { ...task, id: 'task-long-chain', threadId: 'thread-long-chain', lastRunStatus: 'succeeded', lastRunInProgress: true };
+  const proj = (status: string) => ({
+    messages: [{ id: 'scheduled-task-message:task-long-chain:1:scheduled', scheduledTaskId: 'task-long-chain' }],
+    runs: [{ id: 'run-long-chain', threadId: 'thread-long-chain', userMessageId: 'scheduled-task-message:task-long-chain:1:scheduled', requestedAt: '2026-10-31T12:00:00Z', startedAt: '2026-10-31T12:00:01Z', status }],
+  });
+  const client = {
+    stream(tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      listeners.set(tag, onItem);
+      queueMicrotask(() => onItem(
+        tag === 'scheduledTasks.subscribe'
+          ? { tasks: [boundTask] }
+          : { kind: 'snapshot', snapshot: { threads: [{ id: 'thread-long-chain', projectId: 'project', updatedAt: 'u0' }] } },
+      ));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    call() {
+      return new Promise((resolve) => { resolvers.push(resolve); });
+    },
+  };
+  const routes = createRoutineHistoryRoutes({ rpc: async () => client, file });
+  const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { routes.close(); server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  let settled = false;
+  const httpPromise = fetch(`${base}/api/routine-history?task=task-long-chain`).then(async (r) => { settled = true; return r.json(); });
+  await t.waitFor(() => assert.equal(resolvers.length, 1));
+
+  const UPDATES = 66;
+  for (let i = 0; i < UPDATES; i += 1) {
+    listeners.get('orchestration.subscribeShell')!({ kind: 'thread.updated', thread: { id: 'thread-long-chain', projectId: 'project', updatedAt: `u${i + 1}` } });
+    resolvers[i]!(proj('running'));
+    await t.waitFor(() => assert.equal(resolvers.length, i + 2));
+  }
+  listeners.get('scheduledTasks.subscribe')!({ tasks: [{ ...boundTask, lastRunInProgress: false }] });
+  resolvers[UPDATES]!(proj('running'));
+  await t.waitFor(() => assert.equal(resolvers.length, UPDATES + 2));
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(settled, false, 'settleThread must keep draining past 64 passes');
+
+  resolvers[UPDATES + 1]!(proj('completed'));
+  const body = await httpPromise;
+  assert.equal(body.rows.find((row: RoutineHistoryRow) => row.source === 'execution')?.status, 'completed');
+});
+
+test('GET /api/routine-history/latest enforces the 2-worker projection concurrency cap across many stale tasks', async (t) => {
+  const { file, history } = await fixture(t);
+  const count = 6;
+  const manyTasks = Array.from({ length: count }, (_, i) => ({
+    ...task,
+    id: `task-conc-${i}`,
+    threadId: `thread-conc-${i}`,
+    lastRunStatus: 'succeeded',
+    lastRunInProgress: false,
+  }));
+  const projFor = (i: number, status: string) => ({
+    messages: [{ id: `scheduled-task-message:task-conc-${i}:1:scheduled`, scheduledTaskId: `task-conc-${i}` }],
+    runs: [{ id: `run-conc-${i}`, threadId: `thread-conc-${i}`, userMessageId: `scheduled-task-message:task-conc-${i}:1:scheduled`, requestedAt: '2026-10-31T12:00:00Z', startedAt: '2026-10-31T12:00:01Z', status }],
+  });
+  for (let i = 0; i < count; i += 1) {
+    await history.consumeProjection(projFor(i, 'running'), new Set([`task-conc-${i}`]));
+  }
+
+  let active = 0;
+  let maxConcurrent = 0;
+  const client = {
+    stream(tag: string, _payload: unknown, onItem: (event: unknown) => void) {
+      queueMicrotask(() => onItem(
+        tag === 'scheduledTasks.subscribe'
+          ? { tasks: manyTasks }
+          : { kind: 'snapshot', snapshot: { threads: manyTasks.map((entry) => ({ id: entry.threadId, projectId: 'project', updatedAt: 'u1' })) } },
+      ));
+      return { cancel() {}, done: new Promise(() => {}) };
+    },
+    async call(_tag: string, payload: Record<string, unknown>) {
+      active += 1;
+      if (active > maxConcurrent) maxConcurrent = active;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      active -= 1;
+      const idx = Number(String(payload.threadId).replace('thread-conc-', ''));
+      return projFor(idx, 'completed');
+    },
+  };
+  const routes = createRoutineHistoryRoutes({ rpc: async () => client, file });
+  const server = http.createServer(async (req, res) => { if (!(await routes.handle(req, res, new URL(req.url!, 'http://localhost')))) { res.writeHead(404); res.end(); } });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { routes.close(); server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const query = manyTasks.map((entry) => entry.id).join(',');
+  const res = await (await fetch(`${base}/api/routine-history/latest?tasks=${encodeURIComponent(query)}`)).json();
+  assert.ok(maxConcurrent <= 2, `expected <= 2 concurrent projection RPCs, got ${maxConcurrent}`);
+  assert.ok(maxConcurrent >= 1);
+  for (const entry of manyTasks) {
+    assert.equal(res.tasks[entry.id]?.status, 'completed');
+  }
+});
