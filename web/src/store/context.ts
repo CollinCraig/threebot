@@ -63,6 +63,8 @@ export type State = {
   fallbackModel: ModelSelection | null;
   /** The side chat open beside its parent conversation. */
   sideChat: { parentThreadId: string; threadId: string } | null;
+  /** Side chats whose delete command is currently in flight (hidden from lists and cannot be reopened). */
+  deletingSideChats: Record<string, true>;
   archiveError: string | null;
   olderSettledCursor: { settledAt: string; threadId?: string } | null;
   archivedThreads: Record<string, ThreadShell>;
@@ -153,6 +155,7 @@ export const useApp = create<State>(() => ({
   snoozePresets: [],
   fallbackModel: null,
   sideChat: null,
+  deletingSideChats: {},
   archiveError: null,
   olderSettledCursor: null,
   archivedThreads: {},

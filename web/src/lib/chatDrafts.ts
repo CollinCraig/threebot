@@ -258,13 +258,41 @@ export function appendPrompt(bot: Bot, prompt: string, threadId = botMainThreadK
   draft.setText([draft.getSnapshot().text, prompt].filter(Boolean).join("\n\n"));
 }
 
-/** Whether a thread currently has an unsent local composer draft (in memory or persisted text). */
+const DRAFT_STATE_PREFIX = "bot.draft.state.";
+
+function persistedStateMatchesThread(storageKey: string, threadId: string): boolean {
+  if (!storageKey.startsWith(DRAFT_STATE_PREFIX)) return false;
+  try {
+    const parsed: unknown = JSON.parse(storageKey.slice(DRAFT_STATE_PREFIX.length));
+    return Array.isArray(parsed) && parsed.length === 2 && parsed[1] === threadId;
+  } catch {
+    return false;
+  }
+}
+
+function hasPersistedMetadataDraft(metadataKey: string): boolean {
+  const saved = readMetadata(metadataKey);
+  return Boolean(saved.attachments.length || saved.failed.length || saved.interrupted > 0 || saved.replyTo);
+}
+
+/** Whether a thread currently has an unsent local composer draft (in memory or persisted text/attachments/state). */
 export function hasLocalDraft(threadId: string): boolean {
   for (const draft of drafts.values()) {
     if (draft.matchesThread(threadId) && draft.hasContent()) return true;
   }
   try {
     if ((localStorage.getItem(`bot.draft.${threadId}`) ?? "").trim()) return true;
+    if (typeof localStorage.length === "number" && typeof localStorage.key === "function") {
+      for (let index = 0; index < localStorage.length; index++) {
+        const key = localStorage.key(index);
+        if (key && persistedStateMatchesThread(key, threadId) && hasPersistedMetadataDraft(key)) return true;
+      }
+    } else {
+      const state = useApp.getState();
+      for (const slug of new Set([...Object.keys(state.bots), ...Object.keys(state.historicalBots)])) {
+        if (hasPersistedMetadataDraft(`${DRAFT_STATE_PREFIX}${JSON.stringify([slug, threadId])}`)) return true;
+      }
+    }
   } catch { /* Storage may be unavailable. */ }
   return false;
 }

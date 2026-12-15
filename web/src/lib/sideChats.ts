@@ -30,9 +30,9 @@ export function isArchivedBot(bots: Record<string, Pick<Bot, "mainThreadId">>, b
   return bot.mainThreadId !== undefined && live.mainThreadId !== bot.mainThreadId;
 }
 
-export function sideChatsOf(threads: Record<string, ThreadShell>, parentThreadId: string) {
+export function sideChatsOf(threads: Record<string, ThreadShell>, parentThreadId: string, deleting?: Readonly<Record<string, boolean>>) {
   return Object.values(threads)
-    .filter((thread) => isSideChat(thread) && !isAvatarDrawing(thread) && thread.lineage.parentThreadId === parentThreadId && !thread.archivedAt)
+    .filter((thread) => isSideChat(thread) && !isAvatarDrawing(thread) && thread.lineage.parentThreadId === parentThreadId && !thread.archivedAt && !deleting?.[thread.id])
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 

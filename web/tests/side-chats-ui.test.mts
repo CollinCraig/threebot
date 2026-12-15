@@ -74,7 +74,7 @@ beforeEach(() => {
     return { sequence: 1 };
   });
   mock.method(t3, "call", async () => ({}));
-  useApp.setState({ runtimeFeatures: { sideChats: true }, selected: "roka", selectedThreadId: null, page: null, detailsOpen: false, threads: { main: shell("main") }, threadData: {}, bots: { roka: bot }, sideChat: null });
+  useApp.setState({ runtimeFeatures: { sideChats: true }, selected: "roka", selectedThreadId: null, page: null, selectedRoom: null, exchangeBotSlug: null, detailsOpen: false, deletingSideChats: {}, threads: { main: shell("main") }, threadData: {}, bots: { roka: bot }, historicalBots: {}, sideChat: null });
 });
 afterEach(async () => {
   for (const root of roots) await act(async () => { root.unmount(); });
@@ -476,4 +476,90 @@ test("chat header uses non-overlapping flex slots on desktop and flattens them o
   assert.doesNotMatch(chatTsx, /chat-header-actions[^"]*absolute right-3/);
   assert.doesNotMatch(chatTsx, /max-w-\[35%\]/);
   assert.match(mobileCss, /\.chat-header \.chat-header-start,\s*\.chat-header \.chat-header-end\s*\{\s*display:\s*contents;\s*\}/);
+});
+
+test("a side chat whose cleanup delete is in flight disappears from SideChatList immediately", async () => {
+  let resolveDelete!: () => void;
+  mock.method(t3, "dispatch", async (command: Command) => {
+    sent.push(command);
+    if (command.type === "thread.delete") await new Promise<void>((resolve) => { resolveDelete = resolve; });
+    return { sequence: 1 };
+  });
+  await setThreads({ a: side("a", { title: "Closing" }), b: side("b", { title: "Keeping", updatedAt: later }) });
+  await act(async () => { useApp.setState({ sideChat: { parentThreadId: "main", threadId: "a" } }); });
+  const container = await render(h(SideChatList, { bot, parentThreadId: "main" }));
+  assert.equal(container.querySelectorAll(".side-chat-row").length, 2);
+
+  await act(async () => { closeSideChat(); });
+  assert.deepEqual(Array.from(container.querySelectorAll(".side-chat-row")).map((row) => row.textContent), ["Keeping"]);
+  resolveDelete();
+  await settle();
+});
+
+test("SideChatSheet recovers on mount when its selected side chat was deleted while the parent was unmounted", async () => {
+  // Mount fresh with "gone" missing from loaded threads while sibling "b" exists: switches to "b".
+  await setThreads({ b: side("b", { title: "Surviving" }) });
+  useApp.setState({ sideChat: { parentThreadId: "main", threadId: "gone" } });
+  const Host = () => {
+    const open = useApp((s: { sideChat: { parentThreadId: string; threadId: string } | null }) => s.sideChat);
+    return open ? h(SideChatSheet, { bot, parentThreadId: open.parentThreadId, threadId: open.threadId }, h("div")) : null;
+  };
+  let container = await render(h(Host));
+  await settle();
+  assert.deepEqual(useApp.getState().sideChat, { parentThreadId: "main", threadId: "b" });
+  assert.equal(container.querySelector(".side-chat-title")?.textContent, "Surviving");
+
+  // Mount fresh with "gone" missing and NO siblings: closes the sheet immediately.
+  await setThreads({});
+  await act(async () => { useApp.setState({ sideChat: { parentThreadId: "main", threadId: "gone" } }); });
+  container = await render(h(Host));
+  await settle();
+  assert.equal(useApp.getState().sideChat, null);
+  assert.equal(container.querySelector(".side-chat-sheet"), null);
+});
+
+test("SideChatsPopover respects visualViewport height and offsetTop and updates on visualViewport resize/scroll", async () => {
+  // Pure placement with simulated iOS keyboard (visualViewport height 420, offsetTop 60).
+  const below = computePopoverPlacement({ top: 70, bottom: 114, right: 330 }, { width: 390, height: 420, offsetTop: 60, offsetLeft: 0 }, 500);
+  assert.equal(below.top, 120);
+  assert.equal(below.maxHeight, 352);
+  assert.ok(below.top + below.maxHeight <= 472, "stays above the iOS keyboard");
+
+  const above = computePopoverPlacement({ top: 410, bottom: 440, right: 300 }, { width: 390, height: 420, offsetTop: 60, offsetLeft: 0 }, 500);
+  assert.equal(above.top, 68, "clamps to offsetTop + margin");
+  assert.equal(above.maxHeight, 336);
+  assert.ok(above.top + above.maxHeight <= 404);
+
+  // Live DOM updates when window.visualViewport fires resize/scroll.
+  const originalVV = Object.getOwnPropertyDescriptor(window, "visualViewport");
+  const vv = Object.assign(new window.EventTarget(), { width: 390, height: 800, offsetTop: 0, offsetLeft: 0 });
+  Object.defineProperty(window, "visualViewport", { configurable: true, value: vv });
+  try {
+    await setThreads({ a: side("a", { title: "One" }), b: side("b", { title: "Two" }) });
+    const container = await render(h(SideChatsButton, { bot, threadId: "main" }));
+    const trigger = container.querySelector<HTMLButtonElement>(".side-chats-trigger")!;
+    trigger.getBoundingClientRect = () => ({ top: 10, bottom: 54, left: 280, right: 360, width: 80, height: 44, x: 280, y: 10, toJSON() {} });
+    await click(trigger);
+    const box = popover()!;
+    assert.equal(box.style.maxHeight, "420px");
+
+    // Keyboard opens: visualViewport shrinks to 300px tall, scrolled down 20px.
+    await act(async () => {
+      vv.height = 300;
+      vv.offsetTop = 20;
+      vv.dispatchEvent(new window.Event("resize"));
+    });
+    assert.equal(box.style.maxHeight, "252px");
+    assert.equal(box.style.top, "60px");
+
+    // Visual viewport scrolls further: popover recomputes on scroll event too.
+    await act(async () => {
+      vv.offsetTop = 80;
+      vv.dispatchEvent(new window.Event("scroll"));
+    });
+    assert.equal(box.style.top, "88px");
+  } finally {
+    if (originalVV) Object.defineProperty(window, "visualViewport", originalVV);
+    else delete (window as unknown as { visualViewport?: unknown }).visualViewport;
+  }
 });
