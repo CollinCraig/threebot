@@ -1,7 +1,7 @@
 // Bot workspace lifecycle: registry + gateway-owned policy store, MCP config writers,
 // AGENTS.md rendering, instructions read/write, Codex trust, memory watcher with owner-lock
 // guard, and Bot creation / adoption / release / removal.
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, promises as fs, watch } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -77,7 +77,7 @@ import {
 import { extractOwnerLockedLines, guardMemoryWrite } from "./memory-guard.mts";
 import { isAllowedSyncPath } from "./node-sync.mts";
 import { objectAvatarPatch } from "./object-avatars.mts";
-import { deleteBotOpenTasks, pathsOverlap, resolveOpenTasksDir } from "./open-tasks.mts";
+import { deleteBotOpenTasks, pathsOverlap, realpathDeepest, resolveOpenTasksDir } from "./open-tasks.mts";
 import { budgetProjectInstructions, warnProjectInstructions, type CodexInstructionFile } from "./project-instructions.mts";
 import {
   adoptRemoteProject,
@@ -199,6 +199,33 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     fsync: !underNodePermissions,
   });
   const effectiveOpenTasksDir = openTasksDir ?? resolveOpenTasksDir(botsRoot, vaultKeyFile, dataRoot);
+  const openTasksInstanceFallback = new Map<string, string>();
+  const openTasksInstanceMetaKey = (slug: string) => `bot:open-tasks-instance:${slug}`;
+
+  function readStoredOpenTasksInstanceId(slug: string): string | null {
+    const stored = typeof db.getMeta === "function" ? db.getMeta(openTasksInstanceMetaKey(slug)) : null;
+    if (stored && /^[a-z0-9][a-z0-9_-]{0,63}$/u.test(stored)) return stored;
+    return openTasksInstanceFallback.get(slug) ?? null;
+  }
+
+  function rotateOpenTasksInstanceId(slug: string): string {
+    const id = randomBytes(8).toString("hex");
+    openTasksInstanceFallback.set(slug, id);
+    if (typeof db.setMeta === "function") db.setMeta(openTasksInstanceMetaKey(slug), id);
+    return id;
+  }
+
+  function openTasksInstanceId(slug: string): string {
+    return readStoredOpenTasksInstanceId(slug) ?? rotateOpenTasksInstanceId(slug);
+  }
+
+  async function cleanupBotOpenTasksFiles(slug: string, priorInstanceId: string | null): Promise<void> {
+    if (priorInstanceId) {
+      await deleteBotOpenTasks(effectiveOpenTasksDir, slug, priorInstanceId);
+    }
+    // Also remove any legacy `<slug>.json` file from prior versions.
+    await deleteBotOpenTasks(effectiveOpenTasksDir, slug);
+  }
 
   function botDir(slug: string) {
     if (!SLUG_RE.test(slug)) throw Object.assign(new Error("bad slug"), { status: 400 });
@@ -781,7 +808,9 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       const log = path.join(dir, "memory", "log.md");
       if (!existsSync(log)) await writeInside(dir, "memory/log.md", `# Work log\n\n`);
       if (!existsSync(sharedMemoryFile)) await writeInside(appDir, "shared-memory.md", "# Shared facts (all Bots)\n\n");
-      await deleteBotOpenTasks(effectiveOpenTasksDir, slug).catch(() => {});
+      const priorInstanceId = readStoredOpenTasksInstanceId(slug);
+      rotateOpenTasksInstanceId(slug);
+      await cleanupBotOpenTasksFiles(slug, priorInstanceId);
       if (hasPolicyChanges) await policyStore.set(slug, policyPatch);
       const savedBot = await mainBots.save(slug, {
         name: cleaned.name,
@@ -901,7 +930,9 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           await fs.mkdir(path.join(dir, "memory"), { recursive: true });
           await fs.mkdir(path.join(dir, "library"), { recursive: true });
           await writeInside(dir, "memory/MEMORY.md", `# ${adoption.project.title} memory\n\n`);
-          await deleteBotOpenTasks(effectiveOpenTasksDir, slug).catch(() => {});
+          const priorInstanceId = readStoredOpenTasksInstanceId(slug);
+          rotateOpenTasksInstanceId(slug);
+          await cleanupBotOpenTasksFiles(slug, priorInstanceId);
           if (hasPolicyChanges) await policyStore.set(slug, policyPatch);
           const saved = await withBotPolicy(await mainBots.save(slug, {
             ...adoption.patch,
@@ -936,8 +967,8 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     }
     if (within(botsRoot, dir)) throw Object.assign(new Error("Projects in the Bots folder are Bots already."), { status: 409 });
     const [realDir, realOpenTasksDir] = await Promise.all([
-      fs.realpath(path.resolve(dir)).catch(() => path.resolve(dir)),
-      fs.realpath(path.resolve(effectiveOpenTasksDir)).catch(() => path.resolve(effectiveOpenTasksDir)),
+      realpathDeepest(dir),
+      realpathDeepest(effectiveOpenTasksDir),
     ]);
     if (pathsOverlap(dir, effectiveOpenTasksDir) || pathsOverlap(realDir, realOpenTasksDir)) {
       throw Object.assign(
@@ -977,7 +1008,9 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       await writeInside(data, "memory/log.md", `# Work log\n\n`);
       if (!existsSync(sharedMemoryFile)) await writeInside(appDir, "shared-memory.md", "# Shared facts (all Bots)\n\n");
       await registerAdopted(botsRoot, entry);
-      await deleteBotOpenTasks(effectiveOpenTasksDir, slug).catch(() => {});
+      const priorInstanceId = readStoredOpenTasksInstanceId(slug);
+      rotateOpenTasksInstanceId(slug);
+      await cleanupBotOpenTasksFiles(slug, priorInstanceId);
       if (hasPolicyChanges) await policyStore.set(slug, policyPatch);
       await mainBots.save(slug, {
         name,
@@ -1042,8 +1075,10 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           if (entry.codexTrust) await untrustInCodex(entry.path);
           archive = await archiveAdoptedData(botsRoot, entry);
           await unregisterAdopted(botsRoot, entry.slug);
+          const priorInstanceId = readStoredOpenTasksInstanceId(slug);
+          rotateOpenTasksInstanceId(slug);
           await policyStore.remove(slug).catch(() => {});
-          await deleteBotOpenTasks(effectiveOpenTasksDir, slug).catch(() => {});
+          await cleanupBotOpenTasksFiles(slug, priorInstanceId);
         });
       } finally {
         releasing.delete(slug);
@@ -1056,9 +1091,11 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
 
   async function removeBot(slug: string) {
     const existing = await getBot(slug).catch(() => null);
+    const priorInstanceId = readStoredOpenTasksInstanceId(slug);
     const bots = await mainBots.remove(slug);
+    rotateOpenTasksInstanceId(slug);
     await policyStore.remove(slug).catch(() => {});
-    await deleteBotOpenTasks(effectiveOpenTasksDir, slug).catch(() => {});
+    await cleanupBotOpenTasksFiles(slug, priorInstanceId);
     mcpTokenBroker.revokeBot(slug);
     if (existing?.projectId) {
       void clearBotMcpViaT3({
@@ -1093,6 +1130,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
   return {
     mainBots,
     policyStore,
+    openTasksInstanceId,
     getBot,
     listBots,
     rosterBots,

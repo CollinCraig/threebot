@@ -32,12 +32,14 @@ function decodeSegment(raw: string): string | null {
 export function createOpenTasksRoutes({
   stateDir,
   getBot,
+  getInstanceId,
   localEnvironmentId,
   readBody,
   requireJson,
 }: {
   stateDir: string;
   getBot: (slug: string) => Promise<Bot | null>;
+  getInstanceId?: (botSlug: string) => string;
   localEnvironmentId: () => Promise<string | null>;
   readBody: ReadBody;
   requireJson?: (req: IncomingMessage) => void;
@@ -70,7 +72,8 @@ export function createOpenTasksRoutes({
         const includeClosed = url.searchParams.get("includeClosed") === "1" || url.searchParams.get("includeClosed") === "true";
         try {
           await assertSafeOpenTasksDir(stateDir, bot.workspaceRoot);
-          const tasks = await readOpenTasks(stateDir, bot.slug, { includeClosed });
+          const instanceId = getInstanceId?.(bot.slug);
+          const tasks = await readOpenTasks(stateDir, bot.slug, { includeClosed, instanceId });
           return answer(res, 200, { tasks });
         } catch {
           return answer(res, 500, { error: "Open tasks couldn't be read." });
@@ -115,13 +118,24 @@ export function createOpenTasksRoutes({
 
       try {
         await assertSafeOpenTasksDir(stateDir, bot.workspaceRoot);
-        const updated = await patchOpenTask(stateDir, bot.slug, taskId, {
-          status: body.status,
-          title: body.title,
-          lastVerified: body.lastVerified,
-          nextStep: body.nextStep,
-          reopen: body.reopen,
-        });
+        const instanceId = getInstanceId?.(bot.slug);
+        const verifyInstance = getInstanceId && instanceId
+          ? () => getInstanceId(bot.slug) === instanceId
+          : undefined;
+        const updated = await patchOpenTask(
+          stateDir,
+          bot.slug,
+          taskId,
+          {
+            status: body.status,
+            title: body.title,
+            lastVerified: body.lastVerified,
+            nextStep: body.nextStep,
+            reopen: body.reopen,
+            expectedUpdatedAt: body.expectedUpdatedAt,
+          },
+          { instanceId, verifyInstance },
+        );
         if (!updated) return answer(res, 404, { error: "Task not found" });
         return answer(res, 200, { task: updated.task, tasks: updated.tasks });
       } catch (error) {

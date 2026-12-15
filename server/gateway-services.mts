@@ -93,7 +93,11 @@ export function createGatewayMcpServices({
   };
   const openTasksTools: ExtraTools = {
     tools: OPEN_TASKS_TOOLS,
-    call: createOpenTasksTools({ stateDir: openTasksDir, log: (line) => console.log(line) }),
+    call: createOpenTasksTools({
+      stateDir: openTasksDir,
+      getInstanceId: botWorkspace.openTasksInstanceId,
+      log: (line) => console.log(line),
+    }),
     instructions: "Also your lightweight open-tasks list (open_tasks_list, open_tasks_save): track multi-step work, pause it on topic changes with lastVerified and nextStep, and resume it after detours.",
   };
   const memorySearchTools: ExtraTools = {
@@ -105,7 +109,8 @@ export function createGatewayMcpServices({
   const botTools = createBotTools({
     vault,
     async findBotByThread(threadId: string) {
-      return (await botWorkspace.listBots()).find((b) => b.mainThreadId === threadId) ?? null;
+      const bot = (await botWorkspace.listBots()).find((b) => b.mainThreadId === threadId) ?? null;
+      return bot ? { ...bot, openTasksInstanceId: botWorkspace.openTasksInstanceId(bot.slug) } : null;
     },
     listTabs: listServerTabs,
     typeIntoTab,

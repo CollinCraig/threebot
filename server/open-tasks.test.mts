@@ -73,6 +73,103 @@ test("resolveOpenTasksDir chooses a gateway-owned directory strictly outside bot
   await assert.rejects(() => assertSafeOpenTasksDir(tmpState, tmpState), OpenTaskStorageError);
   await assert.rejects(() => assertSafeOpenTasksDir(tmpState, path.dirname(tmpState)), OpenTaskStorageError);
   await assert.rejects(() => assertSafeOpenTasksDir(tmpState, path.join(tmpState, "sub")), OpenTaskStorageError);
+
+  // Regression: realpathDeepest catches symlinked parent aliases even BEFORE open-tasks/ exists on disk
+  const symlinkRoot = await makeStateDir(t);
+  const realHome = path.join(symlinkRoot, "real-home");
+  const aliasHome = path.join(symlinkRoot, "alias-home");
+  await mkdir(realHome, { recursive: true });
+  await symlink(realHome, aliasHome, process.platform === "win32" ? "junction" : "dir");
+  const aliasBotsAtOpenTasks = path.join(aliasHome, "open-tasks");
+  const realVaultKey = path.join(realHome, ".vault-key");
+  // Neither realHome/open-tasks nor aliasHome/open-tasks exists yet!
+  const resolvedAcrossAlias = resolveOpenTasksDir(aliasBotsAtOpenTasks, realVaultKey, realHome);
+  assert.equal(pathsOverlap(resolvedAcrossAlias, path.join(realHome, "open-tasks")), false);
+  assert.equal(resolvedAcrossAlias, path.join(realHome, ".threebot-open-tasks"));
+  await assert.rejects(
+    () => assertSafeOpenTasksDir(path.join(realHome, "open-tasks"), path.join(aliasHome, "open-tasks")),
+    OpenTaskStorageError,
+  );
+});
+
+test("instance-bound stores isolate replacement Bots, reject stale in-flight writes, and propagate non-ENOENT cleanup errors", async (t) => {
+  const stateDir = await makeStateDir(t);
+  const slug = "atlas";
+
+  // Instance A writes a task to atlas.inst_a.json
+  await upsertOpenTask(
+    stateDir,
+    slug,
+    { id: "task-a", title: "Belongs to instance A" },
+    { instanceId: "inst_a" },
+  );
+  // Replacement instance B sees empty list even without deleting instance A's file
+  assert.deepEqual(await readOpenTasks(stateDir, slug, { instanceId: "inst_b" }), []);
+  assert.equal((await readOpenTasks(stateDir, slug, { instanceId: "inst_a" })).length, 1);
+
+  // Stale in-flight write from deleted instance A fails verifyInstance inside the lock
+  let activeInstance = "inst_b";
+  await assert.rejects(
+    () =>
+      upsertOpenTask(
+        stateDir,
+        slug,
+        { id: "late-save", title: "Late save from deleted bot" },
+        { instanceId: "inst_a", verifyInstance: () => activeInstance === "inst_a" },
+      ),
+    (error: unknown) => error instanceof OpenTaskConflictError && error.code === "stale_task",
+  );
+  assert.equal((await readOpenTasks(stateDir, slug, { instanceId: "inst_a" })).length, 1);
+
+  // deleteBotOpenTasks cleans instance A and propagates non-ENOENT errors (e.g. symlinked stateDir)
+  assert.equal(await deleteBotOpenTasks(stateDir, slug, "inst_a"), true);
+  assert.equal(await deleteBotOpenTasks(stateDir, slug, "inst_a"), false);
+  const parentDir = await makeStateDir(t);
+  const linkedDir = path.join(parentDir, "linked-state");
+  await symlink(stateDir, linkedDir, process.platform === "win32" ? "junction" : "dir");
+  await assert.rejects(() => deleteBotOpenTasks(linkedDir, slug, "inst_b"), OpenTaskStorageError);
+});
+
+test("patchOpenTask enforces expectedUpdatedAt optimistic concurrency guard", async (t) => {
+  const stateDir = await makeStateDir(t);
+  const slug = "atlas";
+  let clock = Date.parse("2026-12-15T10:00:00.000Z");
+  const now = () => {
+    clock += 1000;
+    return clock;
+  };
+
+  const created = await upsertOpenTask(stateDir, slug, { id: "resume-race", title: "Deploy", status: "paused" }, { now });
+  const preDispatchUpdatedAt = created.task.updatedAt;
+
+  // Newer pause saved after dispatch advances updatedAt
+  const newer = await upsertOpenTask(
+    stateDir,
+    slug,
+    { id: "resume-race", status: "paused", nextStep: "Newer checkpoint" },
+    { now },
+  );
+  assert.notEqual(newer.task.updatedAt, preDispatchUpdatedAt);
+
+  // Older Resume PATCH with stale expectedUpdatedAt MUST fail with 409 stale_task
+  await assert.rejects(
+    () => patchOpenTask(stateDir, slug, "resume-race", { status: "active", expectedUpdatedAt: preDispatchUpdatedAt }, { now }),
+    (error: unknown) => error instanceof OpenTaskConflictError && error.status === 409 && error.code === "stale_task",
+  );
+  // Newer paused checkpoint stays intact
+  const current = await readOpenTasks(stateDir, slug);
+  assert.equal(current[0]?.status, "paused");
+  assert.equal(current[0]?.nextStep, "Newer checkpoint");
+
+  // Matching expectedUpdatedAt succeeds
+  const matched = await patchOpenTask(
+    stateDir,
+    slug,
+    "resume-race",
+    { status: "active", expectedUpdatedAt: newer.task.updatedAt },
+    { now },
+  );
+  assert.equal(matched?.task.status, "active");
 });
 
 test("deleteBotOpenTasks removes a Bot's open-tasks file and supports clean slug reuse", async (t) => {

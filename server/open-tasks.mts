@@ -6,7 +6,7 @@
 // O_NOFOLLOW | O_NONBLOCK (POSIX), closed-ID tombstones, strict write-path validation, secret
 // scanning, and bounded size/counts keep the store small, durable, and safe.
 import { randomBytes } from "node:crypto";
-import { constants as fsConstants, promises as fs } from "node:fs";
+import { constants as fsConstants, promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
 import { withFileLock } from "./file-lock.mts";
 import { isPathInside } from "./fs-safe.mts";
@@ -30,6 +30,7 @@ export const OPEN_TASK_FIELD_MAX = 400;
 export const OPEN_TASKS_MAX_FILE_BYTES = 128 * 1024;
 
 const BOT_SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/u;
+const INSTANCE_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 const OPEN_TASK_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
 /** POSIX O_NOFOLLOW flag; 0 on platforms where it is unavailable (e.g. Windows). */
@@ -78,6 +79,8 @@ export type PatchOpenTaskInput = {
   nextStep?: unknown;
   /** Must be explicitly true to transition a done/cancelled task back to active/paused. */
   reopen?: unknown;
+  /** Optional optimistic concurrency guard: rejects with 409 if the stored task's `updatedAt` differs. */
+  expectedUpdatedAt?: unknown;
 };
 
 type StoredOpenTasksFile = {
@@ -94,12 +97,15 @@ export class OpenTaskValidationError extends Error {
   }
 }
 
+export type OpenTaskConflictCode = "closed_task" | "stale_task";
+
 export class OpenTaskConflictError extends Error {
   readonly status = 409 as const;
-  readonly code = "closed_task" as const;
-  constructor(message: string) {
+  readonly code: OpenTaskConflictCode;
+  constructor(message: string, code: OpenTaskConflictCode = "closed_task") {
     super(message);
     this.name = "OpenTaskConflictError";
+    this.code = code;
   }
 }
 
@@ -140,6 +146,64 @@ export function safeOpenTasksBotSlug(value: unknown): string {
   return value;
 }
 
+/** Validates an optional per-Bot instance id bound to the Bot's gateway-owned store filename. */
+export function safeOpenTasksInstanceId(value: unknown): string {
+  if (typeof value !== "string" || !INSTANCE_ID.test(value)) {
+    throw new OpenTaskValidationError("Invalid bot instance id.");
+  }
+  return value;
+}
+
+/**
+ * Walks up from `targetPath` to the deepest ancestor that exists on disk, resolves its canonical
+ * realpath, and re-appends the remaining non-existent trailing segments. Catches symlink aliases
+ * in existing parent directories even before `targetPath` itself exists on disk.
+ */
+export function realpathDeepestSync(targetPath: string): string {
+  let current = path.resolve(targetPath);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = realpathSync(current);
+      return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        return tail.length > 0 ? path.join(current, ...tail.reverse()) : current;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return tail.length > 0 ? path.join(current, ...tail.reverse()) : current;
+      }
+      tail.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/** Async counterpart of `realpathDeepestSync`. */
+export async function realpathDeepest(targetPath: string): Promise<string> {
+  let current = path.resolve(targetPath);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = await fs.realpath(current);
+      return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        return tail.length > 0 ? path.join(current, ...tail.reverse()) : current;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return tail.length > 0 ? path.join(current, ...tail.reverse()) : current;
+      }
+      tail.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 /** Returns true if either path is identical to or nested inside the other. */
 export function pathsOverlap(a: string, b: string): boolean {
   return (
@@ -151,8 +215,8 @@ export function pathsOverlap(a: string, b: string): boolean {
 /**
  * Resolves the gateway-owned open-tasks state directory outside `botsRoot` and any excluded
  * directories (such as adopted Bot workspaces). Checks overlap against the final candidate
- * directory itself, not just its parent, so `BOTS_ROOT=<THREEBOT_HOME>/open-tasks` or an
- * adopted workspace overlapping `<THREEBOT_HOME>/open-tasks` falls back cleanly.
+ * directory itself (both lexically and via `realpathDeepestSync`), so `BOTS_ROOT=<THREEBOT_HOME>/open-tasks`
+ * or symlinked parent aliases are caught even before `open-tasks/` exists on disk.
  */
 export function resolveOpenTasksDir(
   botsRoot: string,
@@ -160,8 +224,15 @@ export function resolveOpenTasksDir(
   dataRoot: string,
   excludedDirs: readonly string[] = [],
 ): string {
-  const blocked = [botsRoot, ...excludedDirs].filter(Boolean);
-  const overlapsBlocked = (candidate: string) => blocked.some((dir) => pathsOverlap(candidate, dir));
+  const blocked = [botsRoot, ...excludedDirs]
+    .filter(Boolean)
+    .map((dir) => ({ raw: dir, real: realpathDeepestSync(dir) }));
+  const overlapsBlocked = (candidate: string) => {
+    const realCandidate = realpathDeepestSync(candidate);
+    return blocked.some(
+      ({ raw, real }) => pathsOverlap(candidate, raw) || pathsOverlap(realCandidate, real),
+    );
+  };
 
   const baseDirs = [path.dirname(vaultKeyFile), dataRoot, path.dirname(path.resolve(botsRoot))];
   const candidates: string[] = [];
@@ -181,7 +252,7 @@ export function resolveOpenTasksDir(
 
 /**
  * Verifies that `stateDir` does not overlap a Bot's writable workspace (checked both lexically
- * and against realpaths when both directories exist on disk).
+ * and via `realpathDeepest` so symlinked parent aliases are caught even before `stateDir` exists).
  */
 export async function assertSafeOpenTasksDir(
   stateDir: string,
@@ -192,10 +263,10 @@ export async function assertSafeOpenTasksDir(
     throw new OpenTaskStorageError("Open-tasks storage overlaps the Bot's workspace.");
   }
   const [realState, realWorkspace] = await Promise.all([
-    fs.realpath(path.resolve(stateDir)).catch(() => null),
-    fs.realpath(path.resolve(botWorkspaceRoot)).catch(() => null),
+    realpathDeepest(stateDir),
+    realpathDeepest(botWorkspaceRoot),
   ]);
-  if (realState && realWorkspace && pathsOverlap(realState, realWorkspace)) {
+  if (pathsOverlap(realState, realWorkspace)) {
     throw new OpenTaskStorageError("Open-tasks storage overlaps the Bot's workspace.");
   }
 }
@@ -241,11 +312,16 @@ export function generateOpenTaskId(title: string): string {
   return candidate;
 }
 
-/** The gateway-owned open-tasks JSON file for `botSlug` inside `stateDir`. */
-export function openTasksFile(stateDir: string, botSlug: string): string {
+/**
+ * The gateway-owned open-tasks JSON file for `botSlug` (optionally scoped to a specific Bot
+ * `instanceId` as `<botSlug>.<instanceId>.json`) inside `stateDir`.
+ */
+export function openTasksFile(stateDir: string, botSlug: string, instanceId?: string): string {
   const safeSlug = safeOpenTasksBotSlug(botSlug);
+  const safeInstance = instanceId !== undefined ? safeOpenTasksInstanceId(instanceId) : null;
   const resolvedDir = path.resolve(stateDir);
-  const file = path.join(resolvedDir, `${safeSlug}.json`);
+  const fileName = safeInstance ? `${safeSlug}.${safeInstance}.json` : `${safeSlug}.json`;
+  const file = path.join(resolvedDir, fileName);
   if (path.dirname(file) !== resolvedDir) {
     throw new OpenTaskStorageError("Invalid open tasks path.");
   }
@@ -464,9 +540,13 @@ async function readBoundedFileHandle(
 async function readRawTasks(
   stateDir: string,
   botSlug: string,
-  { maxFileBytes = OPEN_TASKS_MAX_FILE_BYTES, strict = false }: { maxFileBytes?: number; strict?: boolean } = {},
+  {
+    maxFileBytes = OPEN_TASKS_MAX_FILE_BYTES,
+    strict = false,
+    instanceId,
+  }: { maxFileBytes?: number; strict?: boolean; instanceId?: string } = {},
 ): Promise<ReadTasksResult> {
-  const file = openTasksFile(stateDir, botSlug);
+  const file = openTasksFile(stateDir, botSlug, instanceId);
   const emptyClosedIds = () => Object.create(null) as Record<string, string>;
   try {
     await verifyStateDir(stateDir);
@@ -568,6 +648,7 @@ async function writeRawTasks(
   tasks: readonly OpenTask[],
   closedIds: Readonly<Record<string, string>>,
   maxFileBytes = OPEN_TASKS_MAX_FILE_BYTES,
+  instanceId?: string,
 ): Promise<void> {
   const payload: StoredOpenTasksFile = Object.keys(closedIds).length > 0
     ? { version: 1, tasks: [...tasks], closedIds: { ...closedIds } }
@@ -580,7 +661,7 @@ async function writeRawTasks(
     );
   }
 
-  const file = openTasksFile(stateDir, botSlug);
+  const file = openTasksFile(stateDir, botSlug, instanceId);
   const resolvedDir = path.dirname(file);
   const dirStat = await fs.lstat(resolvedDir).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
@@ -660,10 +741,15 @@ function buildNextClosedIds(
 /**
  * Deletes a Bot's gateway-owned open-tasks file (e.g. when deleting/releasing a Bot or before
  * initializing a fresh Bot with a reused slug). Returns true if a file was removed.
+ * Non-ENOENT errors propagate cleanly to the caller.
  */
-export async function deleteBotOpenTasks(stateDir: string, botSlug: string): Promise<boolean> {
+export async function deleteBotOpenTasks(
+  stateDir: string,
+  botSlug: string,
+  instanceId?: string,
+): Promise<boolean> {
   const safeSlug = safeOpenTasksBotSlug(botSlug);
-  const file = openTasksFile(stateDir, safeSlug);
+  const file = openTasksFile(stateDir, safeSlug, instanceId);
   return withFileLock(file, async () => {
     try {
       await verifyStateDir(stateDir);
@@ -694,22 +780,37 @@ export async function deleteBotOpenTasks(stateDir: string, botSlug: string): Pro
 export async function readOpenTasks(
   stateDir: string,
   botSlug: string,
-  { includeClosed = false, now = Date.now() }: { includeClosed?: boolean; now?: number } = {},
+  {
+    includeClosed = false,
+    now = Date.now(),
+    instanceId,
+  }: { includeClosed?: boolean; now?: number; instanceId?: string } = {},
 ): Promise<OpenTask[]> {
-  const read = await readRawTasks(stateDir, botSlug, { strict: false });
+  const read = await readRawTasks(stateDir, botSlug, { strict: false, instanceId });
   if (read.kind !== "ok") return [];
   if (!includeClosed) return read.tasks.filter((task) => isOpenStatus(task.status));
   return pruneOldClosedTasks(read.tasks, { now });
 }
 
-/** Create or update an open task in the gateway-owned `<stateDir>/<botSlug>.json` store. */
+/** Create or update an open task in the gateway-owned `<stateDir>/<botSlug>[.<instanceId>].json` store. */
 export async function upsertOpenTask(
   stateDir: string,
   botSlug: string,
   input: UpsertOpenTaskInput,
-  { now = () => Date.now(), maxFileBytes = OPEN_TASKS_MAX_FILE_BYTES }: { now?: () => number; maxFileBytes?: number } = {},
+  {
+    now = () => Date.now(),
+    maxFileBytes = OPEN_TASKS_MAX_FILE_BYTES,
+    instanceId,
+    verifyInstance,
+  }: {
+    now?: () => number;
+    maxFileBytes?: number;
+    instanceId?: string;
+    verifyInstance?: () => boolean | Promise<boolean>;
+  } = {},
 ): Promise<{ task: OpenTask; created: boolean; tasks: OpenTask[] }> {
   const safeSlug = safeOpenTasksBotSlug(botSlug);
+  const safeInstance = instanceId !== undefined ? safeOpenTasksInstanceId(instanceId) : undefined;
   if (!input || typeof input !== "object") throw new OpenTaskValidationError("Task input must be an object.");
   const explicitId = input.id !== undefined && input.id !== null && input.id !== "" ? safeOpenTaskId(input.id) : null;
   if (input.status !== undefined && !isOpenTaskStatus(input.status)) {
@@ -719,8 +820,11 @@ export async function upsertOpenTask(
   const parsedLastVerified = parseOptionalNote(input.lastVerified, "lastVerified");
   const parsedNextStep = parseOptionalNote(input.nextStep, "nextStep");
 
-  return withFileLock(openTasksFile(stateDir, safeSlug), async () => {
-    const read = await readRawTasks(stateDir, safeSlug, { maxFileBytes, strict: true });
+  return withFileLock(openTasksFile(stateDir, safeSlug, safeInstance), async () => {
+    if (verifyInstance && !(await verifyInstance())) {
+      throw new OpenTaskConflictError("This Bot was deleted or replaced; refusing to save open tasks.", "stale_task");
+    }
+    const read = await readRawTasks(stateDir, safeSlug, { maxFileBytes, strict: true, instanceId: safeInstance });
     if (read.kind === "unreadable") {
       throw new OpenTaskStorageError(`${read.reason} Refusing to overwrite open tasks.`);
     }
@@ -790,7 +894,7 @@ export async function upsertOpenTask(
 
     const nextClosedIds = buildNextClosedIds(activeClosedIds, nextList, nowMs);
     const pruned = pruneOldClosedTasks(nextList, { now: nowMs });
-    await writeRawTasks(stateDir, safeSlug, pruned, nextClosedIds, maxFileBytes);
+    await writeRawTasks(stateDir, safeSlug, pruned, nextClosedIds, maxFileBytes, safeInstance);
     return {
       task: nextTask,
       created: !current,
@@ -805,9 +909,20 @@ export async function patchOpenTask(
   botSlug: string,
   id: unknown,
   patch: PatchOpenTaskInput,
-  { now = () => Date.now(), maxFileBytes = OPEN_TASKS_MAX_FILE_BYTES }: { now?: () => number; maxFileBytes?: number } = {},
+  {
+    now = () => Date.now(),
+    maxFileBytes = OPEN_TASKS_MAX_FILE_BYTES,
+    instanceId,
+    verifyInstance,
+  }: {
+    now?: () => number;
+    maxFileBytes?: number;
+    instanceId?: string;
+    verifyInstance?: () => boolean | Promise<boolean>;
+  } = {},
 ): Promise<{ task: OpenTask; tasks: OpenTask[] } | null> {
   const safeSlug = safeOpenTasksBotSlug(botSlug);
+  const safeInstance = instanceId !== undefined ? safeOpenTasksInstanceId(instanceId) : undefined;
   const safeId = safeOpenTaskId(id);
   if (!patch || typeof patch !== "object") throw new OpenTaskValidationError("Patch must be an object.");
   const hasAny = patch.status !== undefined || patch.title !== undefined || patch.lastVerified !== undefined || patch.nextStep !== undefined;
@@ -817,12 +932,26 @@ export async function patchOpenTask(
   }
   const requestedStatus = patch.status as OpenTaskStatus | undefined;
   const reopen = parseReopen(patch.reopen);
+  let expectedUpdatedAt: string | undefined;
+  if (patch.expectedUpdatedAt !== undefined) {
+    if (
+      typeof patch.expectedUpdatedAt !== "string" ||
+      !patch.expectedUpdatedAt.trim() ||
+      Number.isNaN(Date.parse(patch.expectedUpdatedAt))
+    ) {
+      throw new OpenTaskValidationError("expectedUpdatedAt must be a valid timestamp string.");
+    }
+    expectedUpdatedAt = patch.expectedUpdatedAt;
+  }
   const parsedTitle = patch.title !== undefined ? parseTitle(patch.title) : undefined;
   const parsedLastVerified = parseOptionalNote(patch.lastVerified, "lastVerified");
   const parsedNextStep = parseOptionalNote(patch.nextStep, "nextStep");
 
-  return withFileLock(openTasksFile(stateDir, safeSlug), async () => {
-    const read = await readRawTasks(stateDir, safeSlug, { maxFileBytes, strict: true });
+  return withFileLock(openTasksFile(stateDir, safeSlug, safeInstance), async () => {
+    if (verifyInstance && !(await verifyInstance())) {
+      throw new OpenTaskConflictError("This Bot was deleted or replaced; refusing to update open tasks.", "stale_task");
+    }
+    const read = await readRawTasks(stateDir, safeSlug, { maxFileBytes, strict: true, instanceId: safeInstance });
     if (read.kind === "unreadable") {
       throw new OpenTaskStorageError(`${read.reason} Refusing to overwrite open tasks.`);
     }
@@ -839,6 +968,12 @@ export async function patchOpenTask(
       return null;
     }
     const current = existing[index]!;
+    if (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) {
+      throw new OpenTaskConflictError(
+        `Task "${current.id}" was updated more recently. Refresh and try again.`,
+        "stale_task",
+      );
+    }
     const status: OpenTaskStatus = requestedStatus ?? current.status;
 
     if (!isOpenStatus(current.status) && isOpenStatus(status) && !reopen) {
@@ -869,7 +1004,7 @@ export async function patchOpenTask(
 
     const nextClosedIds = buildNextClosedIds(activeClosedIds, nextList, nowMs);
     const pruned = pruneOldClosedTasks(nextList, { now: nowMs });
-    await writeRawTasks(stateDir, safeSlug, pruned, nextClosedIds, maxFileBytes);
+    await writeRawTasks(stateDir, safeSlug, pruned, nextClosedIds, maxFileBytes, safeInstance);
     return {
       task: nextTask,
       tasks: pruned.filter((item) => isOpenStatus(item.status)),
@@ -883,8 +1018,14 @@ export async function updateOpenTaskStatus(
   botSlug: string,
   id: unknown,
   status: OpenTaskStatus,
-  options?: { now?: () => number; reopen?: boolean },
+  options?: { now?: () => number; reopen?: boolean; expectedUpdatedAt?: string; instanceId?: string },
 ): Promise<OpenTask | null> {
-  const result = await patchOpenTask(stateDir, botSlug, id, { status, reopen: options?.reopen }, options);
+  const result = await patchOpenTask(
+    stateDir,
+    botSlug,
+    id,
+    { status, reopen: options?.reopen, expectedUpdatedAt: options?.expectedUpdatedAt },
+    options,
+  );
   return result?.task ?? null;
 }

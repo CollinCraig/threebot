@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, symlink } from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -296,6 +296,23 @@ test("HTTP open-tasks routes support GET/PATCH, 409 reopen conflicts, and enforc
     body: JSON.stringify({ status: "active", reopen: true }),
   });
   assert.equal(reopenRes.status, 200);
+  const reopenedBody = (await reopenRes.json()) as { task: { updatedAt: string } };
+
+  // Stale expectedUpdatedAt returns 409 stale_task; matching expectedUpdatedAt returns 200
+  const stalePatchRes = await fetch(`${base}/api/bots/atlas/open-tasks/sync-docs`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ status: "paused", expectedUpdatedAt: "2020-01-01T00:00:00.000Z" }),
+  });
+  assert.equal(stalePatchRes.status, 409);
+  assert.equal(((await stalePatchRes.json()) as { code: string }).code, "stale_task");
+
+  const freshPatchRes = await fetch(`${base}/api/bots/atlas/open-tasks/sync-docs`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ status: "paused", expectedUpdatedAt: reopenedBody.task.updatedAt }),
+  });
+  assert.equal(freshPatchRes.status, 200);
 
   // Validation & security checks
   assert.equal((await fetch(`${base}/api/bots/..%2Fetc/open-tasks`)).status, 400);
@@ -335,11 +352,14 @@ test("botWorkspace refuses adopting a folder overlapping openTasksDir and clears
   });
   const botsRoot = path.join(dataRoot, "bots");
   const appDir = path.join(botsRoot, ".botapp");
+  // Intentionally do NOT pre-create openTasksDir so we verify realpathDeepest catches symlink aliases before creation!
   const openTasksDir = path.join(dataRoot, "open-tasks");
+  const aliasDataRoot = path.join(await makeDir(t, "open-tasks-alias-"), "link-home");
+  await symlink(dataRoot, aliasDataRoot, process.platform === "win32" ? "junction" : "dir");
   await mkdir(botsRoot, { recursive: true });
   await mkdir(appDir, { recursive: true });
-  await mkdir(openTasksDir, { recursive: true });
 
+  const meta = new Map<string, string>();
   const workspace = createBotWorkspace({
     here: dataRoot,
     dataRoot,
@@ -350,14 +370,19 @@ test("botWorkspace refuses adopting a folder overlapping openTasksDir and clears
     botMcpToken: "test-token",
     vaultKeyFile: path.join(dataRoot, ".vault-key"),
     openTasksDir,
-    db: { getMeta: () => null, setMeta: () => {} },
+    db: {
+      getMeta: (key: string) => meta.get(key) ?? null,
+      setMeta: (key: string, value: string) => {
+        meta.set(key, value);
+      },
+    },
     events: { emit: () => {} },
     executorLabOn: async () => false,
     projectsClient: {
       http: async () => ({
         projects: [
           { id: "proj-root", title: "Home", workspaceRoot: dataRoot },
-          { id: "proj-tasks", title: "Tasks", workspaceRoot: openTasksDir },
+          { id: "proj-alias-root", title: "Alias Home", workspaceRoot: aliasDataRoot },
         ],
       }),
     },
@@ -374,29 +399,46 @@ test("botWorkspace refuses adopting a folder overlapping openTasksDir and clears
     runProvisionerNow: () => {},
   } as unknown as BotWorkspaceDeps);
 
-  // Adopting a project whose folder contains or equals openTasksDir MUST be refused with 409
+  // Adopting a project whose folder (or symlink alias) contains openTasksDir MUST be refused with 409 even before openTasksDir exists
   await assert.rejects(
     () => workspace.adoptProject({ projectId: "proj-root", threadId: null }),
     (error: unknown) => (error as { status?: number }).status === 409 && /open-tasks storage/u.test((error as Error).message),
   );
   await assert.rejects(
-    () => workspace.adoptProject({ projectId: "proj-tasks", threadId: null }),
+    () => workspace.adoptProject({ projectId: "proj-alias-root", threadId: null }),
     (error: unknown) => (error as { status?: number }).status === 409 && /open-tasks storage/u.test((error as Error).message),
   );
 
-  // Create a Bot, store open tasks, delete the Bot -> open-tasks file must be deleted!
+  // Create a Bot, store open tasks under its bound instanceId, delete the Bot -> instanceId rotates & old file is deleted!
   const created = await workspace.createBot({ name: "Ephemeral" });
   assert.equal(created.slug, "ephemeral");
-  await upsertOpenTask(openTasksDir, "ephemeral", { id: "secret-task", title: "Deleted bot task" });
-  assert.equal((await readOpenTasks(openTasksDir, "ephemeral")).length, 1);
+  const firstInstanceId = workspace.openTasksInstanceId("ephemeral");
+  await upsertOpenTask(openTasksDir, "ephemeral", { id: "secret-task", title: "Deleted bot task" }, { instanceId: firstInstanceId });
+  assert.equal((await readOpenTasks(openTasksDir, "ephemeral", { instanceId: firstInstanceId })).length, 1);
 
   await workspace.removeBot("ephemeral");
-  await assert.rejects(() => stat(openTasksFile(openTasksDir, "ephemeral")));
-  assert.deepEqual(await readOpenTasks(openTasksDir, "ephemeral"), []);
+  await assert.rejects(() => stat(openTasksFile(openTasksDir, "ephemeral", firstInstanceId)));
+  const rotatedAfterDelete = workspace.openTasksInstanceId("ephemeral");
+  assert.notEqual(rotatedAfterDelete, firstInstanceId, "deleting a Bot must rotate its open-tasks instance id");
 
-  // Even if a stale open-tasks file somehow exists before creating a fresh Bot with that slug, createBot clears it
-  await upsertOpenTask(openTasksDir, "ephemeral", { id: "stale-leftover", title: "Stale leftover task" });
+  // Even if an in-flight MCP save from the deleted Bot arrives with firstInstanceId, it MUST be refused!
+  const mcpCall = createOpenTasksTools({ stateDir: openTasksDir, getInstanceId: workspace.openTasksInstanceId });
+  const lateSave = await mcpCall(
+    "open_tasks_save",
+    { threadId: "old-thread", title: "Late save from deleted bot" },
+    {
+      botFor: async () => ({ slug: "ephemeral", openTasksInstanceId: firstInstanceId }),
+      auth: { botSlug: "ephemeral", legacy: false },
+    },
+  );
+  assert.equal(lateSave.isError, true);
+  assert.match(textOf(lateSave), /deleted or replaced/u);
+
+  // Recreating a Bot with the same slug gets a fresh instanceId and NEVER reads stale files from prior instances
+  await upsertOpenTask(openTasksDir, "ephemeral", { id: "stale-leftover", title: "Stale leftover task" }, { instanceId: "oldunlinked99" });
   const recreated = await workspace.createBot({ name: "Ephemeral" });
   assert.equal(recreated.slug, "ephemeral");
-  assert.deepEqual(await readOpenTasks(openTasksDir, "ephemeral"), []);
+  const secondInstanceId = workspace.openTasksInstanceId("ephemeral");
+  assert.notEqual(secondInstanceId, firstInstanceId);
+  assert.deepEqual(await readOpenTasks(openTasksDir, "ephemeral", { instanceId: secondInstanceId }), []);
 });

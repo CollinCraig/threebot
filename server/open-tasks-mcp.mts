@@ -87,9 +87,11 @@ const toolError = (text: string): ToolResult => ({ content: [{ type: "text", tex
 /** `context.botFor` and `context.auth` come from the bot MCP server and strictly scope open tasks to the caller's Bot. */
 export function createOpenTasksTools({
   stateDir,
+  getInstanceId,
   log = (_line: string) => {},
 }: {
   stateDir: string;
+  getInstanceId?: (botSlug: string) => string;
   log?: (line: string) => void;
 }) {
   return async function callOpenTasksTool(
@@ -111,23 +113,35 @@ export function createOpenTasksTools({
         return toolError("That threadId belongs to another Bot. Use your own main thread id from AGENTS.md.");
       }
       await assertSafeOpenTasksDir(stateDir, bot.workspaceRoot);
+      const instanceId = bot.openTasksInstanceId ?? getInstanceId?.(bot.slug);
+      const verifyInstance = getInstanceId && instanceId
+        ? () => getInstanceId(bot.slug) === instanceId
+        : undefined;
       switch (name) {
         case "open_tasks_list": {
           if (args.includeClosed !== undefined && typeof args.includeClosed !== "boolean") {
             return toolError("includeClosed must be a boolean.");
           }
-          const tasks = await readOpenTasks(stateDir, bot.slug, { includeClosed: args.includeClosed === true });
+          const tasks = await readOpenTasks(stateDir, bot.slug, {
+            includeClosed: args.includeClosed === true,
+            instanceId,
+          });
           return toolJson({ tasks });
         }
         case "open_tasks_save": {
-          const saved = await upsertOpenTask(stateDir, bot.slug, {
-            id: args.id,
-            title: args.title,
-            status: args.status,
-            lastVerified: args.lastVerified,
-            nextStep: args.nextStep,
-            reopen: args.reopen,
-          });
+          const saved = await upsertOpenTask(
+            stateDir,
+            bot.slug,
+            {
+              id: args.id,
+              title: args.title,
+              status: args.status,
+              lastVerified: args.lastVerified,
+              nextStep: args.nextStep,
+              reopen: args.reopen,
+            },
+            { instanceId, verifyInstance },
+          );
           // Never log caller-provided IDs or task text into gateway logs.
           log(`open-tasks: ${bot.slug} ${saved.created ? "created" : "updated"} a task (${saved.task.status}, ${saved.tasks.length} open)`);
           return toolJson({ task: saved.task, created: saved.created, openCount: saved.tasks.length });

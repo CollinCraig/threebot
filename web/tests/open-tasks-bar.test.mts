@@ -52,7 +52,7 @@ const bundle = await buildOnce({
              export { createRoot } from 'react-dom/client';
              export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
              export { default as esCatalog } from ${JSON.stringify(join(webRoot, "../shared/i18n/locales/es.mts"))};
-             export { clearOutbox, queueOutboxMessage } from ${JSON.stringify(src + "lib/outbox.ts")};
+             export { clearOutbox, discardOutboxMessage, flushOutbox, queueOutboxMessage } from ${JSON.stringify(src + "lib/outbox.ts")};
              export { OpenTasksBar, buildResumePrompt, openTasksSaveSignature } from ${JSON.stringify(src + "components/OpenTasksBar.tsx")};`
           : undefined,
     },
@@ -68,7 +68,7 @@ const bundle = await buildOnce({
 const temp = await mkdtemp(join(tmpdir(), "bot-open-tasks-bar-tests-"));
 const file = join(temp, "test.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, StrictMode, createRoot, I18nProvider, esCatalog, clearOutbox, queueOutboxMessage, OpenTasksBar, buildResumePrompt, openTasksSaveSignature } = await import(
+const { createElement: h, act, StrictMode, createRoot, I18nProvider, esCatalog, clearOutbox, discardOutboxMessage, flushOutbox, queueOutboxMessage, OpenTasksBar, buildResumePrompt, openTasksSaveSignature } = await import(
   pathToFileURL(file).href
 );
 
@@ -161,7 +161,11 @@ beforeEach(() => {
       }
       const index = serverTasks.findIndex((t) => t.id === id);
       if (index === -1) return json({ error: "Task not found" }, 404);
-      const updated: MockTask = { ...serverTasks[index]!, ...body, updatedAt: "2026-12-15T10:00:00.000Z" };
+      if (body?.expectedUpdatedAt && serverTasks[index]!.updatedAt !== body.expectedUpdatedAt) {
+        return json({ code: "stale_task", error: "Task was updated more recently." }, 409);
+      }
+      const { expectedUpdatedAt: _expected, ...patchFields } = body ?? {};
+      const updated: MockTask = { ...serverTasks[index]!, ...patchFields, updatedAt: "2026-12-15T10:00:00.000Z" };
       serverTasks = serverTasks.map((t, i) => (i === index ? updated : t));
       return json({ task: updated, tasks: serverTasks.filter((t) => t.status === "active" || t.status === "paused") });
     }
@@ -328,26 +332,50 @@ test("Resume pre-checks fresh status, reuses messageId on send retry, and skips 
   assert.match(host.querySelector('[role="alert"]')?.textContent ?? "", /Temporary storage glitch/);
   assert.match(host.textContent ?? "", /Paused/);
 
-  // 3. Before retrying PATCH, a background GET refreshes updatedAt -> receipt keyed by task.id MUST still skip re-sending!
-  serverTasks = [{ ...samplePaused, updatedAt: "2026-12-15T09:59:00.000Z" }];
-  await render({ working: false, saveSignal: "item-updated-at:t9" });
+  // 3. Before retrying PATCH, a background GET refreshes the task -> receipt keyed by task.id MUST still skip re-sending!
+  //    And PATCH sends pre-dispatch expectedUpdatedAt: when server has NOT changed updatedAt, PATCH succeeds.
+  await render({ working: false, saveSignal: "item-refresh-before-retry:t9" });
 
   patchInterceptor = null;
   await act(async () => {
     buttons("Resume")[0]!.click();
   });
 
-  assert.equal(resumed.length, 1, "must NOT double-send chat prompt even after updatedAt changes between failed PATCH and retry");
+  assert.equal(resumed.length, 1, "must NOT double-send chat prompt when delivery receipt is already marked delivered");
   assert.deepEqual(events, ["send:migrate-auth", "patch:migrate-auth:active", "patch:migrate-auth:active"]);
+  assert.equal(
+    (requests.filter((r) => r.method === "PATCH").at(-1)?.body as { expectedUpdatedAt?: string } | undefined)?.expectedUpdatedAt,
+    samplePaused.updatedAt,
+  );
   assert.equal(resumed[0]?.prompt, buildResumePrompt(samplePaused));
   assert.match(host.textContent ?? "", /In progress/);
 });
 
-test("Resume does NOT mark task active when sendMessage queues the prompt locally in outbox", async () => {
+test("Resume passes pre-dispatch expectedUpdatedAt so a newer pause saved after dispatch is never overwritten", async () => {
   serverTasks = [samplePaused];
   await render({ working: false });
 
-  // Case A: sendMessage writes the prompt into local outbox and resolves without throwing
+  // During chat dispatch, the Bot saves a newer paused checkpoint (advancing updatedAt)
+  onResumeImpl = async (prompt, task, messageId) => {
+    resumed.push({ prompt, taskId: task.id, messageId });
+    serverTasks = [{ ...samplePaused, status: "paused", nextStep: "Newer pause saved after dispatch", updatedAt: "2026-12-15T10:05:00.000Z" }];
+  };
+
+  await act(async () => {
+    buttons("Resume")[0]!.click();
+  });
+
+  // Server returned 409 stale_task because updatedAt changed -> UI refreshed and preserved newer pause!
+  assert.equal(serverTasks[0]?.status, "paused");
+  assert.match(host.textContent ?? "", /Newer pause saved after dispatch/);
+  assert.match(host.textContent ?? "", /Paused/);
+});
+
+test("Resume handles outbox-queued prompts: completes PATCH automatically on delivery and drops receipt on failure/discard", async () => {
+  serverTasks = [samplePaused];
+  await render({ working: false });
+
+  // Case A: sendMessage queues the prompt locally in outbox -> stays paused, then flushOutbox delivers -> auto PATCHes to active!
   onResumeImpl = async (prompt, task, messageId) => {
     queueOutboxMessage({ id: messageId, threadId: "thread-1", text: prompt, attachments: [], fresh: false });
     resumed.push({ prompt, taskId: task.id, messageId });
@@ -357,21 +385,51 @@ test("Resume does NOT mark task active when sendMessage queues the prompt locall
   });
 
   assert.equal(resumed.length, 1);
-  assert.equal(requests.filter((r) => r.method === "PATCH").length, 0, "must not flip task active when prompt was only queued locally");
+  assert.equal(requests.filter((r) => r.method === "PATCH").length, 0, "must not flip task active while prompt is still queued");
   assert.match(host.textContent ?? "", /Paused/);
   assert.equal(notices.length, 1);
   assert.match(notices[0]!, /Migrate OAuth callback.*queued/u);
 
-  // Case B: onResume explicitly returns "queued"
+  // Now outbox flushes and delivers the queued message -> OpenTasksBar auto-completes PATCH to active!
+  await act(async () => {
+    await flushOutbox(async () => {}, () => true, "thread-1");
+    await Promise.resolve();
+  });
+  assert.equal(requests.filter((r) => r.method === "PATCH").length, 1, "must automatically PATCH active once outbox delivers");
+  assert.match(host.textContent ?? "", /In progress/);
+
+  // Case B: queued prompt fails in outbox -> drops receipt, does NOT PATCH
   clearOutbox();
   notices = [];
-  onResumeImpl = async () => "queued";
+  serverTasks = [{ ...samplePaused, status: "paused", updatedAt: "2026-12-15T10:10:00.000Z" }];
+  await render({ working: false, saveSignal: "item-reset-queued-fail:t10" });
+  const patchesBeforeFail = requests.filter((r) => r.method === "PATCH").length;
   await act(async () => {
     buttons("Resume")[0]!.click();
   });
-  assert.equal(requests.filter((r) => r.method === "PATCH").length, 0);
-  assert.equal(notices.length, 1);
-  assert.match(notices[0]!, /Migrate OAuth callback.*queued/u);
+  await act(async () => {
+    await flushOutbox(async () => { throw new Error("Still unreachable"); }, () => true, "thread-1");
+    await Promise.resolve();
+  });
+  assert.equal(requests.filter((r) => r.method === "PATCH").length, patchesBeforeFail, "failed outbox message must not flip task active");
+
+  // Case C: queued prompt is discarded by user -> drops receipt, does NOT PATCH
+  clearOutbox();
+  notices = [];
+  let queuedId = "";
+  onResumeImpl = async (prompt, task, messageId) => {
+    queuedId = messageId;
+    queueOutboxMessage({ id: messageId, threadId: "thread-1", text: prompt, attachments: [], fresh: false });
+    resumed.push({ prompt, taskId: task.id, messageId });
+  };
+  await act(async () => {
+    buttons("Resume")[0]!.click();
+  });
+  await act(async () => {
+    discardOutboxMessage(queuedId);
+    await Promise.resolve();
+  });
+  assert.equal(requests.filter((r) => r.method === "PATCH").length, patchesBeforeFail, "discarded outbox message must not flip task active");
 });
 
 test("Resume aborts without dispatching chat work if fresh pre-check shows the task was already closed", async () => {
@@ -469,6 +527,42 @@ test("discards late GETs started before OR during an in-flight PATCH so stale GE
   assert.ok(host.querySelector("[data-open-tasks-bar]"), "concurrent MCP save must appear after PATCH finishes");
   assert.match(host.textContent ?? "", /Draft changelog/);
   assert.ok(!(host.textContent ?? "").includes("Migrate OAuth callback"));
+
+  // Case C: Aborted GET on failed PATCH still triggers a fresh GET afterward
+  serverTasks = [samplePaused];
+  await render({ working: false, saveSignal: "item-case-c:t4" });
+  getInterceptor = () => new Promise<Response>(() => {});
+  await render({ working: false, saveSignal: "item-aborted-by-failed-patch:t5" });
+  getInterceptor = null;
+  const getsBeforeFailedPatch = requests.filter((r) => r.method === "GET").length;
+  patchInterceptor = () => Promise.resolve(json({ error: "Server busy" }, 500));
+  serverTasks = [samplePaused, sampleActive];
+  await act(async () => {
+    buttons("Done")[0]!.click();
+  });
+  patchInterceptor = null;
+  assert.equal(requests.filter((r) => r.method === "GET").length, getsBeforeFailedPatch + 1, "failed PATCH that aborted an in-flight GET must trigger a fresh GET");
+
+  // Case D: Reconnecting (offline: true -> false) while a PATCH is in flight must not skip deferred refresh due to stale offline closure
+  serverTasks = [samplePaused];
+  await render({ working: false, offline: true, saveSignal: "item-offline-patch:t6" });
+  let resolveOfflinePatch!: (res: Response) => void;
+  patchInterceptor = () => new Promise<Response>((resolve) => { resolveOfflinePatch = resolve; });
+  await act(async () => {
+    buttons("Done")[0]!.click();
+  });
+  const getsBeforeReconnect = requests.filter((r) => r.method === "GET").length;
+  // Reconnect while PATCH is still in flight -> cameOnline defers refresh until PATCH settles
+  serverTasks = [sampleActive];
+  await render({ working: false, offline: false, saveSignal: "item-offline-patch:t6" });
+  assert.equal(requests.filter((r) => r.method === "GET").length, getsBeforeReconnect);
+  patchInterceptor = null;
+  await act(async () => {
+    resolveOfflinePatch(json({ error: "Timed out before reconnect" }, 503));
+    await Promise.resolve();
+  });
+  assert.equal(requests.filter((r) => r.method === "GET").length, getsBeforeReconnect + 1, "reconnecting during PATCH must run deferred fresh GET using live offlineRef");
+  assert.match(host.textContent ?? "", /Draft changelog/);
 });
 
 test("Done and Dismiss update via PATCH immediately without sending a chat message", async () => {

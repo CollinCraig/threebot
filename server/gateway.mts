@@ -694,7 +694,12 @@ const routineProgressRoutes = createRoutineProgressRoutes({
   localEnvironmentId, readBody,
 });
 const openTasksRoutes = createOpenTasksRoutes({
-  stateDir: openTasksDir, getBot: botWorkspace.getBot, localEnvironmentId, readBody, requireJson,
+  stateDir: openTasksDir,
+  getBot: botWorkspace.getBot,
+  getInstanceId: botWorkspace.openTasksInstanceId,
+  localEnvironmentId,
+  readBody,
+  requireJson,
 });
 const catalogRoutes = createCatalogRoutes({ catalog: createCatalogService(), send, readBody, requireJson });
 const themeRoutes = createThemeRoutes({ send, readBody, requireJson });
