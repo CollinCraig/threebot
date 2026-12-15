@@ -213,10 +213,61 @@ test("callbackKind \"code\": a new session re-attached to the same T3 flow keeps
   fake.fail("claudeAgent", "Token exchange failed for Zq81x#st4te");
   assert.deepEqual([auth.get(second.id)?.status, auth.get(second.id)?.error], ["failed", CODE_REJECTED]);
   assert.doesNotMatch(JSON.stringify(auth.get(second.id)), /Zq81x|st4te/);
-  // The finished flow's mark is gone: the next flow on the account shows T3's words again.
+  // The next flow on the account (T3 gives it a new id, flow-2) shows T3's words again.
   const third = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
+  assert.equal(lastSent(fake, "provider.auth.subscribe")?.instanceId, "claudeAgent");
+  assert.equal(fake.state("claudeAgent").flowId, "flow-2");
   fake.fail("claudeAgent", "Your plan doesn't include Claude Code.");
   assert.equal(auth.get(third.id)?.error, "Your plan doesn't include Claude Code.");
+});
+
+test("callbackKind \"code\": a terminal failure that lands while start() re-attaches is replayed with fixed text", async () => {
+  const fake = createFakeT3ProviderAuth();
+  let race = false;
+  const rpc = createT3ExtendedRpc({
+    call: async (tag, payload) => {
+      const reply = await fake.call(tag, payload);
+      // T3 hands back the live flow-1, then fails it before that reply reaches Threebot.
+      if (tag === "provider.auth.start" && race) fake.fail("claudeAgent", "Token exchange failed for Zq81x#st4te");
+      return reply;
+    },
+    stream: fake.stream,
+  });
+  const auth = createProviderAuthSessions({ rpc });
+  const first = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
+  fake.interact("claudeAgent", codeStep("b1"));
+  assert.equal((await auth.complete(first.id, "Zq81x#st4te")).status, "verifying");
+  race = true;
+  const second = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
+  race = false;
+  assert.equal(auth.get(first.id)?.error, CODE_REJECTED, "the old session saw the failure first");
+  await tick(); // the new subscription opens with the failed state
+  assert.deepEqual([auth.get(second.id)?.status, auth.get(second.id)?.error], ["failed", CODE_REJECTED]);
+  assert.doesNotMatch(JSON.stringify([auth.get(first.id), auth.get(second.id)]), /Zq81x|st4te/);
+});
+
+test("a paste for a browser step T3 has since replaced never reaches T3", async (t) => {
+  const { fake, rpc, auth } = setup();
+  const session = await auth.start({ provider: "claudeAgent", instanceId: "claudeAgent" });
+  fake.interact("claudeAgent", codeStep("b1"));
+  fake.interact("claudeAgent", { ...codeStep("u1"), callbackKind: "url" }); // before the app's poll
+  await assert.rejects(auth.complete(session.id, "Zq81x#st4te", "b1"), (error: Error & { status?: number }) =>
+    error.status === 409 && error.message === "The sign-in page changed. Check it and paste again.");
+  assert.equal(fake.sent.filter(([tag]) => tag === "provider.auth.complete").length, 0, "nothing reaches T3");
+  const still = auth.get(session.id)!;
+  assert.deepEqual([still.status, (still.step as { interactionId?: string }).interactionId, still.error], ["waiting", "u1", null], "the session waits on the new step");
+  assert.doesNotMatch(JSON.stringify(still), /Zq81x|st4te/);
+
+  // Over the route: the same 409, with fixed words; a paste for the current step goes through.
+  const routes = createT3ExtensionRoutes({ rpc, auth, send, readBody, requireJson: () => {} });
+  const base = await serve(t, routes.handle);
+  const stale = await post(base, `/api/t3/providers/auth/${session.id}/complete`, { callbackUrl: "Zq81x#st4te", interactionId: "b1" });
+  assert.equal(stale.status, 409);
+  assert.deepEqual(await stale.json(), { error: "The sign-in page changed. Check it and paste again." });
+  assert.equal(fake.sent.filter(([tag]) => tag === "provider.auth.complete").length, 0);
+  const current = await (await post(base, `/api/t3/providers/auth/${session.id}/complete`, { callbackUrl: "http://localhost:1/cb?code=x", interactionId: "u1" })).json();
+  assert.equal(current.session.status, "verifying");
+  assert.deepEqual(lastSent(fake, "provider.auth.complete"), { instanceId: "claudeAgent", flowId: "flow-1", callbackUrl: "http://localhost:1/cb?code=x" });
 });
 
 test("a replacement browser interaction with the same page and kind is a new step", async () => {

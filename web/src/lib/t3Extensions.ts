@@ -229,7 +229,8 @@ export const t3Extensions = {
   authRespond: (id: string, answer: string | Record<string, string>) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/respond`, json("POST", typeof answer === "string" ? { value: answer } : { values: answer })),
   /** Accept (or decline) T3's browser step before the sign-in page opens. */
   authConsent: (id: string, action: "accept" | "decline" = "accept") => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/respond`, json("POST", { action })),
-  authComplete: (id: string, callbackUrl?: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/complete`, json("POST", callbackUrl ? { callbackUrl } : {})),
+  /** `interactionId`: the step the paste was for, so the gateway refuses (409) a paste for a step T3 has replaced. */
+  authComplete: (id: string, callbackUrl?: string, interactionId?: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/complete`, json("POST", { ...(callbackUrl ? { callbackUrl } : {}), ...(interactionId ? { interactionId } : {}) })),
   authCancel: (id: string) => extensionRequest<{ session: ProviderAuthSession }>(`/api/t3/providers/auth/${encodeURIComponent(id)}/cancel`, json("POST", {})),
   mcpGateway: () => tracked("mcpGateway", () => extensionRequest<{ supported: boolean; enabled: boolean }>("/api/t3/mcp-gateway")),
   setMcpGateway: (enabled: boolean) => extensionRequest<{ enabled: boolean }>("/api/t3/mcp-gateway", json("PUT", { enabled })),

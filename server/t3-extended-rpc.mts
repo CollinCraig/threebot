@@ -728,9 +728,10 @@ export function createProviderAuthSessions(input: {
   const sessions = new Map<string, Entry>();
   /**
    * T3 flows (`instanceId` + `flowId`) a one-time code went to. For the rest of such a flow, whatever T3
-   * asks next and whichever session here is attached to it (`start` can re-attach to a live flow), T3's
-   * failure and progress words are replaced with fixed text, since they could repeat the code. Dropped
-   * when the flow ends; bounded, oldest first.
+   * asks next and whichever session here is attached to it (`start` can re-attach to a live flow, and its
+   * subscription replays the flow's last state, a final failure included), T3's failure and progress words
+   * are replaced with fixed text, since they could repeat the code. Kept after the flow ends (T3 gives
+   * every flow a new id), bounded, oldest first.
    */
   const codeFlows = new Set<string>();
   const flowKey = (target: ProviderAuthTarget | null) => target?.shape === "instance" ? `${target.instanceId}\u0000${target.flowId}` : null;
@@ -783,13 +784,11 @@ export function createProviderAuthSessions(input: {
     if (state.methods.length && JSON.stringify(state.methods) !== JSON.stringify(entry.session.methods) && !isAuthFinished(entry.session.status)) {
       entry.session = { ...entry.session, methods: state.methods };
     }
-    if (state.phase === "cancelled") { codeFlows.delete(flowKey(entry.target)!); return apply(id, { type: "cancel" }); }
+    if (state.phase === "cancelled") return apply(id, { type: "cancel" });
     let step = state.step;
     if (codeSent(entry)) {
       if (state.phase === "failed" || step?.kind === "error") step = { kind: "error", message: CODE_REJECTED };
       else if (step?.kind === "progress") step = { kind: "progress", message: "Checking the sign-in…" };
-      // T3 never reopens a finished flow: its mark can go.
-      if (state.phase === "succeeded" || state.phase === "failed") codeFlows.delete(flowKey(entry.target)!);
     }
     return step ? apply(id, { type: "step", step }) : entry.session;
   }
@@ -915,11 +914,19 @@ export function createProviderAuthSessions(input: {
     }
   }
 
-  async function complete(id: string, callbackUrl?: string): Promise<ProviderAuthSession> {
+  /**
+   * Finishes a browser sign-in with what the user pasted (an address or a one-time code, sent to T3 as
+   * `callbackUrl`). `interactionId` names the step the paste was for: if T3 has moved on to another one,
+   * nothing reaches T3 and the session is left as it is, so the app can show the new step.
+   */
+  async function complete(id: string, callbackUrl?: string, interactionId?: string): Promise<ProviderAuthSession> {
     const entry = entryOf(id);
     if (isAuthFinished(entry.session.status)) return entry.session;
     const target = entry.target;
     if (!target) throw failure("This sign-in can't be completed from here.");
+    if (interactionId !== undefined && (target.shape !== "instance" || target.interactionId !== interactionId)) {
+      throw failure("The sign-in page changed. Check it and paste again.", 409);
+    }
     const current = entry.session.step;
     // Never echo what was pasted: a one-time code or callback URL is a credential.
     const codeKind = current?.kind === "oauth" && current.callbackKind === "code";

@@ -229,7 +229,7 @@ test("a pasted code never lingers: cleared on submit, a rejected submit shows fi
     assert.doesNotMatch(document.body.innerHTML, /Zq81x|st4te/);
     assert.equal(button("Finish").disabled, false);
     await submit(input("Paste the code"));
-    assert.deepEqual(bodyOf(COMPLETE), { callbackUrl: "Zq81x#st4te" });
+    assert.deepEqual(bodyOf(COMPLETE), { callbackUrl: "Zq81x#st4te", interactionId: "b1" }, "the paste names the step it was for");
     assert.equal(document.querySelector("[role=alert]")?.textContent, "That didn't work. Check the code and try again.");
     assert.doesNotMatch(document.body.innerHTML, /Zq81x|st4te/, "neither the code nor the gateway's words about it");
     await poll(); // the sign-in is still waiting at T3: its step comes back, empty
@@ -261,6 +261,24 @@ test("a pasted code never lingers: cleared on submit, a rejected submit shows fi
     await click(button("Cancel"));
     await click(button(/Try again/));
     assert.equal(input("Paste the code").value, "");
+  } finally { await act(async () => root.unmount()); }
+});
+
+test("a paste for a step T3 has replaced (409) shows the new step at once, empty, with no error", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  script[START] = [{ body: { supported: true, session: session("waiting", oauth({ callbackKind: "code", interactionId: "b1" })) } }];
+  script[COMPLETE] = [{ status: 409, body: { error: "The sign-in page changed. Check it and paste again." } }];
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    current = session("waiting", oauth({ callbackKind: "url", interactionId: "u1" })); // the gateway moved on; this page hasn't polled yet
+    await type(input("Paste the code"), "Zq81x#st4te");
+    await submit(input("Paste the code"));
+    assert.deepEqual(bodyOf(COMPLETE), { callbackUrl: "Zq81x#st4te", interactionId: "b1" });
+    assert.equal(document.querySelector("[role=alert]"), null);
+    assert.equal(input("Address the sign-in page ended on").value, "");
+    assert.doesNotMatch(document.body.innerHTML, /Zq81x|st4te/);
   } finally { await act(async () => root.unmount()); }
 });
 

@@ -11,7 +11,7 @@ import { useApp } from "../store";
 import { useT } from "../i18n";
 import { copyText } from "../lib/t3";
 import { FEATURED_ACCOUNTS, OTHER_ACCOUNTS, type AccountProvider } from "../lib/firstRun";
-import { t3Extensions, watchProviderAuth, type ProviderAuthSession, type ProviderAuthStep, type ProviderCliFallback } from "../lib/t3Extensions";
+import { ExtensionError, t3Extensions, watchProviderAuth, type ProviderAuthSession, type ProviderAuthStep, type ProviderCliFallback } from "../lib/t3Extensions";
 import type { Provider } from "../lib/types";
 
 type CardState =
@@ -292,7 +292,14 @@ export function ProviderConnect({
               )}
               {step.pasteCallback ? (
                 <OAuthCallbackForm key={`${session.id}:${step.interactionId ?? ""}:${step.callbackKind ?? "url"}:${step.authorizationUrl}`} callbackKind={step.callbackKind}
-                  onComplete={(value) => run(() => t3Extensions.authComplete(session.id, value), step.callbackKind === "code" ? "That didn't work. Check the code and try again." : undefined)} />
+                  onComplete={(value) => run(async () => {
+                    try { return await t3Extensions.authComplete(session.id, value, step.interactionId); }
+                    catch (error) {
+                      // T3 replaced the step before this page heard (it polls): nothing was sent, so show the new one.
+                      if (step.interactionId && error instanceof ExtensionError && error.status === 409) return t3Extensions.authGet(session.id);
+                      throw error;
+                    }
+                  }, step.callbackKind === "code" ? "That didn't work. Check the code and try again." : undefined)} />
               ) : step.auto ? (
                 <p className="text-[12.5px] text-muted" role="status">{t("providers.connect.autoWaiting")}</p>
               ) : <Pill variant="soft" onClick={() => void run(() => t3Extensions.authComplete(session.id))}>I've signed in</Pill>}
