@@ -795,7 +795,26 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
   const threadId = uuid();
   setSideChatForkPending(threadId, true);
   let promptSent = false;
-  const shouldKeep = () => promptSent || get().sideChat?.threadId === threadId || hasLocalDraft(threadId);
+  const parentStillActive = () => {
+    const now = get();
+    return now.selected === startSelected
+      && now.selectedThreadId === startThreadId
+      && now.page === startPage
+      && now.selectedRoom === startRoom
+      && now.exchangeBotSlug === startExchange
+      && !now.threads[parentThreadId]?.archivedAt
+      && !isArchivedBot(now.bots, bot);
+  };
+  const userTouchedSheetOnParent = () =>
+    Boolean(get().threads[threadId])
+    && parentStillActive()
+    && get().sideChat?.parentThreadId === parentThreadId
+    && sideChatGeneration !== startedGen;
+  const shouldKeep = () =>
+    promptSent
+    || get().sideChat?.threadId === threadId
+    || hasLocalDraft(threadId)
+    || userTouchedSheetOnParent();
   const discard = () => {
     if (shouldKeep() || get().deletingSideChats[threadId]) return;
     setSideChatDeleting(threadId, true);
@@ -803,18 +822,10 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
       .catch(() => {})
       .finally(() => setSideChatDeleting(threadId, false));
   };
-  const sameContext = () => {
-    const now = get();
-    return sideChatGeneration === startedGen
-      && now.selected === startSelected
-      && now.selectedThreadId === startThreadId
-      && now.page === startPage
-      && now.selectedRoom === startRoom
-      && now.exchangeBotSlug === startExchange
-      && now.sideChat === startSideChat
-      && !now.threads[parentThreadId]?.archivedAt
-      && !isArchivedBot(now.bots, bot);
-  };
+  const sameContext = () =>
+    sideChatGeneration === startedGen
+    && parentStillActive()
+    && get().sideChat === startSideChat;
   try {
     await t3.dispatch({ type: "thread.fork", createdBy: "user", creationSource: "web", sourceThreadId: parentThreadId, targetThreadId: threadId, sourcePoint: { type: "latest_stable" }, sideChat: true, title: sideChatTitle(prompt) }, { timeoutMs: 30_000 });
     if (!await threadArrives(threadId)) throw new Error("The side chat didn't reach this device. Try again.");
@@ -823,12 +834,8 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
       promptSent = true;
     }
     if (!sameContext()) {
-      const sheetStillOnParent = get().sideChat?.parentThreadId === parentThreadId;
-      if (sheetStillOnParent) {
-        if (sheetSideChatsParent === parentThreadId) sheetSideChats.add(threadId);
-      } else if (!shouldKeep()) {
-        discard();
-      }
+      if (userTouchedSheetOnParent() && sheetSideChatsParent === parentThreadId) sheetSideChats.add(threadId);
+      if (!shouldKeep()) discard();
       return promptSent || get().sideChat?.threadId === threadId;
     }
     const previous = get().sideChat;
@@ -849,6 +856,7 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
     set({ sideChat: { parentThreadId, threadId }, ...closeMobileDetails() });
     return true;
   } catch (error) {
+    if (userTouchedSheetOnParent() && sheetSideChatsParent === parentThreadId) sheetSideChats.add(threadId);
     discard();
     toast(error instanceof Error ? error.message : "Couldn't start a side chat");
     return false;

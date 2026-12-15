@@ -551,6 +551,11 @@ test("SideChatsPopover respects visualViewport height and offsetTop and updates 
   assert.equal(offTop.top, 68);
   assert.ok(offTop.top + 200 <= 472);
 
+  // Very short visualViewport where neither side fits >= 120px: overlaps anchor to use full visual viewport height.
+  const cramped = computePopoverPlacement({ top: 70, bottom: 114, right: 320 }, { width: 390, height: 150, offsetTop: 20, offsetLeft: 0 }, 300);
+  assert.equal(cramped.top, 28, "top aligns to offsetTop + margin");
+  assert.equal(cramped.maxHeight, 134, "uses full visualViewport height minus margins instead of clipping to ~42px");
+
   // Live DOM updates when window.visualViewport fires resize/scroll, including post-frame anchor shift via rAF.
   const originalVV = Object.getOwnPropertyDescriptor(window, "visualViewport");
   const originalRaf = globalThis.requestAnimationFrame;

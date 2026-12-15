@@ -33,6 +33,7 @@ const POPOVER_MARGIN = 8;
 const POPOVER_GAP = 6;
 const POPOVER_MAX_WIDTH = 320;
 const POPOVER_MAX_HEIGHT = 420;
+const MIN_USABLE_POPOVER_HEIGHT = 120;
 
 /** Places a popover above or below its anchor and clamps `maxHeight` to the available visual viewport space. */
 export function computePopoverPlacement(
@@ -51,6 +52,11 @@ export function computePopoverPlacement(
   const left = Math.max(minLeft, Math.min(rect.right - width, offsetLeft + viewport.width - width - POPOVER_MARGIN));
   const spaceBelow = Math.max(0, maxBottom - (rect.bottom + POPOVER_GAP));
   const spaceAbove = Math.max(0, rect.top - POPOVER_GAP - minTop);
+  // When neither side fits a usable popover (e.g. a very short mobile visual viewport with keyboard open),
+  // overlap the anchor so the New side chat footer stays reachable instead of clipping to ~40px.
+  if (Math.max(spaceAbove, spaceBelow) < MIN_USABLE_POPOVER_HEIGHT) {
+    return { left, top: minTop, width, maxHeight: viewportCap };
+  }
   const desired = naturalHeight > 0 ? Math.min(naturalHeight, viewportCap) : viewportCap;
   // Prefer below when it fits; otherwise above when it fits; when neither fits fully, pick the roomier side.
   const openAbove = desired > spaceBelow && (desired <= spaceAbove || spaceAbove > spaceBelow);

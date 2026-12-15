@@ -374,6 +374,62 @@ test("slow fork stays intact when user opens it and switches to a sibling tab on
   assert.ok(sent.some((command) => command.type === "thread.delete" && command.threadId === forkedId && command.onlyIfUnused === true));
 });
 
+test("slow fork is discarded when user navigated away even if stale sideChat still points to old parent", async () => {
+  const sent = [];
+  let finishFork!: () => void;
+  let forkedId = "";
+  mock.method(t3, "dispatch", async (command) => {
+    sent.push(command);
+    if (command.type === "thread.fork") {
+      forkedId = command.targetThreadId;
+      await new Promise<void>((resolve) => { finishFork = resolve; });
+      useApp.setState((s) => ({ threads: { ...s.threads, [forkedId]: side({ id: forkedId }) } }));
+    }
+    return { sequence: 1 };
+  });
+  useApp.setState((s) => ({
+    selected: "roka",
+    threads: { ...s.threads, existing: side({ id: "existing" }), adaMain: thread({ id: "adaMain" }) },
+    bots: { roka: { slug: "roka", mainThreadId: "main" }, ada: { slug: "ada", mainThreadId: "adaMain" } },
+    sideChat: { parentThreadId: "main", threadId: "existing" },
+  }));
+  const pending = startSideChat({ slug: "roka", mainThreadId: "main" }, "main");
+  await new Promise((resolve) => setImmediate(resolve));
+  // User navigates to Ada (selectThread preserves the previous sideChat state pointing to main).
+  useApp.setState({ selected: "ada", selectedThreadId: null });
+  finishFork();
+  assert.equal(await pending, false);
+  const deleted = sent.filter((command) => command.type === "thread.delete");
+  assert.deepEqual(deleted.map((command) => [command.threadId, command.onlyIfUnused]), [[forkedId, true]]);
+});
+
+test("fork RPC rejection does not delete a fork shell the user already opened or switched from on the active parent", async () => {
+  const sent = [];
+  let failFork!: (error: Error) => void;
+  let forkedId = "";
+  mock.method(t3, "dispatch", async (command) => {
+    sent.push(command);
+    if (command.type === "thread.fork") {
+      forkedId = command.targetThreadId;
+      useApp.setState((s) => ({ threads: { ...s.threads, [forkedId]: side({ id: forkedId }) } }));
+      await new Promise<void>((_resolve, reject) => { failFork = reject; });
+    }
+    return { sequence: 1 };
+  });
+  useApp.setState((s) => ({
+    selected: "roka",
+    threads: { ...s.threads, sibling: side({ id: "sibling" }) },
+  }));
+  const pending = startSideChat({ slug: "roka", mainThreadId: "main" }, "main");
+  await new Promise((resolve) => setImmediate(resolve));
+  // User opens the arrived fork and switches to a sibling on the active parent before the fork RPC rejects.
+  openSideChat("main", forkedId);
+  openSideChat("main", "sibling");
+  failFork(new Error("RPC timed out after arrival"));
+  assert.equal(await pending, false);
+  assert.deepEqual(sent.filter((command) => command.type === "thread.delete"), [], "never deletes in catch when user is using the active parent sheet");
+});
+
 test("closing only ever removes an unused side chat", async () => {
   const sent = [];
   mock.method(t3, "dispatch", async (command) => { sent.push(command); return { sequence: 1 }; });
