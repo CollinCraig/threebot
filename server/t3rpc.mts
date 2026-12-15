@@ -82,9 +82,13 @@ export class T3Client {
       if (this.timeoutMs) timer = setTimeout(() => { reject(new T3TimeoutError("T3 socket did not open in time")); this.ws.close(); }, this.timeoutMs);
     }).finally(() => clearTimeout(timer));
     this.ws.addEventListener("message", (ev) => this.#onMessage(ev.data));
+    const openedAt = Date.now();
     this.ws.addEventListener("close", (ev) => {
       clearInterval(this.pingTimer);
-      for (const p of this.pending.values()) p.reject(new Error(`socket closed ${ev.code} ${ev.reason}`));
+      // How long the socket lived goes into the error, so a log shows a drop on a fixed lifetime.
+      const lived = ((Date.now() - openedAt) / 1000).toFixed(1);
+      const error = `socket closed ${ev.code}${ev.reason ? ` ${ev.reason}` : ""} after ${lived} s`;
+      for (const p of this.pending.values()) p.reject(new Error(error));
       this.pending.clear();
     });
     this.pingTimer = setInterval(() => this.#send({ _tag: "Ping" }), 10_000);

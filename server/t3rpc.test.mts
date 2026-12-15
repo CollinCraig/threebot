@@ -138,3 +138,26 @@ test("createSharedT3Client shares one in-flight connection, closes failed client
   assert.equal(created, 3);
   for (const c of recovered) assert.equal(c, stubs[2]);
 });
+
+test("a dropped socket fails pending calls with the close code and how long the socket lived", async (t) => {
+  const server = http.createServer((req, res) => {
+    if (req.url === "/api/auth/websocket-ticket/rpc" && req.method === "POST") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ticket: "ok" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  const wss = new WebSocketServer({ server, path: "/ws" });
+  // An abrupt end, as T3 does about once a minute: the client sees close code 1006.
+  wss.on("connection", (ws) => { ws.on("message", (raw) => { if (JSON.parse(String(raw))._tag === "Request") ws.terminate(); }); });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { wss.close(); server.closeAllConnections(); server.close(); });
+  const client = new T3Client({ baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, token: "secret", timeoutMs: 5_000 });
+  await client.connect();
+  t.after(() => client.close());
+  await assert.rejects(client.call("any.call", {}), /^Error: socket closed 1006 after \d+\.\d s$/u);
+  assert.equal(client.pending.size, 0);
+});
