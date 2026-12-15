@@ -553,6 +553,36 @@ test("sanitizeSocketDetail redacts quoted multi-word values and semicolon cookie
   assert.equal(out, 'password="<redacted>" secret=\'<redacted>\' cookie=<redacted> ECONNREFUSED');
 });
 
+test("sanitizeSocketDetail stays linear on an unclosed quote with repeated backslashes", () => {
+  const escaped = sanitizeSocketDetail('password="a\\"b\\\\c" ECONNREFUSED');
+  assert.equal(escaped, 'password="<redacted>" ECONNREFUSED');
+
+  const adversarial = `password="${"\\".repeat(200)}`;
+  const start = performance.now();
+  const out = sanitizeSocketDetail(adversarial);
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 250, `sanitizeSocketDetail took ${elapsedMs.toFixed(1)}ms`);
+  assert.equal(out.length, adversarial.length);
+});
+
+test("T3Client.http preserves query parameters on path alongside baseUrl query", async (t) => {
+  const seen: string[] = [];
+  const server = http.createServer((req, res) => {
+    seen.push(req.url ?? "");
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/prefix?base=1#frag`;
+  const client = new T3Client({ baseUrl, token: "secret", timeoutMs: 5_000 });
+  const body = await client.http("/api/items?foo=1&bar=two#ignored");
+  assert.deepEqual(body, { ok: true });
+  assert.deepEqual(seen, ["/prefix/api/items?base=1&foo=1&bar=two"]);
+});
+
 test("a stream handler throwing Object.create(null) rejects its stream without dropping other calls", async (t) => {
   const { client } = await clientAgainst(t, (ws, req) => {
     if (req.tag === "stream.nullproto") {

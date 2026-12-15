@@ -72,7 +72,7 @@ export function sanitizeSocketDetail(text: string): string {
     .replace(/\b(Bearer|Basic)\s+\S+/giu, "$1 <redacted>")
     // Quoted values (`password="two words"`) must consume the full quoted span while preserving surrounding quotes.
     .replace(
-      /\b(wsTicket|ticket|token|access_token|refresh_token|id_token|api[_-]?key|password|passwd|secret|session|sid|cookie)(["']?\s*[=:]\s*)(?:(["'])(?:\\.|(?!\3).)*\3|(?!<redacted>)[^\s&"',;]+)/giu,
+      /\b(wsTicket|ticket|token|access_token|refresh_token|id_token|api[_-]?key|password|passwd|secret|session|sid|cookie)(["']?\s*[=:]\s*)(?:(["'])(?:\\.|(?!\3)[^\\])*\3|(?!<redacted>)[^\s&"',;]+)/giu,
       (_m, key: string, sep: string, quote?: string) => (quote ? `${key}${sep}${quote}<redacted>${quote}` : `${key}${sep}<redacted>`),
     )
     .slice(0, 300);
@@ -191,10 +191,17 @@ export class T3Client {
     this.pending = new Map(); // requestId -> { resolve, reject, onChunk }
   }
 
-  /** `path` under the base URL. The base URL's query stays and its fragment goes; `ws` swaps http(s) for ws(s). */
+  /** `path` under the base URL. Base and `path` queries both stay, fragments go, and `ws` swaps http(s) for ws(s). */
   #url(path: string, ws = false): URL {
     const url = new URL(this.baseUrl);
-    url.pathname = url.pathname.replace(/\/+$/u, "") + path;
+    const clean = path.split("#", 1)[0] ?? "";
+    const q = clean.indexOf("?");
+    url.pathname = url.pathname.replace(/\/+$/u, "") + (q === -1 ? clean : clean.slice(0, q));
+    if (q !== -1) {
+      for (const [key, value] of new URLSearchParams(clean.slice(q + 1))) {
+        url.searchParams.append(key, value);
+      }
+    }
     url.hash = "";
     if (ws) url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     return url;
