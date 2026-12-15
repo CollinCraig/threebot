@@ -690,7 +690,14 @@ const routineProgressRoutes = createRoutineProgressRoutes({
   getBot: botWorkspace.getBot, listBots: botWorkspace.listBots, records: () => routinePrefs.all(),
   listTasks: async () => (await botEnvs.usageRoutines("local", { fresh: true, timeoutMs: 5_000 }))
     .filter((task): task is typeof task & { id: string } => typeof task?.id === "string")
-    .map(({ id, projectId, threadId, lastRunStatus }) => ({ id, projectId, threadId, lastRunStatus })),
+    .map(({ id, projectId, threadId, lastRunStatus, lastRunQueued, lastRunInProgress }) => ({
+      id,
+      projectId,
+      threadId,
+      lastRunStatus,
+      ...(typeof lastRunQueued === "boolean" ? { lastRunQueued } : {}),
+      ...(typeof lastRunInProgress === "boolean" ? { lastRunInProgress } : {}),
+    })),
   localEnvironmentId, readBody,
 });
 const openTasksRoutes = createOpenTasksRoutes({

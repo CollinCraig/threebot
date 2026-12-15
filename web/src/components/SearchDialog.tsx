@@ -11,7 +11,7 @@ import { copyText, t3, threadKey } from "../lib/t3";
 import { executorApi, type ExecutorApp } from "../lib/executor";
 import { cycleFilter, parseQuery, scoreMatch, shortcutLabel, type Searchable } from "../lib/commandPalette";
 import { useGlobalShortcutsActive } from "../lib/shortcuts";
-import { chatModelFrom, testRoutine } from "../lib/routines";
+import { chatModelFrom, isRoutineRunning, testRoutine } from "../lib/routines";
 import { applyModelPreferences } from "../lib/modelPicker";
 import { getDisplayModelName, getTriggerDisplayModelName, selectionForModel } from "../lib/modelTraits";
 import { canStartSideChat } from "../lib/sideChats";
@@ -229,7 +229,7 @@ export function SearchDialog() {
     for (const task of tasks) {
       const resolved = routineOwner(task, Object.values(bots), routineAlerts);
       const owner = resolved.kind === "bot" ? resolved.bot : null;
-      if (!owner || task.schedule.type === "webhook" || task.blockedByPolicy || task.lastRunStatus === "running") continue;
+      if (!owner || task.schedule.type === "webhook" || task.blockedByPolicy || isRoutineRunning(task)) continue;
       add(`run:${task.id}`, { title: t("nav.commandPalette.actionRunRoutineTitle", { title: task.title }), detail: t("nav.commandPalette.actionRunRoutineDetail", { bot: owner.name }), icon: Play, keywords: `run now routine test ${owner.name}`, confirm: true, run: () => { close(); testRoutine(task).then(() => toast(t("bots.routines.startedToast", { title: task.title })), (error: Error) => toast(error.message || t("bots.routines.runError"))); } }, "routine");
     }
     return list;

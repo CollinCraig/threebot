@@ -334,6 +334,23 @@ test('the previous run’s error is the headline while a new run is going',async
  assert.equal(button('Try another model'),undefined);
 });
 
+test('lastRunStatus=succeeded with lastRunInProgress=true is treated as running for previous error headline and recovery buttons',async()=>{
+ const task={...original,id:'task-in-progress',lastRunStatus:'succeeded',lastRunInProgress:true,lastRunError:'Timed out'};
+ useApp.setState({tasks:[task],routineRuns:{'task-in-progress':failedRef({consecutiveFailures:1})},routineRunsStale:{}} as any);
+ await render(h(RoutineDetail,{bot,task,onBack(){},onEdit(){}}));
+ assert.match(host.textContent,/Previous run failed/);
+ assert.doesNotMatch(host.textContent,/Last run failed/);
+
+ // With a repeated failure streak, Try another model is disabled while lastRunInProgress=true.
+ useApp.setState({tasks:[task],routineRuns:{'task-in-progress':failedRef({consecutiveFailures:3})},routineRunsStale:{}} as any);
+ await render(h(LiveRoutine,{bot,task}));
+ assert.equal(button('Try another model')?.disabled,true);
+
+ // Once lastRunInProgress flips false, recovery re-enables.
+ await act(async()=>useApp.setState({tasks:[{...structuredClone(task),lastRunInProgress:false}]}));
+ assert.equal(button('Try another model')?.disabled,false);
+});
+
 test('a routine on another machine says where its history is, and never asks this gateway',async()=>{
  const remote={...original,id:'task-elsewhere',environmentId:'machine-b'};
  useApp.setState({tasks:[remote],machines:[{environmentId:'machine-a',label:'Here',local:true}],routineRuns:{'task-elsewhere':failedRef()},routineRunsStale:{}} as any);

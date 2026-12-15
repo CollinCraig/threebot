@@ -40,6 +40,8 @@ export type MemoryTidyTask = {
   lastRunAt?: string | null;
   lastRunStatus?: string | null;
   lastRunError?: string | null;
+  lastRunQueued?: boolean;
+  lastRunInProgress?: boolean;
 };
 
 type RpcTask = Partial<MemoryTidyTask> & { id?: string; [key: string]: unknown };

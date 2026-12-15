@@ -14,6 +14,8 @@ export type ScheduledTaskRecord = UsageRoutine & {
   title?: string;
   lastRunAt?: string | null;
   lastRunStatus?: string | null;
+  lastRunQueued?: boolean;
+  lastRunInProgress?: boolean;
   runCount?: number;
   [key: string]: unknown;
 };

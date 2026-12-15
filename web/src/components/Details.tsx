@@ -10,6 +10,7 @@ import { botMainThreadKey, botStatus, botThreadStatus, openDialog, refreshRoutin
 import type { Bot } from "../lib/types";
 import { appendPrompt } from "../lib/chatDrafts";
 import { taskForBot } from "../lib/routineAlerts";
+import { reportedRoutineRunStatus } from "../lib/routines";
 import { AvatarDialog, DetailsOverviewTab } from "./details/DetailsOverviewTab";
 import { RoutineDetail, RoutineRow } from "./details/DetailsRoutinesTab";
 import { optionalView } from "./optionalView";
@@ -84,7 +85,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
   useEffect(() => { if (tab !== "details") setShowSkills(false); }, [tab]);
   // Another device may have linked a routine or changed its alerts; Details is the place that acts on them.
   useEffect(() => { void refreshRoutineAlerts(); }, []);
-  const runKey = tasks.filter((task) => (task.runCount ?? 0) > 0).map((task) => `${task.id}:${task.lastRunAt ?? ""}`).join("|");
+  const runKey = tasks.filter((task) => (task.runCount ?? 0) > 0).map((task) => `${task.id}:${task.lastRunAt ?? ""}:${reportedRoutineRunStatus(task) ?? ""}`).join("|");
   const runsStale = useApp((s) => s.routineRunsStale);
   const staleRunKey = tasks.filter((task) => (task.runCount ?? 0) > 0 && runsStale[task.id]).map((task) => task.id).join("|");
   const [runRetry, setRunRetry] = useState(0);
