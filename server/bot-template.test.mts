@@ -54,6 +54,7 @@ test("Bots track multi-step work in open tasks so topic changes pause instead of
   assert.match(text, /When a detour finishes, check `open_tasks_list`/);
   assert.match(text, /remind Sam and resume or offer to continue from its `nextStep`/);
   assert.match(text, /Mark tasks `done` or `cancelled`/);
+  assert.match(text, /Don't reopen a task Sam already marked `done` or `cancelled` unless they explicitly ask \(pass `reopen: true`\)/);
 });
 
 test("a memory snapshot is rendered as data, and the Bot edits the file itself", () => {

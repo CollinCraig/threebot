@@ -637,7 +637,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           working={working}
           offline={offline}
           saveSignal={openTasksSaveSignal}
-          onResume={(prompt) => sendMessage(bot.slug, prompt, [], threadId)}
+          onResume={(prompt, _task, messageId) => sendMessage(bot.slug, prompt, [], threadId, messageId)}
         />
       )}
       {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">{t("chat.archivedReadOnly")}</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} restoreTo={restoreTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat} onVoiceChat={async () => {

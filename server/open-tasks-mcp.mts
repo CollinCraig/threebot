@@ -1,6 +1,7 @@
 // Per-Bot open-tasks tools on the Bots' own MCP server ("bot").
-// Scoped strictly to the calling Bot's folder via `context.botFor(args.threadId)`, mirroring
-// `server/routine-progress-mcp.mts`: a Bot can only read and update its own `.bot/open-tasks.json`.
+// Requires a Bot's own scoped MCP credentials (mirroring `server/memory-search-mcp.mts`) and
+// resolves the caller via `context.botFor(args.threadId)` so one credential can never read or
+// mutate another Bot's `.bot/open-tasks.json`.
 import {
   OPEN_TASK_FIELD_MAX,
   OPEN_TASK_STATUSES,
@@ -9,7 +10,7 @@ import {
   readOpenTasks,
   upsertOpenTask,
 } from "./open-tasks.mts";
-import type { BotRef } from "./vault-mcp.mts";
+import type { BotRef, McpAuth } from "./vault-mcp.mts";
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 type ToolArgs = Record<string, unknown>;
@@ -43,7 +44,7 @@ export const OPEN_TASKS_TOOLS = [
     name: "open_tasks_save",
     title: "Save or update an open task",
     description:
-      `Create or update a task in your open-tasks list (at most ${OPEN_TASKS_MAX_OPEN} active/paused tasks). Record the concise title, status (active, paused, done, cancelled), lastVerified checkpoint, and exact nextStep to resume from. Pass id to update an existing task; omit id to create a new one. Never include passwords, keys, or tokens.`,
+      `Create or update a task in your open-tasks list (at most ${OPEN_TASKS_MAX_OPEN} active/paused tasks). Record the concise title, status (active, paused, done, cancelled), lastVerified checkpoint, and exact nextStep to resume from. Pass id to update an existing task; omit id to create a new one. Closed (done/cancelled) tasks cannot be reopened unless reopen: true is explicitly passed. Never include passwords, keys, or tokens.`,
     inputSchema: {
       type: "object",
       properties: {
@@ -69,6 +70,10 @@ export const OPEN_TASKS_TOOLS = [
           type: "string",
           description: `Short description of the exact next step to resume from (at most ${OPEN_TASK_FIELD_MAX} characters; empty string clears it).`,
         },
+        reopen: {
+          type: "boolean",
+          description: "Set true only when explicitly reopening a task that was already marked done or cancelled.",
+        },
       },
       required: ["threadId", "title"],
     },
@@ -78,16 +83,26 @@ export const OPEN_TASKS_TOOLS = [
 const toolJson = (value: unknown): ToolResult => ({ content: [{ type: "text", text: JSON.stringify(value) }] });
 const toolError = (text: string): ToolResult => ({ content: [{ type: "text", text }], isError: true });
 
-/** `context.botFor` comes from the bot MCP server; it scopes open tasks strictly to the caller's Bot folder. */
+/** `context.botFor` and `context.auth` come from the bot MCP server and strictly scope open tasks to the caller's Bot. */
 export function createOpenTasksTools({ log = (_line: string) => {} }: { log?: (line: string) => void } = {}) {
   return async function callOpenTasksTool(
     name: string,
     args: ToolArgs = {},
-    context: { botFor?: (threadId: unknown) => Promise<BotRef> } = {},
+    context: { botFor?: (threadId: unknown) => Promise<BotRef>; auth?: McpAuth } = {},
   ): Promise<ToolResult> {
     try {
       if (!context.botFor) return toolError("Open tasks need a Bot's threadId.");
+      if (name !== "open_tasks_list" && name !== "open_tasks_save") {
+        return toolError(`Unknown tool ${name}`);
+      }
+      // Mirror memory_search: refuse legacy shared or unscoped bearer tokens.
+      if (!context.auth || context.auth.legacy || !context.auth.botSlug) {
+        return toolError("open_tasks tools require a Bot's own MCP credentials.");
+      }
       const bot = await context.botFor(args.threadId);
+      if (bot.slug !== context.auth.botSlug) {
+        return toolError("That threadId belongs to another Bot. Use your own main thread id from AGENTS.md.");
+      }
       if (!bot.workspaceRoot) return toolError("This Bot has no folder to keep open tasks in.");
       switch (name) {
         case "open_tasks_list": {
@@ -104,12 +119,12 @@ export function createOpenTasksTools({ log = (_line: string) => {} }: { log?: (l
             status: args.status,
             lastVerified: args.lastVerified,
             nextStep: args.nextStep,
+            reopen: args.reopen,
           });
-          log(`open-tasks: ${bot.slug} ${saved.created ? "created" : "updated"} task ${saved.task.id} (${saved.task.status})`);
+          // Never log caller-provided IDs or task text into gateway logs.
+          log(`open-tasks: ${bot.slug} ${saved.created ? "created" : "updated"} a task (${saved.task.status}, ${saved.tasks.length} open)`);
           return toolJson({ task: saved.task, created: saved.created, openCount: saved.tasks.length });
         }
-        default:
-          return toolError(`Unknown tool ${name}`);
       }
     } catch (error) {
       return toolError(String((error as { message?: unknown } | null | undefined)?.message ?? error));

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { Check, ChevronDown, ListTodo, Pause, Play, X } from "lucide-react";
+import { useT } from "../i18n";
 import { api, type OpenTask } from "../lib/api";
 import { shortToolName } from "../lib/botMessages";
 import type { TurnItem } from "../lib/types";
@@ -12,10 +13,17 @@ export type OpenTasksBarProps = {
   offline?: boolean;
   /** Changes whenever an `open_tasks_save` tool call completes in the transcript. */
   saveSignal?: string;
-  /** Sends a concise message to the Bot to continue a task. */
-  onResume: (prompt: string, task: OpenTask) => Promise<void> | void;
+  /** Sends a concise message to the Bot to continue a task, with a stable idempotency `messageId`. */
+  onResume: (prompt: string, task: OpenTask, messageId: string) => Promise<void> | void;
   className?: string;
 };
+
+function makeResumeMessageId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `resume-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 /** Builds a clean, concise message to resume an open task from its next step. */
 export function buildResumePrompt(task: Pick<OpenTask, "title" | "nextStep">): string {
@@ -52,6 +60,7 @@ function orderForDisplay(tasks: readonly OpenTask[]): OpenTask[] {
 }
 
 function StatusBadge({ status }: { status: OpenTask["status"] }) {
+  const t = useT();
   const paused = status === "paused";
   return (
     <span
@@ -64,7 +73,7 @@ function StatusBadge({ status }: { status: OpenTask["status"] }) {
       )}
     >
       {paused ? <Pause size={10} aria-hidden="true" /> : <ListTodo size={10} aria-hidden="true" />}
-      {paused ? "Paused" : "In progress"}
+      {paused ? t("chat.openTasks.statusPaused") : t("chat.openTasks.statusActive")}
     </span>
   );
 }
@@ -86,6 +95,7 @@ function TaskRow({
   onDone: (task: OpenTask) => void;
   onDismiss: (task: OpenTask) => void;
 }) {
+  const t = useT();
   return (
     <div data-open-task-id={task.id} className="flex flex-wrap items-start justify-between gap-2.5">
       <div className="min-w-0 flex-1">
@@ -97,12 +107,12 @@ function TaskRow({
         </div>
         {task.lastVerified && (
           <p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-muted">
-            <span className="font-medium text-fg/70">Last verified:</span> {task.lastVerified}
+            <span className="font-medium text-fg/70">{t("chat.openTasks.lastVerified")}</span> {task.lastVerified}
           </p>
         )}
         {task.nextStep && (
           <p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-fg/85">
-            <span className="font-medium text-muted">Next:</span> {task.nextStep}
+            <span className="font-medium text-muted">{t("chat.openTasks.nextStep")}</span> {task.nextStep}
           </p>
         )}
       </div>
@@ -116,7 +126,7 @@ function TaskRow({
           className="h-7 px-2.5 text-[12px]"
         >
           {busyAction === "resume" ? <Spinner size={11} /> : <Play size={11} aria-hidden="true" />}
-          Resume
+          {t("chat.openTasks.resume")}
         </Pill>
         <Pill
           variant="soft"
@@ -126,7 +136,7 @@ function TaskRow({
           className="h-7 px-2.5 text-[12px]"
         >
           {busyAction === "done" ? <Spinner size={11} /> : <Check size={12} aria-hidden="true" />}
-          Done
+          {t("chat.openTasks.done")}
         </Pill>
         <Pill
           variant="ghost"
@@ -136,7 +146,7 @@ function TaskRow({
           className="h-7 px-2 text-[12px] text-muted hover:text-fg"
         >
           {busyAction === "dismiss" ? <Spinner size={11} /> : <X size={12} aria-hidden="true" />}
-          Dismiss
+          {t("chat.openTasks.dismiss")}
         </Pill>
       </div>
     </div>
@@ -156,49 +166,79 @@ export function OpenTasksBar({
   onResume,
   className,
 }: OpenTasksBarProps) {
+  const t = useT();
   const [tasks, setTasks] = useState<OpenTask[]>([]);
   const [listExpanded, setListExpanded] = useState(false);
   const [peekWhileWorking, setPeekWhileWorking] = useState(false);
   const [busy, setBusy] = useState<{ id: string; action: "resume" | "done" | "dismiss" } | null>(null);
   const [error, setError] = useState<string | null>(null);
+
   const inFlight = useRef(false);
-  const prevWorking = useRef(working);
+  // Monotonic generation bumped on every mutation or bot switch so late GETs never overwrite newer PATCHes.
+  const generationRef = useRef(0);
+  const activeFetchRef = useRef<AbortController | null>(null);
+  // Stable per-task-attempt messageIds so retrying a failed/timed-out Resume won't double-dispatch.
+  const resumeIdsRef = useRef(new Map<string, string>());
+  const prevWorkingRef = useRef(working);
+  const prevSaveSignalRef = useRef(saveSignal);
+  const prevBotRef = useRef<string | null>(null);
+  const prevOfflineRef = useRef(offline);
 
-  // Reset UI state when switching Bots.
-  useEffect(() => {
-    setTasks([]);
-    setListExpanded(false);
-    setPeekWhileWorking(false);
-    setBusy(null);
-    setError(null);
-  }, [botSlug]);
-
-  // Collapse peek state when a new turn starts, and clear it cleanly when the turn finishes.
-  useEffect(() => {
-    if (working && !prevWorking.current) setPeekWhileWorking(false);
-    prevWorking.current = working;
-  }, [working]);
-
-  const fetchTasks = useCallback(
-    async (signal?: AbortSignal) => {
-      if (offline || typeof fetch !== "function") return;
-      try {
-        const res = await api.openTasks(botSlug, signal);
-        if (signal?.aborted) return;
-        if (Array.isArray(res?.tasks)) setTasks(orderForDisplay(res.tasks));
-      } catch {
-        // Older gateways or offline/mocked environments without /open-tasks silently skip.
-      }
-    },
-    [botSlug, offline],
-  );
-
-  // Fetch on mount / bot switch, whenever a turn finishes (`!working`), or when `open_tasks_save` completes.
-  useEffect(() => {
-    if (offline) return;
+  const fetchTasks = useCallback(() => {
+    if (offline || typeof fetch !== "function") return;
+    activeFetchRef.current?.abort();
     const controller = new AbortController();
-    void fetchTasks(controller.signal);
-    return () => controller.abort();
+    activeFetchRef.current = controller;
+    const startGen = generationRef.current;
+    void api
+      .openTasks(botSlug, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted || startGen !== generationRef.current) return;
+        if (Array.isArray(res?.tasks)) setTasks(orderForDisplay(res.tasks));
+      })
+      .catch(() => {
+        // Older gateways or offline/mocked environments without /open-tasks silently skip.
+      });
+  }, [botSlug, offline]);
+
+  // Abort any in-flight GET on unmount.
+  useEffect(() => {
+    return () => {
+      activeFetchRef.current?.abort();
+    };
+  }, []);
+
+  // Fetch on mount, Bot switch, reconnect, turn completion (`working` -> `!working`), or completed `open_tasks_save`.
+  // Starting a turn (`!working` -> `working`) collapses the bar without issuing a redundant GET.
+  useEffect(() => {
+    const botChanged = prevBotRef.current !== botSlug;
+    const cameOnline = prevOfflineRef.current && !offline;
+    const turnFinished = prevWorkingRef.current && !working;
+    const turnStarted = !prevWorkingRef.current && working;
+    const saveChanged = !botChanged && prevSaveSignalRef.current !== saveSignal;
+
+    prevBotRef.current = botSlug;
+    prevOfflineRef.current = offline;
+    prevWorkingRef.current = working;
+    prevSaveSignalRef.current = saveSignal;
+
+    if (botChanged) {
+      generationRef.current += 1;
+      activeFetchRef.current?.abort();
+      resumeIdsRef.current.clear();
+      setTasks([]);
+      setListExpanded(false);
+      setPeekWhileWorking(false);
+      setBusy(null);
+      setError(null);
+    } else if (turnStarted) {
+      setPeekWhileWorking(false);
+    }
+
+    if (offline) return;
+    if (botChanged || cameOnline || turnFinished || saveChanged) {
+      fetchTasks();
+    }
   }, [botSlug, working, offline, saveSignal, fetchTasks]);
 
   const openTasks = useMemo(() => orderForDisplay(tasks), [tasks]);
@@ -214,11 +254,19 @@ export function OpenTasksBar({
     inFlight.current = true;
     setBusy({ id: task.id, action });
     setError(null);
+    activeFetchRef.current?.abort();
+    const patchGen = ++generationRef.current;
     try {
       const res = await api.updateOpenTask(botSlug, task.id, { status });
-      setTasks(orderForDisplay(res.tasks));
+      if (patchGen === generationRef.current) {
+        setTasks(orderForDisplay(res.tasks));
+      }
     } catch (cause) {
-      setError(cause instanceof Error && cause.message ? cause.message : `Couldn't update "${task.title}".`);
+      setError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : t("chat.openTasks.updateError", { title: task.title }),
+      );
     } finally {
       inFlight.current = false;
       setBusy(null);
@@ -230,13 +278,29 @@ export function OpenTasksBar({
     inFlight.current = true;
     setBusy({ id: task.id, action: "resume" });
     setError(null);
+    const attemptKey = `${task.id}:${task.updatedAt}`;
+    let messageId = resumeIdsRef.current.get(attemptKey);
+    if (!messageId) {
+      messageId = makeResumeMessageId();
+      resumeIdsRef.current.set(attemptKey, messageId);
+    }
     try {
+      // Send the resume message FIRST so a failed send never prematurely flips the task to active.
+      await onResume(buildResumePrompt(task), task, messageId);
+      resumeIdsRef.current.delete(attemptKey);
+      // Persist status: "active" only after the send succeeds.
+      activeFetchRef.current?.abort();
+      const patchGen = ++generationRef.current;
       const res = await api.updateOpenTask(botSlug, task.id, { status: "active" });
-      const updated = res.task ?? { ...task, status: "active" as const };
-      setTasks(orderForDisplay(res.tasks));
-      await onResume(buildResumePrompt(updated), updated);
+      if (patchGen === generationRef.current) {
+        setTasks(orderForDisplay(res.tasks));
+      }
     } catch (cause) {
-      setError(cause instanceof Error && cause.message ? cause.message : `Couldn't resume "${task.title}".`);
+      setError(
+        cause instanceof Error && cause.message
+          ? cause.message
+          : t("chat.openTasks.resumeError", { title: task.title }),
+      );
     } finally {
       inFlight.current = false;
       setBusy(null);
@@ -247,7 +311,7 @@ export function OpenTasksBar({
     <div className={clsx("shrink-0 px-5 pb-2", className)}>
       <aside
         role="region"
-        aria-label="Open tasks"
+        aria-label={t("chat.openTasks.regionLabel")}
         data-open-tasks-bar={collapsed ? "collapsed" : "expanded"}
         className="mx-auto w-full max-w-[820px] rounded-2xl border border-line bg-elevated px-3.5 py-2.5"
       >
@@ -259,7 +323,9 @@ export function OpenTasksBar({
                 {top.title}
               </span>
               {rest.length > 0 && (
-                <span className="shrink-0 text-[11.5px] text-muted">+{rest.length} more</span>
+                <span className="shrink-0 text-[11.5px] text-muted">
+                  {t("chat.openTasks.moreCompact", { count: rest.length })}
+                </span>
               )}
             </div>
             <button
@@ -268,7 +334,7 @@ export function OpenTasksBar({
               aria-expanded={false}
               className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] text-muted hover:bg-hover hover:text-fg"
             >
-              Show
+              {t("chat.openTasks.show")}
               <ChevronDown size={12} aria-hidden="true" />
             </button>
           </div>
@@ -287,7 +353,10 @@ export function OpenTasksBar({
             {rest.length > 0 && (
               <>
                 {listExpanded && (
-                  <div className="flex flex-col gap-2 border-t border-line pt-2" data-open-tasks-extra="">
+                  <div
+                    className="scroll-thin flex max-h-[40vh] flex-col gap-2 overflow-y-auto border-t border-line pt-2 pr-0.5"
+                    data-open-tasks-extra=""
+                  >
                     {rest.map((task) => (
                       <TaskRow
                         key={task.id}
@@ -314,7 +383,9 @@ export function OpenTasksBar({
                       aria-hidden="true"
                       className={clsx("transition-transform", listExpanded && "rotate-180")}
                     />
-                    {listExpanded ? "Show fewer open tasks" : `+${rest.length} more open ${rest.length === 1 ? "task" : "tasks"}`}
+                    {listExpanded
+                      ? t("chat.openTasks.showFewer")
+                      : t("chat.openTasks.showMore", { count: rest.length })}
                   </button>
                   {working && (
                     <button
@@ -322,7 +393,7 @@ export function OpenTasksBar({
                       onClick={() => setPeekWhileWorking(false)}
                       className="rounded-md px-1.5 py-0.5 text-[11.5px] text-muted hover:text-fg"
                     >
-                      Collapse
+                      {t("chat.openTasks.collapse")}
                     </button>
                   )}
                 </div>
@@ -336,7 +407,7 @@ export function OpenTasksBar({
                   onClick={() => setPeekWhileWorking(false)}
                   className="rounded-md px-1.5 py-0.5 text-[11.5px] text-muted hover:text-fg"
                 >
-                  Collapse
+                  {t("chat.openTasks.collapse")}
                 </button>
               </div>
             )}

@@ -351,6 +351,17 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     assert.ok(mcpListJson.result.tools.some((t) => t.name === "open_tasks_list"), "open_tasks_list tool must be exposed on /mcp/bot");
     assert.ok(mcpListJson.result.tools.some((t) => t.name === "open_tasks_save"), "open_tasks_save tool must be exposed on /mcp/bot");
 
+    // Verify open-tasks MCP rejects legacy shared bearer token on /mcp/bot
+    const legacyOpenTasksCall = await fetch(`${gateway.url}/mcp/bot`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json", authorization: `Bearer ${BOT_MCP_TOKEN}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "open_tasks_list", arguments: { threadId: "missing" } } }),
+    });
+    assert.equal(legacyOpenTasksCall.status, 200);
+    const legacyOpenTasksJson = (await legacyOpenTasksCall.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    assert.equal(legacyOpenTasksJson.result.isError, true);
+    assert.match(legacyOpenTasksJson.result.content[0]!.text, /Bot's own MCP credentials/u);
+
     // Verify open-tasks HTTP routes through the live gateway (GET + PATCH + cross-origin guard)
     const openTasksEmpty = await api(`/api/bots/${slug}/open-tasks`);
     assert.equal(openTasksEmpty.status, 200);

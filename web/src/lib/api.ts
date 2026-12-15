@@ -177,6 +177,7 @@ export type OpenTaskPatch = {
   title?: string;
   lastVerified?: string;
   nextStep?: string;
+  reopen?: boolean;
 };
 
 export type EditProfilePatch = {

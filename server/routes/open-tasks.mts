@@ -4,7 +4,7 @@
 // Mounted inside `authenticatedHandlers` in `server/gateway.mts` (behind session auth + same-origin checks).
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Bot } from "../main-bot.mts";
-import { OpenTaskValidationError, patchOpenTask, readOpenTasks, safeOpenTaskId } from "../open-tasks.mts";
+import { OpenTaskConflictError, OpenTaskValidationError, patchOpenTask, readOpenTasks, safeOpenTaskId } from "../open-tasks.mts";
 
 type ReadBody = (req: IncomingMessage, limit?: number) => Promise<any>;
 
@@ -109,10 +109,14 @@ export function createOpenTasksRoutes({
           title: body.title,
           lastVerified: body.lastVerified,
           nextStep: body.nextStep,
+          reopen: body.reopen,
         });
         if (!updated) return answer(res, 404, { error: "Task not found" });
         return answer(res, 200, { task: updated.task, tasks: updated.tasks });
       } catch (error) {
+        if (error instanceof OpenTaskConflictError) {
+          return answer(res, 409, { code: error.code, error: error.message });
+        }
         if (error instanceof OpenTaskValidationError) {
           return answer(res, 400, { error: error.message });
         }

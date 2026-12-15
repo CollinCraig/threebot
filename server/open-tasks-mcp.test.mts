@@ -20,9 +20,10 @@ async function makeDir(t: import("node:test").TestContext, prefix = "open-tasks-
   return root;
 }
 
-test("bot MCP server lists open_tasks_list and open_tasks_save and runs CRUD scoped by threadId", async (t) => {
+test("bot MCP server lists open_tasks_list and open_tasks_save, requires Bot-scoped auth, enforces reopen, and omits caller IDs from logs", async (t) => {
   const alphaDir = await makeDir(t, "open-tasks-alpha-");
   const betaDir = await makeDir(t, "open-tasks-beta-");
+  const logs: string[] = [];
   const tools = createBotTools({
     vault: {} as Parameters<typeof createBotTools>[0]["vault"],
     findBotByThread: async (threadId) => {
@@ -34,7 +35,7 @@ test("bot MCP server lists open_tasks_list and open_tasks_save and runs CRUD sco
     typeIntoTab: async () => {},
     extra: {
       tools: OPEN_TASKS_TOOLS,
-      call: createOpenTasksTools(),
+      call: createOpenTasksTools({ log: (line) => logs.push(line) }),
       instructions: "Open tasks list too.",
     },
   });
@@ -50,15 +51,23 @@ test("bot MCP server lists open_tasks_list and open_tasks_save and runs CRUD sco
   const init = await tools.handleRpc({ jsonrpc: "2.0", id: 0, method: "initialize", params: {} });
   assert.match((init!.result as { instructions: string }).instructions, /Open tasks list too/u);
 
-  const call = async (name: string, args: Record<string, unknown>, botSlug = "alpha") => {
+  const call = async (name: string, args: Record<string, unknown>, auth: { botSlug: string | null; legacy: boolean } = { botSlug: "alpha", legacy: false }) => {
     const response = await tools.handleRpc(
       { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } },
-      { botSlug, legacy: false },
+      auth,
     );
     return response!.result as ToolResult;
   };
 
-  // Initially empty
+  // Legacy shared bearer token (botSlug: null, legacy: true) is strictly refused
+  const legacyList = await call("open_tasks_list", { threadId: "thread-alpha" }, { botSlug: null, legacy: true });
+  assert.equal(legacyList.isError, true);
+  assert.match(textOf(legacyList), /Bot's own MCP credentials/u);
+  const legacySave = await call("open_tasks_save", { threadId: "thread-alpha", title: "Nope" }, { botSlug: null, legacy: true });
+  assert.equal(legacySave.isError, true);
+  assert.match(textOf(legacySave), /Bot's own MCP credentials/u);
+
+  // Initially empty with Alpha's scoped credential
   assert.deepEqual(JSON.parse(textOf(await call("open_tasks_list", { threadId: "thread-alpha" }))).tasks, []);
 
   // Save a task and pause it
@@ -66,7 +75,7 @@ test("bot MCP server lists open_tasks_list and open_tasks_save and runs CRUD sco
     textOf(
       await call("open_tasks_save", {
         threadId: "thread-alpha",
-        id: "audit-dns",
+        id: "audit-dns-sensitive-slug",
         title: "Audit DNS records",
         status: "paused",
         lastVerified: "Checked MX and SPF",
@@ -75,25 +84,30 @@ test("bot MCP server lists open_tasks_list and open_tasks_save and runs CRUD sco
     ),
   );
   assert.equal(saved.created, true);
-  assert.equal(saved.task.id, "audit-dns");
+  assert.equal(saved.task.id, "audit-dns-sensitive-slug");
   assert.equal(saved.task.status, "paused");
   assert.equal(saved.openCount, 1);
 
+  // Gateway log must NOT include the caller-provided task id
+  assert.equal(logs.length, 1);
+  assert.ok(!logs[0]!.includes("audit-dns-sensitive-slug"), "caller-provided task id must not appear in gateway logs");
+  assert.match(logs[0]!, /^open-tasks: alpha created a task \(paused, 1 open\)$/u);
+
   // Alpha sees its own task; Beta sees none
-  const alphaList = JSON.parse(textOf(await call("open_tasks_list", { threadId: "thread-alpha" }, "alpha")));
+  const alphaList = JSON.parse(textOf(await call("open_tasks_list", { threadId: "thread-alpha" }, { botSlug: "alpha", legacy: false })));
   assert.equal(alphaList.tasks.length, 1);
   assert.equal(alphaList.tasks[0].title, "Audit DNS records");
-  const betaList = JSON.parse(textOf(await call("open_tasks_list", { threadId: "thread-beta" }, "beta")));
+  const betaList = JSON.parse(textOf(await call("open_tasks_list", { threadId: "thread-beta" }, { botSlug: "beta", legacy: false })));
   assert.deepEqual(betaList.tasks, []);
 
   // Alpha's bearer cannot access Beta's threadId
-  const crossBot = await call("open_tasks_list", { threadId: "thread-beta" }, "alpha");
+  const crossBot = await call("open_tasks_list", { threadId: "thread-beta" }, { botSlug: "alpha", legacy: false });
   assert.equal(crossBot.isError, true);
   assert.match(textOf(crossBot), /belongs to another Bot/u);
 
   // Mark done -> hidden from default list, visible with includeClosed
   const closed = JSON.parse(
-    textOf(await call("open_tasks_save", { threadId: "thread-alpha", id: "audit-dns", title: "Audit DNS records", status: "done" })),
+    textOf(await call("open_tasks_save", { threadId: "thread-alpha", id: "audit-dns-sensitive-slug", title: "Audit DNS records", status: "done" })),
   );
   assert.equal(closed.created, false);
   assert.equal(closed.task.status, "done");
@@ -102,17 +116,49 @@ test("bot MCP server lists open_tasks_list and open_tasks_save and runs CRUD sco
   const withClosed = JSON.parse(textOf(await call("open_tasks_list", { threadId: "thread-alpha", includeClosed: true })));
   assert.equal(withClosed.tasks.length, 1);
   assert.equal(withClosed.tasks[0].status, "done");
+
+  // Stale save attempting to reopen a done task without reopen: true is refused
+  const staleReopen = await call("open_tasks_save", {
+    threadId: "thread-alpha",
+    id: "audit-dns-sensitive-slug",
+    title: "Audit DNS records",
+    status: "active",
+  });
+  assert.equal(staleReopen.isError, true);
+  assert.match(textOf(staleReopen), /reopen: true/u);
+
+  // Explicit reopen: true succeeds
+  const explicitReopen = JSON.parse(
+    textOf(
+      await call("open_tasks_save", {
+        threadId: "thread-alpha",
+        id: "audit-dns-sensitive-slug",
+        title: "Audit DNS records",
+        status: "active",
+        reopen: true,
+      }),
+    ),
+  );
+  assert.equal(explicitReopen.task.status, "active");
 });
 
-test("open_tasks MCP tools refuse unknown threads, bad args, secrets, and missing workspace", async (t) => {
+test("open_tasks MCP tools refuse unscoped auth, unknown threads, bad args, secrets, and missing workspace", async (t) => {
   const botDir = await makeDir(t);
   const call = createOpenTasksTools();
+  const scopedAuth = { botSlug: "alpha", legacy: false } as const;
   const context = {
     botFor: async (threadId: unknown) => {
       if (threadId !== "main") throw new Error("That threadId isn't a Bot's main conversation.");
       return { slug: "alpha", workspaceRoot: botDir };
     },
+    auth: scopedAuth,
   };
+
+  // Unscoped / missing / legacy auth contexts are rejected
+  assert.equal((await call("open_tasks_list", { threadId: "main" }, { botFor: context.botFor })).isError, true);
+  assert.equal((await call("open_tasks_list", { threadId: "main" }, { botFor: context.botFor, auth: { botSlug: null, legacy: true } })).isError, true);
+  assert.equal((await call("open_tasks_list", { threadId: "main" }, { botFor: context.botFor, auth: { botSlug: null, legacy: false } })).isError, true);
+  assert.equal((await call("open_tasks_list", { threadId: "main" }, { botFor: context.botFor, auth: { botSlug: "beta", legacy: false } })).isError, true);
 
   const refused = await call("open_tasks_list", { threadId: "other" }, context);
   assert.equal(refused.isError, true);
@@ -122,7 +168,7 @@ test("open_tasks MCP tools refuse unknown threads, bad args, secrets, and missin
   assert.equal(noContext.isError, true);
   assert.match(textOf(noContext), /threadId/u);
 
-  const noFolder = await call("open_tasks_list", { threadId: "main" }, { botFor: async () => ({ slug: "alpha" }) });
+  const noFolder = await call("open_tasks_list", { threadId: "main" }, { botFor: async () => ({ slug: "alpha" }), auth: scopedAuth });
   assert.equal(noFolder.isError, true);
   assert.match(textOf(noFolder), /no folder/u);
 
@@ -133,6 +179,10 @@ test("open_tasks MCP tools refuse unknown threads, bad args, secrets, and missin
   const badId = await call("open_tasks_save", { threadId: "main", id: "../evil", title: "Test" }, context);
   assert.equal(badId.isError, true);
   assert.match(textOf(badId), /Task id/u);
+
+  const secretId = await call("open_tasks_save", { threadId: "main", id: "ghp_abcdefghijklmnopqrstuvwxyz0123456789", title: "Test" }, context);
+  assert.equal(secretId.isError, true);
+  assert.match(textOf(secretId), /Vault/u);
 
   const secret = await call(
     "open_tasks_save",
@@ -147,7 +197,7 @@ test("open_tasks MCP tools refuse unknown threads, bad args, secrets, and missin
   assert.match(textOf(unknown), /Unknown tool/u);
 });
 
-test("HTTP open-tasks routes support GET/PATCH and enforce slug, id, auth/JSON, and remote guards", async (t) => {
+test("HTTP open-tasks routes support GET/PATCH, 409 reopen conflicts, and enforce slug, id, JSON, and remote guards", async (t) => {
   const botDir = await makeDir(t, "open-tasks-route-");
   await upsertOpenTask(botDir, {
     id: "sync-docs",
@@ -222,6 +272,24 @@ test("HTTP open-tasks routes support GET/PATCH and enforce slug, id, auth/JSON, 
   const doneBody = (await doneRes.json()) as { task: { status: string }; tasks: unknown[] };
   assert.equal(doneBody.task.status, "done");
   assert.deepEqual(doneBody.tasks, []);
+
+  // Stale PATCH trying to reopen done task without reopen: true returns 409 conflict
+  const conflictRes = await fetch(`${base}/api/bots/atlas/open-tasks/sync-docs`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ status: "active" }),
+  });
+  assert.equal(conflictRes.status, 409);
+  const conflictBody = (await conflictRes.json()) as { code: string; error: string };
+  assert.equal(conflictBody.code, "closed_task");
+
+  // Explicit reopen: true returns 200
+  const reopenRes = await fetch(`${base}/api/bots/atlas/open-tasks/sync-docs`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ status: "active", reopen: true }),
+  });
+  assert.equal(reopenRes.status, 200);
 
   // Validation & security checks
   assert.equal((await fetch(`${base}/api/bots/..%2Fetc/open-tasks`)).status, 400);

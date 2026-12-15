@@ -50,6 +50,8 @@ const bundle = await buildOnce({
         id === "\0open-tasks-bar"
           ? `export { createElement, act } from 'react';
              export { createRoot } from 'react-dom/client';
+             export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
+             export { default as esCatalog } from ${JSON.stringify(join(webRoot, "../shared/i18n/locales/es.mts"))};
              export { OpenTasksBar, buildResumePrompt, openTasksSaveSignature } from ${JSON.stringify(src + "components/OpenTasksBar.tsx")};`
           : undefined,
     },
@@ -65,7 +67,7 @@ const bundle = await buildOnce({
 const temp = await mkdtemp(join(tmpdir(), "bot-open-tasks-bar-tests-"));
 const file = join(temp, "test.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, OpenTasksBar, buildResumePrompt, openTasksSaveSignature } = await import(
+const { createElement: h, act, createRoot, I18nProvider, esCatalog, OpenTasksBar, buildResumePrompt, openTasksSaveSignature } = await import(
   pathToFileURL(file).href
 );
 
@@ -95,7 +97,10 @@ let root: ReturnType<typeof createRoot>;
 let host: HTMLElement;
 let serverTasks: MockTask[];
 let requests: Array<{ url: string; method: string; body?: unknown }>;
-let resumed: Array<{ prompt: string; taskId: string }>;
+let events: string[];
+let resumed: Array<{ prompt: string; taskId: string; messageId: string }>;
+let onResumeImpl: (prompt: string, task: MockTask, messageId: string) => Promise<void>;
+let getInterceptor: ((url: string) => Promise<Response> | null) | null;
 
 const samplePaused: MockTask = {
   id: "migrate-auth",
@@ -120,7 +125,13 @@ const sampleActive: MockTask = {
 beforeEach(() => {
   serverTasks = [];
   requests = [];
+  events = [];
   resumed = [];
+  getInterceptor = null;
+  onResumeImpl = async (prompt, task, messageId) => {
+    events.push(`send:${task.id}`);
+    resumed.push({ prompt, taskId: task.id, messageId });
+  };
   globalThis.fetch = async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = String(input);
     const method = init.method ?? "GET";
@@ -128,11 +139,16 @@ beforeEach(() => {
     requests.push({ url, method, body });
 
     if (url === "/api/bots/atlas/open-tasks" && method === "GET") {
+      if (getInterceptor) {
+        const custom = getInterceptor(url);
+        if (custom) return custom;
+      }
       return json({ tasks: serverTasks.filter((t) => t.status === "active" || t.status === "paused") });
     }
     const patchMatch = /^\/api\/bots\/atlas\/open-tasks\/([^/]+)$/u.exec(url);
     if (patchMatch && method === "PATCH") {
       const id = decodeURIComponent(patchMatch[1]!);
+      events.push(`patch:${id}:${body?.status ?? ""}`);
       const index = serverTasks.findIndex((t) => t.id === id);
       if (index === -1) return json({ error: "Task not found" }, 404);
       const updated: MockTask = { ...serverTasks[index]!, ...body, updatedAt: "2026-12-15T10:00:00.000Z" };
@@ -151,19 +167,32 @@ afterEach(async () => {
   document.body.replaceChildren();
 });
 
-const render = async (props: Partial<{ botSlug: string; working: boolean; offline: boolean; saveSignal: string }> = {}) =>
+const render = async (
+  props: Partial<{ botSlug: string; working: boolean; offline: boolean; saveSignal: string }> = {},
+  i18n?: { locale: string; catalog: Record<string, string> },
+) =>
   act(async () => {
+    const bar = h(OpenTasksBar, {
+      botSlug: "atlas",
+      working: false,
+      offline: false,
+      saveSignal: "",
+      onResume: (prompt: string, task: MockTask, messageId: string) => onResumeImpl(prompt, task, messageId),
+      ...props,
+    });
     root.render(
-      h(OpenTasksBar, {
-        botSlug: "atlas",
-        working: false,
-        offline: false,
-        saveSignal: "",
-        onResume: async (prompt: string, task: MockTask) => {
-          resumed.push({ prompt, taskId: task.id });
-        },
-        ...props,
-      }),
+      i18n
+        ? h(
+            I18nProvider,
+            {
+              initialLocale: i18n.locale,
+              loaders: { [i18n.locale]: async () => ({ default: i18n.catalog }) },
+              persist: false,
+              syncDocument: false,
+            },
+            bar,
+          )
+        : bar,
     );
   });
 
@@ -177,27 +206,29 @@ test("renders nothing when the Bot has no open tasks", async () => {
   assert.equal(host.textContent?.trim(), "");
 });
 
-test("collapses cleanly while working, then surfaces paused task with checkpoint details when turn ends", async () => {
+test("does not refetch when a turn starts, collapses while working, and refreshes + expands when the turn finishes", async () => {
   serverTasks = [samplePaused];
-  await render({ working: true });
+  await render({ working: false });
+  assert.equal(requests.filter((r) => r.method === "GET").length, 1);
+  assert.equal(host.querySelector("[data-open-tasks-bar]")?.getAttribute("data-open-tasks-bar"), "expanded");
 
-  const collapsed = host.querySelector("[data-open-tasks-bar]");
-  assert.equal(collapsed?.getAttribute("data-open-tasks-bar"), "collapsed");
+  // Starting a turn (!working -> working) collapses cleanly without an extra GET
+  await render({ working: true });
+  assert.equal(requests.filter((r) => r.method === "GET").length, 1);
+  assert.equal(host.querySelector("[data-open-tasks-bar]")?.getAttribute("data-open-tasks-bar"), "collapsed");
   assert.match(host.textContent ?? "", /Migrate OAuth callback/);
   assert.equal(buttons("Resume").length, 0);
 
-  // Turn ends -> refreshes and expands automatically
+  // Turn finishes (working -> !working) -> refreshes and expands automatically
   await render({ working: false });
-  const expanded = host.querySelector("[data-open-tasks-bar]");
-  assert.equal(expanded?.getAttribute("data-open-tasks-bar"), "expanded");
+  assert.equal(requests.filter((r) => r.method === "GET").length, 2);
+  assert.equal(host.querySelector("[data-open-tasks-bar]")?.getAttribute("data-open-tasks-bar"), "expanded");
   assert.match(host.textContent ?? "", /Paused/);
-  assert.match(host.textContent ?? "", /Migrate OAuth callback/);
   assert.match(host.textContent ?? "", /Updated staging env vars/);
   assert.match(host.textContent ?? "", /Run callback integration suite/);
   assert.equal(buttons("Resume").length, 1);
   assert.equal(buttons("Done").length, 1);
   assert.equal(buttons("Dismiss").length, 1);
-  assert.equal(requests.filter((r) => r.method === "GET").length, 2);
 });
 
 test("refreshes when open_tasks_save completes in transcript (saveSignal changes)", async () => {
@@ -210,7 +241,6 @@ test("refreshes when open_tasks_save completes in transcript (saveSignal changes
   assert.ok(host.querySelector("[data-open-tasks-bar]"));
   assert.match(host.textContent ?? "", /Migrate OAuth callback/);
 
-  // Verify openTasksSaveSignature helper matches completed MCP open_tasks_save tool calls only
   const sig = openTasksSaveSignature([
     { id: "a", toolName: "mcp__bot__open_tasks_save", status: "running", completedAt: null, updatedAt: "t1" },
     { id: "b", toolName: "mcp__bot__open_tasks_save", status: "completed", completedAt: "t2", updatedAt: "t2" },
@@ -219,60 +249,95 @@ test("refreshes when open_tasks_save completes in transcript (saveSignal changes
   assert.equal(sig, "b:t2");
 });
 
-test("Resume marks the task active via PATCH and sends a concise resume message", async () => {
+test("Resume sends the chat message first, reuses a stable messageId on retry, and only persists active after send succeeds", async () => {
   serverTasks = [samplePaused];
   await render({ working: false });
 
+  // First attempt fails during chat send -> no PATCH, task stays paused, error shown
+  const seenIds: string[] = [];
+  onResumeImpl = async (_prompt, _task, messageId) => {
+    seenIds.push(messageId);
+    throw new Error("Gateway timeout");
+  };
   await act(async () => {
     buttons("Resume")[0]!.click();
   });
 
-  const patch = requests.find((r) => r.method === "PATCH");
-  assert.equal(patch?.url, "/api/bots/atlas/open-tasks/migrate-auth");
-  assert.deepEqual(patch?.body, { status: "active" });
-  assert.equal(resumed.length, 1);
-  assert.equal(resumed[0]?.taskId, "migrate-auth");
+  assert.equal(requests.filter((r) => r.method === "PATCH").length, 0, "must not flip task active when send fails");
+  assert.match(host.querySelector('[role="alert"]')?.textContent ?? "", /Gateway timeout/);
+  assert.match(host.textContent ?? "", /Paused/);
+
+  // Retry succeeds -> reuses exact same messageId and persists active AFTER send completes
+  onResumeImpl = async (prompt, task, messageId) => {
+    seenIds.push(messageId);
+    events.push(`send:${task.id}`);
+    resumed.push({ prompt, taskId: task.id, messageId });
+  };
+  await act(async () => {
+    buttons("Resume")[0]!.click();
+  });
+
+  assert.equal(seenIds.length, 2);
+  assert.equal(seenIds[0], seenIds[1], "retry must reuse the exact same idempotency messageId");
+  assert.deepEqual(events, ["send:migrate-auth", "patch:migrate-auth:active"]);
   assert.equal(resumed[0]?.prompt, buildResumePrompt(samplePaused));
-  assert.match(resumed[0]!.prompt, /Migrate OAuth callback/);
-  assert.match(resumed[0]!.prompt, /Run callback integration suite/);
   assert.match(host.textContent ?? "", /In progress/);
 });
 
-test("Done marks the task done via PATCH immediately without sending a chat message", async () => {
+test("discards a late in-flight GET so it never overwrites a newer PATCH", async () => {
+  serverTasks = [samplePaused];
+  await render({ working: false });
+  assert.ok(host.querySelector("[data-open-tasks-bar]"));
+
+  // Kick off a slow GET (e.g. from saveSignal) that resolves AFTER Done PATCH finishes
+  let resolveSlowGet!: (res: Response) => void;
+  getInterceptor = () =>
+    new Promise<Response>((resolve) => {
+      resolveSlowGet = resolve;
+    });
+  await render({ working: false, saveSignal: "item-slow:t1" });
+  getInterceptor = null;
+
+  // User clicks Done while slow GET is still in flight
+  await act(async () => {
+    buttons("Done")[0]!.click();
+  });
+  assert.equal(host.querySelector("[data-open-tasks-bar]"), null);
+
+  // Now the stale GET resolves with the old paused task -> must be ignored!
+  await act(async () => {
+    resolveSlowGet(json({ tasks: [samplePaused] }));
+    await Promise.resolve();
+  });
+  assert.equal(host.querySelector("[data-open-tasks-bar]"), null, "stale GET must not resurrect completed task");
+});
+
+test("Done and Dismiss update via PATCH immediately without sending a chat message", async () => {
   serverTasks = [samplePaused];
   await render({ working: false });
 
   await act(async () => {
     buttons("Done")[0]!.click();
   });
-
-  const patch = requests.find((r) => r.method === "PATCH");
-  assert.equal(patch?.url, "/api/bots/atlas/open-tasks/migrate-auth");
-  assert.deepEqual(patch?.body, { status: "done" });
+  assert.deepEqual(requests.find((r) => r.method === "PATCH")?.body, { status: "done" });
   assert.equal(resumed.length, 0);
   assert.equal(host.querySelector("[data-open-tasks-bar]"), null);
-});
 
-test("Dismiss marks the task cancelled via PATCH immediately without sending a chat message", async () => {
-  serverTasks = [samplePaused];
-  await render({ working: false });
-
+  // Dismiss marks cancelled
+  serverTasks = [sampleActive];
+  await render({ working: false, saveSignal: "item-2:t2" });
   await act(async () => {
     buttons("Dismiss")[0]!.click();
   });
-
-  const patch = requests.find((r) => r.method === "PATCH");
-  assert.equal(patch?.url, "/api/bots/atlas/open-tasks/migrate-auth");
-  assert.deepEqual(patch?.body, { status: "cancelled" });
+  assert.deepEqual(requests.filter((r) => r.method === "PATCH").at(-1)?.body, { status: "cancelled" });
   assert.equal(resumed.length, 0);
   assert.equal(host.querySelector("[data-open-tasks-bar]"), null);
 });
 
-test("supports multiple open tasks with paused-first priority and expandable list", async () => {
+test("supports multiple open tasks with paused-first priority, bounded scroll container, and i18n copy", async () => {
   serverTasks = [sampleActive, samplePaused];
   await render({ working: false });
 
-  // Top task is the paused one; second task is hidden until expanded
   assert.match(host.textContent ?? "", /Migrate OAuth callback/);
   assert.ok(!(host.textContent ?? "").includes("Draft changelog"));
 
@@ -284,6 +349,10 @@ test("supports multiple open tasks with paused-first priority and expandable lis
     expandBtn!.click();
   });
 
+  const extra = host.querySelector("[data-open-tasks-extra]");
+  assert.ok(extra, "expected expanded list container");
+  assert.match(extra!.className, /max-h-\[40vh\]/);
+  assert.match(extra!.className, /overflow-y-auto/);
   assert.match(host.textContent ?? "", /Draft changelog/);
   assert.match(host.textContent ?? "", /In progress/);
   assert.equal(buttons("Done").length, 2);
@@ -295,4 +364,12 @@ test("supports multiple open tasks with paused-first priority and expandable lis
   assert.ok(!(host.textContent ?? "").includes("Draft changelog"));
   assert.match(host.textContent ?? "", /Migrate OAuth callback/);
   assert.equal(host.querySelector("[data-open-tasks-extra]"), null);
+
+  // Verify i18n wiring renders localized labels via useT()
+  await render({ working: false }, { locale: "es", catalog: esCatalog });
+  assert.equal(host.querySelector("[data-open-tasks-bar]")?.getAttribute("aria-label"), "Tareas abiertas");
+  assert.match(host.textContent ?? "", /En pausa/);
+  assert.equal(buttons("Reanudar").length, 1);
+  assert.equal(buttons("Hecho").length, 1);
+  assert.equal(buttons("Descartar").length, 1);
 });

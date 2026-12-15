@@ -1,10 +1,11 @@
 // Lightweight, bounded per-Bot open-tasks store at `<botDir>/.bot/open-tasks.json`.
 // Keeps active and paused multi-step tasks outside the model's context window so a topic change
 // or detour pauses the original task with its last verified result and exact next step instead of
-// dropping it. Atomic writes (unique temp file + rename), symlink refusal, secret scanning, and
-// bounded size/counts keep the file small, durable, and safe.
+// dropping it. Atomic writes (unique exclusive temp file + rename), FileHandle-based reads with
+// O_NOFOLLOW (POSIX) + realpath containment, secret scanning, and bounded size/counts keep the
+// file small, durable, and safe.
 import { randomBytes } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { constants as fsConstants, promises as fs } from "node:fs";
 import path from "node:path";
 import { withFileLock } from "./file-lock.mts";
 
@@ -21,11 +22,13 @@ export const OPEN_TASKS_CLOSED_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 export const OPEN_TASK_TITLE_MAX = 160;
 /** Maximum characters for `lastVerified` and `nextStep`. */
 export const OPEN_TASK_FIELD_MAX = 400;
-/** Hard byte guard when reading from disk so a corrupted file is never loaded unboundedly. */
+/** Hard byte limit for serialized `.bot/open-tasks.json` (read and write). */
 export const OPEN_TASKS_MAX_FILE_BYTES = 128 * 1024;
 
 const OPEN_TASK_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
+/** POSIX O_NOFOLLOW flag; 0 on platforms where it is unavailable (e.g. Windows). */
+const NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
 
 // High-confidence secret shapes (same guardrails as routine-progress.mts).
 const SECRETS: { pattern: RegExp; label: string }[] = [
@@ -57,6 +60,8 @@ export type UpsertOpenTaskInput = {
   status?: unknown;
   lastVerified?: unknown;
   nextStep?: unknown;
+  /** Must be explicitly true to transition a done/cancelled task back to active/paused. */
+  reopen?: unknown;
 };
 
 export type PatchOpenTaskInput = {
@@ -64,6 +69,8 @@ export type PatchOpenTaskInput = {
   title?: unknown;
   lastVerified?: unknown;
   nextStep?: unknown;
+  /** Must be explicitly true to transition a done/cancelled task back to active/paused. */
+  reopen?: unknown;
 };
 
 type StoredOpenTasksFile = {
@@ -79,6 +86,23 @@ export class OpenTaskValidationError extends Error {
   }
 }
 
+export class OpenTaskConflictError extends Error {
+  readonly status = 409 as const;
+  readonly code = "closed_task" as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "OpenTaskConflictError";
+  }
+}
+
+export class OpenTaskStorageError extends Error {
+  readonly status = 500 as const;
+  constructor(message: string) {
+    super(message);
+    this.name = "OpenTaskStorageError";
+  }
+}
+
 export function isOpenTaskStatus(value: unknown): value is OpenTaskStatus {
   return typeof value === "string" && (OPEN_TASK_STATUSES as readonly string[]).includes(value);
 }
@@ -87,9 +111,25 @@ export function isOpenStatus(status: OpenTaskStatus): boolean {
   return status === "active" || status === "paused";
 }
 
-/** Validates an explicit task id: lowercase ASCII slug, 1–64 chars, never path separators or traversal. */
+function assertNoSecret(value: string, label: string): void {
+  const secret = SECRETS.find(({ pattern }) => pattern.test(value));
+  if (secret) {
+    throw new OpenTaskValidationError(
+      `${label} looks like it contains ${secret.label}. Keep passwords, keys and tokens in the Vault, never in open tasks.`,
+    );
+  }
+}
+
+/**
+ * Validates an explicit task id: screens raw caller input for control characters and secrets
+ * BEFORE normalizing to a lowercase ASCII slug (1–64 chars, never path separators or traversal).
+ */
 export function safeOpenTaskId(value: unknown): string {
   if (typeof value !== "string") throw new OpenTaskValidationError("Task id must be a string.");
+  if (CONTROL.test(value)) {
+    throw new OpenTaskValidationError("Task id contains a control character. Use plain ASCII characters.");
+  }
+  assertNoSecret(value, "Task id");
   const trimmed = value.trim().toLowerCase();
   if (!OPEN_TASK_ID.test(trimmed)) {
     throw new OpenTaskValidationError("Task id must be 1–64 lowercase letters, digits, hyphens, or underscores.");
@@ -117,19 +157,19 @@ export function openTasksFile(botDir: string): string {
   return file;
 }
 
-/** Refuses a symlink at `.bot` or `.bot/open-tasks.json` that could point outside the Bot's folder. */
-async function assertInsideBot(botDir: string, file: string): Promise<void> {
-  const directory = path.dirname(file);
+/** Verifies `.bot` is a real directory inside `botDir` (not a symlink escaping the Bot's folder). */
+async function verifyBotDotDir(botDir: string, directory: string): Promise<void> {
+  const dotStat = await fs.lstat(directory);
+  if (dotStat.isSymbolicLink() || !dotStat.isDirectory()) {
+    throw new OpenTaskStorageError("The open-tasks folder links outside the Bot's folder.");
+  }
   const [real, expected] = await Promise.all([
     fs.realpath(directory),
     fs.realpath(botDir).then((root) => path.join(root, ".bot")),
   ]);
-  if (real !== expected) throw new Error("The open-tasks folder links outside the Bot's folder.");
-  const stat = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
-  if (stat && !stat.isFile()) throw new Error("The open-tasks file isn't a regular file.");
+  if (real !== expected) {
+    throw new OpenTaskStorageError("The open-tasks folder links outside the Bot's folder.");
+  }
 }
 
 function assertSafeText(value: string, label: string, maxChars: number): string {
@@ -137,10 +177,7 @@ function assertSafeText(value: string, label: string, maxChars: number): string 
     throw new OpenTaskValidationError(`${label} contains a control character. Save plain text only.`);
   }
   const normalized = value.replace(/\r\n?/gu, "\n").replace(/\s+/gu, " ").trim();
-  const secret = SECRETS.find(({ pattern }) => pattern.test(normalized));
-  if (secret) {
-    throw new OpenTaskValidationError(`${label} looks like it contains ${secret.label}. Keep passwords, keys and tokens in the Vault, never in open tasks.`);
-  }
+  assertNoSecret(normalized, label);
   if (normalized.length > maxChars) {
     throw new OpenTaskValidationError(`${label} is ${normalized.length} characters; the limit is ${maxChars}. Keep it concise.`);
   }
@@ -159,6 +196,12 @@ function parseOptionalNote(value: unknown, label: "lastVerified" | "nextStep"): 
   if (value === null) return "";
   if (typeof value !== "string") throw new OpenTaskValidationError(`${label} must be a string.`);
   return assertSafeText(value, label, OPEN_TASK_FIELD_MAX);
+}
+
+function parseReopen(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") throw new OpenTaskValidationError("reopen must be a boolean.");
+  return value;
 }
 
 const STATUS_RANK: Record<OpenTaskStatus, number> = {
@@ -234,55 +277,154 @@ function sanitizeStoredEntry(raw: unknown): OpenTask | null {
   return entry;
 }
 
-async function readRawTasks(botDir: string): Promise<OpenTask[]> {
+type ReadTasksResult =
+  | { kind: "missing"; tasks: OpenTask[] }
+  | { kind: "ok"; tasks: OpenTask[] }
+  | { kind: "unreadable"; reason: string };
+
+/**
+ * Opens `.bot/open-tasks.json` directly via a FileHandle (`O_NOFOLLOW` where supported on POSIX),
+ * checks `fh.stat()` on the opened descriptor before reading, and distinguishes `ENOENT` from
+ * corrupt/oversized files so writers never silently overwrite an unreadable store.
+ */
+async function readRawTasks(botDir: string, maxFileBytes = OPEN_TASKS_MAX_FILE_BYTES): Promise<ReadTasksResult> {
   const file = openTasksFile(botDir);
+  const directory = path.dirname(file);
   try {
-    await assertInsideBot(botDir, file);
+    await verifyBotDotDir(botDir, directory);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "missing", tasks: [] };
     throw error;
   }
-  const stat = await fs.stat(file).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
+
+  // On platforms without O_NOFOLLOW (Windows), check lstat before opening.
+  if (NOFOLLOW === 0) {
+    const lstat = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!lstat) return { kind: "missing", tasks: [] };
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      throw new OpenTaskStorageError("The open-tasks file isn't a regular file.");
+    }
+  }
+
+  let fh: fs.FileHandle;
+  try {
+    fh = await fs.open(file, fsConstants.O_RDONLY | NOFOLLOW);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { kind: "missing", tasks: [] };
+    if (code === "ELOOP" || code === "EISDIR") {
+      throw new OpenTaskStorageError("The open-tasks file isn't a regular file.");
+    }
     throw error;
-  });
-  if (!stat || stat.size === 0 || stat.size > OPEN_TASKS_MAX_FILE_BYTES) return [];
+  }
+
+  let text: string;
+  try {
+    const stat = await fh.stat();
+    if (!stat.isFile()) {
+      throw new OpenTaskStorageError("The open-tasks file isn't a regular file.");
+    }
+    if (stat.size > maxFileBytes) {
+      return { kind: "unreadable", reason: `Existing open-tasks file exceeds the ${maxFileBytes}-byte limit.` };
+    }
+    if (stat.size === 0) {
+      return { kind: "unreadable", reason: "Existing open-tasks file is empty." };
+    }
+    text = await fh.readFile({ encoding: "utf8" });
+    if (Buffer.byteLength(text, "utf8") > maxFileBytes) {
+      return { kind: "unreadable", reason: `Existing open-tasks file exceeds the ${maxFileBytes}-byte limit.` };
+    }
+  } finally {
+    await fh.close().catch(() => {});
+  }
+
   let parsed: unknown;
   try {
-    parsed = JSON.parse(await fs.readFile(file, "utf8"));
+    parsed = JSON.parse(text);
   } catch {
-    return [];
+    return { kind: "unreadable", reason: "Existing open-tasks file contains invalid JSON." };
   }
-  const list = Array.isArray(parsed)
+
+  const rawList = Array.isArray(parsed)
     ? parsed
     : parsed && typeof parsed === "object" && Array.isArray((parsed as { tasks?: unknown }).tasks)
       ? (parsed as { tasks: unknown[] }).tasks
-      : [];
+      : null;
+  if (!rawList) {
+    return { kind: "unreadable", reason: "Existing open-tasks file has an unrecognized structure." };
+  }
+
   const seen = new Set<string>();
   const tasks: OpenTask[] = [];
-  for (const item of list) {
+  for (const item of rawList) {
     const clean = sanitizeStoredEntry(item);
     if (!clean || seen.has(clean.id)) continue;
     seen.add(clean.id);
     tasks.push(clean);
   }
-  return sortOpenTasks(tasks);
+  return { kind: "ok", tasks: sortOpenTasks(tasks) };
 }
 
-async function writeRawTasks(botDir: string, tasks: readonly OpenTask[]): Promise<void> {
-  const file = openTasksFile(botDir);
-  const botDotDir = path.dirname(file);
-  const dotStat = await fs.lstat(botDotDir).catch(() => null);
-  if (dotStat?.isSymbolicLink()) {
-    throw new Error("The open-tasks folder links outside the Bot's folder.");
-  }
-  await fs.mkdir(botDotDir, { recursive: true, mode: 0o700 });
-  await assertInsideBot(botDir, file);
+async function writeRawTasks(
+  botDir: string,
+  tasks: readonly OpenTask[],
+  maxFileBytes = OPEN_TASKS_MAX_FILE_BYTES,
+): Promise<void> {
   const payload: StoredOpenTasksFile = { version: 1, tasks: [...tasks] };
   const text = `${JSON.stringify(payload, null, 2)}\n`;
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes > maxFileBytes) {
+    throw new OpenTaskValidationError(
+      `Open-tasks data is ${bytes} bytes; the limit is ${maxFileBytes} bytes. Shorten or close older tasks first.`,
+    );
+  }
+
+  const file = openTasksFile(botDir);
+  const botDotDir = path.dirname(file);
+  const dotStat = await fs.lstat(botDotDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (dotStat && (dotStat.isSymbolicLink() || !dotStat.isDirectory())) {
+    throw new OpenTaskStorageError("The open-tasks folder links outside the Bot's folder.");
+  }
+  await fs.mkdir(botDotDir, { recursive: true, mode: 0o700 });
+  await verifyBotDotDir(botDir, botDotDir);
+
+  // Refuse replacing a non-regular destination (e.g. symlink placed at open-tasks.json).
+  const targetStat = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (targetStat && (targetStat.isSymbolicLink() || !targetStat.isFile())) {
+    throw new OpenTaskStorageError("The open-tasks file isn't a regular file.");
+  }
+
   const temporary = `${file}.${randomBytes(8).toString("hex")}.tmp`;
   try {
-    await fs.writeFile(temporary, text, { mode: 0o600 });
+    const fh = await fs.open(
+      temporary,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | NOFOLLOW,
+      0o600,
+    );
+    try {
+      await fh.writeFile(text, "utf8");
+      await fh.sync().catch(() => {});
+    } finally {
+      await fh.close().catch(() => {});
+    }
+    // Re-verify containment right before commit.
+    await verifyBotDotDir(botDir, botDotDir);
+    const recheckTarget = await fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (recheckTarget && (recheckTarget.isSymbolicLink() || !recheckTarget.isFile())) {
+      throw new OpenTaskStorageError("The open-tasks file isn't a regular file.");
+    }
     for (let attempt = 1; ; attempt++) {
       try {
         await fs.rename(temporary, file);
@@ -298,40 +440,60 @@ async function writeRawTasks(botDir: string, tasks: readonly OpenTask[]): Promis
   }
 }
 
-/** Read a Bot's open tasks (active and paused by default; pass `includeClosed: true` for recent closed entries too). */
+/**
+ * Read a Bot's open tasks (active and paused by default; pass `includeClosed: true` for recent
+ * closed entries filtered by the 14-day retention window). Returns `[]` safely if the file is
+ * missing, corrupt, or oversized.
+ */
 export async function readOpenTasks(
   botDir: string,
-  { includeClosed = false }: { includeClosed?: boolean } = {},
+  { includeClosed = false, now = Date.now() }: { includeClosed?: boolean; now?: number } = {},
 ): Promise<OpenTask[]> {
-  const all = await readRawTasks(botDir);
-  return includeClosed ? all : all.filter((task) => isOpenStatus(task.status));
+  const read = await readRawTasks(botDir);
+  if (read.kind !== "ok") return [];
+  if (!includeClosed) return read.tasks.filter((task) => isOpenStatus(task.status));
+  return pruneOldClosedTasks(read.tasks, { now });
 }
 
 /** Create or update an open task in `<botDir>/.bot/open-tasks.json`. */
 export async function upsertOpenTask(
   botDir: string,
   input: UpsertOpenTaskInput,
-  { now = () => Date.now() }: { now?: () => number } = {},
+  { now = () => Date.now(), maxFileBytes = OPEN_TASKS_MAX_FILE_BYTES }: { now?: () => number; maxFileBytes?: number } = {},
 ): Promise<{ task: OpenTask; created: boolean; tasks: OpenTask[] }> {
   if (!input || typeof input !== "object") throw new OpenTaskValidationError("Task input must be an object.");
   const explicitId = input.id !== undefined && input.id !== null && input.id !== "" ? safeOpenTaskId(input.id) : null;
   if (input.status !== undefined && !isOpenTaskStatus(input.status)) {
     throw new OpenTaskValidationError(`status must be one of: ${OPEN_TASK_STATUSES.join(", ")}.`);
   }
+  const reopen = parseReopen(input.reopen);
   const parsedLastVerified = parseOptionalNote(input.lastVerified, "lastVerified");
   const parsedNextStep = parseOptionalNote(input.nextStep, "nextStep");
 
   return withFileLock(openTasksFile(botDir), async () => {
-    const existing = await readRawTasks(botDir);
+    const read = await readRawTasks(botDir, maxFileBytes);
+    if (read.kind === "unreadable") {
+      throw new OpenTaskStorageError(`${read.reason} Refusing to overwrite open tasks.`);
+    }
+    const existing = read.tasks;
     const index = explicitId ? existing.findIndex((item) => item.id === explicitId) : -1;
-    const current = index >= 0 ? existing[index] : null;
+    const current = index >= 0 ? existing[index]! : null;
 
     const title = input.title !== undefined
       ? parseTitle(input.title)
       : current
         ? current.title
         : parseTitle(input.title);
-    const status: OpenTaskStatus = (input.status as OpenTaskStatus | undefined) ?? current?.status ?? "active";
+    const requestedStatus = input.status as OpenTaskStatus | undefined;
+    const status: OpenTaskStatus = requestedStatus ?? current?.status ?? "active";
+
+    // Prevent stale updates from silently reopening a task the user already marked done/cancelled.
+    if (current && !isOpenStatus(current.status) && isOpenStatus(status) && !reopen) {
+      throw new OpenTaskConflictError(
+        `Task "${current.id}" is already ${current.status}. Pass reopen: true to reopen a closed task.`,
+      );
+    }
+
     const stamp = new Date(now()).toISOString();
 
     let id = explicitId;
@@ -370,7 +532,7 @@ export async function upsertOpenTask(
     }
 
     const pruned = pruneOldClosedTasks(nextList, { now: now() });
-    await writeRawTasks(botDir, pruned);
+    await writeRawTasks(botDir, pruned, maxFileBytes);
     return {
       task: nextTask,
       created: !current,
@@ -384,7 +546,7 @@ export async function patchOpenTask(
   botDir: string,
   id: unknown,
   patch: PatchOpenTaskInput,
-  { now = () => Date.now() }: { now?: () => number } = {},
+  { now = () => Date.now(), maxFileBytes = OPEN_TASKS_MAX_FILE_BYTES }: { now?: () => number; maxFileBytes?: number } = {},
 ): Promise<{ task: OpenTask; tasks: OpenTask[] } | null> {
   const safeId = safeOpenTaskId(id);
   if (!patch || typeof patch !== "object") throw new OpenTaskValidationError("Patch must be an object.");
@@ -393,16 +555,28 @@ export async function patchOpenTask(
   if (patch.status !== undefined && !isOpenTaskStatus(patch.status)) {
     throw new OpenTaskValidationError(`status must be one of: ${OPEN_TASK_STATUSES.join(", ")}.`);
   }
+  const reopen = parseReopen(patch.reopen);
   const parsedTitle = patch.title !== undefined ? parseTitle(patch.title) : undefined;
   const parsedLastVerified = parseOptionalNote(patch.lastVerified, "lastVerified");
   const parsedNextStep = parseOptionalNote(patch.nextStep, "nextStep");
 
   return withFileLock(openTasksFile(botDir), async () => {
-    const existing = await readRawTasks(botDir);
+    const read = await readRawTasks(botDir, maxFileBytes);
+    if (read.kind === "unreadable") {
+      throw new OpenTaskStorageError(`${read.reason} Refusing to overwrite open tasks.`);
+    }
+    const existing = read.tasks;
     const index = existing.findIndex((item) => item.id === safeId);
     if (index === -1) return null;
     const current = existing[index]!;
     const status: OpenTaskStatus = (patch.status as OpenTaskStatus | undefined) ?? current.status;
+
+    if (!isOpenStatus(current.status) && isOpenStatus(status) && !reopen) {
+      throw new OpenTaskConflictError(
+        `Task "${current.id}" is already ${current.status}. Pass reopen: true to reopen a closed task.`,
+      );
+    }
+
     const nextTask: OpenTask = {
       id: current.id,
       title: parsedTitle ?? current.title,
@@ -424,7 +598,7 @@ export async function patchOpenTask(
     }
 
     const pruned = pruneOldClosedTasks(nextList, { now: now() });
-    await writeRawTasks(botDir, pruned);
+    await writeRawTasks(botDir, pruned, maxFileBytes);
     return {
       task: nextTask,
       tasks: pruned.filter((item) => isOpenStatus(item.status)),
@@ -437,8 +611,8 @@ export async function updateOpenTaskStatus(
   botDir: string,
   id: unknown,
   status: OpenTaskStatus,
-  options?: { now?: () => number },
+  options?: { now?: () => number; reopen?: boolean },
 ): Promise<OpenTask | null> {
-  const result = await patchOpenTask(botDir, id, { status }, options);
+  const result = await patchOpenTask(botDir, id, { status, reopen: options?.reopen }, options);
   return result?.task ?? null;
 }
