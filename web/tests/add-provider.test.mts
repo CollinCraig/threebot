@@ -174,6 +174,41 @@ test("an account from the picker signs in through credentials, a terminal reply 
   } finally { await act(async () => root.unmount()); }
 });
 
+test("a pasted one-time code (callbackKind \"code\") is a masked input sent as callbackUrl; the address prompt stays for \"url\" and older T3", async () => {
+  const COMPLETE = "/api/t3/providers/auth/auth-1/complete";
+  const oauth = (extra: Record<string, unknown>) => ({ kind: "oauth", authorizationUrl: "https://claude.example.test/oauth", pasteCallback: true, consent: false, auto: true, ...extra });
+  script[START] = [
+    { body: { supported: true, session: session("waiting", oauth({ callbackKind: "code" })) } },
+    { body: { supported: true, session: session("waiting", oauth({ callbackKind: "url" })) } },
+    { body: { supported: true, session: session("waiting", oauth({})) } },
+  ];
+  script[COMPLETE] = [{ body: { session: session("verifying", { kind: "progress", message: "Checking the sign-in…" }) } }];
+  script["/api/t3/providers/auth/auth-1/cancel"] = Array.from({ length: 3 }, () => ({ body: { session: session("cancelled", null) } }));
+  const root = await openFor("codex_work");
+  try {
+    await click(button("Connect Codex (work)"));
+    const code = input("Paste the code");
+    assert.equal(code.type, "password");
+    assert.equal(code.getAttribute("autocomplete"), "off");
+    assert.equal(code.getAttribute("spellcheck"), "false");
+    assert.equal(code.placeholder, "Paste the code");
+    assert.equal(document.querySelector('input[aria-label="Address the sign-in page ended on"]'), null);
+    await type(code, "  abc123#state  ");
+    await submit(code);
+    assert.deepEqual(bodyOf(COMPLETE), { callbackUrl: "abc123#state" });
+    await click(button("Cancel"));
+
+    for (const label of ["url", "omitted"]) {
+      await click(button(/Try again|Connect/));
+      const address = input("Address the sign-in page ended on");
+      assert.equal(address.type, "text", `${label}: the address isn't masked`);
+      assert.equal(address.placeholder, "Paste the address you ended on");
+      assert.equal(document.querySelector('input[aria-label="Paste the code"]'), null);
+      await click(button("Cancel"));
+    }
+  } finally { await act(async () => root.unmount()); }
+});
+
 test("a failed sign-in offers T3's other methods, and a provider T3 can't sign in to shows the manual steps", async () => {
   const methods = [{ id: "chatgpt", name: "ChatGPT", type: "agent" }, { id: "apiKey", name: "API key", type: "credentials" }];
   script[START] = [

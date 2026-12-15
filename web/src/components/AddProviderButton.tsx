@@ -255,8 +255,14 @@ export function ProviderConnect({
               )}
               {step.pasteCallback ? (
                 <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); void run(() => t3Extensions.authComplete(session.id, answer.trim())); }}>
-                  <input aria-label="Address the sign-in page ended on" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Paste the address you ended on"
-                    className={inputClass} />
+                  {step.callbackKind === "code" ? (
+                    // A one-time code (T3 Code 0.1.17+, e.g. Claude signed in remotely): masked, never autofilled.
+                    <input type="password" autoComplete="off" spellCheck={false} aria-label="Paste the code" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Paste the code"
+                      className={inputClass} />
+                  ) : (
+                    <input aria-label="Address the sign-in page ended on" value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Paste the address you ended on"
+                      className={inputClass} />
+                  )}
                   <Pill type="submit" disabled={!answer.trim()}>Finish</Pill>
                 </form>
               ) : step.auto ? (

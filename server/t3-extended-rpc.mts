@@ -39,10 +39,12 @@ export function safeUrl(value: unknown): string | null {
 /**
  * One thing the sign-in asks of the user. `auto` marks a step T3 finishes by itself (current T3 Code polls
  * the provider), so the app shows no "I've signed in" button; `consent` asks the app to accept the browser
- * interaction before it opens the page.
+ * interaction before it opens the page. `callbackKind` says what a `pasteCallback` step takes back: the
+ * address the sign-in page ended on (`"url"`, the default when absent) or a one-time code (`"code"`, e.g.
+ * Claude signed in remotely on T3 Code 0.1.17+). Either way it goes to T3 as `callbackUrl`.
  */
 export type ProviderAuthStep =
-  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; consent?: boolean; auto?: true }
+  | { kind: "oauth"; authorizationUrl: string; pasteCallback: boolean; callbackKind?: "url" | "code"; consent?: boolean; auto?: true }
   | { kind: "device-code"; userCode: string; verificationUri: string; expiresAt: string | null; auto?: true }
   | { kind: "api-key"; label: string; helpUrl: string | null }
   | { kind: "credentials"; fields: Array<{ name: string; label: string; secret: boolean }> }
@@ -147,9 +149,11 @@ function readInteraction(raw: unknown, expiresAt: string | null): { ref: Provide
     const authorizationUrl = safeUrl(raw.url);
     if (!authorizationUrl) return null;
     const acceptsCallback = raw.acceptsCallback === true;
+    // T3 Code 0.1.17+: what the user pastes back. Older builds send nothing, and the step stays as it was.
+    const callbackKind = raw.callbackKind === "code" ? "code" : raw.callbackKind === "url" ? "url" : undefined;
     return {
       ref: { id, type: "browser", fields: [], acceptsCallback },
-      step: { kind: "oauth", authorizationUrl, pasteCallback: acceptsCallback, consent: raw.requiresConsent === true, auto: true },
+      step: { kind: "oauth", authorizationUrl, pasteCallback: acceptsCallback, ...(callbackKind ? { callbackKind } : {}), consent: raw.requiresConsent === true, auto: true },
     };
   }
   if (raw.type === "deviceCode") {
@@ -761,6 +765,9 @@ export function createProviderAuthSessions(input: {
   }
 
   /** Text for a failed call: T3's setup detail when it is safe to show, else `fallback`. */
+  /** Whether a message repeats a pasted value, or any 4+ character run of it. */
+  const echoesPaste = (message: string, pasted: string) =>
+    message.includes(pasted) || pasted.split(/[^A-Za-z0-9]+/).some((part) => part.length >= 4 && message.includes(part));
   const failText = (error: unknown, fallback: string) =>
     error instanceof T3FeatureUnsupportedError ? error.message : providerSetupErrorDetail(error) ?? fallback;
 
@@ -886,18 +893,24 @@ export function createProviderAuthSessions(input: {
     if (isAuthFinished(entry.session.status)) return entry.session;
     const target = entry.target;
     if (!target) throw failure("This sign-in can't be completed from here.");
-    if (callbackUrl !== undefined && (typeof callbackUrl !== "string" || callbackUrl.length > 16_384)) throw failure("Paste the address the sign-in page ended on.");
+    const current = entry.session.step;
+    // Never echo what was pasted: a one-time code or callback URL is a credential.
+    const codeKind = current?.kind === "oauth" && current.callbackKind === "code";
+    const pasteHint = codeKind ? "Paste the code from the sign-in page." : "Paste the address the sign-in page ended on.";
+    if (callbackUrl !== undefined && (typeof callbackUrl !== "string" || callbackUrl.length > 16_384)) throw failure(pasteHint);
     if (target.shape === "instance") {
-      const step = entry.session.step;
-      if (entry.session.status !== "waiting" || step?.kind !== "oauth" || !step.pasteCallback) throw failure("This sign-in finishes on its own once you're done on the provider's page.", 409);
-      if (!callbackUrl?.trim()) throw failure("Paste the address the sign-in page ended on.");
+      if (entry.session.status !== "waiting" || current?.kind !== "oauth" || !current.pasteCallback) throw failure("This sign-in finishes on its own once you're done on the provider's page.", 409);
+      if (!callbackUrl?.trim()) throw failure(pasteHint);
     }
     const before = entry.session;
     if (apply(id, { type: "complete" }) === before) throw failure("This sign-in isn't waiting.", 409);
+    const pasted = callbackUrl?.trim() || undefined;
     try {
-      return applyReply(id, await rpc.providerAuth.complete(entry.target ?? target, callbackUrl?.trim() || undefined));
+      return applyReply(id, await rpc.providerAuth.complete(entry.target ?? target, pasted));
     } catch (error) {
-      return apply(id, { type: "fail", message: failText(error, "The sign-in didn't finish. Try again.") });
+      const message = failText(error, "The sign-in didn't finish. Try again.");
+      // A short one-time code survives safeAuthMessage, so T3's words are dropped if they repeat any of it.
+      return apply(id, { type: "fail", message: pasted && codeKind && echoesPaste(message, pasted) ? "T3 Code didn't accept that. Check it and try again." : message });
     }
   }
 
