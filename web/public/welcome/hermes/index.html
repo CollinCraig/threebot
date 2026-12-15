@@ -83,7 +83,7 @@
       "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
       "url": "https://threebot.dev/",
       "downloadUrl": "https://github.com/swk-tools/threebot/releases/latest",
-      "softwareVersion": "0.1.56",
+      "softwareVersion": "0.1.57",
       "codeRepository": "https://github.com/swk-tools/threebot",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
@@ -202,7 +202,7 @@ API_SERVER_HOST=0.0.0.0</code></pre>
     <h2 id="migrate-title">Want to migrate from Hermes into T3 Code-backed Threebot instead?</h2>
     <div class="migrate-card">
       <p>The steps above keep your existing <code>hermes gateway</code> running with <b>zero T3 Code dependencies</b>. If you would rather move your Hermes setup into <b>T3 Code-backed Threebot Bots</b> (to get Rooms, Vault, Routines, and every harness T3 Code runs), use the separate migration path instead.</p>
-      <p>Threebot's built-in importer (<b>Settings &rarr; Apps &rarr; More &rarr; Import from agents &rarr; Hermes</b>) previews and copies your default agent and every <code>~/.hermes/profiles/*</code> profile — keeping <code>SOUL.md</code>, <code>MEMORY.md</code>, <code>USER.md</code>, and <code>skills/</code> — while leaving <code>~/.hermes</code> untouched and never reading <code>.env</code> secrets. The full guide also covers agent-driven migration for <code>cron/jobs.json</code> &rarr; Routines and <code>mcp_servers</code> &rarr; Settings &rarr; Apps.</p>
+      <p>Threebot's built-in importer (<b>Settings &rarr; Bots &rarr; Import from agents</b>, or <b>New Bot &rarr; Import from agents</b>) previews your default agent and every <code>~/.hermes/profiles/*</code> profile, and copies the ones you tick — keeping <code>SOUL.md</code>, <code>MEMORY.md</code>, <code>USER.md</code>, and <code>skills/</code> — while leaving <code>~/.hermes</code> untouched and never reading <code>.env</code> secrets. When several profiles are found they start unticked, so nothing is bulk-imported by accident, and each import ends with a <b>What's next</b> checklist. The full guide also covers agent-driven migration for <code>cron/jobs.json</code> &rarr; Routines and <code>mcp_servers</code> &rarr; Settings &rarr; Apps.</p>
       <div class="cta">
         <a class="btn ghost" href="/docs/migrate-from-hermes/"><svg aria-hidden="true"><use href="#i-doc"/></svg>Read the Hermes migration guide</a>
         <a class="btn ghost" href="/#install"><svg aria-hidden="true"><use href="#i-dl"/></svg>Install T3 Code-backed Threebot</a>
