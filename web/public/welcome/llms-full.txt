@@ -1503,7 +1503,7 @@ The `bot` server exposes:
 
 #### T3 Labs MCP Gateway & Curated MCP Store
 
-- **T3 Labs MCP Gateway:** When T3 Code enables `mcpGateway.*`, Threebot lists managed gateway connectors (`GET /api/mcp/gateway`) and runs their OAuth lifecycle through `POST /api/mcp/gateway/{start,complete,sign-out}` without ever exposing credentials to the browser.
+- **T3 Labs MCP Gateway:** When T3 Code enables `mcpGateway.*`, Threebot lists managed gateway connectors (`GET /api/mcp/gateway`, with optional `?projectId=` for a Bot's own HTTP servers) and runs their OAuth lifecycle through `POST /api/mcp/gateway/{start,complete,sign-out}` (with optional `projectId` in the body) without ever exposing credentials to the browser. On an older T3 Code that ignores `projectId` and does not echo it back, per-project gateway status quietly reports `supported: false`.
 - **Curated MCP Store (`swk-tools/threebot-catalog`):** Browse **Official Verified** HTTP OAuth servers and **Reviewed Community** `stdio` servers directly inside **Settings → Apps → Browse**. See [MCP Store, Bot Templates & T3 Labs MCP Gateway](catalog-templates.md).
 
 #### Gateway routes
@@ -1512,8 +1512,8 @@ The `bot` server exposes:
 |---|---|
 | `GET /api/mcp` | `{ supported, servers, projects, icons, gateway? }` for this machine. `icons` are the ones T3's gateway list carried. |
 | `GET /api/mcp/icons` | `{ icons }`: each server's icon by name, T3's (`mcpGateway.serverIcons`) else one the gateway found from the server's address. |
-| `GET /api/mcp/gateway` | Lists servers from T3 Labs MCP Gateway (`mcpGateway.*`). |
-| `POST /api/mcp/gateway/start` / `complete` / `sign-out` | OAuth sign-in and sign-out lifecycle for T3 Labs MCP Gateway servers. |
+| `GET /api/mcp/gateway` | Lists servers from T3 Labs MCP Gateway (`mcpGateway.*`). Accepts optional `?environmentId=` and `?projectId=` (per-project rows require T3 to echo matching `projectId`). |
+| `POST /api/mcp/gateway/start` / `complete` / `sign-out` | OAuth sign-in and sign-out lifecycle for T3 Labs MCP Gateway servers (`{ name, projectId?, callbackUrl? }`, optional `?environmentId=`). |
 | `PUT` / `DELETE /api/mcp/servers/:name` | Add, replace, switch or remove a global server. |
 | `PUT` / `DELETE /api/mcp/projects/:projectId/servers/:name` | Give a Bot its own server, or `{ enabled }` to switch a global one; DELETE goes back to inheriting. |
 | `POST /api/mcp/verify` | Staged `initialize` + `tools/list` for `{ name, projectId?, input }`; never saves. |

@@ -76,6 +76,13 @@ function checkName(name: string) {
   if (name === "t3-code" || name === "t3-code-direct") throw failure(`"${name}" is reserved for T3 Code.`);
   if (!validServerName(name)) throw failure("Use lowercase letters, digits, - and _, starting with a letter (up to 48).");
 }
+const PROJECT_ID = /^[\w:.-]{1,256}$/;
+function parseProjectId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !PROJECT_ID.test(value)) throw failure("Invalid project.");
+  return value;
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 const isSecret = (variable: Omit<T3Variable, "name">) => variable.sensitive === true || variable.valueRedacted === true;
@@ -383,13 +390,24 @@ const viewProjectServers = (servers: T3Servers = {}) =>
   }
 
   /** Read T3 Code's Labs MCP Gateway server sign-in states and icons (`mcpGateway.servers`). */
-  async function gatewayServers(environmentId?: string | null): Promise<{ supported: boolean; enabled?: boolean; servers: GatewayServerView[] }> {
+  async function gatewayServers(
+    environmentId?: string | null,
+    projectId?: string,
+  ): Promise<{ supported: boolean; enabled?: boolean; projectId?: string; servers: GatewayServerView[] }> {
+    const project = parseProjectId(projectId);
     try {
-      const value = await callRpc(environmentId, "mcpGateway.servers", {});
+      const value = await callRpc(environmentId, "mcpGateway.servers", project !== undefined ? { projectId: project } : {});
       const list: unknown[] | null = Array.isArray(value?.servers) ? value.servers : Array.isArray(value) ? value : null;
       if (!list) return { supported: false, servers: [] };
+      // An older T3 ignores `projectId` and lists the environment's servers; only show project rows when T3 names it.
+      if (project !== undefined && value?.projectId !== project) return { supported: false, servers: [] };
       const servers = list.flatMap((entry) => viewGatewayServer(entry) ?? []);
-      return { supported: true, ...(typeof value?.enabled === "boolean" ? { enabled: value.enabled } : {}), servers };
+      return {
+        supported: true,
+        ...(typeof value?.enabled === "boolean" ? { enabled: value.enabled } : {}),
+        ...(project !== undefined ? { projectId: project } : {}),
+        servers,
+      };
     } catch {
       return { supported: false, servers: [] };
     }
@@ -412,12 +430,13 @@ const viewProjectServers = (servers: T3Servers = {}) =>
   }
 
   /** Sign in or out of an HTTP MCP server centrally through T3 Code's Labs MCP Gateway. */
-  async function gatewaySignIn(step: "start" | "complete" | "signOut", input: { name?: unknown; callbackUrl?: unknown; environmentId?: string | null }) {
+  async function gatewaySignIn(step: "start" | "complete" | "signOut", input: { name?: unknown; projectId?: unknown; callbackUrl?: unknown; environmentId?: string | null }) {
     const serverName = String(input?.name ?? "");
     checkName(serverName);
+    const projectId = parseProjectId(input?.projectId);
     const envId = input?.environmentId;
     // T3 names the server `server` (McpGatewayServerInput); `name` stays for a T3 Code from before that.
-    const target = { server: serverName, name: serverName };
+    const target = { server: serverName, name: serverName, ...(projectId !== undefined ? { projectId } : {}) };
     if (step === "start") return signInStep(envId, "mcpGateway.signIn", step, target);
     if (step === "complete") {
       const callbackUrl = String(input?.callbackUrl ?? "").trim();
