@@ -89,6 +89,14 @@ test('a session that ends while the app is open offers sign-in', async () => {
  await app.act(async () => { events.emit('bots'); await flush(); await flush(); });
  assert.ok([...document.querySelectorAll('a')].some(e => e.textContent.trim() === 'Sign in with Cloudflare'));
 });
+test('drafts proposed before the events channel opens, or while the app is away, reach Needs you', async () => {
+ const original = handler, draft = id => ({ id, source: { threadId: 'main', environmentId: 'local' }, state: 'draft', to: 'Kit', createdAt: '2026-01-01T00:00:00Z' }); let drafts = [];
+ handler = (url, init) => url === '/api/reviewed-actions/pending' ? Response.json({ drafts }) : original(url, init);
+ const ids = () => app.useApp.getState().pendingDrafts.map(d => d.id), settle = () => app.act(async () => { await flush(); await flush(); await flush(); });
+ await render(); await settle(); const events = sources.find(s => s.url === '/api/events'); assert.ok(events); assert.deepEqual(ids(), []);
+ drafts = [draft('early')]; events.emit('hello'); await settle(); assert.deepEqual(ids(), ['early']);
+ drafts = [draft('early'), draft('away')]; document.dispatchEvent(new window.Event('visibilitychange')); await settle(); assert.deepEqual(ids(), ['early', 'away']);
+});
 for (const [next, expected] of [['%2F%3Fbot%3Dsample', '/?bot=sample'], ['https%3A%2F%2Fevil.example%2F', '/'], ['%2F%2Fevil.example%2F', '/']]) test(`returning from Cloudflare with next=${next} stays on this origin`, async () => {
  const start = location.pathname + location.search; history.replaceState(null, '', `/login?next=${next}`);
  const replace = history.replaceState, targets = []; history.replaceState = function (state, title, url) { targets.push(String(url)); return replace.call(this, state, title, url); };

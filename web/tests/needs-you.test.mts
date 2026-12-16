@@ -26,15 +26,16 @@ const bundle = await buildOnce({
       export { createRoot } from "react-dom/client";
       export { Sidebar } from ${JSON.stringify(`${src}components/Sidebar.tsx`)};
       export { WorkPage } from ${JSON.stringify(`${src}components/Work.tsx`)};
-      export { WorkRows } from ${JSON.stringify(`${src}components/useWorkOverview.ts`)};
+      export { WorkRows, useWorkOverview } from ${JSON.stringify(`${src}components/useWorkOverview.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
+      export { loadPendingDrafts } from ${JSON.stringify(`${src}store/pendingDrafts.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined }],
   ssr: { noExternal: true }, build: { ssr: "virtual:needs-you", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const dir = await mkdtemp(join(tmpdir(), "bot-needs-you-"));
 const file = join(dir, "entry.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, Sidebar, WorkPage, WorkRows, useApp, t3 } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, Sidebar, WorkPage, WorkRows, useWorkOverview, useApp, loadPendingDrafts, t3 } = await import(pathToFileURL(file).href);
 after(async () => { for (const c of channels) { c.port1.close(); c.port2.close(); } await window.happyDOM.close(); await rm(dir, { recursive: true, force: true }); });
 
 const now = new Date().toISOString();
@@ -317,4 +318,77 @@ test("approvals are answered inline from the inbox", async () => {
   const answers = calls.filter((c) => c.tag === "dispatch" && c.payload.type === "runtime-request.respond").map((c) => [c.payload.threadId, c.payload.requestId, c.payload.decision]);
   assert.deepEqual(answers, [["child", "child-request", "accept"], ["other", "other-request", "decline"]]);
   assert.equal(useApp.getState().page, null, "answering does not leave the inbox");
+});
+
+test("a proposed draft names its recipient and opens the Bot's chat, beside that chat's own request", async () => {
+  const draft = (id, state) => ({ id: `draft:${id}`, bot, title: "Kit", inApp: true, group: "needs", status: "Needs you", request: { kind: "draft", state }, at: now });
+  await render(WorkPage, {}, [draft("one", "draft"), draft("two", "failed"), needs("child")]);
+  const links = [...document.querySelectorAll<HTMLAnchorElement>("a[data-work-row]")];
+  assert.equal(links.length, 3);
+  assert.match(links[0].textContent, /Message to Kit.*Lab.*Review draft.*Needs you/);
+  assert.match(links[1].textContent, /Message to Kit.*Send failed/);
+  assert.equal(links[0].getAttribute("href"), "?bot=lab", "a new tab opens the same chat");
+  assert.equal(document.querySelectorAll('a[target="_blank"]').length, 0, "nothing sends the owner to T3 Code");
+  useApp.setState({ selectedThreadId: "other", page: "work" });
+  await act(async () => links[0].click());
+  const { selected, selectedThreadId, page } = useApp.getState();
+  assert.deepEqual({ selected, selectedThreadId, page }, { selected: "lab", selectedThreadId: null, page: null });
+});
+
+test("the list of drafts keeps the newest answer, and closes only notices that were up before it was read", async () => {
+  const fetchBefore = globalThis.fetch;
+  const tray = new Map();
+  const show = (tag) => tray.set(tag, { tag, close: () => tray.delete(tag) });
+  Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { getRegistration: async () => ({ getNotifications: async () => [...tray.values()] }) } });
+  const answers = [];
+  globalThis.fetch = (async (url) => { assert.equal(url, "/api/reviewed-actions/pending"); return new Promise((resolve) => answers.push(resolve)); }) as typeof fetch;
+  const asked = async (count) => { while (answers.length < count) await new Promise((resolve) => setImmediate(resolve)); };
+  const draft = (id) => ({ id, source: { threadId: "main", environmentId: "local" }, state: "draft", to: "Kit", createdAt: now });
+  const ids = () => useApp.getState().pendingDrafts.map((d) => d.id);
+  try {
+    show("draft:settled"); show("draft:open"); show("waiting:lab:main");
+    const first = loadPendingDrafts();
+    await asked(1);
+    // Proposed, and pushed, while the list is on its way.
+    show("draft:fresh");
+    answers[0](Response.json({ drafts: [draft("open")] }));
+    await first;
+    assert.deepEqual(ids(), ["open"]);
+    assert.deepEqual([...tray.keys()], ["draft:open", "waiting:lab:main", "draft:fresh"]);
+
+    const older = loadPendingDrafts(), newer = loadPendingDrafts();
+    await asked(3);
+    answers[2](Response.json({ drafts: [draft("open"), draft("fresh")] }));
+    answers[1](Response.json({ drafts: [] }));
+    await Promise.all([older, newer]);
+    assert.deepEqual(ids(), ["open", "fresh"], "an older answer that lands last changes nothing");
+
+    const failed = loadPendingDrafts();
+    await asked(4);
+    answers[3](Response.json({ error: "down" }, { status: 500 }));
+    await failed;
+    assert.deepEqual(ids(), ["open", "fresh"]);
+    assert.equal(tray.size, 3, "an error clears nothing");
+
+    const good = loadPendingDrafts(), bad = loadPendingDrafts();
+    await asked(6);
+    answers[4](Response.json({ drafts: [draft("fresh")] }));
+    answers[5](Response.json({ error: "down" }, { status: 503 }));
+    await Promise.all([good, bad]);
+    assert.deepEqual(ids(), ["fresh"], "a newer read that fails does not discard a good answer");
+  } finally { globalThis.fetch = fetchBefore; delete (navigator as any).serviceWorker; useApp.setState({ pendingDrafts: [] }); }
+});
+
+test("a draft waiting in the store counts in the sidebar, unless its Bot's chat can't show it", async () => {
+  const App = () => h(WorkRows.Provider, { value: useWorkOverview(false) }, h(Sidebar, { wide: false }));
+  const show = async (state) => { await act(async () => useApp.setState(state)); await act(async () => root.render(h(App))); return button("Work").textContent; };
+  const draft = (id, environmentId = "local") => ({ id, source: { threadId: "main", environmentId }, state: "draft", to: "Kit", createdAt: now });
+  try {
+    assert.match(await show({ threadData: {}, pendingDrafts: [draft("one"), draft("two")] }), /Needs you · 2/);
+    assert.doesNotMatch(await show({ pendingDrafts: [] }), /Needs you/);
+    const away = { lab: { ...bot, environmentId: "studio", activeEnvironmentId: "studio" } };
+    const machine = (route) => [{ environmentId: "studio", label: "Studio", local: false, route, status: "online" }];
+    assert.match(await show({ bots: away, machines: machine("direct"), pendingDrafts: [draft("one", "studio"), draft("old")] }), /Needs you · 1/);
+    assert.doesNotMatch(await show({ machines: machine("linked") }), /Needs you/);
+  } finally { useApp.setState({ pendingDrafts: [], machines: null }); }
 });

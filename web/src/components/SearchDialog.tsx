@@ -18,6 +18,7 @@ import { canStartSideChat } from "../lib/sideChats";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import { isWorkflowStep } from "../lib/workflowSteps";
 import { compareWork, workOwner, workRoots, workState } from "../lib/workOverview";
+import { useWorkRows } from "./useWorkOverview";
 import { routineOwner } from "../lib/routineAlerts";
 import { WorkspaceResourceViewer } from "./WorkspaceResource";
 import type { Bot, DetailsTab, ModelSelection, Provider } from "../lib/types";
@@ -123,6 +124,7 @@ export function SearchDialog() {
   const [matches, setMatches] = useState<MessageMatch[]>([]);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
+  const workRows = useWorkRows();
   const { command, text } = parseQuery(q);
   const view: Filter = command ? "Actions" : filter;
   const needle = text.toLowerCase();
@@ -167,19 +169,22 @@ export function SearchDialog() {
   }, [remoteNeedle, view, workspaceKey, executorOn]);
 
   // What waits on a person here: Work's "Needs you" rows for this device's threads (a pending request, or a
-  // recent failure not yet opened), with Work's owner and order.
+  // recent failure not yet opened), and the drafts Bots proposed, with Work's owner and order.
   const needs = useMemo(() => {
     const local = machines?.find((machine) => machine.local)?.environmentId;
     const environmentKey = (environmentId: string, threadId: string) => environmentId === local ? threadId : threadKey({ environmentId, threadId });
     const { roots } = workRoots(Object.values(bots), tasks, routineAlerts, environmentKey);
     const ancestry = { threads, delegates: new Map<string, string>(), environmentKey };
-    return Object.entries(threads).flatMap(([id, thread]) => {
+    const waiting = Object.entries(threads).flatMap(([id, thread]) => {
       const state = isWorkflowStep(thread) ? undefined : workState(thread);
       const owner = state?.group === "needs" ? workOwner(id, ancestry, roots) : undefined;
-      return state && owner ? [{ ...state, id, owner, thread }] : [];
-    }).sort(compareWork).map(({ id, owner, thread, status }): Extract<Result, { kind: "work" }> => (
-      { kind: "work", key: `work:${id}`, bot: owner, title: thread.title, detail: status === "Failed" ? `${owner.name} · Failed` : owner.name, threadId: id }));
-  }, [threads, bots, tasks, routineAlerts, machines]);
+      return state && owner ? [{ ...state, id, owner, title: thread.title, threadId: id }] : [];
+    });
+    const drafts = workRows.flatMap((row) => row.group === "needs" && row.request?.kind === "draft"
+      ? [{ ...row, owner: row.bot, title: t("work.draftTo", { to: row.title }), threadId: row.bot.mainThreadId! }] : []);
+    return [...waiting, ...drafts].sort(compareWork).map(({ id, owner, title, status, threadId }): Extract<Result, { kind: "work" }> => (
+      { kind: "work", key: `work:${id}`, bot: owner, title, detail: status === "Failed" ? `${owner.name} · Failed` : owner.name, threadId }));
+  }, [t, threads, bots, tasks, routineAlerts, machines, workRows]);
   const currentModel = bot ? chatModelFrom(bot, bot.mainThreadId ? threads[botMainThreadKey(bot)!] : undefined, bot.projectId ? projects[botScopedKey(bot, bot.projectId)] : undefined) : null;
   const enterModels = () => { setModels(true); setQ(""); setI(0); input.current?.focus({ preventScroll: true }); };
   const leaveModels = () => { setModels(false); setQ(""); setI(0); input.current?.focus({ preventScroll: true }); };

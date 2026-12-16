@@ -6,6 +6,7 @@ import path from "node:path";
 import { generateVAPIDKeys, WebPushError } from "web-push";
 import { createPushNotifier, createPushStore, pushTopic, usableSubject, type PushPreview } from "./push.mts";
 import { isSilentRoutinePass } from "../shared/routine-pass.mts";
+import type { ReviewedAction } from "../shared/reviewed-actions.mts";
 import { latestPreview } from "./thread-meta.mts";
 
 const keys = generateVAPIDKeys();
@@ -345,6 +346,82 @@ test("only the main conversation and a waiting side chat push, as on the page", 
   assert.deepEqual(await finish("main", "completed", { snoozedUntil: "2026-11-10T12:00:00.000Z" }), []);
   assert.deepEqual(await finish("main", "completed", { snoozedUntil: "2026-11-10T09:00:00.000Z" }), ["Finished"]);
   notifier.stop();
+});
+
+test("a proposed draft pushes once, names the recipient only, and closes when it is settled", async () => {
+  const sent: any[] = [];
+  const bot = { slug: "alpha", name: "Alpha", projectId: "project", mainThreadId: "main", notifications: true, hidden: false };
+  let handler: (event: any) => void = () => {};
+  const notifier = createPushNotifier({
+    connect: async () => ({ stream: (_tag: string, _payload: unknown, onItem: (event: any) => void) => { handler = onItem; return { done: new Promise<void>(() => {}), cancel() {} }; } }) as any,
+    bots: async () => [bot as any],
+    // A slow push service: a resolution must still wait for the push it answers.
+    send: async (item) => { await new Promise((resolve) => setTimeout(resolve, item.kind === "waiting" ? 20 : 0)); sent.push(item); },
+    retryMs: 60_000, log: () => {}, now: () => new Date("2026-11-10T10:00:00.000Z"),
+  });
+  void notifier.start();
+  await new Promise((resolve) => setImmediate(resolve));
+  const action = (id: string, state: ReviewedAction["state"], revision: number, extra: Partial<ReviewedAction> = {}): ReviewedAction => ({
+    id, source: { threadId: "main", environmentId: "local" }, itemId: null, revision, state, sender: "threebot",
+    content: { kind: "bot", to: { slug: "kit", name: "Kit", threadId: "work", environmentId: "local" }, text: "The private part" },
+    createdAt: "2026-11-10T10:00:00.000Z", updatedAt: "2026-11-10T10:00:00.000Z", ...extra,
+  });
+  const quiet = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+  notifier.draft(action("one", "draft", 1));
+  notifier.draft(action("two", "draft", 1));
+  for (const [state, revision] of [["draft", 2], ["sending", 3], ["failed", 4], ["draft", 5], ["sending", 6], ["sent", 7]] as const) notifier.draft(action("one", state, revision));
+  await until(() => sent.length === 3);
+  assert.deepEqual(sent.filter((item) => item.tag === "draft:one").map(({ title, body, kind, url }) => ({ title, body, kind, url })), [
+    { title: "Alpha", body: "Message to Kit is waiting for your review", kind: "waiting", url: "/?bot=alpha" },
+    { title: "Alpha", body: "Sent", kind: "resolved", url: "/?bot=alpha" },
+  ]);
+  // Presence compares the Bot's own view, so a device reading that chat is not sent it.
+  const other = sent.find((item) => item.tag === "draft:two");
+  assert.deepEqual([other.bot, other.thread, other.room], ["alpha", undefined, undefined]);
+  assert.ok(!JSON.stringify(sent).includes("private part"));
+
+  // A draft the owner saved from a message needs no notice.
+  sent.length = 0;
+  notifier.draft(action("own", "draft", 1, { itemId: "m" }));
+  notifier.draft(action("own", "sent", 3, { itemId: "m" }));
+  // Muted and hidden Bots and a snoozed chat stay quiet, and leave no closing notice behind either.
+  for (const [id, patch] of [["muted", { notifications: false }], ["hidden", { hidden: true }]] as const) {
+    Object.assign(bot, patch);
+    notifier.draft(action(id, "draft", 1));
+    notifier.draft(action(id, "declined", 2));
+    await quiet();
+    Object.assign(bot, { notifications: true, hidden: false });
+  }
+  const snooze = (snoozedUntil: string | null) => handler({ kind: "thread.updated", thread: { id: "main", projectId: "project", status: "idle", pendingRuntimeRequest: null, snoozedUntil } });
+  snooze("2026-11-10T12:00:00.000Z");
+  notifier.draft(action("snoozed", "draft", 1));
+  await quiet();
+  snooze(null);
+  assert.equal(sent.length, 0);
+
+  // Muted, or in a new conversation, after it was announced: the notice still closes.
+  notifier.draft(action("late", "draft", 1));
+  await until(() => sent.length === 1);
+  Object.assign(bot, { notifications: false, mainThreadId: "moved" });
+  notifier.draft(action("late", "declined", 2));
+  await until(() => sent.length === 2);
+  assert.deepEqual(sent.map((item) => [item.tag, item.kind, item.body]), [["draft:late", "waiting", "Message to Kit is waiting for your review"], ["draft:late", "resolved", "Declined"]]);
+  notifier.stop();
+});
+
+test("a known secret in a draft's recipient is masked before the name is cut", async () => {
+  const secret = "key-0123456789@example.org";
+  const sent: any[] = [];
+  const notifier = createPushNotifier({
+    connect: async () => { throw new Error("offline"); }, send: async (item) => { sent.push(item); }, log: () => {},
+    bots: async () => [{ slug: "alpha", name: "Alpha", mainThreadId: "main", notifications: true, hidden: false } as any],
+    maskText: (text) => text.replaceAll(secret, "***"),
+  });
+  notifier.draft({ id: "mail", source: { threadId: "main", environmentId: "local" }, itemId: null, revision: 1, state: "draft", sender: null,
+    content: { kind: "email", to: `${"a".repeat(56)}@example.org, ${secret}`, cc: "", subject: "News", text: "Hello" }, createdAt: "2026-11-10T10:00:00.000Z", updatedAt: "2026-11-10T10:00:00.000Z" });
+  await until(() => sent.length === 1);
+  assert.ok(!sent[0].body.includes("key-"), sent[0].body);
 });
 
 test("a completion push quotes only this run's own reply", async () => {

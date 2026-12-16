@@ -2415,11 +2415,13 @@ export const en = {
   "work.idle.lastFailed": "Last run failed",
   "work.idle.lastStopped": "Last run stopped",
   "work.idle.empty": "No idle Bots.",
+  "work.draftTo": "Message to {to}",
 
   // ── push ────────────────────────────────────────────────────────────────────
   "push.bot.finished": "Finished",
   "push.bot.waiting": "Waiting for you",
   "push.bot.sideChatWaiting": "A side chat is waiting for you",
+  "push.draft.waiting": "Message to {to} is waiting for your review",
   "push.routine.title": "{bot} · {routine}",
   "push.routine.finished": "Finished",
   "push.routine.needsAttention": "Needs attention",

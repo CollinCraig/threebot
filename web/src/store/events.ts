@@ -63,9 +63,10 @@ export function startGatewayEvents(handlers: GatewayEventHandlers) {
 
     es.addEventListener("hello", () => {
       backoffMs = 1_000;
+      // The first one too: a draft proposed between the page's first read and this connection sent no event here.
+      for (const listener of draftListeners) listener();
       if (hadConnection) {
         handlers.onReconnect();
-        for (const listener of draftListeners) listener();
         for (const listener of failoverListeners) listener({});
         notifyRoutineHandoffs();
       }

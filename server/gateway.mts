@@ -453,7 +453,8 @@ setTimeout(() => void feedbackService.reconcileShipped(), 5_000).unref();
 const feedbackTools = createFeedbackTools({ service: feedbackService, log: (line) => console.log(line) });
 const feedbackRoutes = createFeedbackRoutes({ service: feedbackService, send, readBody, requireJson });
 const actions = createReviewedActions({
-  db, pool: environmentPool, listBots: botWorkspace.listBots, changed: (source) => events.emit("drafts", source),
+  db, pool: environmentPool, listBots: botWorkspace.listBots,
+  changed: (action) => { events.emit("drafts", action.source); pushNotifier.draft(action); },
 });
 const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson });
 

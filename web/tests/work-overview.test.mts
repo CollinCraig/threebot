@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Bot, Machine, ScheduledTask, Subagent, ThreadShell } from "../src/lib/types.ts";
-import { compareWork, idleBots, isoDuration, isRecentWork, needsYouCount, nextFailureExpiry, observableBot, recentWork, routineWorkRoots, runMinutes, sameLocalDay, workOwner, workRoots, workState, WORK_DAY, type WorkRow } from "../src/lib/workOverview.ts";
+import { compareWork, draftRows, idleBots, isoDuration, isRecentWork, needsYouCount, nextFailureExpiry, observableBot, recentWork, routineWorkRoots, runMinutes, sameLocalDay, workOwner, workRoots, workState, WORK_DAY, type WorkRow } from "../src/lib/workOverview.ts";
 
 const at = "2026-11-28T12:00:00.000Z";
 const model = { instanceId: "fixture", model: "fixture" };
@@ -280,4 +280,23 @@ test("the next unseen failure to leave Needs you is a day after the earliest one
     row("late", { group: "needs", status: "Failed", request: null, at: late }),
     row("early", { group: "needs", status: "Failed", request: null, at: early }),
   ]), Date.parse(early) + WORK_DAY);
+});
+
+test("a Bot's proposed draft is a Needs you row while its chat can show it", () => {
+  const bot = (slug: string, mainThreadId: string, overrides: Partial<Bot> = {}): Bot => ({ slug, name: slug, shape: "sphere", color: "blue", mainThreadId, projectId: slug, adopted: true, workspaceRoot: "/sample", label: "", section: null, pinned: false, hidden: false, primary: false, notifications: true, createdAt: at, ...overrides });
+  const alpha = bot("alpha", "main"), muted = bot("muted", "quiet", { hidden: true, notifications: false }), remote = bot("remote", "main", { activeEnvironmentId: "other" });
+  const chatOf = (b: Bot) => ({ threadId: b.mainThreadId!, environmentId: b.activeEnvironmentId ?? "local" });
+  const draft = (id: string, threadId: string, environmentId = "local", state: "draft" | "failed" | "sending" = "draft", createdAt = at) => ({ id, source: { threadId, environmentId }, state, to: "Kit", createdAt });
+  const rows = draftRows([draft("a", "main"), draft("b", "quiet", "local", "failed"), draft("c", "main", "other"), draft("gone", "old-main"), draft("moved", "main", "elsewhere")], [alpha, muted, remote], chatOf);
+  assert.deepEqual(rows.map((row) => [row.id, row.bot.slug, row.title]), [["draft:a", "alpha", "Kit"], ["draft:b", "muted", "Kit"], ["draft:c", "remote", "Kit"]]);
+  assert.equal(needsYouCount(rows), 3);
+  assert.deepEqual(draftRows([draft("a", "main")], [alpha], () => null), [], "a chat without draft cards gets no row");
+
+  // It waits as long as it takes, beside the thread's own row, and its Bot is not idle meanwhile.
+  const week = Date.parse(at) + 7 * WORK_DAY;
+  assert.ok(isRecentWork(rows[0], week));
+  assert.equal(nextFailureExpiry(rows), null);
+  assert.deepEqual(idleBots([alpha, remote], rows.slice(0, 1), week).map((entry) => entry.bot.slug), ["remote"]);
+  const failure: WorkRow = { id: "main", title: "Chat", bot: alpha, inApp: true, group: "needs", status: "Failed", request: null, at: "2026-11-29T12:00:00.000Z", startedAt: null, endedAt: null };
+  assert.deepEqual([failure, ...rows].sort(compareWork)[3], failure, "drafts rank with requests, before failures");
 });
