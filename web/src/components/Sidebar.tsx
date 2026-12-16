@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import clsx from "clsx";
-import { Archive, ArrowLeftRight, Bot as BotIcon, BriefcaseBusiness, Clock, CircleCheck, ArrowUp, ArrowDown, RotateCcw, Check, ChevronDown, ChevronRight, ChevronUp, CloudDownload, Copy, Ellipsis, EyeOff, Eye, Folder, FolderInput, FolderPlus, Gauge, LayoutGrid, ListChecks, LogOut, MailOpen, PanelLeftClose, PanelLeftOpen, Paperclip, Pencil, Pin, PinOff, Plus, Search, Send, Settings as SettingsIcon, Smartphone, Sparkles, Star, Trash2, Users, WandSparkles } from "lucide-react";
+import { Archive, ArrowLeftRight, Bot as BotIcon, BriefcaseBusiness, Clock, CircleCheck, ArrowUp, ArrowDown, RotateCcw, Check, ChevronDown, ChevronRight, ChevronUp, CloudDownload, Copy, Ellipsis, EyeOff, Eye, Folder, FolderInput, FolderKanban, FolderPlus, Gauge, LayoutGrid, ListChecks, LogOut, MailOpen, PanelLeftClose, PanelLeftOpen, Paperclip, Pencil, Pin, PinOff, Plus, Search, Send, Settings as SettingsIcon, Smartphone, Sparkles, Star, Trash2, Users, WandSparkles } from "lucide-react";
 import { useWorkRows } from "./useWorkOverview";
 import { needsYouCount } from "../lib/workOverview";
 import { ProfileSwitcher } from "./ProfileSwitcher";
@@ -12,8 +12,9 @@ import { useUsagePeak } from "./useUsagePeak";
 import { openUpdates, useUpdateNotice } from "./updates";
 import { optionalView } from "./optionalView";
 import { SidebarReminders } from "./SidebarReminders";
-import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openApps, openDialog, prefetchBotThread, saveSettings, select, setDetailsOpen, setSidebarCompact, toast, updateBot, useApp, type BotStatus, openWork } from "../store";
+import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openApps, openDialog, prefetchBotThread, saveSettings, select, setDetailsOpen, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openProjects, openWork } from "../store";
 import { appendPrompt } from "../lib/chatDrafts";
+import { followBoard, isOpenTask, useBoard } from "../lib/projects";
 import { copyText } from "../lib/t3";
 import { api, signOutTarget } from "../lib/api";
 import { RoomsCompact, RoomsSection } from "./Rooms";
@@ -52,7 +53,9 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   useApp((s) => s.quietRuns);
   // A T3 card waiting in a loaded main thread lights its Bot's dot too (one string, so streaming doesn't re-render).
   useApp((s) => Object.values(s.bots).map((bot) => mainThread(bot, s)?.pendingRuntimeRequest?.id ?? "").join("\n"));
-  const selected = useApp((s) => s.page === "work" ? null : s.selected);
+  const selected = useApp((s) => s.page === "work" || s.page === "projects" ? null : s.selected);
+  // Settings → Labs → Projects: its entry sits right under Work while switched on.
+  const projectsOn = useProjectsOn();
   const settings = useApp((s) => s.settings);
   const compact = useApp((s) => s.sidebarCompact);
   const restoreToggleFocus = useRef(false);
@@ -297,6 +300,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       <div className="flex justify-center"><ProfileSwitcher /></div>
       <div className="flex justify-center"><RoundButton title={t("common.create")} aria-label={t("common.create")} aria-haspopup="menu" onClick={openCreate}><Plus size={17} /></RoundButton></div>
       <WorkRow compact current={page === "work"} />
+      {projectsOn && <ProjectsRow compact current={page === "projects"} />}
       {[pinned, ...groups.map((g) => g.bots)].filter((group) => group.length).map((group, index) => <div key={index} className="flex flex-col items-center gap-2 border-b border-line py-3 last:border-0">{group.map((bot) => {
         const status = botStatus(bot);
         const role = botRole(bot);
@@ -331,6 +335,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
 
       <div ref={list} onScroll={wide ? measureAttention : undefined} className="bot-list scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         <WorkRow large={wide} current={page === "work"} />
+        {projectsOn && !wide && <ProjectsRow current={page === "projects"} />}
         {pinned.length > 0 && (
           <div {...dropProps("pinned", { pinned: true })} className={clsx("pinned-bots flex flex-wrap gap-1 rounded-[10px] px-1 pt-1 pb-3", dropZone === "pinned" && "bg-hover")}>
             {pinned.map((b) => {
@@ -409,7 +414,13 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
 
       <SidebarReminders large={wide} suppressed={quiet} />
       {wide ? <div className="mobile-home-toolbar flex shrink-0 items-center gap-3 px-4 py-3">
-        <RoundButton className="size-11" onClick={openApps} aria-label={t("nav.apps")}><LayoutGrid size={21} /></RoundButton>
+        {projectsOn
+          // Kept together so the update notice and Create still sit where they did.
+          ? <div className="flex min-w-0 items-center gap-3">
+              <RoundButton className="size-11 shrink-0" onClick={openApps} aria-label={t("nav.apps")}><LayoutGrid size={21} /></RoundButton>
+              <ProjectsRow toolbar current={page === "projects"} />
+            </div>
+          : <RoundButton className="size-11" onClick={openApps} aria-label={t("nav.apps")}><LayoutGrid size={21} /></RoundButton>}
         <UpdateButton large className="me-auto" />
         <button className="mobile-new-bot" onClick={openCreate} aria-label={t("common.create")} aria-haspopup="menu"><Plus size={20} aria-hidden="true" /> {t("common.create")}</button>
       </div> : <AccountRow />}
@@ -426,7 +437,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   );
 }
 
-/** The way to the Projects page, with the count of open to-dos once the board has loaded. */
+/** The way to the Work page, with the count of what needs you. */
 function WorkRow({ large, compact, current }: { large?: boolean; compact?: boolean; current: boolean }) {
   const t = useT();
   const count = needsYouCount(useWorkRows());
@@ -437,6 +448,31 @@ function WorkRow({ large, compact, current }: { large?: boolean; compact?: boole
     {!compact && <span className="min-w-0 flex-1 text-[13.5px]">{t("nav.work")}</span>}
     {!compact && count > 0 && <span className="truncate rounded-full bg-attention/15 px-2.5 py-1 text-[12px] font-medium text-attention">{t("nav.needsYou")} · {count}</span>}
     {compact && count > 0 && <span className="absolute top-0 right-0 min-w-5 rounded-full bg-attention px-1 py-0.5 text-center text-[11px] font-semibold leading-4 text-app" aria-hidden="true">{count}</span>}
+  </button>;
+}
+
+/** The way to the Projects page (Settings → Labs), with the count of open to-dos once the board has loaded. */
+function ProjectsRow({ compact, toolbar, current }: { compact?: boolean; toolbar?: boolean; current: boolean }) {
+  const t = useT();
+  // Only watch the board while this entry is on screen.
+  useEffect(() => followBoard(), []);
+  const count = useBoard((s) => s.status === "ready" ? Object.values(s.items).filter(isOpenTask).length : null);
+  const props = {
+    type: "button", onClick: () => openProjects(), "aria-label": t("nav.projects"), "aria-current": current ? "page" : undefined, "data-projects-nav": "",
+    "aria-description": count === null ? t("nav.projectsDesc") : t("projects.openTodosCount", { count }),
+  } as const;
+  const badge = count !== null && count > 0 ? count : null;
+  if (toolbar) return <button {...props} className={clsx("mobile-projects inline-flex min-h-11 min-w-0 items-center gap-2 rounded-full border border-line px-3.5 text-[15px] font-medium transition-colors", current ? "bg-active" : "bg-elevated/40 hover:bg-hover")}>
+    <FolderKanban className="shrink-0" size={19} aria-hidden="true" />
+    <span className="truncate">{t("nav.projects")}</span>
+    {badge !== null && <span className="shrink-0 rounded-full bg-hover px-2 py-0.5 text-[12.5px] tabular-nums text-muted" aria-hidden="true">{badge}</span>}
+  </button>;
+  return <button {...props} title={compact ? t("nav.projects") : undefined}
+    className={clsx("relative flex min-w-0 items-center rounded-[10px] text-left transition-colors", compact ? "mt-1 size-[54px] justify-center" : "mb-1 w-full gap-3 px-2 py-[7px]", current ? "bg-active" : "hover:bg-hover")}>
+    <span className="grid size-9 shrink-0 place-items-center rounded-[12px] text-muted"><FolderKanban size={17} aria-hidden="true" /></span>
+    {!compact && <span className="min-w-0 flex-1 text-[13.5px]">{t("nav.projects")}</span>}
+    {!compact && badge !== null && <span className="shrink-0 rounded-full bg-hover px-2.5 py-1 text-[12px] tabular-nums text-muted" aria-hidden="true">{badge}</span>}
+    {compact && badge !== null && <span className="absolute top-0 right-0 min-w-5 rounded-full bg-hover px-1 py-0.5 text-center text-[11px] font-semibold leading-4 text-fg" aria-hidden="true">{badge}</span>}
   </button>;
 }
 
