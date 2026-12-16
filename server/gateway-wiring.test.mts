@@ -881,7 +881,11 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
             setTimeout(() => authStreams.get(msg.payload?.sessionId)?.send({ kind: "done", account: "dev@example.test" }), 25);
             return;
           case "mcpGateway.servers":
-            ok({ enabled: mcpGatewayEnabled, servers: [] });
+            ok({
+              enabled: mcpGatewayEnabled,
+              ...(typeof msg.payload?.projectId === "string" ? { projectId: msg.payload.projectId } : {}),
+              servers: typeof msg.payload?.projectId === "string" ? [{ name: "proj-docs", signIn: "signed-out" }] : [],
+            });
             return;
           case "server.listAcpRegistryProviders":
             ok({ providers: [{ id: "antigravity", name: "Antigravity", description: "Gemini harness", enabled: true, installed: true }] });
@@ -1032,6 +1036,10 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
       assert.deepEqual((await req("/api/t3/mcp-gateway")).json, { supported: true, enabled: false });
       assert.deepEqual((await req("/api/t3/mcp-gateway", { method: "PUT", body: JSON.stringify({ enabled: true }) })).json, { enabled: true });
       assert.equal(mcpGatewayEnabled, true);
+      const projectGw = await req("/api/mcp/gateway?projectId=project-1");
+      assert.equal(projectGw.status, 200);
+      assert.deepEqual(projectGw.json, { supported: true, enabled: true, projectId: "project-1", servers: [{ name: "proj-docs", signIn: "signed-out" }] });
+      assert.equal((await req("/api/mcp/gateway?projectId=bad%2Fid")).status, 400);
 
       const limitsRes = await req("/api/t3/usage-limits");
       assert.equal(limitsRes.json.supported, true);

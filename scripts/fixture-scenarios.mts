@@ -1035,7 +1035,7 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
       'project-gamma': { mcpServers: { printer: { enabled: true, transport: { type: 'stdio', command: 'sample-printer-mcp', args: ['--port', '7125'], env: [] } } } },
     },
   };
-  const signIns: { step: string; server: string; threadId: string }[] = [];
+  const signIns: { step: string; server: string; threadId: string; projectId?: string }[] = [];
   // The agent finishes a sign-in on its own callback page, as when the browser is on its machine:
   // here 2 s after Threebot first checks, so a test (or a screenshot) sees both states.
   const finishedByAgent = new Set<string>();
@@ -1089,14 +1089,18 @@ export function seedMcp({ projects, items, stamp }: { projects: { id: string }[]
       if (tag === 'tools.list') return { value: { mcpServers: effective(payload?.projectId), skills: [] } };
       if (tag === 'mcpGateway.serverIcons') return { value: { icons: Object.fromEntries(Object.entries(MCP_GATEWAY_ICONS).filter(([name]) => settings.mcpServers[name])) } };
       if (tag === 'mcpGateway.servers') {
-        return { value: { enabled: true, servers: Object.entries(settings.mcpServers).sort(([a], [b]) => a.localeCompare(b)).map(([name, entry]) => ({
+        const projectId = typeof payload?.projectId === 'string' ? payload.projectId : undefined;
+        const source = projectId
+          ? Object.fromEntries(Object.entries(settings.projectSettingsOverrides[projectId]?.mcpServers ?? {}).filter(([, entry]) => Boolean(entry.transport)))
+          : settings.mcpServers;
+        return { value: { enabled: true, ...(projectId ? { projectId } : {}), servers: Object.entries(source).sort(([a], [b]) => a.localeCompare(b)).map(([name, entry]) => ({
           name, summary: entry.transport?.type === 'http' ? entry.transport.url : entry.transport?.command ?? '',
           ...(MCP_GATEWAY_ICONS[name] ? { icon: MCP_GATEWAY_ICONS[name] } : {}),
           ...(entry.transport?.type !== 'http' ? { unavailable: 'runs-locally', signIn: 'no-sign-in' } : entry.enabled === false ? { unavailable: 'turned-off', signIn: 'signed-out' } : { signIn: name === 'docs' ? 'signed-in' : 'signed-out' }),
         })) } };
       }
       if (tag === 'mcpGateway.signIn.start') {
-        signIns.push({ step: 'gateway-start', server: payload.server, threadId: '' });
+        signIns.push({ step: 'gateway-start', server: payload.server, threadId: '', ...(typeof payload.projectId === 'string' ? { projectId: payload.projectId } : {}) });
         return { value: { authorizationUrl: MCP_SIGN_IN_URL } };
       }
       if (tag === 'provider.mcpSignIn.start') {
