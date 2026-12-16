@@ -2383,3 +2383,29 @@ test("review hardening: expired pointercancel ages out on pointerup, inert JSON 
     );
   });
 });
+
+test("a workspace page that paints its own colours keeps them, and a plain page gets the theme", () => {
+  const own = "<style>body{background:#0f1115;color:#f5f5f5}</style><h1>Threebot</h1>";
+  const plain = "<h1>Threebot</h1>";
+  const paint = (html: string, dark: boolean) => {
+    const win = new Window({ url: "https://workspace-page.test/library/page.html" });
+    win.document.write(themedWorkspacePage(html, dark));
+    const body = win.getComputedStyle(win.document.body);
+    const root = win.getComputedStyle(win.document.documentElement);
+    // `html` paints nothing, so whatever `body` sets reaches the whole viewport.
+    const result = { rootBackground: root.backgroundColor, background: body.backgroundColor, color: body.color };
+    win.happyDOM.close();
+    return result;
+  };
+
+  // The theme is a default: a page that sets its own dark theme stays readable on a light sheet,
+  // and its background fills the sheet rather than sitting in a white frame.
+  assert.deepEqual(paint(own, false), { rootBackground: "", background: "#0f1115", color: "#f5f5f5" });
+  assert.deepEqual(paint(own, true), { rootBackground: "", background: "#0f1115", color: "#f5f5f5" });
+  // A page that sets no colours of its own still follows Threebot's theme.
+  assert.deepEqual(paint(plain, false), { rootBackground: "", background: "#ffffff", color: "#1c1c1c" });
+  assert.deepEqual(paint(plain, true), { rootBackground: "", background: "#141414", color: "#f5f5f5" });
+  // A page that themes the document root keeps its colour, inherited by `body`.
+  assert.equal(paint("<style>:root{color:#ff0000}</style><h1>x</h1>", false).color, "#ff0000");
+  assert.equal(paint("<style>html{color:#00ff00}</style><h1>x</h1>", true).color, "#00ff00");
+});
