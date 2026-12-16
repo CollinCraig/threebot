@@ -6,6 +6,8 @@ import { loadLegacyValidator } from "../lib/objectAvatars";
 import { DRAWING_OPTIONS, drawingModel, drawingPrompt, drawingResult, drawingTitle, fixPrompt, type DrawingOption } from "../lib/avatarDrawing";
 import { rememberColor } from "../lib/recentColors";
 import { availableSections } from "../lib/sections";
+import { modelSelectionsEqual, type BotModelSyncEntry, type BotModelWriteResult } from "../lib/botModel";
+import { isTimeoutError } from "../../../shared/t3-features.mts";
 import { isLocalRoutineTask, loadRoutineAlerts, loadRoutineRuns, saveRoutineAlerts, type RoutineRecord, type RoutineRunRef } from "../lib/routineAlerts";
 import { reportedRoutineRunStatus } from "../../../shared/routine-status.mts";
 import { keepTasksOf, mergeTasks } from "../lib/remoteTasks";
@@ -397,12 +399,229 @@ export function deleteBot(slug: string) {
   });
 }
 
-export async function setBotModel(slug: string, model: ModelSelection) {
+const botModelQueues = new Map<string, Promise<void>>();
+const MODEL_WRITE_ERROR = "Couldn't change the model";
+
+function botModelKey(bot: Bot) {
+  return bot.projectId ? botScopedKey(bot, bot.projectId) : `bot:${bot.slug}`;
+}
+function botModelClient(bot: Bot) {
+  return threadClient(bot.projectId ? botScopedKey(bot, bot.projectId) : botScopedKey(bot, bot.mainThreadId ?? bot.slug));
+}
+/** One model write at a time per Bot, so Details, search, composer and failover never race. */
+function queueBotModelWrite<T>(botKey: string, operation: () => Promise<T>): Promise<T> {
+  const previous = botModelQueues.get(botKey) ?? Promise.resolve();
+  const result = previous.then(operation);
+  const settled = result.then(() => undefined, () => undefined);
+  botModelQueues.set(botKey, settled);
+  void settled.then(() => { if (botModelQueues.get(botKey) === settled) botModelQueues.delete(botKey); });
+  return result;
+}
+function setBotModelSync(botKey: string, entry: BotModelSyncEntry | null) {
+  set((s) => {
+    const botModelSync = { ...s.botModelSync };
+    if (entry) botModelSync[botKey] = entry;
+    else delete botModelSync[botKey];
+    return { botModelSync };
+  });
+}
+function partialOf(botKey: string) {
+  return get().botModelSync[botKey]?.partial ?? null;
+}
+function beginBotModelSync(botKey: string, slug: string, target: BotModelSyncEntry["target"]) {
+  const existing = get().botModelSync[botKey];
+  if (existing?.busy) return;
+  setBotModelSync(botKey, { botKey, slug, busy: true, target, partial: existing?.partial ?? null });
+}
+function finishBotModelSync(botKey: string, slug: string, partial: BotModelSyncEntry["partial"]) {
+  setBotModelSync(botKey, partial ? { botKey, slug, busy: false, target: null, partial } : null);
+}
+function modelWriteError(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  if (typeof error === "string" && error.trim()) return error;
+  return MODEL_WRITE_ERROR;
+}
+function modelStepStatus(error: unknown): "failed" | "uncertain" {
+  return isTimeoutError(error) ? "uncertain" : "failed";
+}
+function failedModelWrite(requested: ModelSelection, error: string): BotModelWriteResult {
+  return { status: "failed", requested, project: "not-attempted", mainThread: "not-attempted", retryTarget: null, error };
+}
+
+/** Updates only the default for new threads. */
+export async function setBotDefaultModel(slug: string, model: ModelSelection): Promise<BotModelWriteResult> {
   const bot = get().bots[slug];
-  if (!bot?.projectId) return;
-  const client = threadClient(botScopedKey(bot, bot.projectId));
-  await client.call("projects.mutate", { type: "project.update", commandId: uuid(), projectId: bot.projectId, defaultModelSelection: model });
-  if (bot.mainThreadId) await client.dispatch({ type: "thread.model-selection.set", threadId: bot.mainThreadId, modelSelection: model });
+  if (!bot) return failedModelWrite(model, "This Bot is no longer available");
+  if (!bot.projectId) return failedModelWrite(model, "This Bot has no project");
+  const botKey = botModelKey(bot);
+  const client = botModelClient(bot);
+  const projectId = bot.projectId;
+  beginBotModelSync(botKey, bot.slug, "project");
+  try {
+    return await queueBotModelWrite(botKey, async () => {
+      const partial = partialOf(botKey);
+      setBotModelSync(botKey, { botKey, slug: bot.slug, busy: true, target: "project", partial });
+      try {
+        await client.call("projects.mutate", { type: "project.update", commandId: uuid(), projectId, defaultModelSelection: model });
+      } catch (error) {
+        const status = modelStepStatus(error);
+        finishBotModelSync(botKey, bot.slug, partial);
+        return { status, requested: model, project: status, mainThread: "not-attempted", retryTarget: "project", error: modelWriteError(error) } satisfies BotModelWriteResult;
+      }
+      finishBotModelSync(botKey, bot.slug, null);
+      return { status: "saved", requested: model, project: "saved", mainThread: "not-attempted", retryTarget: null } satisfies BotModelWriteResult;
+    });
+  } catch (error) {
+    const status = modelStepStatus(error);
+    finishBotModelSync(botKey, bot.slug, partialOf(botKey));
+    return { status, requested: model, project: status, mainThread: "not-attempted", retryTarget: "project", error: modelWriteError(error) };
+  }
+}
+
+/** Updates only the Bot's main thread. */
+export async function setBotMainThreadModel(slug: string, model: ModelSelection): Promise<BotModelWriteResult> {
+  const bot = get().bots[slug];
+  if (!bot) return failedModelWrite(model, "This Bot is no longer available");
+  if (!bot.mainThreadId) return failedModelWrite(model, "This Bot has no main thread yet");
+  const botKey = botModelKey(bot);
+  const client = botModelClient(bot);
+  const mainThreadId = bot.mainThreadId;
+  beginBotModelSync(botKey, bot.slug, "mainThread");
+  try {
+    return await queueBotModelWrite(botKey, async () => {
+      const partial = partialOf(botKey);
+      setBotModelSync(botKey, { botKey, slug: bot.slug, busy: true, target: "mainThread", partial });
+      try {
+        await client.dispatch({ type: "thread.model-selection.set", threadId: mainThreadId, modelSelection: model });
+      } catch (error) {
+        const status = modelStepStatus(error);
+        finishBotModelSync(botKey, bot.slug, partial);
+        return { status, requested: model, project: "not-attempted", mainThread: status, retryTarget: "mainThread", error: modelWriteError(error) } satisfies BotModelWriteResult;
+      }
+      finishBotModelSync(botKey, bot.slug, null);
+      return { status: "saved", requested: model, project: "not-attempted", mainThread: "saved", retryTarget: null } satisfies BotModelWriteResult;
+    });
+  } catch (error) {
+    const status = modelStepStatus(error);
+    finishBotModelSync(botKey, bot.slug, partialOf(botKey));
+    return { status, requested: model, project: "not-attempted", mainThread: status, retryTarget: "mainThread", error: modelWriteError(error) };
+  }
+}
+
+/** Writes the default for new threads first, then the main thread. A main-thread failure stays partial. */
+export async function setBotModel(slug: string, model: ModelSelection): Promise<BotModelWriteResult> {
+  const bot = get().bots[slug];
+  if (!bot) return failedModelWrite(model, "This Bot is no longer available");
+  if (!bot.projectId) return failedModelWrite(model, "This Bot has no project");
+  const botKey = botModelKey(bot);
+  const client = botModelClient(bot);
+  const projectId = bot.projectId;
+  const mainThreadId = bot.mainThreadId;
+  beginBotModelSync(botKey, bot.slug, "both");
+  try {
+    return await queueBotModelWrite(botKey, async () => {
+      const partialBefore = partialOf(botKey);
+      setBotModelSync(botKey, { botKey, slug: bot.slug, busy: true, target: "both", partial: partialBefore });
+      try {
+        await client.call("projects.mutate", { type: "project.update", commandId: uuid(), projectId, defaultModelSelection: model });
+      } catch (error) {
+        const status = modelStepStatus(error);
+        finishBotModelSync(botKey, bot.slug, partialBefore);
+        return { status, requested: model, project: status, mainThread: "not-attempted", retryTarget: "project", error: modelWriteError(error) } satisfies BotModelWriteResult;
+      }
+      if (!mainThreadId) {
+        finishBotModelSync(botKey, bot.slug, null);
+        return { status: "saved", requested: model, project: "saved", mainThread: "not-attempted", retryTarget: null } satisfies BotModelWriteResult;
+      }
+      try {
+        await client.dispatch({ type: "thread.model-selection.set", threadId: mainThreadId, modelSelection: model });
+      } catch (error) {
+        const status = modelStepStatus(error);
+        const errorText = modelWriteError(error);
+        const partial: BotModelSyncEntry["partial"] = { requested: model, savedProject: model, retryTarget: "mainThread", error: errorText, uncertain: status === "uncertain" };
+        finishBotModelSync(botKey, bot.slug, partial);
+        return { status: "partial", requested: model, project: "saved", mainThread: status, retryTarget: "mainThread", error: errorText } satisfies BotModelWriteResult;
+      }
+      finishBotModelSync(botKey, bot.slug, null);
+      return { status: "saved", requested: model, project: "saved", mainThread: "saved", retryTarget: null } satisfies BotModelWriteResult;
+    });
+  } catch (error) {
+    const status = modelStepStatus(error);
+    finishBotModelSync(botKey, bot.slug, partialOf(botKey));
+    return { status, requested: model, project: status, mainThread: "not-attempted", retryTarget: "project", error: modelWriteError(error) };
+  }
+}
+
+/** Retries only the main-thread half of a partial update, and only while it still applies. */
+export async function retryBotModelWrite(slug: string): Promise<BotModelWriteResult | null> {
+  const initial = get().bots[slug];
+  if (!initial) return null;
+  const botKey = botModelKey(initial);
+  const initialPartial = partialOf(botKey);
+  if (!initialPartial) return null;
+  if (!get().botModelSync[botKey]?.busy) {
+    setBotModelSync(botKey, { botKey, slug: initial.slug, busy: true, target: "mainThread", partial: initialPartial });
+  }
+  try {
+    return await queueBotModelWrite(botKey, async () => {
+      const bot = get().bots[slug] ?? initial;
+      const partial = partialOf(botKey);
+      if (!partial) {
+        if (get().botModelSync[botKey]?.busy) setBotModelSync(botKey, null);
+        return null;
+      }
+      if (!bot.projectId) {
+        finishBotModelSync(botKey, bot.slug, null);
+        return { status: "failed", requested: partial.requested, project: "not-attempted", mainThread: "not-attempted", retryTarget: null, error: "This Bot has no project" };
+      }
+      const mainKey = bot.mainThreadId ? botScopedKey(bot, bot.mainThreadId) : null;
+      const currentSelection = mainKey ? get().threads[mainKey]?.modelSelection : undefined;
+      if (currentSelection && modelSelectionsEqual(currentSelection, partial.requested)) {
+        finishBotModelSync(botKey, bot.slug, null);
+        return { status: "saved", requested: partial.requested, project: "saved", mainThread: "saved", retryTarget: null };
+      }
+      const project = botProject(bot);
+      if (project) {
+        const currentDefault = project.defaultModelSelection;
+        if (currentDefault == null || !modelSelectionsEqual(currentDefault, partial.savedProject)) {
+          finishBotModelSync(botKey, bot.slug, null);
+          return { status: "failed", requested: partial.requested, project: "not-attempted", mainThread: "not-attempted", retryTarget: null, error: "New threads changed to a different model." };
+        }
+      }
+      if (!bot.mainThreadId) {
+        finishBotModelSync(botKey, bot.slug, null);
+        return { status: "saved", requested: partial.requested, project: "saved", mainThread: "not-attempted", retryTarget: null };
+      }
+      setBotModelSync(botKey, { botKey, slug: bot.slug, busy: true, target: "mainThread", partial });
+      try {
+        await botModelClient(bot).dispatch({ type: "thread.model-selection.set", threadId: bot.mainThreadId, modelSelection: partial.requested });
+      } catch (error) {
+        const status = modelStepStatus(error);
+        const errorText = modelWriteError(error);
+        const nextPartial: BotModelSyncEntry["partial"] = { ...partial, error: errorText, uncertain: status === "uncertain" };
+        finishBotModelSync(botKey, bot.slug, nextPartial);
+        return { status: "partial", requested: partial.requested, project: "saved", mainThread: status, retryTarget: "mainThread", error: errorText };
+      }
+      finishBotModelSync(botKey, bot.slug, null);
+      return { status: "saved", requested: partial.requested, project: "saved", mainThread: "saved", retryTarget: null };
+    });
+  } catch (error) {
+    const status = modelStepStatus(error);
+    const partial = partialOf(botKey) ?? initialPartial;
+    const errorText = modelWriteError(error);
+    finishBotModelSync(botKey, initial.slug, { ...partial, error: errorText, uncertain: status === "uncertain" });
+    return { status: "partial", requested: partial.requested, project: "saved", mainThread: status, retryTarget: "mainThread", error: errorText };
+  }
+}
+
+/** Discards the partial-update warning without changing either model. */
+export function dismissBotModelSync(slug: string) {
+  const bot = get().bots[slug];
+  if (!bot) return;
+  const botKey = botModelKey(bot);
+  const entry = get().botModelSync[botKey];
+  if (!entry) return;
+  setBotModelSync(botKey, entry.busy ? { ...entry, partial: null } : null);
 }
 
 // ---------- avatar drawing & model helpers ----------

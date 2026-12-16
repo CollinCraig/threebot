@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { columnWidth, MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import { writeBoot, type CachedBoot } from "../lib/threadCache";
 import type { RoomSummary, RoomView } from "../lib/rooms";
+import type { BotModelSyncEntry } from "../lib/botModel";
 import type { RoutineRecord, RoutineRunRef } from "../lib/routineAlerts";
 import type { PendingDraft } from "../../../shared/reviewed-actions.mts";
 import type { VaultItem } from "../lib/vault";
@@ -96,6 +97,8 @@ export type State = {
   settingsConfirmed: boolean;
   bots: Record<string, Bot>;
   historicalBots: Record<string, Bot>;
+  /** Transient model-write progress and retry state per Bot project; never the source of displayed models. */
+  botModelSync: Record<string, BotModelSyncEntry>;
   projects: Record<string, ProjectShell>;
   threads: Record<string, ThreadShell>;
   /** Roster lines from the gateway, cached here so home paints before it answers. */
@@ -187,6 +190,7 @@ export const useApp = create<State>(() => ({
   settingsConfirmed: false,
   bots: {},
   historicalBots: {},
+  botModelSync: {},
   projects: {},
   threads: {},
   previews: loadPreviews(),
