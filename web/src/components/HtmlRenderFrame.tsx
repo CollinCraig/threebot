@@ -10,14 +10,15 @@ import {
   HTML_RENDER_MAX_FIT_HEIGHT,
   HTML_RENDER_SANDBOX,
   measuredContentHeights,
-  openHtmlRenderLink,
   parseHtmlRenderMessage,
+  scrollHtmlRenderFrameTo,
   resolveInitialRenderHeight,
   type HtmlRenderThemeTokens,
   type LruHeightCache,
   type WidthHeightBreakpoint,
 } from "../lib/htmlRenderProtocol";
 import { useHtmlRenderTheme } from "../lib/useHtmlRenderTheme";
+import { useHtmlRenderLinks } from "./HtmlRenderLinkPrompt";
 import { globalShortcutsActive, useGlobalShortcutsActive } from "../lib/shortcuts";
 import "./HtmlRender.css";
 
@@ -78,7 +79,8 @@ export type HtmlRenderFrameProps = {
  * - Resolves width-breakpoint heights via `ResizeObserver` and persists measured heights in an LRU cache
  *   (auto-fit up to `20,000px`) to prevent double scrollbars and layout jumps on remount.
  * - Pushes live Threebot theme updates via `postMessage` without rebuilding `srcDoc` or wiping state.
- * - Enforces strict `sandbox="allow-scripts"` and inline CSP; external links open in a new tab through the host.
+ * - Enforces strict `sandbox="allow-scripts"` and inline CSP; external links open in a new tab through the host
+ *   (`useHtmlRenderLinks`), and in-page anchors scroll the page to their target.
  */
 export function HtmlRenderFrame({
   html,
@@ -144,6 +146,14 @@ export function HtmlRenderFrame({
     [html, instanceId, opaqueBackground],
   );
 
+  // A link prompt belongs to one document: a new `html` (so `srcDoc`) or `cacheKey`, or a reload, drops it.
+  const linkResetKey = useMemo(() => ({ srcDoc, cacheKey }), [srcDoc, cacheKey]);
+  const { openLink, clearPrompt: clearLinkPrompt, prompt: linkPrompt } = useHtmlRenderLinks(iframeRef, {
+    resetKey: linkResetKey,
+  });
+  const openLinkRef = useRef(openLink);
+  openLinkRef.current = openLink;
+
   const pushTheme = (tokens: HtmlRenderThemeTokens, forwardCommandPaletteShortcut = shortcutsActiveRef.current) => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
@@ -202,7 +212,11 @@ export function HtmlRenderFrame({
       const parsed = parseHtmlRenderMessage(event, iframeRef.current?.contentWindow, instanceId);
       if (!parsed) return;
       if (parsed.kind === "open-link") {
-        openHtmlRenderLink(iframeRef.current, parsed);
+        openLinkRef.current(parsed);
+        return;
+      }
+      if (parsed.kind === "scroll") {
+        scrollHtmlRenderFrameTo(iframeRef.current, parsed.top);
         return;
       }
       if (parsed.kind === "ready") {
@@ -253,7 +267,10 @@ export function HtmlRenderFrame({
           srcDoc={srcDoc}
           title={safeTitle}
           sandbox={HTML_RENDER_SANDBOX}
-          onLoad={() => pushTheme(activeThemeRef.current)}
+          onLoad={() => {
+            clearLinkPrompt();
+            pushTheme(activeThemeRef.current);
+          }}
           style={{ height }}
         />
       </div>
@@ -269,6 +286,7 @@ export function HtmlRenderFrame({
           <Maximize2 size={15} aria-hidden="true" />
         </button>
       )}
+      {linkPrompt}
       {statusText !== undefined && (
         <span role="status" className={clsx("html-render-frame-status", statusClassName)}>
           {statusText || null}

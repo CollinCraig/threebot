@@ -8,12 +8,14 @@ import "./styles/theme-grokbot.css";
 import { applyCorners } from "./lib/corners";
 import { keepFullscreen } from "./lib/fullscreen";
 import { trackAppViewport } from "./lib/appViewport";
+import { installHtmlRenderLinkGuard } from "./lib/htmlRenderLinkGuard";
 import { installNativeAndroidShare } from "./lib/nativeShare";
 import { ensurePushSubscription, startPushPresence } from "./lib/push";
 import { openAppLink, openDialog, useApp, watchedView } from "./store";
 
 applyCorners();
 trackAppViewport();
+installHtmlRenderLinkGuard(window);
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <I18nProvider>
