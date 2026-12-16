@@ -377,12 +377,17 @@ function cleanStoredGroup(raw: unknown): HandoffGroup | null {
   return group;
 }
 
-/** A group as it may leave the gateway: no lifecycle ids, no command id or dispatched text. */
+/**
+ * A group as it may leave the gateway: no lifecycle ids, no command id or dispatched text, and no
+ * request id of a wake that isn't confirmed: only a recipient that got the message knows it, and it
+ * is what lets that recipient answer (see replyRoutineHandoff).
+ */
 export function publicHandoff(group: HandoffGroup) {
-  const { originInstance: _o, recipientInstance: _r, pendingDelivery, ...rest } = group;
+  const { originInstance: _o, recipientInstance: _r, pendingDelivery, events, ...rest } = group;
   return {
     ...rest,
-    ...(pendingDelivery ? { pendingDelivery: { requestId: pendingDelivery.requestId, evidenceRev: pendingDelivery.evidenceRev, createdAt: pendingDelivery.createdAt, attempts: pendingDelivery.attempts } } : {}),
+    events: events.map(({ requestId, ...event }) => (event.kind === "failed" ? event : { ...event, ...(requestId ? { requestId } : {}) })),
+    ...(pendingDelivery ? { pendingDelivery: { evidenceRev: pendingDelivery.evidenceRev, createdAt: pendingDelivery.createdAt, attempts: pendingDelivery.attempts } } : {}),
   };
 }
 export type PublicHandoff = ReturnType<typeof publicHandoff>;
@@ -476,9 +481,10 @@ export function createRoutineHandoffStore({
   /**
    * Make the groups fit `budget` bytes: trim the timelines of the least recently updated groups first
    * (revisions, the last request and answer, and pending deliveries are never touched), then drop the
-   * least recently updated groups that have no delivery in flight. `keep` is never dropped.
+   * least recently updated groups that have no delivery in flight. `keep` is never dropped. With
+   * `lastResort` (committing a delivery's outcome) timelines may then shrink to their newest event.
    */
-  function fit(groups: HandoffGroup[], keep: ReadonlySet<string>, budget: number): HandoffGroup[] {
+  function fit(groups: HandoffGroup[], keep: ReadonlySet<string>, budget: number, lastResort = false): HandoffGroup[] {
     let kept = [...groups].sort((a, b) => age(b) - age(a));
     const evictable = () => kept.filter((group) => !keep.has(group.id) && !group.pendingDelivery).sort((a, b) => age(a) - age(b));
     while (kept.length > maxGroups) {
@@ -493,8 +499,10 @@ export function createRoutineHandoffStore({
         kept = kept.map((group) => (group === long ? { ...group, events: group.events.slice(-HANDOFF_LIMITS.compactEvents) } : group));
       } else {
         const oldest = evictable()[0];
-        if (!oldest) throw new Error("The routine handoffs ledger is full.");
-        kept = kept.filter((group) => group !== oldest);
+        const trimmable = lastResort ? [...kept].filter((group) => group.events.length > 1).sort((a, b) => age(a) - age(b))[0] : undefined;
+        if (oldest) kept = kept.filter((group) => group !== oldest);
+        else if (trimmable) kept = kept.map((group) => (group === trimmable ? { ...group, events: group.events.slice(-1) } : group));
+        else throw new Error("The routine handoffs ledger is full.");
       }
       size = byteSize(kept);
     }
@@ -544,8 +552,9 @@ export function createRoutineHandoffStore({
 
   /**
    * Read-modify-write under the ledger's lock. A corrupt ledger is moved aside (never silently
-   * overwritten). `reserve` keeps headroom free (before a dispatch); without it the write may use
-   * the whole budget, so committing a delivery's outcome can always be saved.
+   * overwritten). `reserve` keeps headroom free: every write except committing a delivery's outcome
+   * passes it, so only those commits may use the whole budget (and trim timelines to their newest
+   * event as a last resort), and a delivery that reached T3 can always be recorded.
    */
   async function mutate<T>(
     change: (groups: HandoffGroup[]) => { groups: HandoffGroup[]; result: T; keep?: string[] } | null,
@@ -563,7 +572,7 @@ export function createRoutineHandoffStore({
       }
       const next = change(groups);
       if (!next) return { changed: false as const, value: null };
-      await writeRaw(fit(next.groups, new Set(next.keep ?? []), reserve ? maxFileBytes - headroom : maxFileBytes));
+      await writeRaw(fit(next.groups, new Set(next.keep ?? []), reserve ? maxFileBytes - headroom : maxFileBytes, !reserve));
       return { changed: true as const, value: next.result };
     });
     if (result.changed) {
@@ -704,8 +713,18 @@ export function buildHandoffMessage({
 }
 
 export type SendOptions = TextGuard & {
-  /** Re-checked before saving the pending wake and before dispatching it: both Bots are still the ones checked. */
+  /**
+   * Both Bots are still the incarnations checked (not deleted or replaced). Synchronous, because it is
+   * also checked inside the ledger's lock just before every write: a Bot deleted meanwhile has had its
+   * groups forgotten, and they must never be written back (a pending wake would never be evicted).
+   */
   stillCurrent?: () => boolean;
+  /**
+   * The recipient can still be woken at this target: both Bots still run here, and the recipient's
+   * conversation and machine are unchanged (a Bot can move without a new incarnation). Checked after
+   * every wait, before the pending wake is saved and again right before dispatch.
+   */
+  stillDeliverable?: () => Promise<boolean>;
 };
 
 /**
@@ -735,6 +754,8 @@ export async function sendRoutineHandoff(
   if (!ENVIRONMENT_ID.test(target.threadId) || !ENVIRONMENT_ID.test(target.environmentId)) throw new HandoffValidationError("The recipient has no conversation to deliver to.");
   const id = handoffGroupId(originSlug, routineId, key, recipientSlug);
   const current = () => options.stillCurrent?.() ?? true;
+  const deliverable = async () => (options.stillDeliverable ? options.stillDeliverable().catch(() => false) : true);
+  const moved = () => new HandoffNotFoundError("The other Bot moved to another machine or conversation while this was being sent. Nothing was sent; send again.");
 
   return store.withGroupLock(id, async () => {
     const stored = (await store.all()).find((group) => group.id === id) ?? null;
@@ -752,10 +773,15 @@ export async function sendRoutineHandoff(
       if (input.routineEnvironmentId) group.routineEnvironmentId = input.routineEnvironmentId;
       return { group, at };
     };
-    const save = async (group: HandoffGroup, reserve = false) => {
+    // Every write but a delivery's outcome keeps headroom free (see the store's `mutate`).
+    const save = async (group: HandoffGroup, { commit = false } = {}) => {
       // A Bot deleted meanwhile had its groups forgotten: never write them back for the old incarnation.
+      // Checked again under the ledger's lock, where a deletion can't slip in between check and write.
       if (!current()) return group;
-      await store.mutate((groups) => ({ groups: [...groups.filter((entry) => entry.id !== id), group], result: true, keep: [id] }), { reserve });
+      await store.mutate(
+        (groups) => (current() ? { groups: [...groups.filter((entry) => entry.id !== id), group], result: true, keep: [id] } : null),
+        { reserve: !commit },
+      );
       return group;
     };
 
@@ -794,6 +820,7 @@ export async function sendRoutineHandoff(
 
     // The wake: reuse the unconfirmed one for this evidence (same command id, same payload), or start a new one.
     if (!current()) throw new HandoffNotFoundError("One of these Bots was just deleted or replaced. Nothing was sent.");
+    if (!(await deliverable())) throw moved();
     const { group: before } = start();
     const pending: PendingDelivery = retry
       ? { ...retry, attempts: retry.attempts + 1 }
@@ -805,8 +832,15 @@ export async function sendRoutineHandoff(
       })();
     before.pendingDelivery = pending;
     // Saved with headroom kept free, so the outcome below always fits.
-    await save(before, true);
+    await save(before);
     if (!current()) throw new HandoffNotFoundError("One of these Bots was just deleted or replaced. Nothing was sent.");
+    if (!(await deliverable())) {
+      // Never dispatched: a new wake is withdrawn; a retried one stays as it was.
+      if (retry) before.pendingDelivery = retry;
+      else delete before.pendingDelivery;
+      await save(before);
+      throw moved();
+    }
 
     let outcome: DeliveryOutcome;
     try {
@@ -828,14 +862,14 @@ export async function sendRoutineHandoff(
       delete group.pendingDelivery;
       delete group.lastFailure;
       store.pushEvent(group, { at, kind: "woke", evidenceRev: pending.evidenceRev, requestId: pending.requestId, text: preview(pending.message), ...(pending.changeSummary ? { changeSummary: pending.changeSummary } : {}) });
-      return { action: "woke", woke: true, requestId: pending.requestId, retried: Boolean(retry), priorContextIncluded: Boolean(existing?.lastAsked || existing?.lastAnswer || existing?.lastRecorded), handoff: await save(group) };
+      return { action: "woke", woke: true, requestId: pending.requestId, retried: Boolean(retry), priorContextIncluded: Boolean(existing?.lastAsked || existing?.lastAnswer || existing?.lastRecorded), handoff: await save(group, { commit: true }) };
     }
     // Not delivered: the woken revision stays what it was. A refusal is final for this command id (a
     // later send starts a new one); an unconfirmed send keeps its pending wake so a retry reuses it.
     if (outcome.state === "refused") delete group.pendingDelivery;
     group.lastFailure = { at, evidenceRev: pending.evidenceRev, reason: outcome.state };
     store.pushEvent(group, { at, kind: "failed", evidenceRev: pending.evidenceRev, requestId: pending.requestId, reason: outcome.state });
-    return { action: "not_delivered", woke: false, reason: outcome.state, requestId: pending.requestId, handoff: await save(group) };
+    return { action: "not_delivered", woke: false, reason: outcome.state, requestId: pending.requestId, handoff: await save(group, { commit: true }) };
   });
 }
 
@@ -854,6 +888,10 @@ export type ReplyHandoffInput = {
  * recipient may answer: anyone else (the sender included) gets the same "not found" as for a group
  * that doesn't exist, so ids can't be probed. A record-only update has no request and can't be answered.
  * A late answer to an older request is kept in the timeline but never covers the latest one.
+ *
+ * An answer to the unconfirmed wake's request id proves T3 delivered it (the id is only in the
+ * delivered message, never in any list): the wake is recorded as woken and answered in one write, so
+ * a lost receipt can't leave the handoff waiting for an answer T3 will never re-deliver.
  */
 export async function replyRoutineHandoff(
   store: HandoffStore,
@@ -882,14 +920,30 @@ export async function replyRoutineHandoff(
       const found = groups.find((group) => group.id === id);
       if (!found || found.recipientBotSlug !== recipientSlug || !isLive(found)) return null;
       if (found.recipientInstance && recipient.instance && found.recipientInstance !== recipient.instance) return null;
-      const target = requestId ?? found.latestRequestId;
+      const group = structuredClone(found);
+      const at = store.stamp();
+      const pending = group.pendingDelivery;
+      if (requestId && pending && pending.requestId === requestId) {
+        group.lastAsked = pending.message;
+        group.lastAskedAt = at;
+        group.lastWokeRev = pending.evidenceRev;
+        group.lastWokeAt = at;
+        group.latestRequestId = pending.requestId;
+        group.lastEvidenceRev = pending.evidenceRev;
+        if (pending.changeSummary) group.lastChangeSummary = pending.changeSummary;
+        else delete group.lastChangeSummary;
+        delete group.pendingDelivery;
+        delete group.lastFailure;
+        store.pushEvent(group, { at, kind: "woke", evidenceRev: pending.evidenceRev, requestId: pending.requestId, text: preview(pending.message), ...(pending.changeSummary ? { changeSummary: pending.changeSummary } : {}) });
+      }
+      const target = requestId ?? group.latestRequestId;
       if (!target) {
         failure = new HandoffNotFoundError("Nothing to answer: no request in this handoff has woken you (record-only updates need no answer).");
         return null;
       }
-      const answeredRev = target === found.latestRequestId
-        ? found.lastWokeRev
-        : found.events.find((event) => event.kind === "woke" && event.requestId === target)?.evidenceRev;
+      const answeredRev = target === group.latestRequestId
+        ? group.lastWokeRev
+        : group.events.find((event) => event.kind === "woke" && event.requestId === target)?.evidenceRev;
       if (!answeredRev) {
         failure = new HandoffNotFoundError("That requestId isn't one of this handoff's recent requests. Use the requestId from the message.");
         return null;
@@ -898,8 +952,6 @@ export async function replyRoutineHandoff(
         failure = new HandoffValidationError(`Request ${target} was about evidence ${answeredRev}, not ${claimedRev}.`);
         return null;
       }
-      const group = structuredClone(found);
-      const at = store.stamp();
       // A late answer to an older request never makes the latest one look answered.
       const supersededByLatest = target !== group.latestRequestId && group.answeredRequestId === group.latestRequestId;
       if (!supersededByLatest) {
@@ -910,7 +962,7 @@ export async function replyRoutineHandoff(
       }
       store.pushEvent(group, { at, kind: "answered", evidenceRev: answeredRev, requestId: target, text: preview(answer) });
       return { groups: [...groups.filter((entry) => entry.id !== id), group], result: group, keep: [id] };
-    });
+    }, { reserve: true });
     if (failure) throw failure;
     if (!updated) throw new HandoffNotFoundError("No handoff sent to you matches that. Check routine_handoff_list with role \"recipient\".");
     return updated;

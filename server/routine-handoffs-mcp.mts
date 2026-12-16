@@ -265,6 +265,11 @@ export function createRoutineHandoffTools({
           // replaced meanwhile (its slug reused) never gets a delivery meant for the old one.
           const origin = identity(me);
           const to = identity(recipient);
+          // Where both are now: the wake goes to this conversation on this machine, or nowhere.
+          const machineOf = (bot: HandoffBotRecord) => bot.activeEnvironmentId ?? bot.environmentId ?? "local";
+          const environmentId = machineOf(recipient);
+          const senderMachine = machineOf(me);
+          const threadId = recipient.mainThreadId;
           // One ledger per gateway: a Bot on another machine would answer into a different one.
           if (!(await hostedHere(me))) return toolError(`Routine handoffs aren't available here: you run on another machine than this Threebot gateway. ${SAME_GATEWAY}`);
           if (!(await hostedHere(recipient))) return toolError(`${recipient.name} runs on another machine, so a routine handoff can't track its answer. ${SAME_GATEWAY}`);
@@ -279,10 +284,9 @@ export function createRoutineHandoffTools({
           if (check.state === "missing") return toolError(`No routine with id ${routineId} on this machine. Pass your routine's id from list_scheduled_tasks.`);
           if (check.state === "ambiguous") return toolError("This routine could belong to more than one Bot. Ask the user to link it to you in your Details → Routines, then send again.");
           if (check.state === "foreign") return toolError("That routine isn't yours. Send handoffs only from your own routines.");
-          const environmentId = recipient.activeEnvironmentId ?? recipient.environmentId ?? "local";
           const result = await sendRoutineHandoff(
             store,
-            { origin, recipient: to, target: { threadId: recipient.mainThreadId, environmentId } },
+            { origin, recipient: to, target: { threadId, environmentId } },
             {
               routineId,
               routineTitle: check.title ?? args.routineTitle,
@@ -293,11 +297,21 @@ export function createRoutineHandoffTools({
               changeSummary: args.changeSummary,
               mode: args.mode,
             },
-            (text, commandId) => deliver({ sender: me, recipient, target: { threadId: recipient.mainThreadId!, environmentId }, text, commandId }),
+            (text, commandId) => deliver({ sender: me, recipient, target: { threadId, environmentId }, text, commandId }),
             {
               ...guard,
               // Either Bot deleted or replaced while T3 was being asked: never deliver for the old one.
               stillCurrent: () => instanceOf?.(me.slug) === origin.instance && instanceOf?.(recipient.slug) === to.instance,
+              // A Bot moved (or failed over) keeps its incarnation: re-read where both are now, so a wake
+              // never goes to a conversation or machine the recipient has left.
+              stillDeliverable: async () => {
+                const now = await listBots();
+                const sender = now.find((bot) => bot.slug === me.slug);
+                const target = now.find((bot) => bot.slug === recipient.slug);
+                if (!sender || !target) return false;
+                if (machineOf(sender) !== senderMachine || machineOf(target) !== environmentId || target.mainThreadId !== threadId) return false;
+                return (await hostedHere(sender)) && (await hostedHere(target));
+              },
             },
           );
           const details = {
@@ -306,7 +320,8 @@ export function createRoutineHandoffTools({
             key: result.handoff.key,
             evidenceRev: result.handoff.events.at(-1)?.evidenceRev ?? null,
             mode: args.mode ?? "wake_if_changed",
-            ...("requestId" in result ? { requestId: result.requestId } : {}),
+            // An unconfirmed wake's request id stays in the delivered message only (see publicHandoff).
+            ...(result.action === "woke" ? { requestId: result.requestId } : {}),
           };
           // Activity stays bounded: unchanged skips aren't audited (the handoff counts them), a repeated
           // record-only update is audited once, and an unconfirmed retry only on its first attempt.

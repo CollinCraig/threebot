@@ -41,7 +41,7 @@ export type RoutineHandoff = {
   lastWokeAt?: string;
   routineEnvironmentId?: string;
   /** A wake saved but not yet confirmed by T3 (an unconfirmed delivery waiting for its retry). */
-  pendingDelivery?: { requestId: string; evidenceRev: string; createdAt: string; attempts: number };
+  pendingDelivery?: { evidenceRev: string; createdAt: string; attempts: number };
   lastUpdatedAt: string;
   lastFailure?: { at: string; evidenceRev: string; reason: "refused" | "unconfirmed" };
   counts: Record<HandoffEventKind, number>;

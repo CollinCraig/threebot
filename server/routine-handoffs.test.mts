@@ -505,3 +505,123 @@ test("a full ledger makes room before dispatch, so the commit after a delivery a
   }
   assert.equal(committed, 5);
 });
+
+test("round 2 / P1: a recipient that moves before dispatch is never woken at its old conversation", async (t) => {
+  const { store } = await makeStore(t);
+  const { sent, deliver } = recorder();
+  // Moved before the pending wake is saved: nothing is saved or sent.
+  await assert.rejects(
+    () => sendRoutineHandoff(store, pair(), { ...base, evidenceRev: "rev-1" }, deliver, { stillDeliverable: async () => false }),
+    /moved to another machine or conversation/u,
+  );
+  assert.equal(sent.length, 0);
+  assert.deepEqual(await store.all(), []);
+  // Moved between saving the pending wake and dispatching it: the new wake is withdrawn.
+  let checks = 0;
+  await assert.rejects(
+    () => sendRoutineHandoff(store, pair(), { ...base, evidenceRev: "rev-1" }, deliver, { stillDeliverable: async () => ++checks < 2 }),
+    /moved/u,
+  );
+  assert.equal(sent.length, 0);
+  assert.equal((await store.all())[0]?.pendingDelivery, undefined, "no wake is left pending for the old conversation");
+  // A failing check counts as moved.
+  await assert.rejects(
+    () => sendRoutineHandoff(store, pair(), { ...base, evidenceRev: "rev-1" }, deliver, { stillDeliverable: async () => { throw new Error("T3 down"); } }),
+    /moved/u,
+  );
+  assert.equal(sent.length, 0);
+});
+
+test("round 2 / P2: a Bot deleted between the check and the write never gets its pending wake written back", async (t) => {
+  const { store } = await makeStore(t);
+  let deleted = false;
+  let armed = false;
+  // A store whose next write is preceded by the Bot's deletion: the instance rotates, then its groups are forgotten.
+  const racing = {
+    ...store,
+    mutate: (async (change, options) => {
+      if (armed) {
+        armed = false;
+        deleted = true;
+        await store.forgetBot("ledger");
+      }
+      return store.mutate(change, options);
+    }) as typeof store.mutate,
+  };
+  const result = await sendRoutineHandoff(racing, pair(), { ...base, evidenceRev: "rev-1" }, async () => {
+    armed = true;
+    return { state: "unconfirmed" };
+  }, { stillCurrent: () => !deleted });
+  assert.equal(result.action, "not_delivered");
+  assert.deepEqual(await store.all(), [], "no zombie pending wake for the deleted Bot");
+});
+
+test("round 2 / P2: writes made while a delivery is in flight leave room to commit its outcome", async (t) => {
+  const maxFileBytes = 24 * 1024;
+  const headroom = maxFileBytes / 8;
+  const { store } = await makeStore(t, { maxFileBytes });
+  // Groups with a wake in flight are never evicted.
+  for (let index = 0; index < 4; index += 1) {
+    await sendRoutineHandoff(store, pair(), { ...base, key: `pending-${index}`, evidenceRev: "p", message: "m".repeat(800) }, recorder({ state: "unconfirmed" }).deliver);
+  }
+  let filled = 0;
+  const result = await sendRoutineHandoff(store, pair(), { ...base, key: "inflight", evidenceRev: "r", message: "q".repeat(800) }, async () => {
+    // While T3 is being asked, other runs record updates on the same non-evictable groups until
+    // nothing more fits (greedy: big updates first, then ever smaller ones).
+    for (let round = 0; round < 40; round += 1) {
+      let progress = false;
+      for (let index = 0; index < 4; index += 1) {
+        for (let size = 3000; size >= 8; size = Math.floor(size / 2)) {
+          try {
+            await sendRoutineHandoff(store, pair(), { ...base, key: `pending-${index}`, evidenceRev: `u-${round}-${size}`, message: "u".repeat(size), mode: "record_only" }, recorder().deliver);
+            filled += 1;
+            progress = true;
+            break;
+          } catch (error) {
+            assert.match(String(error), /ledger is full/u);
+          }
+        }
+      }
+      if (!progress) break;
+    }
+    assert.ok((await stat(store.file)).size <= maxFileBytes - headroom, "every non-commit write keeps the headroom free");
+    return { state: "unconfirmed" };
+  });
+  assert.ok(filled > 0);
+  assert.equal(result.action, "not_delivered", "the outcome is committed, not lost to a full ledger");
+  assert.equal((await store.all()).find((group) => group.key === "inflight")?.pendingDelivery?.attempts, 1);
+  assert.ok((await stat(store.file)).size <= maxFileBytes);
+});
+
+test("round 2 / P2: answering an unconfirmed wake's request records it as woken and answered", async (t) => {
+  const { store } = await makeStore(t);
+  const lost = recorder({ state: "unconfirmed" });
+  // T3 accepted the message and woke the recipient, but the receipt was lost.
+  const failed = await sendRoutineHandoff(store, pair(), { ...base, evidenceRev: "rev-1", changeSummary: "New invoice" }, lost.deliver);
+  assert.equal(failed.action, "not_delivered");
+  const r1 = requestIdIn(lost.sent[0]!.text)!;
+  // Nobody can read the unconfirmed request id from the ledger's public view.
+  const listed = JSON.stringify(publicHandoff((await store.all())[0]!));
+  assert.ok(!listed.includes(r1), "the pending request id isn't exposed");
+  assert.match(listed, /"pendingDelivery":\{"evidenceRev":"rev-1"/u);
+  // Without the id there is nothing to answer yet.
+  await assert.rejects(() => replyRoutineHandoff(store, ledger, { handoffId: failed.handoff.id, answer: "x" }, () => null), /Nothing to answer/u);
+  // The recipient answers with the id from the message it received.
+  const answered = await replyRoutineHandoff(store, ledger, { handoffId: failed.handoff.id, requestId: r1, answer: "Approved." }, () => null);
+  assert.equal(answered.pendingDelivery, undefined);
+  assert.equal(answered.lastFailure, undefined);
+  assert.equal(answered.latestRequestId, r1);
+  assert.equal(answered.lastWokeRev, "rev-1");
+  assert.equal(answered.lastAsked, base.message);
+  assert.equal(answered.lastChangeSummary, "New invoice");
+  assert.equal(answered.answeredRequestId, r1);
+  assert.equal(answered.answeredEvidenceRev, "rev-1");
+  assert.equal(answered.counts.woke, 1);
+  assert.deepEqual(answered.events.map((event) => event.kind), ["failed", "woke", "answered"]);
+  // The next run sees an answered, unchanged handoff and never dispatches again.
+  const next = recorder();
+  const skipped = await sendRoutineHandoff(store, pair(), { ...base, evidenceRev: "rev-1" }, next.deliver);
+  assert.equal(skipped.action, "skipped_unchanged");
+  assert.equal(skipped.lastAnswer, "Approved.");
+  assert.equal(next.sent.length, 0);
+});
