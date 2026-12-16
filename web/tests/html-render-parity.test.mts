@@ -107,6 +107,8 @@ const {
   HTML_RENDER_SHORTCUT_MESSAGE_TYPE,
   HTML_RENDER_OPEN_LINK_MESSAGE_TYPE,
   HTML_RENDER_JSONRPC_OPEN_LINK_METHOD,
+  HTML_RENDER_ANCHOR_MESSAGE_TYPE,
+  HTML_RENDER_READY_MESSAGE_TYPE,
   parseSafeExternalHttpUrl,
   parseHtmlRenderMessage,
   openHtmlRenderLink,
@@ -800,29 +802,37 @@ test("renderHtmlToPngBlob sanitizes in an inert document and strips external URL
 
 // ---------- External links (#431) ----------
 
-const HOST_PAGE_URL = "https://html-render-parity.test/";
-
 /** Run `fn` with the host's `window.open` recorded and the given iframe focused (or not). */
 async function withLinkHost(
   options: { focused: HTMLIFrameElement | null; userActivation?: { isActive: boolean } },
   fn: (opened: unknown[][]) => Promise<void>,
 ) {
   const opened: unknown[][] = [];
-  const originalOpen = window.open;
-  window.open = ((...args: unknown[]) => {
-    opened.push(args);
-    return null;
-  }) as typeof window.open;
+  const openDescriptor = Object.getOwnPropertyDescriptor(window, "open");
+  const activeDescriptor = Object.getOwnPropertyDescriptor(document, "activeElement");
+  const activationDescriptor = Object.getOwnPropertyDescriptor(window.navigator, "userActivation");
+  Object.defineProperty(window, "open", {
+    configurable: true,
+    writable: true,
+    value: (...args: unknown[]) => {
+      opened.push(args);
+      return null;
+    },
+  });
   Object.defineProperty(document, "activeElement", { configurable: true, get: () => options.focused ?? document.body });
   if (options.userActivation) {
     Object.defineProperty(window.navigator, "userActivation", { configurable: true, value: options.userActivation });
   }
+  const restore = (target: object, key: string, descriptor: PropertyDescriptor | undefined) => {
+    if (descriptor) Object.defineProperty(target, key, descriptor);
+    else delete (target as Record<string, unknown>)[key];
+  };
   try {
     await fn(opened);
   } finally {
-    window.open = originalOpen;
-    delete (document as unknown as Record<string, unknown>).activeElement;
-    delete (window.navigator as unknown as Record<string, unknown>).userActivation;
+    restore(window, "open", openDescriptor);
+    restore(document, "activeElement", activeDescriptor);
+    restore(window.navigator, "userActivation", activationDescriptor);
   }
 }
 
@@ -903,11 +913,20 @@ test("parseHtmlRenderMessage accepts T3 Code's JSON-RPC ui/open-link and Threebo
     instanceId: "hrf-1",
   });
   assert.equal(
-    parse({ type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, url: "https://example.com/a", metaKey: "yes" })?.kind,
-    "open-link",
-    "missing instanceId is tolerated from the right source; non-boolean modifiers read as false",
+    parse({ type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, instanceId: "hrf-1", url: "https://example.com/a", metaKey: "yes" })?.metaKey,
+    false,
+    "non-boolean modifiers read as false",
   );
-  assert.equal(parse({ type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, url: "https://example.com/a", metaKey: "yes" })?.metaKey, false);
+  // Threebot's bridge always sends its id: a missing, empty, or non-string one is not this frame's.
+  for (const instanceId of [undefined, "", 1, null]) {
+    assert.equal(parse({ type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, instanceId, url: "https://example.com/a" }), null, `instanceId ${String(instanceId)}`);
+  }
+  assert.equal(parseHtmlRenderMessage({ source: frameWin, data: { type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, url: "https://example.com/a" } }, frameWin), null, "no expected id: refused");
+  // A present-but-wrong id (an empty string included) is refused for every message; an absent one is tolerated for the rest.
+  assert.equal(parse({ type: HTML_RENDER_READY_MESSAGE_TYPE, instanceId: "" }), null);
+  assert.equal(parse({ type: HTML_RENDER_RESIZE_MESSAGE_TYPE, instanceId: "", height: 40 }), null);
+  assert.equal(parse({ ...t3OpenLink("https://example.com/"), instanceId: "" }), null);
+  assert.deepEqual(parse({ type: HTML_RENDER_READY_MESSAGE_TYPE }), { kind: "ready", instanceId: undefined });
 
   for (const url of ["javascript:alert(1)", "data:text/html,hi", "blob:https://x/1", "file:///etc/passwd", "vbscript:x", "/relative", undefined, 5]) {
     assert.equal(parse(t3OpenLink(url)), null, `T3 ui/open-link rejects ${String(url)}`);
@@ -928,19 +947,20 @@ test("parseHtmlRenderMessage accepts T3 Code's JSON-RPC ui/open-link and Threebo
   assert.equal(parse({ jsonrpc: "2.0", id: 1, method: "ui/open-links", params: { url: "https://example.com/" } }), null);
 });
 
-test("openHtmlRenderLink opens only for the focused frame with live user activation, and acks T3 Code", () => {
+test("openHtmlRenderLink opens only for the focused frame with live user activation, never Threebot itself, and acks T3 Code", () => {
   const acks: unknown[] = [];
   const opens: unknown[][] = [];
   const makeFrame = (opts: { focused?: boolean; userActivation?: { isActive: boolean } | undefined; href?: string }) => {
+    const href = opts.href ?? "https://threebot.test/chat/1";
     const view = {
       navigator: opts.userActivation === undefined ? {} : { userActivation: opts.userActivation },
-      location: { href: opts.href ?? "https://threebot.test/chat/1" },
+      location: { href, origin: new URL(href).origin },
       open: (...args: unknown[]) => {
         opens.push(args);
         return null;
       },
     };
-    const doc = { defaultView: view, activeElement: null as unknown };
+    const doc = { defaultView: view, activeElement: null as unknown, baseURI: href };
     const frame = { ownerDocument: doc, contentWindow: { postMessage: (msg: unknown, origin: string) => acks.push([msg, origin]) } };
     if (opts.focused !== false) doc.activeElement = frame;
     return frame as unknown as HTMLIFrameElement;
@@ -957,16 +977,34 @@ test("openHtmlRenderLink opens only for the focused frame with live user activat
   assert.equal(acks.length, acksBefore);
   assert.equal(opens.length, 2);
 
-  // Unfocused frame, expired activation, missing frame, and in-page anchors resolved against the host never open.
+  // Unfocused frame, expired activation, missing frame, and unsafe URLs handed in directly never open.
   assert.equal(openHtmlRenderLink(makeFrame({ focused: false, userActivation: { isActive: true } }), link({ jsonRpcId: 2 })), false);
   assert.equal(openHtmlRenderLink(makeFrame({ userActivation: { isActive: false } }), link({ jsonRpcId: 3 })), false);
   assert.equal(openHtmlRenderLink(null, link()), false);
+  for (const url of ["javascript:alert(1)", "data:text/html,hi", "/settings", " https://example.com/", "https://u:p@example.com/"]) {
+    assert.equal(openHtmlRenderLink(makeFrame({}), link({ url })), false, `defense in depth: ${url}`);
+  }
+  // Threebot's own origin never opens: relative links a srcdoc frame resolved against the host, any path.
+  for (const url of ["https://threebot.test/settings", "https://threebot.test/t3/assets/x", "https://threebot.test/chat/1?tab=2", "https://threebot.test/chat/1"]) {
+    assert.equal(openHtmlRenderLink(makeFrame({}), link({ url, jsonRpcId: 9 })), false, url);
+  }
+  assert.equal(opens.length, 2);
+  assert.equal(acks.length, acksBefore, "no ack and no scroll request for same-origin pages");
+
+  // T3 Code's bootstrap reports in-page anchors as this page's URL + #fragment: bounce them back as a scroll.
   assert.equal(
     openHtmlRenderLink(makeFrame({ href: "https://threebot.test/chat/1#top" }), link({ url: "https://threebot.test/chat/1#section-2", jsonRpcId: 4 })),
     false,
   );
+  assert.deepEqual(acks.at(-1), [{ type: HTML_RENDER_ANCHOR_MESSAGE_TYPE, hash: "#section-2" }, "*"]);
+  assert.equal(openHtmlRenderLink(makeFrame({}), link({ url: "https://threebot.test/chat/1#", jsonRpcId: 5 })), false);
+  assert.deepEqual(acks.at(-1), [{ type: HTML_RENDER_ANCHOR_MESSAGE_TYPE, hash: "" }, "*"], "`#` scrolls to the top");
+  // Threebot's own bridge handles anchors itself and never sends them; a guard-failing request gets nothing.
+  const before = acks.length;
+  assert.equal(openHtmlRenderLink(makeFrame({}), link({ url: "https://threebot.test/chat/1#x", instanceId: "hrf-1" })), false);
+  assert.equal(openHtmlRenderLink(makeFrame({ focused: false }), link({ url: "https://threebot.test/chat/1#x", jsonRpcId: 6 })), false);
+  assert.equal(acks.length, before);
   assert.equal(opens.length, 2);
-  assert.equal(acks.length, acksBefore);
 });
 
 test("HtmlRenderFrame opens external links from T3 Code's ui/open-link and Threebot's bridge, guarded like T3 Code", async () => {
@@ -1154,6 +1192,157 @@ test("html_render bridge opens plain links through the host, and never doubles T
   }
 });
 
+const EDGE_LINKS_BODY = `<a id="ext" href="https://example.com/docs">Docs</a>
+<a id="proto" href="//example.com/proto">Scheme-relative</a>
+<a id="self" href="https://html-render-parity.test/settings">Threebot, absolute</a>
+<a id="rel-root" href="/settings">Root</a>
+<a id="rel-file" href="page2.html">File</a>
+<a id="rel-query" href="?tab=2">Query</a>
+<a id="rel-dot" href="./x/../y">Dots</a>
+<a id="empty" href="">Empty</a>
+<a id="spaces" href="   ">Spaces</a>
+<a id="top" href="#">Top</a>
+<a id="hash" href="#details">Details</a>
+<a id="mailto" href="mailto:someone@example.com">Mail</a>
+<a id="nohref"><span id="nohref-inner">No href</span></a>
+<svg width="200" height="40" xmlns:xlink="http://www.w3.org/1999/xlink">
+  <a id="svg2" href="https://example.com/svg2"><rect id="svg2-rect" width="90" height="30"/></a>
+  <a id="svg1" xlink:href="https://example.com/svg1"><rect id="svg1-rect" x="100" width="90" height="30"/></a>
+  <a id="svg-rel" xlink:href="/settings"><rect id="svg-rel-rect" x="0" y="30" width="90" height="10"/></a>
+</svg>
+<map name="m"><area id="area" shape="rect" coords="0,0,10,10" href="https://example.com/area"><area id="area-rel" shape="rect" coords="10,0,20,10" href="map.html"></map>
+<div id="shadow-host"></div>
+<p id="details">Details</p>
+<script>document.getElementById("shadow-host").attachShadow({mode:"open"}).innerHTML='<a id="sh" href="https://example.com/shadow"><b id="sh-inner">Shadow</b></a>';</script>`;
+
+test("link bridge: SVG (href and xlink:href), area, shadow DOM, and never Threebot through relative URLs", async () => {
+  const theme = readActiveHtmlRenderTheme(document);
+  const page = await loadBridgePage(buildHtmlRenderSrcDoc(EDGE_LINKS_BODY, theme, { instanceId: "hrf-edge" }));
+  try {
+    const urlOf = (msg: unknown) => (msg as { url: string }).url;
+    const svg2 = page.page.document.getElementById("svg2");
+    const svg1 = page.page.document.getElementById("svg1");
+    assert.equal(svg2?.namespaceURI, "http://www.w3.org/2000/svg");
+    assert.equal(svg1?.getAttribute("href"), null, "SVG 1.1 links keep their target in the xlink namespace");
+    assert.equal(svg1?.getAttributeNS("http://www.w3.org/1999/xlink", "href"), "https://example.com/svg1");
+
+    for (const [selector, url] of [
+      ["#svg2-rect", "https://example.com/svg2"],
+      ["#svg1-rect", "https://example.com/svg1"],
+      ["#area", "https://example.com/area"],
+      ["#proto", "https://example.com/proto"],
+    ] as const) {
+      const event = page.click(selector);
+      assert.equal(event.defaultPrevented, true, selector);
+      assert.equal(urlOf(page.links().at(-1)), url, selector);
+    }
+    // A link inside an open shadow root, found through the composed path.
+    const shadowLink = page.page.document.getElementById("shadow-host")?.shadowRoot?.getElementById("sh-inner");
+    assert.ok(shadowLink);
+    const shadowClick = new page.page.MouseEvent("click", { bubbles: true, cancelable: true, composed: true, button: 0 });
+    Object.defineProperty(shadowClick, "isTrusted", { value: true });
+    shadowLink.dispatchEvent(shadowClick);
+    assert.equal(shadowClick.defaultPrevented, true);
+    assert.equal(urlOf(page.links().at(-1)), "https://example.com/shadow");
+    const sent = page.links().length;
+    assert.equal(sent, 5);
+
+    // Relative URLs only ever point into Threebot (a srcdoc frame's base URL is the host page): blocked,
+    // neither sent to the host nor left to navigate the frame. An absolute Threebot URL is sent, and the
+    // host refuses it (see openHtmlRenderLink).
+    for (const selector of ["#rel-root", "#rel-file", "#rel-query", "#rel-dot", "#empty", "#spaces", "#svg-rel-rect", "#area-rel"]) {
+      const event = page.click(selector);
+      assert.equal(event.defaultPrevented, true, `${selector} stays put`);
+    }
+    assert.equal(page.links().length, sent, "relative links never reach the host");
+    page.click("#self");
+    assert.equal(urlOf(page.links().at(-1)), "https://html-render-parity.test/settings");
+
+    // Not links, or not http(s): left alone.
+    assert.equal(page.click("#nohref-inner").defaultPrevented, false);
+    assert.equal(page.click("#mailto").defaultPrevented, false);
+    assert.equal(page.links().length, sent + 1);
+  } finally {
+    await page.close();
+  }
+});
+
+test("link bridge: #anchor and # scroll in the card, repeat clicks included, and the host can ask for an anchor", async () => {
+  const theme = readActiveHtmlRenderTheme(document);
+  const page = await loadBridgePage(buildHtmlRenderSrcDoc(EDGE_LINKS_BODY, theme, { instanceId: "hrf-hash" }));
+  try {
+    const scrolledInto: string[] = [];
+    const scrolledTo: unknown[][] = [];
+    page.page.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolledInto.push(this.id);
+    };
+    page.page.scrollTo = ((...args: unknown[]) => {
+      scrolledTo.push(args);
+    }) as typeof page.page.scrollTo;
+
+    assert.equal(page.click("#hash").defaultPrevented, true);
+    assert.equal(page.page.location.hash, "#details");
+    // Same hash again: the browser would do nothing, so the bridge scrolls itself.
+    assert.equal(page.click("#hash").defaultPrevented, true);
+    assert.deepEqual(scrolledInto, ["details"]);
+    assert.equal(page.click("#top").defaultPrevented, true);
+    assert.deepEqual(scrolledTo, [[0, 0]], "`#` scrolls to the top");
+    assert.equal(page.links().length, 0, "in-page anchors never reach the host");
+
+    // The host bounces T3 Code's in-page `ui/open-link` back as a scroll request; only the parent may ask.
+    const fakeParent = page.page.parent;
+    const post = (data: unknown, source: unknown) =>
+      page.page.dispatchEvent(new page.page.MessageEvent("message", { data, source: source as never }));
+    post({ type: HTML_RENDER_ANCHOR_MESSAGE_TYPE, hash: "#details" }, fakeParent);
+    assert.deepEqual(scrolledInto, ["details", "details"]);
+    post({ type: HTML_RENDER_ANCHOR_MESSAGE_TYPE, hash: "" }, fakeParent);
+    assert.equal(scrolledTo.length, 2);
+    post({ type: HTML_RENDER_ANCHOR_MESSAGE_TYPE, hash: "#details" }, page.page);
+    post({ type: HTML_RENDER_ANCHOR_MESSAGE_TYPE, hash: "javascript:alert(1)" }, fakeParent);
+    post({ type: HTML_RENDER_ANCHOR_MESSAGE_TYPE, hash: 1 }, fakeParent);
+    assert.deepEqual(scrolledInto, ["details", "details"]);
+    assert.equal(scrolledTo.length, 2);
+    assert.equal(page.page.location.hash, "#details");
+  } finally {
+    await page.close();
+  }
+});
+
+test("link bridge stays off in a top-level copy of the page, and its strings cannot break out of the script", async () => {
+  const page = new Window({
+    url: "https://html-render-parity.test/download.html",
+    settings: {
+      enableJavaScriptEvaluation: true,
+      suppressInsecureJavaScriptEnvironmentWarning: true,
+      navigation: { disableMainFrameNavigation: true, disableChildFrameNavigation: true },
+    },
+  });
+  try {
+    page.document.write(`<!doctype html><html><head>${buildHtmlLinkBridgeScript("top")}</head><body>${EDGE_LINKS_BODY}</body></html>`);
+    await page.happyDOM.waitUntilComplete();
+    assert.equal(page.parent, page);
+    const event = new page.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    Object.defineProperty(event, "isTrusted", { value: true });
+    page.document.getElementById("rel-root")?.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, false, "no host to ask: the browser handles links as usual");
+  } finally {
+    await page.happyDOM.close();
+  }
+
+  // Every `<` in an inlined string is escaped: no `</script>` and no `<!--<script>` double-escaped state.
+  const hostile = 'x</script><!--<script>alert(1)</script>';
+  const script = buildHtmlLinkBridgeScript(hostile);
+  assert.equal(script.slice(0, -"</script>".length).includes("<", 1), false);
+  assert.ok(script.includes(String.raw`\u003c/script>\u003c!--\u003cscript>`));
+  const dom = new JSDOM(`<!doctype html><body>${script}<p id="after">after</p></body>`);
+  const scripts = dom.window.document.querySelectorAll("script");
+  assert.equal(scripts.length, 1);
+  assert.ok(dom.window.document.getElementById("after"), "markup after the script still parses");
+  const idLiteral = /const ID=("(?:[^"\\]|\\.)*")/.exec(scripts[0].textContent ?? "")?.[1];
+  assert.equal(new Function(`return ${idLiteral}`)(), hostile, "the id survives intact");
+  dom.window.close();
+});
+
 test("workspace HTML pages get the same link bridge without widening their sandbox or CSP", async () => {
   assert.equal(BOT_PAGE_SANDBOX, "allow-scripts");
   assert.equal(HTML_RENDER_SANDBOX, "allow-scripts");
@@ -1191,5 +1380,12 @@ test("workspace HTML pages get the same link bridge without widening their sandb
   );
   assert.equal(download.includes("data-t3-html-render-bridge"), false);
   assert.equal(download.includes(HTML_RENDER_OPEN_LINK_MESSAGE_TYPE), false);
+  // Nor the workspace-page bridge, from a download or a re-wrap of a page that carries one.
+  const pageDownload = buildStandaloneDownloadHtml(pageHtml, readActiveHtmlRenderTheme(document), "Page");
+  assert.equal(pageDownload.includes("data-t3-html-link-bridge"), false);
+  assert.equal(pageDownload.includes(HTML_RENDER_OPEN_LINK_MESSAGE_TYPE), false);
+  const rewrapped = buildHtmlRenderSrcDoc(pageHtml, readActiveHtmlRenderTheme(document), { instanceId: "rewrap" });
+  assert.equal(rewrapped.includes("data-t3-html-link-bridge"), false);
+  assert.equal(rewrapped.split(HTML_RENDER_OPEN_LINK_MESSAGE_TYPE).length - 1, 1, "exactly one link handler: the render bridge's");
   assert.ok(download.includes(`content="${HTML_RENDER_CSP}"`));
 });

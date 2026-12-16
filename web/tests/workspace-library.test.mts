@@ -198,6 +198,70 @@ test('actual signed viewer reports HTTP failure, retries with a fresh URL, and p
   assert.deepEqual(fetches, ['/t3/assets/signed?token=fixture', '/t3/assets/signed?token=fixture']);
 });
 
+test('HTML pages open their links in a new tab through the sheet, guarded, and stop listening when closed', async () => {
+  const added = [];
+  const removed = [];
+  const add = window.addEventListener.bind(window);
+  const remove = window.removeEventListener.bind(window);
+  mock.method(window, 'addEventListener', (type, listener, options) => { if (type === 'message') added.push(listener); return add(type, listener, options); });
+  mock.method(window, 'removeEventListener', (type, listener, options) => { if (type === 'message') removed.push(listener); return remove(type, listener, options); });
+  fetchResponse = () => new Response('<html><body><a href="https://example.com/docs">Docs</a></body></html>', { status: 200 });
+  await mount(h(WorkspaceResourceViewer, { resource: { _tag: 'workspace-file', threadId: 'main', path: 'library/report.html' }, title: 'report.html', onClose() {} }));
+  const frame = document.querySelector('iframe');
+  assert.equal(frame.getAttribute('sandbox'), 'allow-scripts', 'no allow-popups: the sheet opens links');
+  assert.match(frame.srcdoc, /data-t3-html-link-bridge/);
+  assert.ok(frame.srcdoc.indexOf('Content-Security-Policy') < frame.srcdoc.indexOf('data-t3-html-link-bridge'), 'the CSP covers the bridge');
+  assert.ok(added.length >= 1, 'listens while an HTML page is open');
+
+  const acks = [];
+  const frameWindow = { postMessage: (message) => acks.push(message) };
+  Object.defineProperty(frame, 'contentWindow', { configurable: true, value: frameWindow });
+  const opened = [];
+  mock.method(window, 'open', (...args) => { opened.push(args); return null; });
+  Object.defineProperty(document, 'activeElement', { configurable: true, get: () => frame });
+  Object.defineProperty(window.navigator, 'userActivation', { configurable: true, value: { isActive: true } });
+  const send = (data, source: unknown = frameWindow) => act(async () => { window.dispatchEvent(new window.MessageEvent('message', { data, source: source as never })); await flush(); });
+  try {
+    await send({ type: 't3-html-render-open-link', instanceId: 'workspace-page', url: 'https://example.com/docs' });
+    assert.deepEqual(opened, [['https://example.com/docs', '_blank', 'noopener,noreferrer']]);
+    await send({ jsonrpc: '2.0', id: 'page-1', method: 'ui/open-link', params: { url: 'https://example.com/t3' } });
+    assert.deepEqual(opened.at(-1), ['https://example.com/t3', '_blank', 'noopener,noreferrer']);
+    assert.deepEqual(acks, [{ jsonrpc: '2.0', id: 'page-1', result: {} }]);
+
+    // Refused: another source, another instance or none, unsafe schemes, Threebot's own origin.
+    await send({ type: 't3-html-render-open-link', instanceId: 'workspace-page', url: 'https://example.com/forged' }, window);
+    await send({ type: 't3-html-render-open-link', instanceId: 'hrf-1', url: 'https://example.com/other' });
+    await send({ type: 't3-html-render-open-link', url: 'https://example.com/no-id' });
+    await send({ type: 't3-html-render-open-link', instanceId: 'workspace-page', url: 'javascript:alert(1)' });
+    await send({ type: 't3-html-render-open-link', instanceId: 'workspace-page', url: 'https://bot.example/settings' });
+    assert.equal(opened.length, 2);
+    // Not after a click in the page: it no longer holds focus.
+    Object.defineProperty(document, 'activeElement', { configurable: true, get: () => document.body });
+    await send({ type: 't3-html-render-open-link', instanceId: 'workspace-page', url: 'https://example.com/unfocused' });
+    assert.equal(opened.length, 2);
+
+    // Closing the sheet removes the listener: a late message opens nothing.
+    Object.defineProperty(document, 'activeElement', { configurable: true, get: () => frame });
+    await act(async () => mounted.render(null));
+    assert.deepEqual(removed, added, 'every message listener the sheet added is removed');
+    await send({ type: 't3-html-render-open-link', instanceId: 'workspace-page', url: 'https://example.com/late' });
+    assert.equal(opened.length, 2);
+  } finally {
+    Reflect.deleteProperty(document, 'activeElement');
+    Reflect.deleteProperty(window.navigator, 'userActivation');
+  }
+});
+
+test('non-HTML files register no page link listener', async () => {
+  const added = [];
+  const add = window.addEventListener.bind(window);
+  mock.method(window, 'addEventListener', (type, listener, options) => { if (type === 'message') added.push(listener); return add(type, listener, options); });
+  fetchResponse = () => new Response('plain text', { status: 200 });
+  await mount(h(WorkspaceResourceViewer, { resource: { _tag: 'workspace-file', threadId: 'main', path: 'library/notes.txt' }, title: 'notes.txt', onClose() {} }));
+  assert.match(document.querySelector('pre').textContent, /plain text/);
+  assert.equal(added.length, 0);
+});
+
 test('signing errors and media errors expose Retry; video uses native playback controls', async () => {
   rpc = async () => { throw new Error('offline'); };
   await mount(h(WorkspaceResourceViewer, { resource: { _tag: 'workspace-file', threadId: 'main', path: 'library/clip.mp4' }, title: 'clip.mp4', onClose() {} }));
