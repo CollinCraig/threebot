@@ -35,6 +35,17 @@ export function openExchange(otherSlug: string | null) {
   set({ exchangeBotSlug: otherSlug });
 }
 
+/**
+ * Open the Routine detail of the Bot whose routine sent a handoff, with that handoff in view: from
+ * either Bot's Activity, or from the other Bot's link on a handoff card.
+ */
+export function openRoutineHandoff(focus: { slug: string; routineId: string; handoffId: string }) {
+  if (!get().bots[focus.slug]) return;
+  select(focus.slug);
+  set({ routineFocus: focus, detailsTab: "details" });
+  setDetailsOpen(true);
+}
+
 export function setDetailsOpen(open: boolean) {
   set({ detailsOpen: open });
   localStorage.setItem("bot.details", open ? "1" : "0");

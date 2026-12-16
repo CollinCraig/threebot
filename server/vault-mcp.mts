@@ -507,6 +507,9 @@ export function bearerMatches(header: unknown, expected: string | null | undefin
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+/** JSON-RPC messages one /mcp/bot request may batch; each runs after the one before it. */
+export const MCP_MAX_BATCH = 16;
+
 /**
  * HTTP handler for /mcp/bot. Only local processes with the bearer may call it; requests that came
  * through the Cloudflare tunnel (which also arrive from 127.0.0.1) carry forwarding headers and are refused.
@@ -536,7 +539,17 @@ export async function handleMcpHttp(
     return sendJson(400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
   }
   const batch = Array.isArray(body);
-  const responses = (await Promise.all((batch ? body : [body]).map((m: RpcMessage) => tools.handleRpc(m, auth)))).filter(Boolean);
+  if (batch && (body as unknown[]).length === 0) return sendJson(400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request: empty batch" } });
+  if (batch && (body as unknown[]).length > MCP_MAX_BATCH) {
+    return sendJson(400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: `Invalid Request: a batch may hold at most ${MCP_MAX_BATCH} messages` } });
+  }
+  // One message at a time: a batch can't fan out into many concurrent tool calls (deliveries, T3 reads).
+  const responses: unknown[] = [];
+  for (const message of (batch ? body : [body]) as RpcMessage[]) {
+    if (res.destroyed) return;
+    const response = await tools.handleRpc(message, auth);
+    if (response) responses.push(response);
+  }
   if (responses.length === 0) return sendJson(202, undefined);
   if (res.destroyed) return;
   return sendJson(200, batch ? responses : responses[0]);

@@ -103,6 +103,7 @@ The `bot` server exposes:
 - **Vault (`vault_*`):** `vault_list`, `vault_fill_password`, `vault_fill_username`, `vault_save_login`, `vault_secret_file`, `vault_save_contact`.
 - **Memory (`memory_search`):** Read-only ranked search over the Bot's `MEMORY.md`, `memory/notes/`, `memory/log.md`, and shared memory.
 - **Routine progress (`routine_progress_read`, `routine_progress_save`):** Per-routine checkpoint note under `.bot/routines/`.
+- **Routine handoffs (`routine_handoff_send`, `routine_handoff_list`, `routine_handoff_reply`):** Ask or update another Bot on the same machine from one of your routines without waking it again for evidence it was already woken for (`wake_if_changed`, `record_only`, `force_wake`), and record answers to a wake's `requestId`. See [Routines → Bot Handoffs Across Runs](routines.md#bot-handoffs-across-runs).
 - **Projects board (`projects_*`):** Available when **Settings → Beta → Projects board** is enabled.
 - **Local docs (`threebot_docs`):** Read-only tool (`{ action: "list" | "search" | "read", query?: string, slug?: string }`) serving the exact bundled offline docs for the running Threebot version (iOS/Android setup, remote access, routines, gate scripts, themes, troubleshooting, and MCP guides) with bounded output and strict slug validation.
 

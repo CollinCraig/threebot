@@ -334,6 +334,8 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     assert.match(agentsMd, /## Open tasks/);
     assert.match(agentsMd, /open_tasks_save/);
     assert.match(agentsMd, /open_tasks_list/);
+    assert.match(agentsMd, /routine_handoff_send/);
+    assert.match(agentsMd, /routine_handoff_reply/);
 
     // Extract per-bot workspace token from .mcp.json and verify threebot_docs + open_tasks_* MCP tools over /mcp/bot
     const mcpJson = JSON.parse(await fs.readFile(path.join(botsRoot, slug, ".mcp.json"), "utf8"));
@@ -350,6 +352,14 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     assert.ok(mcpListJson.result.tools.some((t) => t.name === "threebot_docs"), "threebot_docs tool must be exposed on /mcp/bot");
     assert.ok(mcpListJson.result.tools.some((t) => t.name === "open_tasks_list"), "open_tasks_list tool must be exposed on /mcp/bot");
     assert.ok(mcpListJson.result.tools.some((t) => t.name === "open_tasks_save"), "open_tasks_save tool must be exposed on /mcp/bot");
+    for (const name of ["routine_handoff_send", "routine_handoff_list", "routine_handoff_reply"]) {
+      assert.ok(mcpListJson.result.tools.some((t) => t.name === name), `${name} tool must be exposed on /mcp/bot`);
+    }
+    // Routine handoffs: gateway-owned, read through the authenticated route, empty for a new Bot.
+    const handoffsEmpty = await api(`/api/routine-handoffs?bot=${slug}`);
+    assert.equal(handoffsEmpty.status, 200);
+    assert.deepEqual(handoffsEmpty.json.handoffs, []);
+    assert.equal((await api(`/api/routine-handoffs?bot=${slug}`, { method: "POST", body: "{}" })).status, 405);
 
     // Verify open-tasks MCP rejects legacy shared bearer token on /mcp/bot
     const legacyOpenTasksCall = await fetch(`${gateway.url}/mcp/bot`, {

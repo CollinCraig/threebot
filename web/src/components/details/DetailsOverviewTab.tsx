@@ -15,6 +15,7 @@ import { LinkedPRList } from "../TaskChanges";
 import { useRuntimeWork } from "../../lib/runtimeApi";
 import { DevServersRow, runningServers, useDevServers } from "../DevServers";
 import { AuditTimeline } from "../AuditTimeline";
+import { BotHandoffsActivity } from "../RoutineHandoffs";
 import { AvatarEditorDialog } from "../AvatarEditor";
 import { ShareTemplateModal } from "../TemplateStore";
 import { Pill, Switch } from "../ui";
@@ -277,6 +278,7 @@ function DetailsBody({ bot, tasks, onOpenRoutine, onCreate, routinesOnly }: { bo
         </DetailsSection>
         {exporting && <BotExportDialog bot={bot} onClose={() => setExporting(false)} />}
         {sharingTemplate && <ShareTemplateModal sourceBot={bot} onClose={() => setSharingTemplate(false)} />}
+        <BotHandoffsActivity bot={bot} />
         <AuditTimeline bot={bot} />
       </>}
     </>
