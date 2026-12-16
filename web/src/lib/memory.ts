@@ -9,7 +9,10 @@ export type { MemoryScope };
 /** `snapshot` is what a new session loads of this file; an older gateway doesn't send it. */
 export type MemoryFile = { path: string; text: string; revision: string; snapshot?: MemorySnapshotStats };
 
-export type MemoryFiles = { bot: MemoryFile; shared: MemoryFile; tidyPrompt: string };
+/** The instructions file new sessions read, which holds a copy of memory; an older gateway doesn't send it. */
+export type InstructionsSize = { file: string; bytes: number; warnAt: number };
+
+export type MemoryFiles = { bot: MemoryFile; shared: MemoryFile; tidyPrompt: string; instructionsSize?: InstructionsSize };
 
 export type TidyFrequency = "off" | "weekly" | "nightly";
 export type TidyResult = { frequency: TidyFrequency; task: { id: string; enabled: boolean; threadId: string | null; schedule: unknown } | null };

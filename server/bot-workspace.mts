@@ -580,7 +580,8 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     if (adoption) return writeAdoptedInstructions(adoption, block);
     const file = path.join(dir, "AGENTS.md");
     const existing = await readTextIfExists(file);
-    await writeProjectInstructions(dir, "AGENTS.md", bot.slug, mergeManaged(existing, block));
+    // The owner's standing instructions go above the block (and move there from below it in older files).
+    await writeProjectInstructions(dir, "AGENTS.md", bot.slug, mergeManaged(existing, block, { ownerFirst: true }));
     const claude = path.join(dir, "CLAUDE.md");
     if (!existsSync(claude)) await fs.symlink("AGENTS.md", claude).catch(() => {});
   }

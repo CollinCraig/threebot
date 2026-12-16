@@ -1,10 +1,11 @@
-// A Bot's standing instructions are the part of `AGENTS.md` after the managed block.
+// A Bot's standing instructions are the part of `AGENTS.md` outside the managed block: above it,
+// or below it in files written before they moved up (the next rewrite moves them; see mergeManaged).
 // Threebot owns the managed block; the owner owns the rest. This module reads and writes
 // that part with a revision check, so neither side replaces the other's text silently.
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { MANAGED_END, MANAGED_START, replaceCustom, splitManaged } from "./bot-template.mts";
+import { MANAGED_END, MANAGED_START, MARKER_REMOVED, ownerText, replaceCustom } from "./bot-template.mts";
 import { withFileLock } from "./file-lock.mts";
 import { writeTextAtomic } from "./memory.mts";
 import { budgetProjectInstructions, projectInstructionWarning, warnProjectInstructions, type CodexInstructionFile } from "./project-instructions.mts";
@@ -13,8 +14,10 @@ import { budgetProjectInstructions, projectInstructionWarning, warnProjectInstru
 export const INSTRUCTION_LIMITS = Object.freeze({
   // The owner's part is prose, not a dump of the repository. This is far past a job description.
   customChars: 12_000,
-  // Some harnesses cut a very long project file. The managed block is already 17–19 KB.
-  warnTotalBytes: 24_000,
+  // Some harnesses read only the start of a long instructions file (Antigravity stops at 24 KB,
+  // Codex at 32 KB). The owner's text and the rules come first, so a cut drops the memory snapshot
+  // at the end; warn with room to spare. The managed block itself is about 15–17 KB.
+  warnTotalBytes: 22_000,
   maxTotalBytes: 32_000,
 });
 
@@ -24,9 +27,12 @@ export type InstructionFile = {
   revision: string;
   /** Bytes of the owner's part. */
   bytes: number;
-  /** Bytes of the whole `AGENTS.md`. */
+  /** Bytes of the whole `AGENTS.md` (an adopted Bot: of the largest file its instructions are copied into). */
   totalBytes: number;
+  /** The file `totalBytes` measures, by name. */
+  totalFile: string;
   maxChars: number;
+  /** Past this many bytes, the tabs warn that a harness may cut the end of the file. */
   warnAt: number;
   /** A hard save limit, only when the gateway doesn't budget the rendered file. */
   maxTotalBytes: number | null;
@@ -61,8 +67,8 @@ export function instructionTotalError(totalBytes: number): string | null {
 export function sanitizeInstructions(value: string): string {
   return normalize(value)
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "")
-    .replaceAll(MANAGED_START, "[managed marker removed]")
-    .replaceAll(MANAGED_END, "[managed marker removed]")
+    .replaceAll(MANAGED_START, MARKER_REMOVED)
+    .replaceAll(MANAGED_END, MARKER_REMOVED)
     .replaceAll("<memory>", "&lt;memory&gt;")
     .replaceAll("</memory>", "&lt;/memory&gt;");
 }
@@ -78,16 +84,15 @@ export async function readTextIfExists(file: string): Promise<string> {
 
 /** The owner's text without the blank lines that separate it from the managed block. */
 function customText(existing: string): { managed: boolean; text: string } {
-  const parts = splitManaged(existing);
-  if (!parts) return { managed: false, text: "" };
-  return { managed: true, text: parts.custom.replace(/^\n+/u, "") };
+  const text = ownerText(existing);
+  return text === null ? { managed: false, text: "" } : { managed: true, text };
 }
 
 /**
  * Where a Bot keeps its standing instructions.
- * - A Bot in its own folder: the text after the managed block in its `AGENTS.md` (the "free zone").
+ * - A Bot in its own folder: the text above the managed block in its `AGENTS.md` (the "free zone").
  * - A Bot made from a project: `.bot/INSTRUCTIONS.md`, which the gateway copies into the managed
- *   block of `CLAUDE.local.md` and `AGENTS.override.md`. The text after those blocks is the user's
+ *   block of `CLAUDE.local.md` and `AGENTS.override.md`, right after its rules. The text after those blocks is the user's
  *   own file content from before adoption, so this tab never writes there.
  */
 export type InstructionsTarget = (
@@ -108,11 +113,21 @@ export async function readAdoptedInstructions(botDir: string): Promise<string> {
   return sanitizeInstructions(await readTextIfExists(path.join(botDir, ADOPTED_INSTRUCTIONS))).trim();
 }
 
-/** The largest file the instructions end up in, so the tab can warn before a harness cuts it. */
-async function renderedBytes(target: InstructionsTarget, existing: string): Promise<number> {
-  if (target.kind === "agents") return Buffer.byteLength(existing, "utf8");
-  const sizes = await Promise.all(target.renderedFiles.map(async (file) => Buffer.byteLength(await readTextIfExists(file), "utf8")));
-  return Math.max(0, ...sizes);
+/** The largest file the instructions end up in, so the tabs can warn before a harness cuts it. */
+async function renderedFile(target: InstructionsTarget, existing: string): Promise<{ file: string; bytes: number }> {
+  if (target.kind === "agents") return { file: "AGENTS.md", bytes: Buffer.byteLength(existing, "utf8") };
+  const sizes = await Promise.all(target.renderedFiles.map(async (file) => ({ file: path.basename(file), bytes: Buffer.byteLength(await readTextIfExists(file), "utf8") })));
+  return sizes.reduce((largest, size) => size.bytes > largest.bytes ? size : largest, { file: path.basename(target.renderedFiles[0] ?? "AGENTS.override.md"), bytes: 0 });
+}
+const renderedBytes = async (target: InstructionsTarget, existing: string) => (await renderedFile(target, existing)).bytes;
+
+/** The size of the instructions file a new session reads, with the size the tabs warn at. */
+export type InstructionSize = { file: string; bytes: number; warnAt: number };
+
+/** For the Memory tab: memory is copied into the same file, so it grows the file too. */
+export async function readInstructionSize(target: InstructionsTarget): Promise<InstructionSize> {
+  const { file, bytes } = await renderedFile(target, target.kind === "agents" ? await readTextIfExists(targetFile(target)) : "");
+  return { file, bytes, warnAt: INSTRUCTION_LIMITS.warnTotalBytes };
 }
 
 async function current(target: InstructionsTarget) {
@@ -124,7 +139,7 @@ async function current(target: InstructionsTarget) {
 /** What the Instructions tab loads: the owner's text, its revision, and the file's size. */
 export async function readInstructions(target: InstructionsTarget): Promise<InstructionFile> {
   const { existing, managed, text } = await current(target);
-  const totalBytes = await renderedBytes(target, existing);
+  const { file: totalFile, bytes: totalBytes } = await renderedFile(target, existing);
   const projectDoc = target.projectDoc;
   const projectDocWarning = projectDoc && projectInstructionWarning(projectDoc.file, target.kind === "agents"
     ? totalBytes : Buffer.byteLength(await readTextIfExists(projectDoc.path), "utf8"));
@@ -134,6 +149,7 @@ export async function readInstructions(target: InstructionsTarget): Promise<Inst
     revision: revisionOf(text),
     bytes: Buffer.byteLength(text, "utf8"),
     totalBytes,
+    totalFile,
     maxChars: INSTRUCTION_LIMITS.customChars,
     warnAt: INSTRUCTION_LIMITS.warnTotalBytes,
     maxTotalBytes: projectDoc ? null : INSTRUCTION_LIMITS.maxTotalBytes,

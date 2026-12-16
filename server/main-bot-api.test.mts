@@ -107,7 +107,9 @@ test('gateway budgets AGENTS.md on save and warns without logging owner rules', 
   const content = await readFile(agents, 'utf8');
   assert.ok(Buffer.byteLength(content) <= 32_768);
   assert.match(content, /Snapshot shortened/u);
-  assert.ok(content.endsWith(`${rules}\n`));
+  // The owner's rules come first, so a harness that cuts a long file keeps them; the memory snapshot comes last.
+  assert.ok(content.startsWith(`${rules}\n\n<!-- bot:managed:start -->\n`));
+  assert.ok(content.indexOf('</memory>') > content.indexOf('## Independence and judgment'));
   assert.equal(await readFile(path.join(memoryDir, 'MEMORY.md'), 'utf8'), memory);
   assert.equal((await app.request(route)).body.projectDocWarning, undefined);
 
@@ -115,10 +117,36 @@ test('gateway budgets AGENTS.md on save and warns without logging owner rules', 
   const saved = await app.request('/api/instructions', 'PUT', { slug: 'alpha', text: oversized, expectedRevision: fitted.body.revision });
   assert.equal(saved.status, 200);
   const warned = (await app.request(route)).body;
-  assert.equal(warned.text, `${oversized}\n`);
+  assert.equal(warned.text, oversized);
+  assert.equal(warned.totalFile, 'AGENTS.md');
+  assert.equal(warned.warnAt, 22_000);
+  // The Memory tab gets the same size, since memory is copied into this file.
+  assert.deepEqual((await app.request('/api/memory?slug=alpha')).body.instructionsSize, { file: 'AGENTS.md', bytes: warned.totalBytes, warnAt: 22_000 });
   assert.deepEqual(warned.projectDocWarning, { file: 'AGENTS.md', bytes: warned.totalBytes, limitBytes: 32_768 });
   assert.match(app.logs(), /\[instructions\] alpha\/AGENTS\.md: \d+ bytes; Codex may truncate/u);
   assert.doesNotMatch(app.logs(), /private-rule-marker/u);
+});
+
+test('at start, the gateway moves an existing Bot\'s standing instructions above the managed block, word for word', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'instructions-migrate-'));
+  const botsRoot = await seedBots(root);
+  const agents = path.join(botsRoot, 'alpha', 'AGENTS.md');
+  // An AGENTS.md as gateways before #430 wrote it: an old managed block, then the owner's text.
+  const own = '## Approval gates\n- Never pay an invoice over $500 without asking.\n\n```sh\n  keep   this spacing\n```\nÜnïcödé 🦫';
+  await writeFile(agents, `<!-- bot:managed:start -->\n# You are alpha\n\nOld managed text.\n<!-- bot:managed:end -->\n\n${own}\n`);
+  const app = await gateway(root);
+  t.after(async () => { await app.stop(); await rm(root, { recursive: true, force: true }); });
+  await app.start();
+  let content = '';
+  for (const deadline = Date.now() + 15_000; Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 100))) {
+    content = await readFile(agents, 'utf8');
+    if (content.startsWith(own)) break;
+  }
+  assert.ok(content.startsWith(`${own}\n\n<!-- bot:managed:start -->\n# You are alpha`), content.slice(0, 300));
+  assert.ok(content.endsWith('<!-- bot:managed:end -->\n'));
+  assert.equal(content.split('Never pay an invoice').length, 2, 'moved, not copied');
+  assert.doesNotMatch(content, /Old managed text/u);
+  assert.equal((await app.request('/api/instructions?slug=alpha')).body.text, own);
 });
 
 test('gateway main-Bot endpoints persist replacement and reject unsafe hides/deletes', async (t) => {
@@ -154,7 +182,8 @@ test('gateway main-Bot endpoints persist replacement and reject unsafe hides/del
     assert.equal((await request('/api/bots/alpha', 'GET')).body.creator, true);
     assert.equal((await request('/api/bots/alpha', 'PUT', { creator: false })).body.creator, false);
 
-    // Instructions: the owner's part is editable; the managed block is left alone.
+    // Instructions: the owner's part is editable; the managed block is left alone. This file is laid
+    // out the old way, with the owner's text after the block: the save puts the new text above it.
     const agents = path.join(botsRoot, 'alpha', 'AGENTS.md');
     await writeFile(agents, '<!-- bot:managed:start -->\n# You are Alpha\n\nManaged text.\n<!-- bot:managed:end -->\n\n## Mine\n- Review code.\n');
     const instructionsResponse = await request('/api/instructions?slug=alpha');
@@ -164,7 +193,9 @@ test('gateway main-Bot endpoints persist replacement and reject unsafe hides/del
     assert.equal(savedInstructions.status, 200);
     const rewritten = await readFile(agents, 'utf8');
     assert.match(rewritten, /<!-- bot:managed:start -->[\s\S]*Managed text\.[\s\S]*<!-- bot:managed:end -->/u);
-    assert.match(rewritten, /## Mine\n- Be direct\.\n$/u);
+    assert.match(rewritten, /^## Mine\n- Be direct\.\n\n<!-- bot:managed:start -->/u);
+    assert.ok(rewritten.endsWith('<!-- bot:managed:end -->\n'));
+    assert.doesNotMatch(rewritten, /Review code/u);
     assert.equal((await request('/api/instructions', 'PUT', { slug: 'alpha', text: 'stale', expectedRevision: instructionsResponse.body.revision })).status, 409);
 
     // A new Bot can be born with its owner's instructions.
@@ -546,7 +577,8 @@ test('Bot ZIP export, preview and import preserve portable files without overwri
   const preview = await response.json() as any;
   assert.equal(preview.name, 'alpha 2');
   assert.match(preview.avatarImage, /^data:image\/png;base64,/);
-  assert.equal(preview.instructions, 'Personal prefix\n\n\nBe helpful\n');
+  // Text a person adds above the block is part of the owner's instructions, which now sit there too.
+  assert.equal(preview.instructions, 'Personal prefix\nBe helpful');
   assert.deepEqual(preview.skills, ['.agents/skills/demo']);
   assert.equal((await app.request('/api/bots')).body.bots.length, before);
   const result = await post('/api/bots/import?name=alpha', bytes);

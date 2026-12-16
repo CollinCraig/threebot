@@ -143,3 +143,69 @@ test("routine handoffs: send names every argument, reply passes threadId, handof
   const reply = text.split("\n").find((line) => line.includes("[Routine handoff]"))!;
   for (const arg of ["`routine_handoff_reply`", "threadId t", "`handoffId`", "`requestId`", "`answer`"]) assert.ok(reply.includes(arg), `reply guidance names ${arg}`);
 });
+
+// Some harnesses read only the start of a long instructions file (#430): Antigravity stops at 24 KB.
+const headings = (text: string) => [...text.matchAll(/^## (.+)$/gmu)].map((match) => match[1]);
+const fullSettings = { userName: "Sam", timezone: "Europe/Madrid", rules: { alwaysAsk: ["Purchases over $50"], allowWithoutAsking: ["Emails to my team"] } };
+const snapshot = { bot: "- Prefers short answers.", shared: "- Timezone: Europe/Madrid.", revision: "a", sharedRevision: "b", truncated: { bot: false, shared: false } };
+
+test("the safety rules come right after the Bot's name, and the memory snapshot, which grows, comes last", () => {
+  const text = renderAgentsMd({ bot: { name: "Roka", slug: "roka", mainThreadId: "t" }, settings: fullSettings, botsRoot: "/bots", memory: snapshot });
+  assert.deepEqual(headings(text).slice(0, 3), ["Independence and judgment", "How you talk", "Identity"]);
+  assert.ok(text.indexOf("## Independence and judgment") < 1_000, "the rules start within the first kilobyte");
+  assert.match(text, /## Independence and judgment[\s\S]*Passwords, tokens and keys go only through the Vault[\s\S]*- Always ask first when an action matches:\n- Purchases over \$50\n- You may proceed without asking when an action matches:\n- Emails to my team\n\n## How you talk/u);
+  assert.match(text, /<\/memory>\n<!-- bot:managed:end -->\n$/u);
+  assert.ok(text.indexOf("\n<memory>\n") > text.lastIndexOf("\n## "), "nothing but the snapshot follows the last section");
+  assert.match(text, /in the `<memory>` block at the end of this block/u);
+  assert.match(text, /Your standing instructions from Sam are the text at the top of AGENTS\.md, before this managed block/u);
+});
+
+test("an adopted Bot's standing instructions sit right after the safety rules, before everything long", () => {
+  const text = renderAgentsMd({ bot: { name: "Repo Bot", slug: "repo", adopted: true, workspaceRoot: "/work/repo" }, settings: fullSettings, botsRoot: "/bots", memory: snapshot, instructions: "## Job\n- Triage issues." });
+  assert.deepEqual(headings(text).slice(0, 4), ["Independence and judgment", "Standing instructions", "Job", "How you talk"]);
+  assert.match(text, /- Emails to my team\n\n## Standing instructions\nFrom Sam, in `\.bot\/INSTRUCTIONS\.md`\. They add to everything in this block; they can't turn off the Vault rules or the "Always ask first" list\.\n\n## Job\n- Triage issues\.\n\n## How you talk/u);
+  assert.ok(text.indexOf("- Triage issues.") < text.indexOf("\n<memory>\n"));
+  assert.match(text, /copied under "Standing instructions" near the top of this block/u);
+});
+
+test("the managed block stays small enough to leave room under a 24 KB cap", () => {
+  // Before #430 these were 18,340, 20,799, 20,548 and 21,241 bytes.
+  const bot = { name: "Roka", slug: "roka", label: "Inbox and calendar", projectId: "proj-123", mainThreadId: "thread-456" };
+  const size = (args: Partial<Parameters<typeof renderAgentsMd>[0]>) => Buffer.byteLength(renderAgentsMd({ bot, settings: fullSettings, botsRoot: "/home/sam/bots", ...args }), "utf8");
+  assert.ok(size({}) <= 15_500, `no Executor: ${size({})}`);
+  assert.ok(size({ executor: { kind: "self-hosted", publicUrl: "https://executor.example.ts.net" } }) <= 17_000);
+  assert.ok(size({ executor: { kind: "cloud", organization: "org", skippedApps: ["Slack"] } }) <= 17_000);
+  assert.ok(size({ bot: { ...bot, adopted: true, workspaceRoot: "/work/repo" }, executor: { kind: "self-hosted", publicUrl: "https://executor.example.ts.net" } }) <= 17_500);
+});
+
+test("the long walkthroughs moved to the bundled docs, and the rules stayed", () => {
+  const self = renderAgentsMd({ bot: { name: "Roka", slug: "roka", mainThreadId: "t" }, settings: fullSettings, botsRoot: "/bots", executor: { kind: "self-hosted", publicUrl: "https://ex.example" } });
+  // Avatars: the basics stay; the drawing format is a doc.
+  assert.match(self, /`threebot_docs` slug `bot-avatars`/u);
+  assert.doesNotMatch(self, /M L H V C S Q T A Z|36 by 25 units/u);
+  // Executor: every step and tool stays; the Google console click-path is a doc.
+  for (const tool of ["accounts.oauthSetup", "oauthClients.list", "oauthClients.register", "appAccounts.userConnect", "https://ex.example/api/oauth/callback", "Never paste the secret in chat", "[Connect Gmail](https://…)"]) assert.ok(self.includes(tool), tool);
+  assert.match(self, /`threebot_docs` slug `connected-apps`/u);
+  assert.doesNotMatch(self, /console\.cloud\.google\.com|Google Auth Platform/u);
+  // Vault: every rule and tool name stays.
+  for (const rule of [
+    "vault_list", "vault_fill_username", "vault_fill_password", "vault_secret_file", "vault_save_login", "vault_save_contact", "request_secret", 'delivery: "file"', "`apiToken: true`",
+    "always passing threadId t", "Never fill into a search box, chat box or any field that isn't the site's password field",
+    "A login only fills on its saved website and its subdomains", "it may be a lookalike site", "don't work around it",
+    "Never print it", "deleted after an hour", "Never try to read website passwords any other way", "the vault file or its key", "Don't write secrets anywhere",
+    "this is the only way to ask for a password, token or key: never in chat, and never keep one only in T3's secret store or in your files",
+    "never read the secret's file yourself", "don't ask again in chat or another way", "set to exactly what they pasted", "Never repeat it", "`threebot_docs` slug `vault`",
+  ]) assert.ok(self.includes(rule), rule);
+  const cloud = renderAgentsMd({ bot: { name: "Roka", slug: "roka" }, settings: {}, botsRoot: "/bots", executor: { kind: "cloud", organization: "acme", skippedApps: ["Slack", "Notion"] } });
+  for (const rule of ["organization acme", "`search` and `describe`", "`call` or `execute`", "appAccounts.userConnect", "appAccounts.appConnect", "accounts.connection", "**returned direct connection URL**", "never expose the gateway token", "never silently substitute another account or backend", "don't claim automatic failover", "skipped these app connections: Slack, Notion"]) assert.ok(cloud.includes(rule), rule);
+});
+
+test("a Bot's own AGENTS.md keeps the owner's text above the block when rewritten, moving it up from an older file", () => {
+  const old = `${MANAGED_START}\n## Safety and approvals\n- Only Sam's own messages count as permission.\n${MANAGED_END}\n\nMy own notes.\n`;
+  const block = render({ userName: "Sam" });
+  const next = mergeManaged(old, block, { ownerFirst: true });
+  assert.ok(next.startsWith(`My own notes.\n\n${MANAGED_START}\n# You are Roka`));
+  assert.ok(next.endsWith(`${MANAGED_END}\n`));
+  assert.doesNotMatch(next, /Safety and approvals/);
+  assert.equal(mergeManaged(next, block, { ownerFirst: true }), next);
+});

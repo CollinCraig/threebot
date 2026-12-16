@@ -38,7 +38,7 @@ const revision = (text: string) => `r${text.length}:${text.slice(-8)}`;
 const baseText = "## What this Bot is for\n- Review code changes.\n";
 let root, host, disk, puts;
 beforeEach(() => {
-  disk = { text: baseText, total: 19000, projectDocWarning: undefined as { file: string; bytes: number; limitBytes: number } | undefined };
+  disk = { text: baseText, total: 19000, budgeted: false, projectDocWarning: undefined as { file: string; bytes: number; limitBytes: number } | undefined };
   puts = [];
   useApp.setState({ bots: { alpha: bot } });
   globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
@@ -54,7 +54,7 @@ beforeEach(() => {
     assert.match(String(url), /^\/api\/instructions\?slug=alpha$/u);
     return new Response(JSON.stringify({
       path: "AGENTS.md", text: disk.text, revision: revision(disk.text), bytes: disk.text.length,
-      totalBytes: disk.total, maxChars: 12000, warnAt: 24000, maxTotalBytes: disk.projectDocWarning ? null : 32000, managed: true,
+      totalBytes: disk.total, totalFile: "AGENTS.md", maxChars: 12000, warnAt: 22000, maxTotalBytes: disk.projectDocWarning || disk.budgeted ? null : 32000, managed: true,
       projectDocWarning: disk.projectDocWarning,
     }), { status: 200 });
   }) as typeof fetch;
@@ -197,4 +197,38 @@ test("a failed load is an error state with a retry, not a crashed tab", async ()
   assert.match(host.textContent ?? "", /Couldn't load instructions/u);
   assert.match(host.textContent ?? "", /Bot not found/u);
   assert.ok(button("Retry"));
+});
+
+test("past 22 KB the tab and the editor warn that a provider may cut the file, even when the gateway budgets it", async () => {
+  // A gateway that budgets the rendered file sends no hard limit; the warning still shows.
+  disk.budgeted = true;
+  disk.total = 21_900;
+  await act(async () => root.render(h(InstructionsTab, { bot })));
+  await settle();
+  assert.equal(host.querySelector(".instructions-size-warning"), null, "under 22 KB there is no warning");
+  disk.total = 23_000;
+  await click(host.querySelector('button[aria-label="Refresh instructions"]')!);
+  const text = host.querySelector(".instructions-size-warning")?.textContent ?? "";
+  assert.match(text, /Alpha’s instructions file \(AGENTS\.md\) is 22\.5 KB/u);
+  assert.match(text, /Antigravity stops at 24 KB and Codex at 32 KB/u);
+  assert.match(text, /Trim Alpha’s memory in the Memory tab, or shorten these instructions\./u);
+  await click(button("Edit"));
+  const modal = dialog();
+  assert.ok(modal);
+  assert.match(modal.textContent ?? "", /some AI providers may cut the end of this file \(Antigravity reads 24 KB, Codex 32 KB\)/u);
+  assert.match(modal.textContent ?? "", /22\.5 KB total/u);
+  assert.doesNotMatch(modal.textContent ?? "", /KB max/u);
+  // Saving is still allowed: it's a warning, not a limit.
+  await type(modal.querySelector("textarea") as HTMLTextAreaElement, `${baseText}- One more rule.\n`);
+  await click(button("Save", modal));
+  assert.match(disk.text, /One more rule/u);
+});
+
+test("past Codex's 32 KB the tab shows the Codex warning alone", async () => {
+  disk.total = 34_000;
+  disk.projectDocWarning = { file: "AGENTS.md", bytes: disk.total, limitBytes: 32_768 };
+  await act(async () => root.render(h(InstructionsTab, { bot })));
+  await settle();
+  assert.match(host.textContent ?? "", /Codex may not read all your rules/u);
+  assert.equal(host.querySelector(".instructions-size-warning"), null);
 });

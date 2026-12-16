@@ -176,7 +176,7 @@ Follow these on every step. They are not optional.
 1. **Never print, copy or summarize secrets.** Do not `cat`, `grep`, `head`, upload or paste `.env`, `.env.*`, `auth.json`, `credentials*`, `*.key`, `*.pem`, `state.db`, `*.db`, `*.sqlite*`, or the values under `config.yaml` (`api_key`, `token`, `headers`, `env`, `Authorization`). List key **names** only (for example `cut -d= -f1 .env`).
 2. **Never write a secret** into `AGENTS.md`, `MEMORY.md`, `shared-memory.md`, a skill, a routine prompt, a commit, or chat. Secrets go to the **Threebot Vault** through `request_secret`.
 3. **Read-only on Hermes.** Do not edit, move or delete anything under `~/.hermes`. Keep Hermes running until the user confirms the Threebot Bots work.
-4. **Never edit inside the managed block** of a Bot's `AGENTS.md` (`<!-- bot:managed:start -->` … `<!-- bot:managed:end -->`). Add instructions after it.
+4. **Never edit inside the managed block** of a Bot's `AGENTS.md` (`<!-- bot:managed:start -->` … `<!-- bot:managed:end -->`). Add instructions above it, or in the Bot's **Instructions** tab.
 5. **Preview before writing.** Show the user what will be created (Bots, memory files, skills, routines, MCP servers) and get a yes before creating anything.
 
 #### Concept & file mapping
@@ -185,7 +185,7 @@ Follow these on every step. They are not optional.
 |---|---|---|
 | `~/.hermes/` (default agent) | One Bot (named "Hermes" unless `IDENTITY.md` names it) | Built-in importer, or create the Bot yourself |
 | `~/.hermes/profiles/<name>/` | One Bot per profile (named after the profile) | Built-in importer imports every profile it finds |
-| `SOUL.md` (+ `IDENTITY.md`, `PERSONA.md`) | The Bot's instructions in its `AGENTS.md`, after the managed block | Importer: automatic |
+| `SOUL.md` (+ `IDENTITY.md`, `PERSONA.md`) | The Bot's instructions in its `AGENTS.md`, above the managed block | Importer: automatic |
 | `memories/MEMORY.md` (or a root `MEMORY.md` on older Hermes) | `memory/MEMORY.md` | Importer: automatic, each file once |
 | `memories/USER.md` (or a root `USER.md`) | `memory/notes/USER.md` for that Bot; facts every Bot needs go in `~/.threebot/bots/.botapp/shared-memory.md` | Importer copies it per Bot; move shared facts by hand |
 | `memories/*.md`, `memory/*.md` | `memory/notes/<name>.md` | Importer: automatic |
@@ -272,7 +272,7 @@ The importer never turns a key into a path: it reads the folder again, computes 
 
 For each Bot, compare against its Hermes home and fix by hand only what is missing:
 
-- **Instructions:** `SOUL.md` text belongs in the Bot's `AGENTS.md` **after** `<!-- bot:managed:end -->`. Very long souls land in `memory/notes/imported-instructions.md`; keep them there or trim them into `AGENTS.md`.
+- **Instructions:** `SOUL.md` text belongs in the Bot's `AGENTS.md` **above** `<!-- bot:managed:start -->` (the Instructions tab writes it there). Very long souls land in `memory/notes/imported-instructions.md`; keep them there or trim them into `AGENTS.md`.
 - **Memory:** Hermes separates entries with `§`. That's fine to keep. Put facts every Bot needs (the user's name, timezone, key people) in `~/.threebot/bots/.botapp/shared-memory.md` once, instead of in every Bot.
 - **Skills:** a whole skill folder comes over — `SKILL.md` plus the text, code and configuration files beside it (`references/`, `scripts/`, `templates/`, `assets/*.svg`, …) — and Threebot projects that folder to every harness. These are left behind on purpose: secrets and anything whose name looks like one, links, binaries and images, `__pycache__`, `node_modules`, dotfiles and temporary files, and paths deeper than 8 folders. Copy those by hand into `.bot/skills/<name>/` if a skill needs one. The caps are the same the projection enforces: 50 files and 2 MB per skill, and the import as a whole stops at 400 files and 4 MB, so a big Hermes home may need importing a profile at a time. When a skill holds more files than the cap allows, the files its `SKILL.md` mentions (by path or by file name) are the ones that come over first.
 
@@ -1245,6 +1245,59 @@ Every Bot has its own color (`color` in `.bot/bot.json` — one of the named pal
 
 ---
 
+### Bot avatars: shapes, colours and drawn avatars
+
+- Slug: `bot-avatars`
+- Category: Customization
+- Web URL: https://threebot.dev/docs/bot-avatars/
+- Source: `docs/bot-avatars.md`
+
+How a Bot changes its own look in `.bot/bot.json`: a named colour or hex colour, a built-in object avatar with a material, or its own drawing as an `avatarDefinition`.
+
+A Bot's `AGENTS.md` lists the colour names and object avatar ids this Threebot version knows, and points here for the drawing format. Ask a Bot to "look like a fox" or "be a teal rocket" and it edits its own profile; the app picks the change up within a few seconds.
+
+#### The fields
+
+All in the Bot's profile, `.bot/bot.json`:
+
+- **`color`**: a named colour (`black`, `white`, `brown`, `red`, `orange`, `amber`, `green`, `teal`, `blue`, `purple`, `pink`, `gray`, `yellow`, `cyan`, `violet`, `magenta`), or any hex colour as `"#rrggbb"` (like `"#3fa7d6"`).
+- **`shape`**: a basic shape (`sphere`, `blob`, `squircle`, `sparkle`, `clover`, `flower`, `pebble`, `egg`, `wedge`, `hexagon`, `cloud`, `star`, `heart`, `drop`), or `object:<id>` for an object avatar.
+- **`material`**, for an object avatar: `"flat"` (the default), `"fluffy"` or `"glass"`.
+- **`avatarDefinition`**: a drawn avatar, only together with `shape` set to `object:<its id>` (see below).
+
+#### Object avatars
+
+Set `shape` to `object:<id>` with one of the built-in ids (for example `object:rocket`, `object:cat` or `object:witch-hat`). The full list for the running version is in the Bot's `AGENTS.md`, under Identity.
+
+#### Drawing an avatar
+
+For anything the built-in objects don't cover, the Bot draws its own. Set `shape` to `object:<unique-id>` and add an `avatarDefinition` with exactly these fields:
+
+```json
+{
+  "shape": "object:fox",
+  "avatarDefinition": {
+    "version": 1,
+    "id": "fox",
+    "name": "Fox",
+    "body": { "path": "M... Z" },
+    "eyes": { "x": 50, "y": 46, "spacing": 15, "scale": 1 }
+  }
+}
+```
+
+Rules for the definition (the same ones the avatar editor gives a model when you ask it to draw):
+
+- **`id`** matches the part after `object:` in `shape`, and is unique to this drawing.
+- **`body.path`** is one soft, chunky silhouette in a 0 0 100 100 box, kept within 8..92 and wound clockwise.
+- Use only the commands M L H V C S Q T A Z, and keep the path under 1500 characters.
+- Put the eyes on the biggest part, with about 36 by 25 units of solid fill around them. In `eyes`, `x` and `y` are the point midway between the eyes, `spacing` the distance between them, and `scale` their size (1 is normal).
+- **No other fields.** Anything else fails validation.
+
+A definition that fails validation isn't stored or drawn: the Bot shows the plain ball instead. If a drawn avatar doesn't appear, fix the path (most often a point outside 8..92, an unsupported command, or a path over the length limit) and save again.
+
+---
+
 ### MCP Store, Bot Templates & T3 Labs MCP Gateway
 
 - Slug: `catalog-templates`
@@ -1647,6 +1700,55 @@ It should print one JSON line listing tools such as `bot__vault_list`. If it pri
 For Pi, `pi mcp list` shows the project server and its tool count. For Antigravity, the host log
 under `<profile>/antigravity-acp/log/` shows the MCP servers it preloaded; the tool cache under
 `<profile>/antigravity-acp/mcp/threebot/` lists the bridge's tools after a successful load.
+
+---
+
+### Connected apps: Executor and Google OAuth setup
+
+- Slug: `connected-apps`
+- Category: Extensions
+- Web URL: https://threebot.dev/docs/connected-apps/
+- Source: `docs/connected-apps.md`
+
+How Bots connect your apps through Executor, and the Google Cloud console steps a Bot follows to create the OAuth client a Google sign-in needs.
+
+When Executor is set up, your apps (email, calendar, Slack, GitHub, Notion, docs and so on) reach Bots through the `executor` MCP server. Bots use it before any built-in app connector of their harness, which may be signed in to a different account, and before the browser. Without Executor, apps are MCP servers you add in **Settings → Apps**.
+
+#### Self-hosted Executor: connecting an app
+
+A Bot connects apps itself when you ask ("connect my Gmail", "add the Linear MCP") or when its work needs one, with the Executor Admin app's tools (it finds them with Executor's `search`: "apps install", "catalog", "importCustom", "accounts connect"). It installs the service from the catalog, or adds a remote MCP server by its URL, then requests a connection for the app's account requirement.
+
+Before it sends you a connect link, it makes sure the link leads straight to the service's sign-in, not to a form asking you for an OAuth client:
+
+1. It calls Executor Admin's `accounts.oauthSetup` for the app's provider and method, and `oauthClients.list`. If a client for that authorization server already exists, it skips to step 4.
+2. Otherwise it creates the OAuth app itself in its browser (for Google, see below), with the scopes `oauthSetup` listed and the redirect URI `<your Executor URL>/api/oauth/callback`.
+3. It registers the client with `oauthClients.register`: the issuer from `oauthSetup`, the client ID and secret, and the whole organization as the audience. It never pastes the secret in chat.
+4. Only then does it create the connection (`appAccounts.userConnect`) and send you its link.
+
+The link comes on its own line, like `[Connect Gmail](https://…)`, and the app shows it as a **Connect** card. After you sign in, the Bot checks the account works before using it. If the Executor Admin tools aren't available, the Bot sends you to your Executor's **Apps** page instead.
+
+#### Creating a Google OAuth client
+
+One Google client serves all of your Google apps (Gmail, Calendar, Drive…). In the Bot's browser:
+
+1. Open [console.cloud.google.com](https://console.cloud.google.com) and create a project named "Bot", or reuse it.
+2. Enable the APIs the app needs (Gmail, Calendar, Drive…).
+3. In **Google Auth Platform**, choose **External**, name the app "Bot", and use your email as the support email and as a test user.
+4. Add the scopes `oauthSetup` listed.
+5. **Publish** the app, so sign-ins don't expire after 7 days.
+6. Under **Clients**, choose **Create OAuth client → Web application**, with the authorized redirect URI `<your Executor URL>/api/oauth/callback`.
+
+The Bot hands over to you only for the Google sign-in itself. Then it registers the client (step 3 above) and creates the connection.
+
+#### Executor Cloud
+
+With Executor Cloud, there is no OAuth client to create: Bots use the hosted connection flow.
+
+- Bots discover tools with `search` and `describe`, then invoke the exact discovered paths with `call` or `execute`. The MCP surface is fixed; each app is not a separate MCP server.
+- Installed doesn't mean connected. A user account requirement connects with `appAccounts.userConnect`; an app requirement with `appAccounts.appConnect`, which needs app-edit access. To reconnect an existing account, the request includes its account ID.
+- The Bot sends the returned direct connection URL on its own line, and the app shows a tracked **Connect** card. After you finish, it checks `accounts.connection` (no busy-polling); the app counts as connected only once a saved account is linked to the requirement, and the Bot then re-discovers its tools.
+- Expired, cancelled or failed requests need a new connection request. The Bot explains the failure and keeps your existing account; it never substitutes another account or backend.
+- The self-hosted Executor is a separate backup: there is no automatic failover or credential sync, and Bots don't switch to it on their own. Apps you chose to skip are never connected unless you ask again.
 
 ---
 
@@ -2079,6 +2181,69 @@ THREEBOT_SANDBOX_IMAGE=node:22-slim
 
 ---
 
+### Vault: how Bots sign in and use API tokens
+
+- Slug: `vault`
+- Category: Self-Hosting & Security
+- Web URL: https://threebot.dev/docs/vault/
+- Source: `docs/vault.md`
+
+Step by step: how a Bot signs in with a saved login, uses an API token without seeing it, and asks for a new password, token or key through the Vault.
+
+The Vault holds your saved logins, API tokens and contact info, shared by all your Bots. You see and edit it in **Settings › Vault**. Bots use it through the `vault_*` tools on the gateway's `bot` MCP server, always passing their main thread id. The rules every Bot follows are in its `AGENTS.md`; this guide is the full walkthrough behind them.
+
+#### The rules
+
+- Passwords, tokens and keys go only through the Vault. A Bot never asks for one in chat, never writes one into memory, files, open tasks or messages, and never keeps one only in T3's secret store.
+- A Bot never reads a website password: not from files, environment variables, the vault file or its key, the page (it never reads a password field back), or screenshots.
+- A login fills only on its saved website and that site's subdomains. A fill refused for another domain means the page may be a lookalike: the Bot stops and asks you whether it's the same service, and doesn't work around it.
+- If you decline to give a secret, the Bot doesn't ask again in chat or any other way; it says what is blocked and carries on without it.
+
+#### Signing in to a website
+
+1. Call `vault_list`. It shows each login's id, website, username, hints (when to use it) and whether it's an API token, never the secret.
+2. Open the site's sign-in page in the Bot's browser tab.
+3. Type the username, or call `vault_fill_username` with the login id.
+4. Click into the password field itself. Never fill into a search box, chat box or any field that isn't the site's password field.
+5. Call `vault_fill_password` with the login id. The gateway types the password into the focused field; the Bot only gets "filled".
+6. Submit, and take a fresh snapshot of the page.
+
+Single sign-on, 2FA codes, passkeys and CAPTCHAs still need you: the Bot leaves its tab on that page and asks you to **Take over**.
+
+#### Using an API token
+
+For a login saved with `apiToken: true`:
+
+1. Call `vault_secret_file` with the login id. It returns the path of a file holding the token.
+2. Read that file inside the command that needs it, for example:
+
+   ```sh
+   TOKEN="$(cat <file>)" curl -H "Authorization: Bearer $TOKEN" https://api.example.com/…
+   ```
+
+3. Never print the token. The file is deleted after an hour, so call `vault_secret_file` again whenever the token is needed, and remember the login id (not the file's path).
+
+#### Asking for a new password, token or key
+
+When nothing saved fits, the Bot saves a new login. This is the only way it asks for a secret:
+
+1. **Username or email.** It isn't secret: the Bot asks for it in chat, or in the same card as the secret (step 2).
+2. **Ask with T3's `request_secret`**, with `delivery: "file"`, a label like "Home Assistant access token" or "GitHub password", and a reason that says where to get it.
+   - If the value comes from a sign-in or settings page and the tool takes a `url`, the Bot puts that page there; the card shows it as a button.
+   - If the tool takes `fields`, the Bot can ask for the username or email in the same card: one field with `secret: false` for it, and one for the password, token or key. It returns `files` by field name.
+   - You get a secure card in the app and in T3 Code.
+3. **Save it right away** with `vault_save_login`: the website, the secret's file, the username, a short title and hints, and `apiToken: true` for API tokens and keys (false for website passwords). With `fields`, the Bot reads the username from its own file (it isn't secret), then deletes that file. It never reads the secret's file itself. It gets back a loginId and fills or uses the login from there.
+
+##### If you paste a secret into chat
+
+The Bot doesn't ask again. It calls `request_secret` with `value` set to exactly what you pasted (no card is shown), saves the file it returns with `vault_save_login` as in step 3, and suggests you change the secret if it was sensitive. It never repeats it in a reply.
+
+#### Contact info
+
+Names, emails, phone numbers and addresses in the Vault are there for Bots to type into forms. When a Bot needs details that aren't saved, it asks in chat, then saves them with `vault_save_contact`.
+
+---
+
 ### Troubleshooting
 
 - Slug: `troubleshooting`
@@ -2483,7 +2648,7 @@ Threebot supports **Stable** and **Nightly** (preview) release channels (`server
 
 A Bot's memory is plain Markdown: `memory/MEMORY.md` in its folder, plus `.botapp/shared-memory.md` for what every Bot should know. The Bot edits the files with its normal file tools, and the user edits them in the Memory tab. `memory/log.md` is the Bot's work journal and is not copied into sessions.
 
-- **Snapshot** (`server/memory.mts`): a bounded `<memory>` block (200 lines or 8,000 characters of the Bot's file, 60 lines or 2,500 of the shared one) in the managed `AGENTS.md`, refreshed by a watcher within a few seconds of a change. A file that doesn't fit is cut with a note telling the Bot to read the rest and tidy it.
+- **Snapshot** (`server/memory.mts`): a bounded `<memory>` block (200 lines or 8,000 characters of the Bot's file, 60 lines or 2,500 of the shared one) at the end of the managed block in `AGENTS.md` (the one part that grows, so a harness that cuts a long file cuts memory, not the rules), refreshed by a watcher within a few seconds of a change. A file that doesn't fit is cut with a note telling the Bot to read the rest and tidy it.
 - **App API** (behind the normal login): `GET /api/memory?slug=...` returns both files whole with their revisions; `PUT /api/memory` (`{slug, scope, text, expectedRevision}`) saves one. A save whose revision is stale gets a 409 with the current text, so an edit the Bot made meanwhile is never replaced silently. Saves to one file run one at a time.
 - **UI**: Details › Memory shows both files as formatted Markdown, with Edit, Save and Cancel; while nobody is editing it picks up the Bot's own edits every few seconds. "Ask the Bot to tidy" drafts a request in chat. Phones reach it from the Memory row in the details sheet, since the tab bar is hidden there.
 - **Automatic tidy** (`server/memory-tidy.mts`): Memory's Off/Weekly/Nightly choice writes one T3 routine, `Tidy memory`, linked from `bot.json` as `memoryTidyRoutineId` and bound to a conversation of its own, so a run never reads or writes the Bot's chat. The last report shows as a line in the main chat — the run in progress included — with a link to that conversation; the times are the server's.
@@ -2493,8 +2658,8 @@ A Bot's memory is plain Markdown: `memory/MEMORY.md` in its folder, plus `.botap
 
 A Bot's standing instructions are its owner's words on how it should work. Threebot never mixes them with the block it generates: each side only writes its own part.
 
-- **Where they live**: for a Bot in its own folder, the text after `<!-- bot:managed:end -->` in `AGENTS.md`. A save reads the current managed block from disk and replaces only what follows, and every managed-block rewrite goes through the same per-file lock (`server/file-lock.mts`), so neither side can restore stale text. A Bot made from a project keeps them in `.bot/INSTRUCTIONS.md`; the gateway copies them, sanitized, into a "Standing instructions" section at the end of the managed block of `CLAUDE.local.md` and `AGENTS.override.md`. The text after those blocks is the user's own, so the tab never writes there, and releasing the Bot archives the file with the rest of `.bot/`.
-- **App API** (behind the normal login): `GET /api/instructions?slug=...` returns the text with its revision, its size and the size of the largest file it ends up in; `PUT /api/instructions` (`{slug, text, expectedRevision}`) saves it. A stale revision gets a 409 with the current text. Saves are limited to 12,000 characters and a 32 KB file; over 24 KB the tab warns that some harnesses may cut it. Managed markers, `<memory>` tags and control characters are stripped.
+- **Where they live**: for a Bot in its own folder, the text above `<!-- bot:managed:start -->` in `AGENTS.md`. Some harnesses read only the start of a long file (Antigravity stops at 24 KB, Codex at 32 KB), so the owner's words come first. Files written before they moved there kept them after `<!-- bot:managed:end -->`; the tab reads text on either side, and the next rewrite of the block (`mergeManaged` with `ownerFirst`) moves it above, word for word. A save reads the current managed block from disk and replaces only the owner's text, and every managed-block rewrite goes through the same per-file lock (`server/file-lock.mts`), so neither side can restore stale text. A Bot made from a project keeps them in `.bot/INSTRUCTIONS.md`; the gateway copies them, sanitized, into a "Standing instructions" section right after the safety rules at the top of the managed block of `CLAUDE.local.md` and `AGENTS.override.md`. The text after those blocks is the user's own, so the tab never writes there, and releasing the Bot archives the file with the rest of `.bot/`.
+- **App API** (behind the normal login): `GET /api/instructions?slug=...` returns the text with its revision, its size and the size of the largest file it ends up in; `PUT /api/instructions` (`{slug, text, expectedRevision}`) saves it. A stale revision gets a 409 with the current text. Saves are limited to 12,000 characters and a 32 KB file; over 22 KB the Instructions and Memory tabs warn that some harnesses may cut the end of it (`GET /api/memory` carries the same size as `instructionsSize`). Managed markers, `<memory>` tags and control characters are stripped.
 - **Creation**: Create New Bot asks for an optional one-line role (the Bot's label) and, under "Add more detail", what the Bot does, what it shouldn't do and how it talks. The gateway checks the composed text before creating the folder and saves it through the same path as the tab before the provisioner starts a session. A helper Bot's `bot.json` can carry `instructions` the same way; the provisioner saves them before launching and clears the field. `brief` stays the first message, not a standing instruction.
 - **UI**: Details › Instructions renders the Markdown with an Edit action. Editing opens a focused editor (Markdown and a live preview side by side on desktop, a Write/Preview switch on phones) with a discard guard and conflict choices; Back closes the editor before the sheet under it. Phones reach the tabs from the Instructions and Memory rows in the details sheet. On narrow desktop panels the inactive tabs show only their icons, so all five stay visible. New sessions read the instructions; `/clear` applies a change in the current chat.
 

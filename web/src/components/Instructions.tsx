@@ -3,6 +3,7 @@ import { Pencil, RefreshCw } from "lucide-react";
 import { Pill, Spinner } from "./ui";
 import { RichMarkdown } from "./RichMarkdown";
 import { InstructionsEditor } from "./InstructionsEditor";
+import { InstructionsSizeWarning } from "./InstructionsSizeWarning";
 import { openDialog, toast, useApp } from "../store";
 import { registerBackGuard } from "../lib/backGuard";
 import { INSTRUCTIONS_EXAMPLE, instructionsApi, type InstructionFile } from "../lib/instructions";
@@ -156,7 +157,7 @@ export function InstructionsTab({ bot }: { bot: Bot }) {
   const tooManyChars = draft.length > file.maxChars;
   const tooManyBytes = maxTotalBytes !== null && totalBytes > maxTotalBytes;
   const tooLong = tooManyChars || tooManyBytes;
-  const overWarn = maxTotalBytes !== null && totalBytes > file.warnAt;
+  const overWarn = totalBytes > file.warnAt;
   const unchanged = draft === file.text && !conflict;
   const lengthError = tooManyChars
     ? `Too long. Shorten it to ${file.maxChars.toLocaleString()} characters or fewer.`
@@ -183,6 +184,7 @@ export function InstructionsTab({ bot }: { bot: Bot }) {
           {projectDocWarning && <p role="alert" className="mb-3 rounded-xl border border-line p-3 text-[13px] text-attention">
             Codex may not read all your rules. {projectDocWarning.file} is {projectDocWarning.bytes.toLocaleString()} bytes, above Codex’s default limit of {projectDocWarning.limitBytes.toLocaleString()} bytes. Shorten your instructions or check your Codex settings.
           </p>}
+          {!projectDocWarning && <InstructionsSizeWarning botName={bot.name} file={file.totalFile ?? "AGENTS.md"} bytes={file.totalBytes} warnAt={file.warnAt} fix={`Trim ${bot.name}’s memory in the Memory tab, or shorten these instructions.`} />}
 
           {hasInstructions ? (
             <div className="instructions-preview memory-view md rounded-xl border border-line bg-card px-3.5 py-3 text-[13.5px] leading-[21px] break-words"><RichMarkdown>{file.text}</RichMarkdown></div>

@@ -1,5 +1,5 @@
 // The Instructions tab as the app sees it: the owner's part of a Bot's `AGENTS.md`,
-// after the block Threebot manages. Saves carry the revision they started from, so they
+// above the block Threebot manages. Saves carry the revision they started from, so they
 // never silently replace an edit the Bot made in the meantime.
 
 export type InstructionFile = {
@@ -8,6 +8,8 @@ export type InstructionFile = {
   revision: string;
   bytes: number;
   totalBytes: number;
+  /** The file `totalBytes` measures; an older gateway doesn't send it. */
+  totalFile?: string;
   maxChars: number;
   warnAt: number;
   maxTotalBytes: number | null;

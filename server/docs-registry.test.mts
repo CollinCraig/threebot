@@ -607,3 +607,18 @@ test("anti-drift: the roadmap, landing page and site versions follow release-not
   await writeFile(path.join(welcomeDir, "index.html"), "<ul></ul>\n");
   await assert.rejects(checkDocsSync(bumped), /index\.html is missing its <!-- sync:recent-releases:start -->/u);
 });
+
+test("the guides AGENTS.md points to for avatars, the Vault and connected apps are bundled and found", async () => {
+  const registry = createDocsRegistry();
+  for (const [slug, category, query, needle] of [
+    ["bot-avatars", "Customization", "draw avatarDefinition body path eyes", "M L H V C S Q T A Z"],
+    ["vault", "Self-Hosting & Security", "vault_fill_password sign in API token request_secret", "vault_secret_file"],
+    ["connected-apps", "Extensions", "Google OAuth client oauthClients.register Executor", "Publish"],
+  ] as const) {
+    const doc = await registry.read(slug);
+    assert.ok(doc, `${slug} is bundled`);
+    assert.equal(doc.category, category);
+    assert.ok(doc.content.includes(needle), `${slug} has the details AGENTS.md no longer carries`);
+    assert.equal((await registry.search(query))[0]?.slug, slug, `"${query}" finds ${slug} first`);
+  }
+});

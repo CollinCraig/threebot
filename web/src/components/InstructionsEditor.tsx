@@ -105,7 +105,7 @@ export function InstructionsEditor({
 
       {error && <p role="alert" className="instructions-editor-alert text-danger">Couldn't refresh instructions: {error}</p>}
       {lengthError && <p role="alert" className="instructions-editor-alert text-danger">{lengthError}</p>}
-      {overWarn && !tooLong && <p className="instructions-editor-alert text-attention"><TriangleAlert size={12} className="mr-1 inline-block align-[-2px]" aria-hidden="true" />Some models may cut a file this long. Consider tightening it.</p>}
+      {overWarn && !tooLong && <p className="instructions-editor-alert text-attention"><TriangleAlert size={12} className="mr-1 inline-block align-[-2px]" aria-hidden="true" />At {formatBytes(totalBytes)}, some AI providers may cut the end of this file (Antigravity reads 24 KB, Codex 32 KB), where {bot.name}’s memory is. Consider tightening it, or trim memory.</p>}
 
       {conflict && <div role="alert" className="instructions-editor-conflict">
         These instructions changed while you were editing, maybe by {bot.name} or in another tab.
@@ -126,10 +126,8 @@ export function InstructionsEditor({
       <div className="instructions-editor-footer">
         <div className="instructions-editor-meta">
           <span>{draft.length.toLocaleString()} / {file.maxChars.toLocaleString()} characters</span>
-          {file.maxTotalBytes !== null && <>
-            <span aria-hidden="true">·</span>
-            <span className={overWarn ? "text-attention" : undefined}>{formatBytes(totalBytes)} total / {formatBytes(file.maxTotalBytes)} max</span>
-          </>}
+          <span aria-hidden="true">·</span>
+          <span className={overWarn ? "text-attention" : undefined}>{formatBytes(totalBytes)} total{file.maxTotalBytes !== null ? ` / ${formatBytes(file.maxTotalBytes)} max` : ""}</span>
         </div>
         <div className="instructions-editor-actions">
           <Pill variant="soft" className="instructions-editor-cancel" onClick={onRequestClose}>Cancel</Pill>

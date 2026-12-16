@@ -10,7 +10,7 @@ import {
   projectAgentsMd, stripManaged, undoAdoptionFiles, unregisterAdopted, withProjectAgents, writeExcludeBlock, type AdoptedBot, type AdoptedFile,
 } from './adopted-bots.mts';
 import { createMainBotRegistry } from './main-bot.mts';
-import { mergeManaged, renderAgentsMd, MANAGED_END } from './bot-template.mts';
+import { mergeManaged, renderAgentsMd, MANAGED_END, MANAGED_START } from './bot-template.mts';
 
 async function tempDir(t: TestContext, prefix: string) {
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), prefix)));
@@ -209,6 +209,18 @@ test("merged instruction files give back the user's text exactly, and Codex's ov
   assert.match(override, /## This project's own instructions[\s\S]*Run the tests before you push\.\n<!-- bot:managed:end -->/);
   assert.ok(override.endsWith(`${MANAGED_END}\n`));
   assert.equal(withProjectAgents(block, ''), block);
+});
+
+test("an adopted Bot's files keep the block on top and the project's own text after it, untouched, across rewrites", () => {
+  const block = renderAgentsMd({ bot: { name: 'Repo Bot', slug: 'repo-bot', adopted: true, workspaceRoot: '/work/repo' }, settings: { userName: 'Sam' }, botsRoot: '/bots', instructions: '## Job\n- Triage issues.' });
+  const own = '# My local notes\n\n    indented, kept as is\n';
+  const merged = mergeManaged(own, block);
+  assert.ok(merged.startsWith(MANAGED_START));
+  assert.ok(merged.endsWith(`${MANAGED_END}\n\n${own}`));
+  assert.equal(mergeManaged(merged, block), merged);
+  assert.equal(stripManaged(merged), own);
+  // The Bot's own standing instructions sit near the top of the block, right after the safety rules.
+  assert.ok(merged.indexOf('## Standing instructions') < merged.indexOf('## How you talk'));
 });
 
 test("project instructions may be missing, but other read failures propagate", async (t) => {

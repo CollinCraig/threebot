@@ -1277,7 +1277,8 @@ test('a helper Bot written by another Bot gets its standing instructions before 
       await new Promise((r) => setTimeout(r, 200));
       agents = await readFile(path.join(dir, 'AGENTS.md'), 'utf8').catch(() => '');
     }
-    assert.match(agents, /<!-- bot:managed:end -->\n\n## What this Bot does\n- Keep the docs true\.\n$/);
+    // Standing instructions go above the managed block, so a harness that cuts a long file keeps them.
+    assert.match(agents, /^## What this Bot does\n- Keep the docs true\.\n\n<!-- bot:managed:start -->\n/);
     let meta: Json = {};
     for (let i = 0; i < 50; i++) {
       meta = JSON.parse(await readFile(path.join(dir, '.bot', 'bot.json'), 'utf8'));

@@ -25,7 +25,7 @@ import type { TemplateSettings } from "../bot-template.mts";
 import type { UsageRow } from "../bot-usage.mts";
 import { verifyWorkspaceFiles } from "../file-verify.mts";
 import { writeInside } from "../fs-safe.mts";
-import type { InstructionsTarget } from "../instructions.mts";
+import { readInstructionSize, type InstructionsTarget } from "../instructions.mts";
 import type { MemoryTidyFrequency } from "../memory-tidy.mts";
 
 const ENVIRONMENT_ID = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -169,7 +169,9 @@ export function createBotRoutes({
     const bot = await getBot(url.searchParams.get("slug") ?? "");
     if (!bot) return send(res, 404, { error: "Bot not found" });
     const files = await readMemoryFiles({ botDir: bot.dataDir, sharedFile: path.join(appDir, "shared-memory.md"), botPath: bot.adopted ? ".bot/memory/MEMORY.md" : undefined });
-    return send(res, 200, { ...files, tidyPrompt: memoryTidyPrompt(bot) }, { "cache-control": "no-store" });
+    // Memory is copied into the instructions file, so the tab warns when that file grows long enough to be cut.
+    const instructionsSize = await readInstructionSize(instructionsTarget(bot)).catch(() => null);
+    return send(res, 200, { ...files, tidyPrompt: memoryTidyPrompt(bot), ...(instructionsSize ? { instructionsSize } : {}) }, { "cache-control": "no-store" });
   });
 
   router.get(/^\/api\/bots\/([^/]+)\/memory\/notes(?:\/([^/]+))?$/u, async ({ res, match }) => {
