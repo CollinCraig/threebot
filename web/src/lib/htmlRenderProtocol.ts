@@ -766,8 +766,9 @@ function buildBridgeScript(instanceId: string, forwardCommandPaletteShortcut = t
  * `href` against Threebot itself. The bridge therefore never uses `document.baseURI`:
  * - `href=""`: nothing (it would reload Threebot inside the card).
  * - `#anchor` / `#`: scrolls within the card, also when the same anchor is clicked again.
- * - Absolute `http(s)` URLs (and scheme-relative `//host/…`): opened by the host in a new tab.
- * - Other relative URLs (`/path`, `page.html`, `?q=1`): nothing; they can only point into Threebot.
+ * - Absolute `http(s)` URLs (and scheme-relative `//host/…`): opened by the host in a new tab, unless
+ *   they point at Threebot's own origin.
+ * - Other relative URLs (`/path`, `page.html`, `?q=1`) and Threebot's own origin: nothing.
  * - Other schemes (`mailto:`, `javascript:` …): left to the browser and the CSP, as before.
  *
  * Links are HTML `<a href>` / `<area href>` and SVG `<a href>` / `<a xlink:href>` (SVG 1.1, as Mermaid,
@@ -776,8 +777,10 @@ function buildBridgeScript(instanceId: string, forwardCommandPaletteShortcut = t
  * It listens at the very end of the click's path (bubble phase on `window`, after every document
  * listener) and steps aside once the click is handled: a page that called `preventDefault()` keeps its
  * own behavior, and T3 Code's capture-phase bootstrap (which already sent `ui/open-link` and called
- * `preventDefault()`) is never doubled. Clicks with a modifier and middle clicks are left to the
- * browser, which opens those in a new tab even from a sandboxed frame. A top-level copy of the page
+ * `preventDefault()`) is never doubled. Clicks with a modifier and middle clicks (`auxclick`) on an
+ * external link are left to the browser, which opens those in a new tab even from a sandboxed frame;
+ * on an empty, `#anchor`, relative or Threebot link they are blocked too, since the browser would
+ * resolve them against Threebot's URL and open the app itself. A top-level copy of the page
  * (`parent === window`) has no host to ask, so the bridge stays off there.
  * Expects `ID` (this frame's instance id) in scope.
  */
@@ -785,7 +788,7 @@ function buildLinkBridgeScript(): string {
   const openType = escapeInlineScript(HTML_RENDER_OPEN_LINK_MESSAGE_TYPE);
   const anchorType = escapeInlineScript(HTML_RENDER_ANCHOR_MESSAGE_TYPE);
   const xlinkNs = escapeInlineScript(XLINK_NAMESPACE);
-  return `if(parent!==window){const XL=${xlinkNs};const hrefOf=(n)=>{if(!n||n.nodeType!==1)return null;const t=String(n.localName||"").toLowerCase();if(t!=="a"&&t!=="area")return null;let h=n.getAttribute("href");if(h===null&&typeof n.getAttributeNS==="function")h=n.getAttributeNS(XL,"href");return h;};const toAnchor=(frag)=>{let id=frag;try{id=decodeURIComponent(frag);}catch{}const el=id?document.getElementById(id)||document.getElementsByName(id)[0]:null;if(el&&typeof el.scrollIntoView==="function"){el.scrollIntoView();}else if(!id||id.toLowerCase()==="top"){scrollTo(0,0);}};const goHash=(hash)=>{if(hash&&location.hash!==hash){try{location.hash=hash;return;}catch{}}toAnchor(hash.slice(1));};addEventListener("message",(e)=>{const d=e.data;if(e.source===parent&&d&&typeof d==="object"&&d.type===${anchorType}&&typeof d.hash==="string"&&(d.hash===""||d.hash.charAt(0)==="#"))goHash(d.hash);});addEventListener("click",(e)=>{if(!e.isTrusted||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const path=typeof e.composedPath==="function"?e.composedPath():[e.target];let raw=null;for(const n of path){raw=hrefOf(n);if(raw!==null)break;}if(raw===null)return;raw=String(raw).trim();if(!raw){e.preventDefault();return;}if(raw.charAt(0)==="#"){e.preventDefault();let hash="";try{hash=new URL(raw,"https://t3.invalid/").hash;}catch{}goHash(hash);return;}let u;try{u=/^[\\\\/]{2}/.test(raw)?new URL(raw,document.baseURI):new URL(raw);}catch{e.preventDefault();return;}if(!/^https?:$/.test(u.protocol))return;e.preventDefault();parent.postMessage({type:${openType},instanceId:ID,url:u.href,metaKey:false,ctrlKey:false},"*");},false);}`;
+  return `if(parent!==window){const XL=${xlinkNs};const hrefOf=(n)=>{if(!n||n.nodeType!==1)return null;const t=String(n.localName||"").toLowerCase();if(t!=="a"&&t!=="area")return null;let h=n.getAttribute("href");if(h===null&&typeof n.getAttributeNS==="function")h=n.getAttributeNS(XL,"href");return h;};const toAnchor=(frag)=>{let id=frag;try{id=decodeURIComponent(frag);}catch{}const el=id?document.getElementById(id)||Array.from(document.getElementsByName(id)).find((n)=>n.localName==="a"):null;if(el&&typeof el.scrollIntoView==="function"){el.scrollIntoView();}else if(!id||id.toLowerCase()==="top"){scrollTo(0,0);}};const goHash=(hash)=>{if(hash&&location.hash!==hash){try{location.hash=hash;return;}catch{}}toAnchor(hash.slice(1));};addEventListener("message",(e)=>{const d=e.data;if(e.source===parent&&d&&typeof d==="object"&&d.type===${anchorType}&&typeof d.hash==="string"&&(d.hash===""||d.hash.charAt(0)==="#"))goHash(d.hash);});const onLink=(e)=>{if(!e.isTrusted||e.defaultPrevented)return;const aux=e.type==="auxclick";if(aux?e.button!==1:e.button!==0)return;const path=typeof e.composedPath==="function"?e.composedPath():[e.target];let raw=null;for(const n of path){raw=hrefOf(n);if(raw!==null)break;}if(raw===null)return;raw=String(raw).trim();const plain=!aux&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey;if(!raw){e.preventDefault();return;}if(raw.charAt(0)==="#"){e.preventDefault();if(!plain)return;let hash="";try{hash=new URL(raw,"https://t3.invalid/").hash;}catch{}goHash(hash);return;}let u;try{u=/^[\\\\/]{2}/.test(raw)?new URL(raw,document.baseURI):new URL(raw);}catch{e.preventDefault();return;}if(!/^https?:$/.test(u.protocol))return;let host="";try{host=new URL(document.baseURI).origin;}catch{}if(u.origin===host){e.preventDefault();return;}if(!plain)return;e.preventDefault();parent.postMessage({type:${openType},instanceId:ID,url:u.href,metaKey:false,ctrlKey:false},"*");};addEventListener("click",onLink,false);addEventListener("auxclick",onLink,false);}`;
 }
 
 /**
@@ -908,6 +911,11 @@ function withoutFragment(href: string): string {
  * host's `activeElement` to it before the message arrives) and the page must still have transient user
  * activation, so a frame cannot open tabs on its own, in the background, or by forging a click later.
  * `userActivation` is only enforced where the browser exposes it. Replies to T3 Code's JSON-RPC request.
+ *
+ * These are host-side signals, not proof of a click inside the frame: tabbing focus into the frame also
+ * makes it the `activeElement` while the host holds activation from that key press, so a card could
+ * open one external tab then. The URL checks below bound what it can open (external `http(s)` only,
+ * `noopener,noreferrer`), and `open()` consumes the activation. T3 Code's host has the same boundary.
  *
  * Never opens Threebot's own origin: a `srcdoc` frame resolves relative links (`/settings`, `page.html`,
  * `#part`) against the host page's URL, and T3 Code's bootstrap reports those as absolute links to the

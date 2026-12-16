@@ -1037,7 +1037,14 @@ test("HtmlRenderFrame opens external links from T3 Code's ui/open-link and Three
     await send(t3OpenLink("data:text/html,hi"));
     await send({ type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, instanceId, url: "blob:https://example.com/1" });
     await send({ type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, instanceId, url: "file:///etc/passwd" });
+    // Threebot's own origin (relative links T3 Code's bootstrap resolved against the host) never opens.
+    await send(t3OpenLink("https://html-render-parity.test/settings", "t3-link-self"));
+    await send({ type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, instanceId, url: "https://html-render-parity.test/t3/x" });
     assert.equal(opened.length, 2);
+    // An in-page anchor from T3 Code's bootstrap comes back to the frame as a scroll request.
+    await send(t3OpenLink("https://html-render-parity.test/#section-2", "t3-link-anchor"));
+    assert.equal(opened.length, 2);
+    assert.deepEqual(acks.at(-1), { type: HTML_RENDER_ANCHOR_MESSAGE_TYPE, hash: "#section-2" });
   });
 
   await withLinkHost({ focused: null, userActivation: { isActive: true } }, async (opened) => {
@@ -1049,6 +1056,13 @@ test("HtmlRenderFrame opens external links from T3 Code's ui/open-link and Three
     assert.equal(opened.length, 0, "no tabs without live user activation");
   });
   assert.equal(jsonRpcAcks().length, 1, "refused requests are not acknowledged");
+
+  // Unmounting the card removes its listener: a late message opens nothing.
+  await settle(() => root.render(null));
+  await withLinkHost({ focused: iframe, userActivation: { isActive: true } }, async (opened) => {
+    await send(t3OpenLink("https://example.com/late", "t3-link-12"));
+    assert.equal(opened.length, 0);
+  });
 });
 
 test("HtmlRenderDialog opens external links with the same guards", async () => {
@@ -1087,6 +1101,19 @@ test("HtmlRenderDialog opens external links with the same guards", async () => {
     await send(t3OpenLink("https://example.com/inactive", 7));
     assert.equal(opened.length, 0);
   });
+  await withLinkHost({ focused: iframe, userActivation: { isActive: true } }, async (opened) => {
+    await send(t3OpenLink("https://html-render-parity.test/settings", 8));
+    assert.equal(opened.length, 0, "never Threebot's own origin");
+    await send(t3OpenLink("https://html-render-parity.test/#part", 9));
+    assert.deepEqual(acks.at(-1), { type: HTML_RENDER_ANCHOR_MESSAGE_TYPE, hash: "#part" });
+
+    // Closing the dialog removes its listener.
+    await settle(() =>
+      root.render(h(HtmlRenderDialog, { open: false, onClose: () => {}, html: "<a href='https://example.com/'>Docs</a>", title: "Links" })),
+    );
+    await send(t3OpenLink("https://example.com/after-close", 10));
+    assert.equal(opened.length, 0);
+  });
 });
 
 // T3 Code's `html_render` bootstrap click listener (capture phase), as it ships in published cards.
@@ -1117,14 +1144,18 @@ async function loadBridgePage(docHtml: string) {
   await page.happyDOM.waitUntilComplete();
   const click = (
     selector: string,
-    init: { button?: number; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean } = {},
+    init: { button?: number; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; altKey?: boolean } = {},
     opts: { trusted?: boolean; type?: string } = {},
   ) => {
     const el = page.document.querySelector(selector);
     assert.ok(el, selector);
     const event = new page.MouseEvent(opts.type ?? "click", { bubbles: true, cancelable: true, composed: true, button: 0, ...init });
     if (opts.trusted !== false) Object.defineProperty(event, "isTrusted", { value: true });
+    // happy-dom follows a link whose click nobody prevented, modifiers or not; a real browser opens a
+    // new tab for those instead. Keep the page where it was (fragment changes are in-page and kept).
+    const before = page.location.href.split("#")[0];
     el.dispatchEvent(event);
+    if (page.location.href.split("#")[0] !== before) page.happyDOM.setURL(before);
     return event;
   };
   // Messages are built in the page's realm: compare them as plain JSON.
@@ -1213,6 +1244,7 @@ const EDGE_LINKS_BODY = `<a id="ext" href="https://example.com/docs">Docs</a>
 <map name="m"><area id="area" shape="rect" coords="0,0,10,10" href="https://example.com/area"><area id="area-rel" shape="rect" coords="10,0,20,10" href="map.html"></map>
 <div id="shadow-host"></div>
 <p id="details">Details</p>
+<input name="named"><a id="named-a" name="named">Named</a><a id="named-link" href="#named">To named</a>
 <script>document.getElementById("shadow-host").attachShadow({mode:"open"}).innerHTML='<a id="sh" href="https://example.com/shadow"><b id="sh-inner">Shadow</b></a>';</script>`;
 
 test("link bridge: SVG (href and xlink:href), area, shadow DOM, and never Threebot through relative URLs", async () => {
@@ -1236,8 +1268,9 @@ test("link bridge: SVG (href and xlink:href), area, shadow DOM, and never Threeb
       assert.equal(event.defaultPrevented, true, selector);
       assert.equal(urlOf(page.links().at(-1)), url, selector);
     }
-    // A link inside an open shadow root, found through the composed path.
-    const shadowLink = page.page.document.getElementById("shadow-host")?.shadowRoot?.getElementById("sh-inner");
+    // A link inside an open shadow root, found through the composed path (the click starts at the link:
+    // happy-dom, unlike browsers, follows a shadow link mid-dispatch when the click starts on its child).
+    const shadowLink = page.page.document.getElementById("shadow-host")?.shadowRoot?.getElementById("sh");
     assert.ok(shadowLink);
     const shadowClick = new page.page.MouseEvent("click", { bubbles: true, cancelable: true, composed: true, button: 0 });
     Object.defineProperty(shadowClick, "isTrusted", { value: true });
@@ -1254,14 +1287,31 @@ test("link bridge: SVG (href and xlink:href), area, shadow DOM, and never Threeb
       const event = page.click(selector);
       assert.equal(event.defaultPrevented, true, `${selector} stays put`);
     }
-    assert.equal(page.links().length, sent, "relative links never reach the host");
-    page.click("#self");
-    assert.equal(urlOf(page.links().at(-1)), "https://html-render-parity.test/settings");
+    // An absolute link to Threebot's own origin is blocked in the card too (the host would refuse it).
+    assert.equal(page.click("#self").defaultPrevented, true);
+    assert.equal(page.links().length, sent, "relative and Threebot links never reach the host");
+
+    // Modified and middle clicks: the browser opens external links natively, but would resolve empty,
+    // anchor, relative and Threebot links against Threebot's URL and open the app: those are blocked.
+    const modified = [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }] as const;
+    const hashBefore = page.page.location.hash;
+    for (const selector of ["#rel-root", "#rel-file", "#empty", "#hash", "#top", "#self", "#svg-rel-rect", "#area-rel"]) {
+      for (const init of modified) assert.equal(page.click(selector, init).defaultPrevented, true, `${selector} ${JSON.stringify(init)}`);
+      assert.equal(page.click(selector, { button: 1 }, { type: "auxclick" }).defaultPrevented, true, `${selector} middle`);
+    }
+    assert.equal(page.page.location.hash, hashBefore, "a modified click on an anchor does not navigate");
+    for (const selector of ["#ext", "#proto", "#svg1-rect", "#area"]) {
+      for (const init of modified) assert.equal(page.click(selector, init).defaultPrevented, false, `${selector} ${JSON.stringify(init)}`);
+      assert.equal(page.click(selector, { button: 1 }, { type: "auxclick" }).defaultPrevented, false, `${selector} middle opens natively`);
+    }
+    // Right-button auxclick (context menu) is not a link activation.
+    assert.equal(page.click("#rel-root", { button: 2 }, { type: "auxclick" }).defaultPrevented, false);
+    assert.equal(page.links().length, sent);
 
     // Not links, or not http(s): left alone.
     assert.equal(page.click("#nohref-inner").defaultPrevented, false);
     assert.equal(page.click("#mailto").defaultPrevented, false);
-    assert.equal(page.links().length, sent + 1);
+    assert.equal(page.links().length, sent);
   } finally {
     await page.close();
   }
@@ -1288,6 +1338,13 @@ test("link bridge: #anchor and # scroll in the card, repeat clicks included, and
     assert.equal(page.click("#top").defaultPrevented, true);
     assert.deepEqual(scrolledTo, [[0, 0]], "`#` scrolls to the top");
     assert.equal(page.links().length, 0, "in-page anchors never reach the host");
+    // `name` anchors: only an <a name>, as the browser's own fragment search does (not an <input name>).
+    page.click("#named-link");
+    page.click("#named-link");
+    assert.deepEqual(scrolledInto, ["details", "named-a"]);
+    scrolledInto.length = 0;
+    scrolledInto.push("details");
+    page.page.location.hash = "#details";
 
     // The host bounces T3 Code's in-page `ui/open-link` back as a scroll request; only the parent may ask.
     const fakeParent = page.page.parent;
