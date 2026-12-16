@@ -1,7 +1,7 @@
 import { columnWidth, MOBILE_LAYOUT_QUERY, type Column } from "../lib/layout";
 import { chatOnScreen } from "../lib/notificationDots";
 import { threadClient, threadKey, threadTarget } from "../lib/t3";
-import { get, set, useApp, type Dialog, type ToastLink } from "./context";
+import { get, set, useApp, type Dialog, type State, type ToastLink } from "./context";
 import { stopRoomPoll } from "./roomsSlice";
 import { flushThreadItems } from "./threadsSlice";
 
@@ -51,8 +51,12 @@ export function setColumnWidth({ column, width, persist = true }: { column: Colu
   if (persist) localStorage.setItem(`bot.${column}.width`, String(next));
 }
 
-/** Settings → Labs → Projects board. Off until the settings say otherwise. */
-export const useProjectsOn = () => useApp((s) => s.settings?.beta?.projects === true);
+/**
+ * Settings → Labs → Projects board. Off until the gateway's settings say otherwise: a saved copy the
+ * app opened with may be out of date, and showing Projects reads the board.
+ */
+export const projectsEnabled = (s: Pick<State, "settings" | "settingsConfirmed">) => s.settingsConfirmed && s.settings?.beta?.projects === true;
+export const useProjectsOn = () => useApp(projectsEnabled);
 /** Executor's connected apps are a Labs feature (Settings → Labs), off unless switched on. */
 export const useExecutorOn = () => useApp((s) => s.settings?.beta?.executor === true);
 

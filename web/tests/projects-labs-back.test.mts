@@ -46,7 +46,7 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { Shell } from ${JSON.stringify(`${src}App.tsx`)};
-      export { useApp, openProjects } from ${JSON.stringify(`${src}store.ts`)};
+      export { useApp, openProjects, select } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined,
     transform: (code, id) => isModule(id, `${src}App.tsx`) ? { code: `${code}\nexport { Shell };`, map: null } : undefined,
   }],
@@ -57,7 +57,7 @@ for (const output of bundle.output) {
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, output.type === "chunk" ? output.code : output.source);
 }
-const { createElement: h, act, createRoot, Shell, useApp, openProjects, t3 } = await import(pathToFileURL(join(directory, "entry.mjs")).href);
+const { createElement: h, act, createRoot, Shell, useApp, openProjects, select, t3 } = await import(pathToFileURL(join(directory, "entry.mjs")).href);
 t3.call = async () => ({});
 t3.stream = () => ({ cancel() {}, done: new Promise(() => {}), live: () => false });
 
@@ -126,6 +126,83 @@ test("with Projects off, a raw Projects page doesn't hide which Bot is open in t
     assert.equal(current.length, 1);
     assert.match(current[0], /Lab Bot/);
     assert.equal(sources.length, 0, "no board stream while Projects is off");
+  } finally {
+    await settle(() => root.unmount());
+    host.remove();
+  }
+});
+
+test("Back walks past a Projects entry left from before Projects was switched off", async () => {
+  history.replaceState(null, "", "/");
+  const ops = { ...bot, slug: "ops", name: "Ops Bot", primary: false, mainThreadId: "thread-ops" };
+  useApp.setState({
+    bots: { lab: bot, ops }, historicalBots: {}, selected: "ops", selectedThreadId: null, threads: {}, threadData: {}, projects: {},
+    page: null, projectItemId: null, exchangeBotSlug: null, dialog: null, detailsOpen: false,
+    settings: settings(true), settingsConfirmed: true,
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await settle(() => root.render(h(Shell)));
+    await settle(() => select("lab"));
+    await settle(() => openProjects());
+    assert.equal(history.state?.view, "projects");
+    // Switched off while on the board: the shell goes to Lab Bot's chat.
+    await settle(() => useApp.setState({ settings: settings(false) }));
+    assert.equal(useApp.getState().page, null);
+    // Back reaches the old Projects entry, which shows the chat and is rewritten rather than pushed over.
+    await settle(() => { history.back(); });
+    assert.equal(useApp.getState().page, null);
+    assert.equal(useApp.getState().selected, "lab");
+    assert.notEqual(history.state?.view, "projects", "the entry no longer names the board");
+    // Back keeps going: Lab Bot's own entry, then Ops Bot.
+    await settle(() => { history.back(); });
+    assert.equal(useApp.getState().selected, "lab");
+    await settle(() => { history.back(); });
+    assert.equal(useApp.getState().selected, "ops", "Back reaches the Bot from before");
+  } finally {
+    await settle(() => root.unmount());
+    host.remove();
+  }
+});
+
+test("a Projects link opened on a saved copy of the settings waits for the gateway's before showing the board", async () => {
+  history.replaceState(null, "", "/");
+  sources.length = 0;
+  useApp.setState({
+    bots: { lab: bot }, historicalBots: {}, selected: "lab", selectedThreadId: null, threads: {}, threadData: {}, projects: {},
+    page: "projects", projectItemId: null, exchangeBotSlug: null, dialog: null, detailsOpen: false,
+    settings: settings(true), settingsConfirmed: false,
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await settle(() => root.render(h(Shell)));
+    assert.equal(useApp.getState().page, "projects", "the link is kept, not dropped");
+    assert.equal(host.querySelector('[aria-label="Projects"]'), null, "nothing names Projects yet");
+    assert.equal(sources.length, 0, "and nothing follows the board");
+    assert.ok(host.querySelector(".chat-view"), "the chat shows meanwhile");
+    await settle(() => useApp.setState({ settingsConfirmed: true }));
+    assert.equal(useApp.getState().page, "projects");
+    assert.ok(sources.some((source) => source.url === "/api/projects/events"), "confirmed on: the board opens");
+    assert.equal(host.querySelector(".chat-view"), null);
+  } finally {
+    await settle(() => root.unmount());
+    host.remove();
+  }
+});
+
+test("a Projects link opened on a saved copy is dropped once the gateway says Projects is off", async () => {
+  sources.length = 0;
+  useApp.setState({ bots: { lab: bot }, selected: "lab", page: "projects", settings: settings(true), settingsConfirmed: false });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await settle(() => root.render(h(Shell)));
+    assert.equal(useApp.getState().page, "projects");
+    await settle(() => useApp.setState({ settings: settings(false), settingsConfirmed: true }));
+    assert.equal(useApp.getState().page, null);
+    assert.equal(sources.length, 0);
   } finally {
     await settle(() => root.unmount());
     host.remove();

@@ -9,7 +9,7 @@ import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Pill, Spinner } from "./components/ui";
-import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, useApp, useExecutorOn, useProjectsOn } from "./store";
+import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
 import { t3 } from "./lib/t3";
 import { appendPrompt } from "./lib/chatDrafts";
 import { firstRunDone, rememberFirstRunDone } from "./lib/firstRun";
@@ -274,10 +274,11 @@ function Shell() {
   useNavigationHistory(narrow);
   const shell = useEdgeNavigation(narrow);
 
-  // Also when Back returns to a Projects entry in the history after the board was switched off.
+  // Only once the gateway has confirmed the settings: a Projects link opened on a saved copy waits for them.
+  const settingsConfirmed = useApp((s) => s.settingsConfirmed);
   useEffect(() => {
-    if (settings && !projectsOn && routedPage === "projects") useApp.setState({ page: null, projectItemId: null });
-  }, [settings, projectsOn, routedPage]);
+    if (settings && settingsConfirmed && !projectsOn && routedPage === "projects") useApp.setState({ page: null, projectItemId: null });
+  }, [settings, settingsConfirmed, projectsOn, routedPage]);
 
   useEffect(() => {
     if (!narrow && !bot && !page && Object.keys(bots).length) {
@@ -415,7 +416,12 @@ function useNavigationHistory(narrow: boolean) {
       }
       restoring = true;
       const s = useApp.getState();
-      useApp.setState(restoreNavigation(route, { ...s.historicalBots, ...s.bots }));
+      const restored = restoreNavigation(route, { ...s.historicalBots, ...s.bots });
+      // A Projects entry from before the board was switched off in Labs shows the chat instead. The entry
+      // is rewritten in place: pushing a new one would bring Back here again, and again.
+      const gone = route.view === "projects" && s.settingsConfirmed && !projectsEnabled(s);
+      useApp.setState(gone ? { ...restored, page: null, projectItemId: null } : restored);
+      if (gone) replaceNavigation(navigationFor(useApp.getState(), narrowRef.current));
       restoring = false;
     };
     window.addEventListener("popstate", onPop);

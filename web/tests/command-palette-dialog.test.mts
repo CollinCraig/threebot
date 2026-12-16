@@ -165,7 +165,7 @@ test('Open Projects appears only when the Projects beta is on', async () => {
   await open();
   await type('>projects');
   assert.ok(!titles().includes('Open Projects'));
-  await act(async () => useApp.setState({ settings: { sections: [], beta: { projects: true } } }));
+  await act(async () => useApp.setState({ settings: { sections: [], beta: { projects: true } }, settingsConfirmed: true }));
   assert.equal(titles()[0], 'Open Projects');
   await key('Enter');
   assert.equal(useApp.getState().page, 'projects');

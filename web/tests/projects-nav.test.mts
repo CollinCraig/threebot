@@ -61,6 +61,7 @@ const bundle = await buildOnce({
       export { t3 } from ${JSON.stringify(join(src, "lib/t3.ts"))};
       export { followBoard, useBoard } from ${JSON.stringify(join(src, "lib/projects.ts"))};
       export { Sidebar } from ${JSON.stringify(join(src, "components/Sidebar.tsx"))};
+      export { WorkPage } from ${JSON.stringify(join(src, "components/Work.tsx"))};
       export { useApp } from ${JSON.stringify(join(src, "store.ts"))};` : undefined,
   }],
   ssr: { noExternal: true }, build: { ssr: "virtual:projects-nav", write: false },
@@ -68,7 +69,7 @@ const bundle = await buildOnce({
 const directory = await mkdtemp(join(tmpdir(), "projects-nav-test-"));
 const file = join(directory, "sidebar.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, Sidebar, followBoard, t3, useApp, useBoard } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, Sidebar, WorkPage, followBoard, t3, useApp, useBoard } = await import(pathToFileURL(file).href);
 after(async () => {
   for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
   await window.happyDOM.close();
@@ -239,4 +240,19 @@ test("on a narrow phone with an update notice, the toolbar wraps instead of sque
   } finally {
     updateAvailable = false;
   }
+});
+
+test("Work's own Projects link also waits for the gateway to confirm a saved copy of the settings", async () => {
+  await act(async () => {
+    useApp.setState({ settings: { sections: [], beta: { projects: true } }, settingsConfirmed: false, page: "work" });
+    root.render(h(WorkPage));
+  });
+  await settle();
+  assert.equal(entries().length, 0, "no Projects link from the saved copy alone");
+  assert.equal(sources.length, 0);
+  assert.ok(!fetched.includes("/api/projects"));
+  await act(async () => useApp.setState({ settingsConfirmed: true }));
+  await settle();
+  assert.equal(entries().length, 1);
+  assert.equal(sources.length, 1);
 });

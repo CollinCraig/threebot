@@ -4,7 +4,7 @@ import { resetAssetCopies } from "../lib/assetCopies";
 import { allT3Clients, setLocalEnvironment, t3, threadKey, threadTarget } from "../lib/t3";
 import { clearCache, FORGET_CHANNEL, readBoot, stopCacheWrites, type CachedBoot } from "../lib/threadCache";
 import { isShareId, shareIdFromSearch, withoutShareParam } from "../lib/shareTarget";
-import type { Bot, Machine, Provider } from "../lib/types";
+import type { Bot, Machine, Provider, Settings } from "../lib/types";
 import { threadGroupsSetting } from "../lib/threadGroups";
 import { vaultApi } from "../lib/vault";
 import { get, keepBoot, set, storeShared } from "./context";
@@ -35,8 +35,16 @@ export function boot(): Promise<void> {
   return bootRequest;
 }
 
-async function initialData() {
+/** `onSettings` gets the settings read on its own, so it can land even if another read fails. */
+async function initialData(onSettings?: (read: Promise<Settings>) => void) {
   const controller = new AbortController();
+  // The settings keep their own deadline: a failure elsewhere doesn't cancel them.
+  const settingsController = new AbortController();
+  const settingsTimer = setTimeout(() => settingsController.abort(), 15_000);
+  const settingsRead = api.settings(settingsController.signal);
+  const settled = () => clearTimeout(settingsTimer);
+  settingsRead.then(settled, settled);
+  onSettings?.(settingsRead);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadlinePromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
@@ -46,7 +54,7 @@ async function initialData() {
   });
   try {
     return await Promise.race([
-      Promise.all([api.config(controller.signal), api.settings(controller.signal), api.bots(controller.signal), api.botIdentities(controller.signal).catch(() => [])]),
+      Promise.all([api.config(controller.signal), settingsRead, api.bots(controller.signal), api.botIdentities(controller.signal).catch(() => [])]),
       deadlinePromise,
     ]);
   } finally {
@@ -103,7 +111,7 @@ async function confirmLaunch() {
   if (!session.authenticated) return signedOut(session);
   try {
     const revision = storeShared.botsRevision;
-    const [config, settings, bots, historical] = await initialData();
+    const [config, settings, bots, historical] = await initialData((read) => void confirmSettings(() => read));
     if (get().auth !== "ready") return;
     set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup: config.needsT3Setup === true, settings, settingsConfirmed: true });
     if (revision === storeShared.botsRevision && !storeShared.pendingBotMutations) {
@@ -123,10 +131,10 @@ async function confirmLaunch() {
 }
 
 let confirming: Promise<void> | null = null;
-/** A launch from the saved copy that couldn't reach the gateway reads the settings once it can. */
-function confirmSettings() {
+/** A launch from the saved copy takes the gateway's settings as soon as it has them, or reads them once it can. */
+function confirmSettings(read: () => Promise<Settings> = () => api.settings()) {
   if (get().settingsConfirmed || get().auth !== "ready") return Promise.resolve();
-  return confirming ??= api.settings().then((settings) => {
+  return confirming ??= read().then((settings) => {
     if (get().settingsConfirmed) return;
     set({ settings, settingsConfirmed: true });
     keepBoot({ botsRoot: get().botsRoot, executorUrl: get().executorUrl, settings, bots: Object.values(get().bots), historical: Object.values(get().historicalBots) });
@@ -303,8 +311,8 @@ function startRuntime() {
       live = true;
       failures = 0;
       set({ connection, offline: false });
-      // Back from offline: a launch from the saved copy hasn't heard from the gateway yet.
-      if (was) void confirmSettings();
+      // The gateway is reachable: a launch from the saved copy that hasn't heard from it yet asks again.
+      void confirmSettings();
       if (storeShared.copied && was) announce("Connected");
       return;
     }

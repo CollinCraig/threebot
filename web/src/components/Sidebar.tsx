@@ -53,12 +53,10 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   useApp((s) => s.quietRuns);
   // A T3 card waiting in a loaded main thread lights its Bot's dot too (one string, so streaming doesn't re-render).
   useApp((s) => Object.values(s.bots).map((bot) => mainThread(bot, s)?.pendingRuntimeRequest?.id ?? "").join("\n"));
-  // Settings → Labs → Projects: its entry sits right under Work once the gateway has confirmed it is on
-  // (a saved copy of the settings may be out of date, and following the board fetches it).
-  const projectsEnabled = useProjectsOn();
-  const projectsOn = useApp((s) => projectsEnabled && s.settingsConfirmed);
+  // Settings → Labs → Projects: its entry sits right under Work while switched on.
+  const projectsOn = useProjectsOn();
   // The Projects page stands in for the chat only while it is switched on (App shows the chat otherwise).
-  const selected = useApp((s) => s.page === "work" || (projectsEnabled && s.page === "projects") ? null : s.selected);
+  const selected = useApp((s) => s.page === "work" || (projectsOn && s.page === "projects") ? null : s.selected);
   const settings = useApp((s) => s.settings);
   const compact = useApp((s) => s.sidebarCompact);
   const restoreToggleFocus = useRef(false);
