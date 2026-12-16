@@ -364,6 +364,14 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     return tokenForBot(botMcpToken, generation === null ? slug : `${slug}:${generation}`);
   }
 
+  /**
+   * A deleted or released Bot's workspace bearer must never become valid again when its slug is reused:
+   * a fresh generation retires it. A Bot made later with the slug gets a bearer from this generation.
+   */
+  function retireWorkspaceToken(slug: string) {
+    if (typeof db.setMeta === "function") db.setMeta(workspaceTokenKey(slug), randomUUID());
+  }
+
   /** Accept a Bot's brokered token, workspace bearer, or the legacy shared bearer. */
   async function resolveMcpAuth(raw: string): Promise<McpAuth | null> {
     const brokered = mcpTokenBroker.verify(raw);
@@ -1095,6 +1103,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           await unregisterAdopted(botsRoot, entry.slug);
           const priorInstanceId = readStoredOpenTasksInstanceId(slug);
           rotateOpenTasksInstanceId(slug);
+          retireWorkspaceToken(slug);
           await policyStore.remove(slug).catch(() => {});
           await cleanupBotOpenTasksFiles(slug, priorInstanceId);
         });
@@ -1112,6 +1121,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     const priorInstanceId = readStoredOpenTasksInstanceId(slug);
     const bots = await mainBots.remove(slug);
     rotateOpenTasksInstanceId(slug);
+    retireWorkspaceToken(slug);
     await policyStore.remove(slug).catch(() => {});
     await cleanupBotOpenTasksFiles(slug, priorInstanceId);
     mcpTokenBroker.revokeBot(slug);

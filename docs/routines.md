@@ -105,17 +105,17 @@ Because routines commonly start in fresh sessions (`freshSession`), multi-part w
 
 ## Bot Handoffs Across Runs
 
-An hourly routine in a fresh session can't remember that it asked another Bot the same thing an hour ago, and every `t3_thread_send` starts a turn in that Bot. Routine handoffs keep a gateway-owned ledger per **sending Bot + routine + item `key` + receiving Bot**, so a run can skip an unchanged request, log an update without waking anyone, and still see the last answer.
+A routine in a fresh session can't remember asking another Bot the same thing an hour ago, and every `t3_thread_send` starts a turn in that Bot. Routine handoffs keep a gateway-owned ledger per **sending Bot + routine + item `key` + receiving Bot**: skip an unchanged request, log an update without waking anyone, see the last answer.
 
-- **`routine_handoff_send`** (`bot` MCP server): `routineId`, `toBot`, a stable `key` (`invoice-1042`), an `evidenceRev` that changes only when the evidence does (a hash, `updatedAt` or last event id), `message`, optional `changeSummary`, and `mode`:
-  - `wake_if_changed` (default) delivers only when `evidenceRev` differs from the last one delivered or recorded; otherwise it wakes no one and returns the last request and answer.
-  - `record_only` logs an update that needs no reply, without waking the other Bot.
-  - `force_wake` always delivers: for your explicit request, due monitoring, or checking an uncertain write.
-- **`routine_handoff_list`** shows the handoffs a Bot sent or received (including record-only updates); **`routine_handoff_reply`** lets only the receiving Bot record its answer.
-- **Prior context:** a delivered handoff ends with a `[Routine handoff]` block: sender, routine, key, evidence (and the previous one), the last request and answer, what changed, and the handoff id to answer with.
-- **Honest delivery:** the new `evidenceRev` is recorded only after T3 accepts the message, so a failed send is retried by the next run (with the same T3 command id, never twice). Sends per group are serialized. Normal messages and ad-hoc `t3_thread_send` are untouched.
-- **In the app:** each routine that hands work off shows a badge in **Bot Details → Routines**; its page lists every handoff (who asked whom, the last request and answer, what changed, counts and a timeline of wakes, skips, record-only updates and answers) with links to the Bots' exchange. Each Bot's Details lists its recent **Routine handoffs**, sent and received, linking to the sending routine; **Activity & Security** records them on both Bots.
-- **Limits:** at most 300 groups and 40 events each; secrets and control characters are refused; a deleted Bot's handoffs are removed (`GET /api/routine-handoffs?routineId=` or `?bot=`).
+- **`routine_handoff_send`** (`bot` MCP server): `threadId` (your main thread), `routineId` (one of your own routines), `toBot`, a stable `key` (`invoice-1042`), an `evidenceRev` that changes only with the evidence (a hash, `updatedAt`, last event id), `message`, optional `changeSummary`, and `mode`:
+  - `wake_if_changed` (default) delivers only when `evidenceRev` differs from the last one the other Bot was **woken** for; otherwise it returns the last request and answer.
+  - `record_only` logs an update without waking the other Bot; it never counts as a wake.
+  - `force_wake` always delivers: for your explicit request, due monitoring, or an uncertain write.
+- **Same machine only:** both Bots must run on this Threebot gateway (the ledger is per gateway); for a Bot on another machine use `t3_thread_send`.
+- **Answers:** a delivered handoff quotes the request, then a `[Routine handoff]` block with the sender, routine, evidence, last request and answer, what changed, and its `handoffId` and `requestId`. **`routine_handoff_reply`** (`threadId`, `handoffId`, `requestId`, `answer`) lets only the receiving Bot answer that wake. **`routine_handoff_list`** pages both sides, record-only updates included.
+- **Honest delivery:** a wake is saved with a fresh T3 command id before it's sent and counts only once T3 accepts it. An unconfirmed one is retried with the same id and text (never twice); a refused one isn't. Normal messages and `t3_thread_send` are untouched.
+- **In the app:** a routine that hands work off shows a badge in **Bot Details → Routines**; its page lists each handoff (request, answer, status, counts, timeline) and updates live. Each Bot's Details lists recent **Routine handoffs**, sent and received; **Activity & Security** records them on both Bots.
+- **Limits:** 300 groups (old timelines are trimmed first), 40 events each; known Vault secrets and control characters are refused; a deleted Bot's handoffs are removed (`GET /api/routine-handoffs?routineId=` or `?bot=`).
 
 ## Inline Editing, Alerts & Run History
 

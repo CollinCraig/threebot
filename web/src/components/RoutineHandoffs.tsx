@@ -1,9 +1,11 @@
 // Routine Bot handoffs on screen: each item a routine handed to another Bot (who asked whom, what was
 // asked and answered last, what changed, and every wake, skipped unchanged ask and record-only update
 // across runs) in Routines, a short badge on the routine's row, and both sides in each Bot's Activity.
+// A link to a routine that isn't on screen (still loading, deleted or unlinked) opens its handoff
+// history instead of failing silently.
 import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
-import { ArrowRight, ChevronDown, RefreshCw } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronLeft, RefreshCw } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { useT, type TranslateFn } from "../i18n";
 import { openExchange, openRoutineHandoff, select, useApp } from "../store";
@@ -15,7 +17,9 @@ import {
   useRoutineHandoffs,
   type HandoffBotInfo,
   type HandoffEvent,
+  type HandoffStatus,
   type RoutineHandoff,
+  type RoutineHandoffRead,
 } from "../lib/routineHandoffs";
 import type { Bot, ScheduledTask } from "../lib/types";
 
@@ -33,11 +37,14 @@ function BotFace({ info, size = 20 }: { info: HandoffBotInfo; size?: number }) {
   return <Avatar shape={info.shape} color={info.color} material={info.material as Bot["material"]} picture={info.avatarImage} petdex={info.avatarPetdex} size={size} still />;
 }
 
-function statusLabel(t: TranslateFn, status: ReturnType<typeof handoffStatus>) {
-  return status === "failed" ? t("bots.routines.handoffs.statusFailed")
-    : status === "answered" ? t("bots.routines.handoffs.statusAnswered")
-      : status === "waiting" ? t("bots.routines.handoffs.statusWaiting")
-        : t("bots.routines.handoffs.statusRecorded");
+function statusLabel(t: TranslateFn, status: HandoffStatus) {
+  switch (status) {
+    case "refused": return t("bots.routines.handoffs.statusRefused");
+    case "unconfirmed": return t("bots.routines.handoffs.statusUnconfirmed");
+    case "answered": return t("bots.routines.handoffs.statusAnswered");
+    case "waiting": return t("bots.routines.handoffs.statusWaiting");
+    case "recorded": return t("bots.routines.handoffs.statusRecorded");
+  }
 }
 
 function eventLabel(t: TranslateFn, event: HandoffEvent, recipient: string) {
@@ -46,8 +53,42 @@ function eventLabel(t: TranslateFn, event: HandoffEvent, recipient: string) {
     case "skipped_unchanged": return t("bots.routines.handoffs.eventSkipped");
     case "record_only": return t("bots.routines.handoffs.eventRecorded");
     case "answered": return t("bots.routines.handoffs.eventAnswered", { name: recipient });
-    case "failed": return t("bots.routines.handoffs.eventFailed");
+    case "failed": return event.reason === "refused" ? t("bots.routines.handoffs.eventRefused") : t("bots.routines.handoffs.eventUnconfirmed");
   }
+}
+
+/**
+ * A link asked for one group of this routine: bring it into view once the list is on screen, then the
+ * request is spent. Until the list has loaded (or while `hold` is set) the request waits, so a slow
+ * read never drops it.
+ */
+function useHandoffFocus(slug: string, routineId: string, data: RoutineHandoffRead | null, hold = false) {
+  const focus = useApp((s) => s.routineFocus);
+  const focused = focus && focus.slug === slug && focus.routineId === routineId ? focus.handoffId : null;
+  useEffect(() => {
+    if (!focused || !data || hold) return;
+    const card = document.getElementById(handoffAnchor(focused));
+    if (card) {
+      card.scrollIntoView?.({ block: "center" });
+      card.focus({ preventScroll: true });
+    }
+    useApp.setState({ routineFocus: null });
+  }, [focused, data, hold]);
+  return focused;
+}
+
+function HandoffList({ handoffs, bots, focused }: { handoffs: RoutineHandoff[]; bots: Record<string, HandoffBotInfo>; focused: string | null }) {
+  return <ul className="space-y-2">
+    {handoffs.map((handoff) => <li key={handoff.id}><HandoffCard handoff={handoff} bots={bots} highlighted={handoff.id === focused} /></li>)}
+  </ul>;
+}
+
+function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  const t = useT();
+  return <div role="alert" className="mb-2 flex flex-wrap items-center gap-x-3 rounded-2xl bg-card px-3.5 py-2 text-[13px] text-danger">
+    <span>{message}</span>
+    <button type="button" onClick={onRetry} className={clsx(LINK, "text-fg")}>{t("common.retry")}</button>
+  </div>;
 }
 
 /**
@@ -57,23 +98,11 @@ function eventLabel(t: TranslateFn, event: HandoffEvent, recipient: string) {
 export function RoutineHandoffsSection({ bot, task }: { bot: Bot; task: ScheduledTask }) {
   const t = useT();
   const { data, loading, failed, reload } = useRoutineHandoffs({ routineId: task.id }, `${task.lastRunAt ?? ""}`);
-  const focus = useApp((s) => s.routineFocus);
   const headingId = useId();
   const handoffs = data?.handoffs.filter((handoff) => handoff.originBotSlug === bot.slug) ?? [];
-  const focused = focus && focus.slug === bot.slug && focus.routineId === task.id ? focus.handoffId : null;
+  const focused = useHandoffFocus(bot.slug, task.id, data);
 
-  // A link asked for one group: bring it into view once it's on screen, then the request is spent.
-  useEffect(() => {
-    if (!focused || !data) return;
-    const card = document.getElementById(handoffAnchor(focused));
-    if (card) {
-      card.scrollIntoView?.({ block: "center" });
-      card.focus({ preventScroll: true });
-    }
-    useApp.setState({ routineFocus: null });
-  }, [focused, data]);
-
-  if (!handoffs.length && !(failed && !data)) return null;
+  if (!handoffs.length && !failed) return null;
   return <section aria-labelledby={headingId} className="mb-5">
     <div className="mb-1.5 flex items-center px-1 text-[12.5px] text-muted">
       <h3 id={headingId} className="min-w-0 font-normal">{t("bots.routines.handoffs.title")}</h3>
@@ -83,13 +112,34 @@ export function RoutineHandoffsSection({ bot, task }: { bot: Bot; task: Schedule
       </button>
     </div>
     <p className="mb-2 px-1 text-[12px] leading-relaxed text-muted">{t("bots.routines.handoffs.intro")}</p>
-    {failed && <div role="alert" className="mb-2 rounded-2xl bg-card px-3.5 py-3 text-[13px] text-danger">
-      {t("bots.routines.handoffs.loadError")}
-      <button type="button" onClick={reload} className={clsx(LINK, "text-fg")}>{t("common.retry")}</button>
-    </div>}
-    <ul className="space-y-2">
-      {handoffs.map((handoff) => <li key={handoff.id}><HandoffCard handoff={handoff} bots={data?.bots ?? {}} highlighted={handoff.id === focused} /></li>)}
-    </ul>
+    {failed && <LoadError message={t("bots.routines.handoffs.loadError")} onRetry={reload} />}
+    <HandoffList handoffs={handoffs} bots={data?.bots ?? {}} focused={focused} />
+  </section>;
+}
+
+/**
+ * Details › a routine's handoff history, for a link whose routine isn't on screen: while the Bot's
+ * routines are still loading it says so, and once they're in and the routine isn't among them
+ * (deleted, unavailable, or not linked to this Bot) it says that, above the handoffs it sent.
+ */
+export function RoutineHandoffHistory({ bot, routineId, waiting, onBack }: { bot: Bot; routineId: string; waiting: boolean; onBack: () => void }) {
+  const t = useT();
+  const { data, loading, failed, reload } = useRoutineHandoffs({ routineId });
+  // While the routine may still arrive, the link's request stays for the routine's own page.
+  const focused = useHandoffFocus(bot.slug, routineId, data, waiting);
+  const handoffs = data?.handoffs.filter((handoff) => handoff.originBotSlug === bot.slug) ?? [];
+  const title = handoffs.find((handoff) => handoff.routineTitle)?.routineTitle;
+  const headingId = useId();
+  return <section aria-labelledby={headingId} className="details-content routine-handoff-history scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-6">
+    <button type="button" onClick={onBack} className={clsx(LINK, "-ml-1 mb-1 text-muted")}><ChevronLeft size={15} aria-hidden="true" />{t("common.back")}</button>
+    <h2 id={headingId} tabIndex={-1} className="mb-0.5 px-1 text-[15px] font-medium outline-none">{t("bots.routines.handoffs.historyTitle")}</h2>
+    {title && <p className="mb-2 px-1 text-[12.5px] text-muted [overflow-wrap:anywhere]">{title}</p>}
+    <p role="status" className="mb-3 px-1 text-[12.5px] leading-relaxed text-muted">
+      {waiting ? t("bots.routines.handoffs.historyLoading") : t("bots.routines.handoffs.historyUnavailable", { name: bot.name })}
+    </p>
+    {failed && <LoadError message={t("bots.routines.handoffs.loadError")} onRetry={reload} />}
+    {loading && !data && !failed && <p className="px-1 text-[12.5px] text-muted">…</p>}
+    <HandoffList handoffs={handoffs} bots={data?.bots ?? {}} focused={focused} />
   </section>;
 }
 
@@ -98,8 +148,13 @@ function HandoffCard({ handoff, bots, highlighted }: { handoff: RoutineHandoff; 
   const timezone = displayTimezone(useApp((s) => s.settings?.timezone ?? ""));
   const origin = useBotInfo(handoff.originBotSlug, bots[handoff.originBotSlug]);
   const recipient = useBotInfo(handoff.recipientBotSlug, bots[handoff.recipientBotSlug]);
-  const recipientHere = useApp((s) => Boolean(s.bots[handoff.recipientBotSlug]));
-  const originHere = useApp((s) => Boolean(s.bots[handoff.originBotSlug]));
+  const recipientBot = useApp((s) => s.bots[handoff.recipientBotSlug]);
+  const originBot = useApp((s) => s.bots[handoff.originBotSlug]);
+  const recipientHere = Boolean(recipientBot);
+  // The exchange view lists one machine's messages between two Bots: across machines it would be
+  // empty, so then only the recipient's own conversation is offered.
+  const machineOf = (bot: Bot) => bot.activeEnvironmentId ?? bot.environmentId ?? "local";
+  const exchangeHere = Boolean(originBot && recipientBot && machineOf(originBot) === machineOf(recipientBot));
   const [open, setOpen] = useState(false);
   const timelineId = useId();
   const status = handoffStatus(handoff);
@@ -120,7 +175,7 @@ function HandoffCard({ handoff, bots, highlighted }: { handoff: RoutineHandoff; 
       <BotFace info={origin} /><span className="font-medium">{origin.name}</span>
       <ArrowRight size={13} className="text-muted" aria-hidden="true" />
       <BotFace info={recipient} /><span className="font-medium">{recipient.name}</span>
-      <span className={clsx("ml-auto rounded-full px-2 py-0.5 text-[11px]", status === "failed" ? "text-danger" : status === "waiting" ? "bg-active text-fg" : "text-muted")}>{statusLabel(t, status)}</span>
+      <span className={clsx("ml-auto rounded-full px-2 py-0.5 text-[11px]", status === "refused" ? "text-danger" : status === "waiting" || status === "unconfirmed" ? "bg-active text-fg" : "text-muted")}>{statusLabel(t, status)}</span>
     </div>
     <p className="mt-1 break-all font-mono text-[11.5px] text-muted">{t("bots.routines.handoffs.key", { key: handoff.key })}</p>
 
@@ -142,7 +197,11 @@ function HandoffCard({ handoff, bots, highlighted }: { handoff: RoutineHandoff; 
         <dd className="[overflow-wrap:anywhere]">{handoff.lastChangeSummary ?? <span className="text-muted">{t("bots.routines.handoffs.noChange")}</span>}</dd>
       </div>
     </dl>
-    {handoff.lastFailure && <p role="status" className="mt-2 text-[12px] text-danger">{t("bots.routines.handoffs.failure", { rev: handoff.lastFailure.evidenceRev })}</p>}
+    {handoff.lastFailure && <p role="status" className="mt-2 text-[12px] text-danger">
+      {handoff.lastFailure.reason === "refused"
+        ? t("bots.routines.handoffs.failureRefused", { rev: handoff.lastFailure.evidenceRev, name: recipient.name })
+        : t("bots.routines.handoffs.failureUnconfirmed", { rev: handoff.lastFailure.evidenceRev, name: recipient.name })}
+    </p>}
 
     {counts.length > 0 && <p className="mt-2 text-[12px] text-muted">{counts.map(([label]) => label).join(" · ")}</p>}
 
@@ -151,14 +210,14 @@ function HandoffCard({ handoff, bots, highlighted }: { handoff: RoutineHandoff; 
         <ChevronDown size={13} aria-hidden="true" className={clsx("transition-transform", open && "rotate-180")} />
         {open ? t("bots.routines.handoffs.hideTimeline") : t("bots.routines.handoffs.showTimeline", { count: handoff.events.length })}
       </button>}
-      {originHere && recipientHere && <button type="button" className={LINK} onClick={() => { select(handoff.originBotSlug); openExchange(handoff.recipientBotSlug); }}>
+      {exchangeHere && <button type="button" className={LINK} onClick={() => { select(handoff.originBotSlug); openExchange(handoff.recipientBotSlug); }}>
         {t("bots.routines.handoffs.openExchange")}
       </button>}
       {recipientHere && <button type="button" className={LINK} onClick={() => select(handoff.recipientBotSlug)}>{t("bots.routines.handoffs.openBot", { name: recipient.name })}</button>}
     </div>
     {open && <ol id={timelineId} className="mt-1 space-y-1 border-l border-line pl-3">
       {[...handoff.events].reverse().map((event, index) => <li key={`${event.at}-${index}`} className="text-[12px]">
-        <span className={clsx(event.kind === "failed" ? "text-danger" : event.kind === "woke" || event.kind === "answered" ? "text-fg" : "text-muted")}>{eventLabel(t, event, recipient.name)}</span>
+        <span className={clsx(event.kind === "failed" ? (event.reason === "refused" ? "text-danger" : "text-muted") : event.kind === "woke" || event.kind === "answered" ? "text-fg" : "text-muted")}>{eventLabel(t, event, recipient.name)}</span>
         <span className="text-muted"> · {when(event.at)}{event.evidenceRev ? <> · <span className="font-mono">{event.evidenceRev}</span></> : null}</span>
         {(event.changeSummary || event.text) && <span className="block text-muted [overflow-wrap:anywhere]">{event.changeSummary ?? event.text}</span>}
       </li>)}
@@ -185,14 +244,15 @@ export function RoutineHandoffBadge({ handoffs, routineId, botSlug }: { handoffs
  */
 export function BotHandoffsActivity({ bot }: { bot: Bot }) {
   const t = useT();
-  const { data } = useRoutineHandoffs({ bot: bot.slug });
+  const { data, failed, reload } = useRoutineHandoffs({ bot: bot.slug });
   const timezone = displayTimezone(useApp((s) => s.settings?.timezone ?? ""));
   const bots = useApp((s) => s.bots);
   const handoffs = data?.handoffs.slice(0, 6) ?? [];
-  if (!handoffs.length) return null;
+  if (!handoffs.length && !failed) return null;
   return <div className="details-handoffs mb-5">
     <div className="mb-1.5 px-1 text-[12.5px] text-muted">{t("bots.handoffs.title")}</div>
-    <ul className="overflow-hidden rounded-2xl bg-card">
+    {failed && <LoadError message={t("bots.handoffs.loadError")} onRetry={reload} />}
+    {handoffs.length > 0 && <ul className="overflow-hidden rounded-2xl bg-card">
       {handoffs.map((handoff) => {
         const sent = handoff.originBotSlug === bot.slug;
         const otherSlug = sent ? handoff.recipientBotSlug : handoff.originBotSlug;
@@ -219,6 +279,6 @@ export function BotHandoffsActivity({ bot }: { bot: Bot }) {
           </button>
         </li>;
       })}
-    </ul>
+    </ul>}
   </div>;
 }

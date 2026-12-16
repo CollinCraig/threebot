@@ -369,7 +369,9 @@ const fileSnapshots = createFileSnapshots({
 const existingAdoptedDirs = (await readAdopted(cfg.botsRoot).catch(() => [])).map((entry) => entry.path);
 const openTasksDir = resolveOpenTasksDir(cfg.botsRoot, cfg.vaultKeyFile, dataRoot, existingAdoptedDirs);
 // Routine Bot handoffs (routine-handoffs.mts) live inside the same gateway-owned folder, outside every Bot's.
-const routineHandoffs = createRoutineHandoffStore({ dir: path.join(openTasksDir, "routine-handoffs"), log: (line) => console.log(line) });
+const routineHandoffs = createRoutineHandoffStore({
+  dir: path.join(openTasksDir, "routine-handoffs"), log: (line) => console.log(line), onChange: () => events.emit("routine-handoffs"),
+});
 
 let provisioner: ReturnType<typeof startProvisioner> | null = null;
 const botWorkspace = createBotWorkspace({
@@ -457,10 +459,9 @@ const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson }
 
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
   appDir, openTasksDir, routineHandoffs, environmentPool, localEnvironmentId,
-  routineTitle: async (routineId, environmentId) => {
-    const task = (await botEnvs.usageRoutines(environmentId, { timeoutMs: 5_000 })).find((entry) => entry?.id === routineId);
-    return typeof task?.title === "string" ? task.title : null;
-  },
+  listRoutines: () => botEnvs.usageRoutines("local", { timeoutMs: 5_000 }),
+  routineRecords: () => routinePrefs.all(),
+  knownSecret: (text) => secretMasker.maskText(text) !== text,
   appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
   settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, threadLineage, feedbackTools, draftTools: reviewTools(actions), recordAudit,
 });

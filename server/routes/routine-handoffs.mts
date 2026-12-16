@@ -1,13 +1,14 @@
 // Routine Bot handoffs for the app: `GET /api/routine-handoffs?routineId=<id>` (one routine's groups,
 // for Routines) and `GET /api/routine-handoffs?bot=<slug>` (groups a Bot sent or received, for its
 // Activity). Both filters together narrow to one Bot's groups for that routine. Read-only, mounted
-// behind session auth in `server/gateway.mts`. The ledger is the gateway's own, so it answers for
-// Bots on any machine; groups left by a deleted or recreated Bot are never returned.
+// behind session auth in `server/gateway.mts`. The ledger is this gateway's own (handoffs only run
+// between Bots hosted here); groups left by a deleted or recreated Bot are never returned.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   groupMatchesBots,
   HandoffValidationError,
   listRoutineHandoffs,
+  publicHandoff,
   routineHandoffsFor,
   safeHandoffBotSlug,
   safeHandoffRoutineId,
@@ -17,6 +18,8 @@ import {
 import type { Bot } from "../main-bot.mts";
 
 const PATH = "/api/routine-handoffs";
+/** The newest groups one answer carries (the ledger keeps at most 300 in all). */
+const MAX_GROUPS = 200;
 
 /** What the screen needs to draw and link a Bot; nothing from its folder or settings. */
 export function handoffBotSummary(bot: Bot) {
@@ -76,11 +79,12 @@ export function createRoutineHandoffRoutes({
         };
         const isLive = (group: HandoffGroup) => groupMatchesBots(group, identity(group.originBotSlug), identity(group.recipientBotSlug));
         const groups = botSlug
-          ? await listRoutineHandoffs(store, botSlug, { role: "all", ...(routineId ? { routineId } : {}), limit: 200 }, isLive)
+          ? await listRoutineHandoffs(store, botSlug, { role: "all", ...(routineId ? { routineId } : {}) }, isLive)
           : await routineHandoffsFor(store, routineId!, isLive);
-        const involved = new Set(groups.flatMap((group) => [group.originBotSlug, group.recipientBotSlug]));
+        const shown = groups.slice(0, MAX_GROUPS);
+        const involved = new Set(shown.flatMap((group) => [group.originBotSlug, group.recipientBotSlug]));
         return answer(res, 200, {
-          handoffs: groups.map(({ originInstance: _o, recipientInstance: _r, ...group }) => group),
+          handoffs: shown.map(publicHandoff),
           bots: Object.fromEntries([...involved].map((slug) => [slug, handoffBotSummary(bySlug.get(slug)!)])),
         });
       } catch {

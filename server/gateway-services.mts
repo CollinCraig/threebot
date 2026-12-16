@@ -16,7 +16,8 @@ import { createOpenTasksTools, OPEN_TASKS_TOOLS } from "./open-tasks-mcp.mts";
 import type { createProjects } from "./projects.mts";
 import { createProjectTools, PROJECT_TOOLS } from "./projects-mcp.mts";
 import type { RoomsStore } from "./rooms.mts";
-import { createRoutineHandoffTools, ROUTINE_HANDOFF_TOOLS } from "./routine-handoffs-mcp.mts";
+import { createRoutineHandoffTools, ROUTINE_HANDOFF_TOOLS, type HandoffRoutineTask } from "./routine-handoffs-mcp.mts";
+import type { RoutineRecord } from "./routine-alerts.mts";
 import type { DeliveryOutcome, HandoffStore } from "./routine-handoffs.mts";
 import { createRoutineProgressTools, ROUTINE_PROGRESS_TOOLS } from "./routine-progress-mcp.mts";
 import { hasT3Receipt, isT3Refusal } from "./reviewed-actions.mts";
@@ -62,7 +63,9 @@ export function createGatewayMcpServices({
   routineHandoffs,
   environmentPool,
   localEnvironmentId,
-  routineTitle,
+  listRoutines,
+  routineRecords,
+  knownSecret,
   appUrl,
   version,
   t3SecretsDir,
@@ -85,8 +88,12 @@ export function createGatewayMcpServices({
   routineHandoffs: HandoffStore;
   environmentPool: Pick<EnvironmentPool, "dispatch">;
   localEnvironmentId: () => Promise<string | null>;
-  /** A routine's title as T3 knows it on `environmentId`, or null. */
-  routineTitle?: (routineId: string, environmentId: string) => Promise<string | null>;
+  /** This machine's routines as T3 lists them (throws when T3 can't be asked). */
+  listRoutines: () => Promise<HandoffRoutineTask[]>;
+  /** Routine links set in Routines. */
+  routineRecords?: () => Promise<Record<string, RoutineRecord>>;
+  /** Whether text holds a secret the gateway knows (saved Vault secrets, tokens). */
+  knownSecret?: (text: string) => boolean;
   appUrl: string;
   version: string;
   t3SecretsDir: string;
@@ -139,15 +146,18 @@ export function createGatewayMcpServices({
       store: routineHandoffs,
       listBots: botWorkspace.listBots,
       instanceOf: botWorkspace.openTasksInstanceId,
-      routineTitle: routineTitle ? async (routineId, sender) => routineTitle(routineId, await hostOf(sender)) : undefined,
-      async deliver({ sender, recipient, text, commandId }): Promise<DeliveryOutcome> {
-        const threadId = recipient.mainThreadId!;
-        const [from, to] = await Promise.all([hostOf(sender), hostOf(recipient)]);
+      // The ledger is this gateway's: both Bots must run here (see routine-handoffs-mcp.mts).
+      hostedHere: async (bot) => (await hostOf(bot)) === "local",
+      listRoutines,
+      routineRecords,
+      knownSecret,
+      async deliver({ sender, target, text, commandId }): Promise<DeliveryOutcome> {
+        const { threadId } = target;
         try {
-          // The recipient's own machine; T3's senderThreadId is local to it, so it's only sent when both Bots share one.
-          const receipt = await environmentPool.dispatch(to, {
+          // Both Bots are on this machine (checked before), so T3's senderThreadId is meaningful here.
+          const receipt = await environmentPool.dispatch(await hostOf({ environmentId: target.environmentId }), {
             type: "message.dispatch", commandId, messageId: commandId, threadId,
-            ...(from === to && sender.mainThreadId ? { senderThreadId: sender.mainThreadId } : {}),
+            ...(sender.mainThreadId ? { senderThreadId: sender.mainThreadId } : {}),
             text, attachments: [], createdBy: "agent", creationSource: "server",
             dispatchMode: { type: "queue_after_active" },
           });

@@ -7,7 +7,15 @@ import path from "node:path";
 import { test } from "node:test";
 import type { Bot } from "./main-bot.mts";
 import { createRoutineHandoffStore, type DeliveryOutcome } from "./routine-handoffs.mts";
-import { createRoutineHandoffTools, findHandoffBot, ROUTINE_HANDOFF_TOOLS, type HandoffAudit, type HandoffBotRecord } from "./routine-handoffs-mcp.mts";
+import {
+  createRoutineHandoffTools,
+  findHandoffBot,
+  HANDOFF_LIST_LIMITS,
+  ROUTINE_HANDOFF_TOOLS,
+  type HandoffAudit,
+  type HandoffBotRecord,
+  type HandoffRoutineTask,
+} from "./routine-handoffs-mcp.mts";
 import { createRoutineHandoffRoutes } from "./routes/routine-handoffs.mts";
 import { createBotTools } from "./vault-mcp.mts";
 
@@ -17,18 +25,31 @@ const json = (result: ToolResult) => JSON.parse(result.content[0]!.text);
 function fixture(t: import("node:test").TestContext, outcome: () => DeliveryOutcome = () => ({ state: "sent" })) {
   const state = { dir: "" };
   const bots: (HandoffBotRecord & Partial<Bot>)[] = [
-    { slug: "scout", name: "Scout", mainThreadId: "thread-scout", environmentId: "local", color: "teal", shape: "sphere" },
-    { slug: "ledger", name: "Ledger", mainThreadId: "thread-ledger", environmentId: "local", color: "amber", shape: "blob" },
+    { slug: "scout", name: "Scout", mainThreadId: "thread-scout", environmentId: "local", projectId: "proj-shared", color: "teal", shape: "sphere" },
+    { slug: "ledger", name: "Ledger", mainThreadId: "thread-ledger", environmentId: "local", projectId: "proj-shared", color: "amber", shape: "blob" },
+    { slug: "nova", name: "Nova", mainThreadId: "thread-nova", environmentId: "local", color: "teal", shape: "sphere" },
     { slug: "atlas", name: "Atlas", mainThreadId: "thread-atlas", environmentId: "env-remote", color: "violet", shape: "star" },
     { slug: "quiet", name: "Quiet", mainThreadId: null, environmentId: "local", color: "teal", shape: "sphere" },
   ];
   const instances = new Map(bots.map((bot) => [bot.slug, `i-${bot.slug}`]));
-  const deliveries: { sender: string; recipient: string; text: string; commandId: string }[] = [];
+  const tasks: HandoffRoutineTask[] = [
+    { id: "routine-hourly", title: "Hourly inbox sweep", projectId: "proj-shared", threadId: "thread-scout" },
+    { id: "nova-daily", title: "Nova daily", threadId: "thread-nova" },
+    { id: "ledger-weekly", title: "Ledger weekly", projectId: "proj-shared", threadId: "thread-ledger" },
+    { id: "atlas-daily", title: "Atlas daily", threadId: "thread-atlas" },
+    { id: "shared-routine", title: "Shared", projectId: "proj-shared", threadId: null },
+  ];
+  const records: Record<string, { bot?: string }> = {};
+  const routines = { fail: false, onList: () => {} };
+  const deliveries: { sender: string; recipient: string; threadId: string; text: string; commandId: string }[] = [];
   const audits: HandoffAudit[] = [];
   const logs: string[] = [];
   return {
     bots,
     instances,
+    tasks,
+    records,
+    routines,
     deliveries,
     audits,
     logs,
@@ -41,9 +62,16 @@ function fixture(t: import("node:test").TestContext, outcome: () => DeliveryOutc
         store,
         listBots: async () => bots,
         instanceOf: (slug) => instances.get(slug),
-        routineTitle: async (routineId) => (routineId === "routine-hourly" ? "Hourly inbox sweep" : null),
-        deliver: async ({ sender, recipient, text, commandId }) => {
-          deliveries.push({ sender: sender.slug, recipient: recipient.slug, text, commandId });
+        hostedHere: async (bot) => (bot.activeEnvironmentId ?? bot.environmentId ?? "local") === "local",
+        listRoutines: async () => {
+          routines.onList();
+          if (routines.fail) throw new Error("T3 timed out");
+          return tasks;
+        },
+        routineRecords: async () => records,
+        knownSecret: (text) => text.includes("vault-saved-value-123"),
+        deliver: async ({ sender, recipient, target, text, commandId }) => {
+          deliveries.push({ sender: sender.slug, recipient: recipient.slug, threadId: target.threadId, text, commandId });
           return outcome();
         },
         audit: (entry) => audits.push(entry),
@@ -55,7 +83,7 @@ function fixture(t: import("node:test").TestContext, outcome: () => DeliveryOutc
 }
 
 const botFor = async (threadId: unknown) => {
-  const slug = { "thread-scout": "scout", "thread-ledger": "ledger", "thread-atlas": "atlas" }[String(threadId)];
+  const slug = ({ "thread-scout": "scout", "thread-ledger": "ledger", "thread-atlas": "atlas", "thread-nova": "nova" } as Record<string, string>)[String(threadId)];
   if (!slug) throw new Error("That threadId isn't a Bot's main conversation.");
   return { slug };
 };
@@ -120,10 +148,13 @@ test("send wakes, skips unchanged, records audit on both sides, and keeps caller
   assert.deepEqual(f.audits.map((entry) => [entry.botSlug, entry.action, entry.target]), [
     ["scout", "routine.handoff.woke", "→ ledger"],
     ["ledger", "routine.handoff.received", "← scout"],
-    ["scout", "routine.handoff.skipped_unchanged", "→ ledger"],
     ["scout", "routine.handoff.recorded", "→ ledger"],
     ["ledger", "routine.handoff.recorded", "← scout"],
-  ]);
+  ], "an unchanged skip isn't audited (the handoff counts it)");
+  // A repeated record-only revision is audited once.
+  await call("routine_handoff_send", { ...send, evidenceRev: "rev-2", mode: "record_only", message: "Paid, no reply needed." }, as("scout"));
+  assert.equal(f.audits.length, 4);
+  assert.match(recorded.note, /will still wake it/u);
   for (const line of f.logs) {
     assert.doesNotMatch(line, /invoice|rev-|approved|Paid/u);
   }
@@ -138,7 +169,8 @@ test("a failed delivery is an error result and records nothing as delivered", as
   const body = json(failed);
   assert.equal(body.action, "not_delivered");
   assert.equal(body.reason, "refused");
-  assert.equal(body.handoff.lastEvidenceRev, undefined);
+  assert.equal(body.handoff.lastWokeRev, undefined);
+  assert.match(body.error, /refused/u);
   assert.equal(f.audits[0]!.status, "error");
   state = { state: "sent" };
   assert.equal(json(await call("routine_handoff_send", send, as("scout"))).action, "woke", "the next run retries");
@@ -167,10 +199,10 @@ test("list returns only groups the caller sent or received; reply is the recipie
   const f = fixture(t);
   const { call } = await f.setup();
   const woke = json(await call("routine_handoff_send", send, as("scout")));
-  await call("routine_handoff_send", { ...send, threadId: "thread-atlas", toBot: "ledger", routineId: "atlas-daily" }, as("atlas"));
+  await call("routine_handoff_send", { ...send, threadId: "thread-nova", toBot: "ledger", routineId: "nova-daily" }, as("nova"));
 
   const scoutList = json(await call("routine_handoff_list", { threadId: "thread-scout" }, as("scout")));
-  assert.equal(scoutList.handoffs.length, 1, "Scout never sees Atlas → Ledger");
+  assert.equal(scoutList.handoffs.length, 1, "Scout never sees Nova → Ledger");
   assert.equal(scoutList.handoffs[0].events, undefined);
   const withEvents = json(await call("routine_handoff_list", { threadId: "thread-scout", includeEvents: true }, as("scout")));
   assert.equal(withEvents.handoffs[0].events.length, 1);
@@ -181,13 +213,13 @@ test("list returns only groups the caller sent or received; reply is the recipie
 
   // The sender, or a third Bot, can't answer.
   assert.match((await call("routine_handoff_reply", { threadId: "thread-scout", handoffId: woke.handoff.id, answer: "spoof" }, as("scout"))).content[0]!.text, /No handoff sent to you/u);
-  assert.match((await call("routine_handoff_reply", { threadId: "thread-atlas", handoffId: woke.handoff.id, answer: "spoof" }, as("atlas"))).content[0]!.text, /No handoff sent to you/u);
+  assert.match((await call("routine_handoff_reply", { threadId: "thread-nova", handoffId: woke.handoff.id, answer: "spoof" }, as("nova"))).content[0]!.text, /No handoff sent to you/u);
 
   const answered = json(await call("routine_handoff_reply", { threadId: "thread-ledger", handoffId: woke.handoff.id, answer: "Approved by finance." }, as("ledger")));
   assert.equal(answered.answered, true);
   assert.equal(answered.handoff.lastAnswer, "Approved by finance.");
-  const byName = json(await call("routine_handoff_reply", { threadId: "thread-ledger", fromBot: "Atlas", routineId: "atlas-daily", key: send.key, answer: "Done." }, as("ledger")));
-  assert.equal(byName.handoff.originBotSlug, "atlas");
+  const byName = json(await call("routine_handoff_reply", { threadId: "thread-ledger", fromBot: "Nova", routineId: "nova-daily", key: send.key, answer: "Done." }, as("ledger")));
+  assert.equal(byName.handoff.originBotSlug, "nova");
   assert.ok(f.audits.some((entry) => entry.botSlug === "scout" && entry.action === "routine.handoff.answer"));
 
   // The sender's next skipped run sees the answer.
@@ -211,7 +243,7 @@ test("GET /api/routine-handoffs answers by routine and by Bot with safe Bot meta
   const f = fixture(t);
   const { store, call } = await f.setup();
   await call("routine_handoff_send", send, as("scout"));
-  await call("routine_handoff_send", { ...send, threadId: "thread-atlas", routineId: "atlas-daily" }, as("atlas"));
+  await call("routine_handoff_send", { ...send, threadId: "thread-nova", routineId: "nova-daily" }, as("nova"));
   const routes = createRoutineHandoffRoutes({
     store,
     listBots: async () => f.bots.map((bot) => ({ ...bot, workspaceRoot: "/secret/path", vaultHint: "nope" }) as unknown as Bot),
@@ -241,7 +273,7 @@ test("GET /api/routine-handoffs answers by routine and by Bot with safe Bot meta
 
   const byBot = await get("?bot=ledger");
   assert.equal(byBot.body.handoffs.length, 2, "both sides: Ledger received two");
-  assert.equal((await get("?bot=ledger&routineId=atlas-daily")).body.handoffs.length, 1);
+  assert.equal((await get("?bot=ledger&routineId=nova-daily")).body.handoffs.length, 1);
   assert.equal((await get("?bot=ghost")).status, 404);
   assert.equal((await get("?bot=../x")).status, 400);
   assert.equal((await get("?routineId=bad/id")).status, 400);
@@ -249,6 +281,126 @@ test("GET /api/routine-handoffs answers by routine and by Bot with safe Bot meta
   assert.equal((await get("?bot=ledger", { method: "POST" })).status, 405);
 
   // A deleted Bot's groups disappear from every answer.
-  f.bots.splice(f.bots.findIndex((bot) => bot.slug === "atlas"), 1);
+  f.bots.splice(f.bots.findIndex((bot) => bot.slug === "nova"), 1);
   assert.equal((await get("?bot=ledger")).body.handoffs.length, 1);
+});
+
+test("both Bots must be hosted by this gateway: a remote sender or recipient is refused before anything is sent", async (t) => {
+  const f = fixture(t);
+  const { store, call } = await f.setup();
+  const toRemote = await call("routine_handoff_send", { ...send, toBot: "atlas" }, as("scout"));
+  assert.equal(toRemote.isError, true);
+  assert.match(toRemote.content[0]!.text, /Atlas runs on another machine.*t3_thread_send/u);
+  const fromRemote = await call("routine_handoff_send", { ...send, threadId: "thread-atlas", routineId: "atlas-daily", toBot: "ledger" }, as("atlas"));
+  assert.equal(fromRemote.isError, true);
+  assert.match(fromRemote.content[0]!.text, /another machine than this Threebot gateway.*t3_thread_send/u);
+  assert.equal(f.deliveries.length, 0);
+  assert.deepEqual(await store.all(), []);
+  assert.match(ROUTINE_HANDOFF_TOOLS[0]!.description, /same Threebot gateway/u);
+});
+
+test("the routine must exist on this machine and be the sender's own", async (t) => {
+  const f = fixture(t);
+  const { store, call } = await f.setup();
+  const missing = await call("routine_handoff_send", { ...send, routineId: "no-such-routine" }, as("scout"));
+  assert.match(missing.content[0]!.text, /No routine with id no-such-routine/u);
+  const foreign = await call("routine_handoff_send", { ...send, routineId: "ledger-weekly", toBot: "nova" }, as("scout"));
+  assert.match(foreign.content[0]!.text, /isn't yours/u);
+  const ambiguous = await call("routine_handoff_send", { ...send, routineId: "shared-routine" }, as("scout"));
+  assert.match(ambiguous.content[0]!.text, /link it to you/u);
+  f.routines.fail = true;
+  assert.match((await call("routine_handoff_send", send, as("scout"))).content[0]!.text, /couldn't list routines/u);
+  f.routines.fail = false;
+  assert.equal(f.deliveries.length, 0);
+  assert.deepEqual(await store.all(), [], "nothing is persisted for a routine that isn't the sender's");
+
+  // The user's link settles an ambiguous routine, and the routine's machine is stored.
+  f.records["shared-routine"] = { bot: "scout" };
+  const linked = json(await call("routine_handoff_send", { ...send, routineId: "shared-routine" }, as("scout")));
+  assert.equal(linked.action, "woke");
+  assert.equal(linked.handoff.routineEnvironmentId, "local");
+  assert.equal(linked.handoff.routineTitle, "Shared");
+});
+
+test("a Bot replaced while T3 is asked about the routine never gets the delivery", async (t) => {
+  const f = fixture(t);
+  const { call } = await f.setup();
+  f.routines.onList = () => f.instances.set("ledger", "i-ledger-2");
+  const result = await call("routine_handoff_send", send, as("scout"));
+  assert.equal(result.isError, true);
+  assert.match(result.content[0]!.text, /deleted or replaced/u);
+  assert.equal(f.deliveries.length, 0);
+});
+
+test("known Vault secrets are refused in a send or a reply before anything is saved, audited or sent", async (t) => {
+  const f = fixture(t);
+  const { store, call } = await f.setup();
+  const leaked = await call("routine_handoff_send", { ...send, message: "Log in with vault-saved-value-123" }, as("scout"));
+  assert.equal(leaked.isError, true);
+  assert.match(leaked.content[0]!.text, /Vault/u);
+  assert.equal(f.deliveries.length, 0);
+  assert.equal(f.audits.length, 0);
+  assert.deepEqual(await store.all(), []);
+  const woke = json(await call("routine_handoff_send", send, as("scout")));
+  const reply = await call("routine_handoff_reply", { threadId: "thread-ledger", handoffId: woke.handoff.id, answer: "vault-saved-value-123" }, as("ledger"));
+  assert.equal(reply.isError, true);
+  assert.equal(f.audits.filter((entry) => entry.action.includes("answer")).length, 0);
+});
+
+test("an unconfirmed wake is retried with the same command id, audited once, and answered by request id", async (t) => {
+  let outcome: DeliveryOutcome = { state: "unconfirmed" };
+  const f = fixture(t, () => outcome);
+  const { call } = await f.setup();
+  const first = json(await call("routine_handoff_send", send, as("scout")));
+  assert.equal(first.action, "not_delivered");
+  assert.match(first.error, /Send again with the same evidenceRev/u);
+  assert.equal(first.handoff.pendingDelivery.attempts, 1);
+  assert.equal(first.handoff.pendingDelivery.commandId, undefined, "the command id stays internal");
+  await call("routine_handoff_send", send, as("scout"));
+  assert.equal(f.audits.filter((entry) => entry.action === "routine.handoff.not_delivered").length, 1, "retries aren't audited again");
+  outcome = { state: "sent" };
+  const woke = json(await call("routine_handoff_send", send, as("scout")));
+  assert.equal(woke.action, "woke");
+  assert.equal(woke.retried, true);
+  assert.deepEqual(new Set(f.deliveries.map((entry) => entry.commandId)).size, 1);
+  assert.equal(f.deliveries[0]!.threadId, "thread-ledger");
+  assert.match(f.deliveries[0]!.text, new RegExp(`requestId "${woke.requestId}"`, "u"));
+
+  const answered = json(await call("routine_handoff_reply", { threadId: "thread-ledger", handoffId: woke.handoff.id, requestId: woke.requestId, answer: "On it." }, as("ledger")));
+  assert.equal(answered.requestId, woke.requestId);
+  assert.equal(answered.latest, true);
+  assert.equal(answered.handoff.answeredRequestId, woke.requestId);
+  const skipped = json(await call("routine_handoff_send", send, as("scout")));
+  assert.equal(skipped.answered, true);
+
+  // A record-only update can't be answered.
+  const recorded = json(await call("routine_handoff_send", { ...send, key: "fyi", mode: "record_only" }, as("scout")));
+  const nothing = await call("routine_handoff_reply", { threadId: "thread-ledger", handoffId: recorded.handoff.id, answer: "ok" }, as("ledger"));
+  assert.match(nothing.content[0]!.text, /Nothing to answer/u);
+});
+
+test("routine_handoff_list pages by count and by size", async (t) => {
+  const f = fixture(t);
+  const { call } = await f.setup();
+  for (let index = 0; index < 25; index += 1) {
+    await call("routine_handoff_send", { ...send, key: `item-${index}`, message: `${index} ${"m".repeat(2500)}`, mode: "record_only" }, as("scout"));
+  }
+  const first = json(await call("routine_handoff_list", { threadId: "thread-scout", limit: 5 }, as("scout")));
+  assert.equal(first.handoffs.length, 5);
+  assert.equal(first.total, 25);
+  assert.equal(first.nextCursor, "o5");
+  const byDefault = json(await call("routine_handoff_list", { threadId: "thread-scout" }, as("scout")));
+  assert.ok(byDefault.handoffs.length <= HANDOFF_LIST_LIMITS.defaultLimit);
+  assert.ok(Buffer.byteLength(JSON.stringify(byDefault.handoffs)) <= HANDOFF_LIST_LIMITS.maxBytes, "a page stays within its byte budget");
+  assert.ok(byDefault.handoffs.length < 20, "big handoffs page early");
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = json(await call("routine_handoff_list", { threadId: "thread-scout", limit: 100, ...(cursor ? { cursor } : {}) }, as("scout")));
+    for (const handoff of page.handoffs) seen.add(handoff.key);
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.equal(seen.size, 25, "following nextCursor visits every handoff once");
+  assert.equal((await call("routine_handoff_list", { threadId: "thread-scout", cursor: "garbage" }, as("scout"))).isError, true);
+  assert.equal((await call("routine_handoff_list", { threadId: "thread-scout", limit: "all" }, as("scout"))).isError, true);
 });

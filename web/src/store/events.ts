@@ -13,6 +13,16 @@ export function watchFailover(listener: (scope: FailoverScope) => void) {
   failoverListeners.add(listener);
   return () => { failoverListeners.delete(listener); };
 }
+/** The routine handoff ledger changed (a send, an answer, a deleted Bot); the gateway says nothing more. */
+const handoffListeners = new Set<() => void>();
+export function watchRoutineHandoffs(listener: () => void) {
+  handoffListeners.add(listener);
+  return () => { handoffListeners.delete(listener); };
+}
+/** Tell every open handoff view to read again (also used by tests). */
+export function notifyRoutineHandoffs() {
+  for (const listener of handoffListeners) listener();
+}
 let source: EventSource | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let backoffMs = 1_000;
@@ -57,6 +67,7 @@ export function startGatewayEvents(handlers: GatewayEventHandlers) {
         handlers.onReconnect();
         for (const listener of draftListeners) listener();
         for (const listener of failoverListeners) listener({});
+        notifyRoutineHandoffs();
       }
       hadConnection = true;
     });
@@ -69,6 +80,7 @@ export function startGatewayEvents(handlers: GatewayEventHandlers) {
       try { scope = JSON.parse((event as MessageEvent).data); } catch { return; }
       if (scope?.threadId && scope.environmentId) for (const listener of draftListeners) listener(scope);
     });
+    es.addEventListener("routine-handoffs", () => notifyRoutineHandoffs());
     es.addEventListener("failover", (event) => {
       let scope: FailoverScope = {};
       try { scope = JSON.parse((event as MessageEvent).data ?? "{}"); } catch { return; }

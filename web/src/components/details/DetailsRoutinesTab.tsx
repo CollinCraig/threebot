@@ -748,7 +748,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
       <p role="status" aria-live="polite" aria-atomic="true" className="sr-only" ref={status} />
     </div></DetailsSection>
     <RoutineProgress bot={bot} task={task} fresh={mode === "fresh_session"} ambiguous={ambiguous} announce={announce} />
-    {!ambiguous && <RoutineHandoffsSection bot={bot} task={task} />}
+    <RoutineHandoffsSection bot={bot} task={task} />
     {showAdvanced && (
       <DetailsSection
         title="Advanced"

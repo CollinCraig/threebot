@@ -13,6 +13,8 @@ import { taskForBot } from "../lib/routineAlerts";
 import { reportedRoutineRunStatus } from "../lib/routines";
 import { AvatarDialog, DetailsOverviewTab } from "./details/DetailsOverviewTab";
 import { RoutineDetail, RoutineRow } from "./details/DetailsRoutinesTab";
+import { RoutineHandoffHistory } from "./RoutineHandoffs";
+import { HANDOFF_ROUTINE_WAIT_MS } from "../lib/routineHandoffs";
 import { optionalView } from "./optionalView";
 import { useT } from "../i18n";
 
@@ -71,14 +73,33 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
   // candidate so it can be linked, never in the chat as somebody's result.
   const tasks = useMemo(() => allTasks.filter((task) => taskForBot(task, bot, Object.values(allBots), routineRecords)), [allTasks, allBots, bot, routineRecords]);
   const openRoutine = tasks.find((t) => t.id === routine);
-  useEffect(() => { setRoutine(null); setShowRoutines(false); }, [bot.slug]);
+  // A handoff link whose routine isn't among this Bot's (yet): its handoff history stands in.
+  const [handoffHistory, setHandoffHistory] = useState<string | null>(null);
+  const [historyWaiting, setHistoryWaiting] = useState(false);
+  useEffect(() => { setRoutine(null); setShowRoutines(false); setHandoffHistory(null); }, [bot.slug]);
   // A handoff link opens this Bot's routine; the routine's handoff section brings the group into view.
+  // The request stays pending until a page shows it or the user leaves: T3's routines may still be loading.
   const routineFocus = useApp((s) => s.routineFocus);
   useEffect(() => {
     if (!routineFocus || routineFocus.slug !== bot.slug) return;
-    if (tasks.some((task) => task.id === routineFocus.routineId)) { setShowSkills(false); setRoutine(routineFocus.routineId); }
-    else useApp.setState({ routineFocus: null });
+    setShowSkills(false);
+    if (tasks.some((task) => task.id === routineFocus.routineId)) { setHandoffHistory(null); setRoutine(routineFocus.routineId); }
+    else { setRoutine(null); setShowRoutines(false); setHandoffHistory(routineFocus.routineId); }
   }, [routineFocus, bot.slug, tasks]);
+  // The routine arrived after all: its own page replaces the history.
+  useEffect(() => {
+    if (handoffHistory && tasks.some((task) => task.id === handoffHistory)) { setRoutine(handoffHistory); setHandoffHistory(null); }
+  }, [handoffHistory, tasks]);
+  // Routines come in over a stream with no "done" signal: before any has arrived, give them a few
+  // seconds before saying the routine is gone. Once some have, a missing one really is missing.
+  const tasksArrived = allTasks.length > 0;
+  useEffect(() => {
+    if (!handoffHistory || tasksArrived) { setHistoryWaiting(false); return; }
+    setHistoryWaiting(true);
+    const timer = window.setTimeout(() => setHistoryWaiting(false), HANDOFF_ROUTINE_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [handoffHistory, tasksArrived]);
+  const leaveHandoffHistory = () => { setHandoffHistory(null); useApp.setState({ routineFocus: null }); };
   // Adjusting state during render, not in an effect: another Bot closes the page before it can read a
   // folder that belongs to the Bot the user just left.
   const [skillsFor, setSkillsFor] = useState(bot.slug);
@@ -89,7 +110,11 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
     restoreSkillsFocus.current = false;
   }
   // Another tab is another page: Skills closes with it instead of hiding behind a panel.
-  useEffect(() => { if (tab !== "details") setShowSkills(false); }, [tab]);
+  useEffect(() => {
+    if (tab === "details") return;
+    setShowSkills(false);
+    if (handoffHistory) leaveHandoffHistory();
+  }, [tab]);
   // Another device may have linked a routine or changed its alerts; Details is the place that acts on them.
   useEffect(() => { void refreshRoutineAlerts(); }, []);
   const runKey = tasks.filter((task) => (task.runCount ?? 0) > 0).map((task) => `${task.id}:${task.lastRunAt ?? ""}:${reportedRoutineRunStatus(task) ?? ""}`).join("|");
@@ -185,14 +210,16 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
   };
 
   return (
-    <aside ref={drawer} className={clsx("bot-details flex h-full shrink-0 flex-col border-l border-line bg-details", (showRoutines || openRoutine) && "routine-page")} style={{ width }} aria-label={t("bots.details.aria")}>
+    <aside ref={drawer} className={clsx("bot-details flex h-full shrink-0 flex-col border-l border-line bg-details", (showRoutines || openRoutine || handoffHistory) && "routine-page")} style={{ width }} aria-label={t("bots.details.aria")}>
       <div className="details-header flex h-[52px] shrink-0 items-center justify-end px-3">
-        <IconButton onClick={() => { if (openRoutine) { const go = () => setRoutine(null); if (leaveRoutine.current) leaveRoutine.current(go); else go(); return; } if (showSkills) { backToDetails(); return; } if (tab !== "details" || showRoutines) { useApp.setState({ detailsTab: "details" }); setShowRoutines(false); } else setDetailsOpen(false); }} title={t("common.back")} aria-label={t("common.back")} className="details-back mr-auto hidden"><ChevronLeft size={20} /></IconButton>
+        <IconButton onClick={() => { if (!openRoutine && handoffHistory) { leaveHandoffHistory(); return; } if (openRoutine) { const go = () => setRoutine(null); if (leaveRoutine.current) leaveRoutine.current(go); else go(); return; } if (showSkills) { backToDetails(); return; } if (tab !== "details" || showRoutines) { useApp.setState({ detailsTab: "details" }); setShowRoutines(false); } else setDetailsOpen(false); }} title={t("common.back")} aria-label={t("common.back")} className="details-back mr-auto hidden"><ChevronLeft size={20} /></IconButton>
         <span className="details-page-title hidden flex-1 text-center text-[17px] font-medium">{openRoutine ? t("bots.routines.singular") : tab === "library" ? t("bots.tabs.library") : tab === "computer" ? t("bots.tabs.computer") : tab === "memory" ? t("bots.tabs.memory") : tab === "instructions" ? t("bots.tabs.instructions") : showSkills ? t("bots.skills.title") : showRoutines ? t("bots.routines.title") : ""}</span>
         <IconButton onClick={closePanel} title={t("common.hideDetails")} className="details-close"><ChevronsRight size={16} /></IconButton>
       </div>
       {openRoutine ? (
         <RoutineDetail key={`routine-detail:${openRoutine.id}`} bot={bot} task={openRoutine} onBack={() => setRoutine(null)} onEdit={() => routineChat(`Edit your routine: ${openRoutine.title}`)} leaveRef={leaveRoutine} />
+      ) : handoffHistory ? (
+        <RoutineHandoffHistory key={`handoff-history:${handoffHistory}`} bot={bot} routineId={handoffHistory} waiting={historyWaiting} onBack={leaveHandoffHistory} />
       ) : showSkills ? (
         <div className="details-content scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-6">
           <SkillsView
