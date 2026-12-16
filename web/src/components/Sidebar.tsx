@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { Archive, ArrowLeftRight, Bot as BotIcon, BriefcaseBusiness, Clock, CircleCheck, ArrowUp, ArrowDown, RotateCcw, Check, ChevronDown, ChevronRight, ChevronUp, CloudDownload, Copy, Ellipsis, EyeOff, Eye, Folder, FolderInput, FolderPlus, Gauge, LayoutGrid, ListChecks, LogOut, MailOpen, PanelLeftClose, PanelLeftOpen, Paperclip, Pencil, Pin, PinOff, Plus, Search, Send, Settings as SettingsIcon, Smartphone, Sparkles, Star, Trash2, Users, WandSparkles } from "lucide-react";
@@ -106,11 +106,16 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   const [attention, setAttention] = useState<"above" | "below" | null>(null);
   // The phone header floats over the list and wraps to a second row when larger text, a longer
   // translation or the profile switcher needs the room: the list and the attention button follow its height.
+  // Measured before paint, so a wrapped header never shows the list under it for a frame.
   const [headerHeight, setHeaderHeight] = useState(0);
-  useEffect(() => {
+  useBeforePaint(() => {
     const element = header.current;
     if (!wide || !element) return;
-    const update = () => setHeaderHeight(Math.ceil(element.getBoundingClientRect().height));
+    const update = () => {
+      const height = Math.ceil(element.getBoundingClientRect().height);
+      // A hidden list (the edge-swipe underlay) measures 0: keep the last real height.
+      if (height > 0) setHeaderHeight(height);
+    };
     update();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(update);
@@ -143,7 +148,8 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
     const covered = view.top + (header.current?.getBoundingClientRect().height || MOBILE_HEADER_HEIGHT);
     const rows = Array.from(scroller.querySelectorAll<HTMLElement>('[data-status="waiting"]')).map((row) => row.getBoundingClientRect());
     if (rows.some((row) => row.bottom > covered && row.top < view.bottom)) return setAttention(null);
-    setAttention(rows.some((row) => row.top <= covered) ? "above" : rows.length ? "below" : null);
+    // At the top of the list nothing is above, so "above" only offers itself once scrolled down.
+    setAttention(scroller.scrollTop > 0 && rows.some((row) => row.top <= covered) ? "above" : rows.length ? "below" : null);
   };
   useEffect(measureAttention);
   const jumpToAttention = () => {
@@ -335,11 +341,12 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
           ? <>
               {/* Work fills the corner left of Search, so Search and the avatar stay put whether or not anything waits. */}
               <WorkRow header current={page === "work"} />
+              {/* Search comes first so Needs you sits right beside it; the profile switcher goes by the avatar. */}
               <div className="mobile-header-actions flex shrink-0 items-center gap-2.5">
-                <ProfileSwitcher />
                 <RoundButton onClick={() => openDialog("search")} title={shortcutsActive ? t("nav.searchShortcut", { shortcut: "⌘K" }) : t("common.search")} aria-label={t("common.search")}>
                   <Search size={19} />
                 </RoundButton>
+                <ProfileSwitcher />
                 <button className="mobile-account grid size-11 place-items-center rounded-full border border-line bg-elevated text-[18px] font-semibold" aria-label={t("nav.settings")} onClick={() => { useApp.setState({ settingsPane: "overview" }); openDialog("settings"); }}>{(settings?.userName || t("common.you"))[0].toUpperCase()}</button>
               </div>
             </>
@@ -353,7 +360,9 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
             </>}
       </div>
 
-      {wide && attention && <button className="mobile-attention pop-in" aria-label={attention === "above" ? t("nav.jumpToAttentionAbove") : t("nav.jumpToAttentionBelow")} onClick={jumpToAttention}>{t("nav.needsAttention")}{attention === "above" ? <ChevronUp size={18} aria-hidden="true" /> : <ChevronDown size={18} aria-hidden="true" />}</button>}
+      <ListFrame wide={wide}>
+      {/* "Below" waits at the bottom of the list and "above" under the header, so neither covers the first Bot. */}
+      {wide && attention && <button className="mobile-attention pop-in" data-direction={attention} aria-label={attention === "above" ? t("nav.jumpToAttentionAbove") : t("nav.jumpToAttentionBelow")} onClick={jumpToAttention}>{t("nav.needsAttention")}{attention === "above" ? <ChevronUp size={18} aria-hidden="true" /> : <ChevronDown size={18} aria-hidden="true" />}</button>}
 
       <div ref={list} onScroll={wide ? measureAttention : undefined} className="bot-list scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         {!wide && <WorkRow current={page === "work"} />}
@@ -432,6 +441,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
           </div>
         )}
       </div>
+      </ListFrame>
 
       <SidebarReminders large={wide} suppressed={quiet} />
       {wide ? <div className="mobile-home-toolbar flex shrink-0 items-center gap-3 px-4 py-3">
@@ -455,6 +465,14 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
 /** Clearance under the phone header when it is one row: 14px padding, a 44px control, 14px padding. */
 const MOBILE_HEADER_HEIGHT = 72;
 
+/** A layout effect in the browser; a plain effect where there is no DOM to lay out. */
+const useBeforePaint = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
+/** On a phone, the list and its floating attention button share a frame the button is placed in. */
+function ListFrame({ wide, children }: { wide: boolean; children: ReactNode }) {
+  return wide ? <div className="bot-list-frame relative flex min-h-0 flex-1 flex-col">{children}</div> : <>{children}</>;
+}
+
 /**
  * The way to the Projects page, with the count of open to-dos once the board has loaded. On a phone
  * (`header`) it is one button in the header's top-left corner: the briefcase, Work, a flexible gap,
@@ -468,7 +486,11 @@ function WorkRow({ header, compact, current }: { header?: boolean; compact?: boo
     className={clsx("mobile-work flex min-h-11 min-w-0 flex-auto items-center gap-1.5 rounded-full pe-1.5 text-left", current && "bg-active")}>
     <span className="grid size-11 shrink-0 place-items-center text-muted"><BriefcaseBusiness size={20} aria-hidden="true" /></span>
     <span className="mobile-work-label shrink-0 whitespace-nowrap pe-2 text-[16px] font-medium">{t("nav.work")}</span>
-    {count > 0 && <span className="mobile-work-badge ms-auto min-w-0 truncate rounded-full bg-attention/15 px-3 py-1.5 text-[14px] font-medium text-attention">{t("nav.needsYou")} · {count}</span>}
+    {/* A long label truncates; the count never does. */}
+    {count > 0 && <span className="mobile-work-badge ms-auto flex min-w-0 items-baseline gap-1 rounded-full bg-attention/15 px-3 py-1.5 text-[14px] font-medium text-attention">
+      <span className="mobile-work-badge-label min-w-0 truncate">{t("nav.needsYou")}</span>
+      <span className="mobile-work-badge-count shrink-0 whitespace-nowrap tabular-nums">· {count}</span>
+    </span>}
   </button>;
   return <button type="button" onClick={openWork} aria-keyshortcuts={shortcuts ? "Meta+I Control+I" : undefined} aria-label={t("nav.work")} aria-description={count ? t("nav.workWaitingCount", { count }) : undefined} title={compact ? t("nav.work") : undefined} aria-current={current ? "page" : undefined}
     className={clsx("relative flex min-w-0 items-center rounded-[10px] text-left transition-colors", compact ? "mt-2 size-[54px] justify-center" : "mb-1 w-full gap-3 px-2 py-[7px]", current ? "bg-active" : "hover:bg-hover")}>
