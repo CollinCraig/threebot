@@ -116,9 +116,6 @@ export function HtmlRenderFrame({
   const viewportRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const widthRef = useRef<number>(0);
-  const { openLink, prompt: linkPrompt } = useHtmlRenderLinks(iframeRef);
-  const openLinkRef = useRef(openLink);
-  openLinkRef.current = openLink;
 
   const onCommandPaletteRef = useRef(onCommandPalette);
   onCommandPaletteRef.current = onCommandPalette;
@@ -148,6 +145,14 @@ export function HtmlRenderFrame({
       }),
     [html, instanceId, opaqueBackground],
   );
+
+  // A link prompt belongs to one document: a new `html` (so `srcDoc`) or `cacheKey`, or a reload, drops it.
+  const linkResetKey = useMemo(() => ({ srcDoc, cacheKey }), [srcDoc, cacheKey]);
+  const { openLink, clearPrompt: clearLinkPrompt, prompt: linkPrompt } = useHtmlRenderLinks(iframeRef, {
+    resetKey: linkResetKey,
+  });
+  const openLinkRef = useRef(openLink);
+  openLinkRef.current = openLink;
 
   const pushTheme = (tokens: HtmlRenderThemeTokens, forwardCommandPaletteShortcut = shortcutsActiveRef.current) => {
     const win = iframeRef.current?.contentWindow;
@@ -262,7 +267,10 @@ export function HtmlRenderFrame({
           srcDoc={srcDoc}
           title={safeTitle}
           sandbox={HTML_RENDER_SANDBOX}
-          onLoad={() => pushTheme(activeThemeRef.current)}
+          onLoad={() => {
+            clearLinkPrompt();
+            pushTheme(activeThemeRef.current);
+          }}
           style={{ height }}
         />
       </div>

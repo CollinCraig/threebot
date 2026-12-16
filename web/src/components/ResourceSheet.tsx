@@ -45,7 +45,11 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
   // (The page scrolls itself to `#anchors`: its frame fills the sheet, unlike a card sized to its content.)
   const pageFrame = useRef<HTMLIFrameElement>(null);
   // Inline: the sheet's focus trap keeps Tab inside its panel, so the prompt must live there too.
-  const { openLink, prompt: linkPrompt } = useHtmlRenderLinks(pageFrame, { inline: true });
+  // A prompt belongs to one page: another resource, a retry, or the page reloading itself drops it.
+  const { openLink, clearPrompt: clearLinkPrompt, prompt: linkPrompt } = useHtmlRenderLinks(pageFrame, {
+    inline: true,
+    resetKey: `${resourceKey}\u0000${resolvedFileKind}\u0000${attempt}`,
+  });
   useEffect(() => {
     if (resolvedFileKind !== "html") return;
     const onMessage = (event: MessageEvent<unknown>) => {
@@ -134,7 +138,7 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
         {resolvedFileKind === "video" && <video src={state.url} preload="metadata" controls className="mx-auto max-h-full max-w-full" onError={(event) => failed(new Error(`Media error ${event.currentTarget.error?.code ?? "unknown"}`))} />}
         {resolvedFileKind === "pdf" && state.bytes && <PdfDocument data={state.bytes} title={title} zoomPercent={zoomPercent} onError={failed} />}
         {(resolvedFileKind === "sheet" || resolvedFileKind === "doc") && state.bytes && <OfficeDocument data={state.bytes} kind={resolvedFileKind} onError={failed} onRows={reportRows} />}
-        {resolvedFileKind === "html" && <iframe ref={pageFrame} src={state.url} srcDoc={state.content !== null ? themedWorkspacePage(state.content, dark, PAGE_LINK_BRIDGE) : undefined} title={title} sandbox={BOT_PAGE_SANDBOX} className="size-full border-0 bg-white" onError={failed} />}
+        {resolvedFileKind === "html" && <iframe ref={pageFrame} src={state.url} srcDoc={state.content !== null ? themedWorkspacePage(state.content, dark, PAGE_LINK_BRIDGE) : undefined} title={title} sandbox={BOT_PAGE_SANDBOX} className="size-full border-0 bg-white" onLoad={clearLinkPrompt} onError={failed} />}
         {resolvedFileKind === "text" && state.content !== null && <div className="chat-file-content md mx-auto max-w-[760px] px-6 py-6 text-[14.5px] leading-[1.6]">{renderText ? renderText(state.content) : /\.csv$/i.test(title) ? <CsvPreview text={state.content} /> : <pre className="whitespace-pre-wrap break-words">{state.content}</pre>}</div>}
         {resolvedFileKind === "file" && <p className="p-6 text-center text-[14px] text-muted">Preview isn't available for this file.</p>}
       </>}

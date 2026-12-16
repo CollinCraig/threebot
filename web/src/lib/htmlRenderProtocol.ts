@@ -47,7 +47,8 @@ const XLINK_NAMESPACE = "http://www.w3.org/1999/xlink";
 /** Only SVG `<a>` elements honor `xlink:href`; an HTML `<a>` with one is not a link. */
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 /** Threebot's own scripts in a frame's HTML, which a download or a re-wrap must not carry twice. */
-const THREEBOT_BRIDGE_SCRIPT_RE = /<script\b[^>]*data-t3-html-(?:render|link)-bridge[^>]*>[\s\S]*?<\/script>/gi;
+// `</script >` (whitespace before `>`) closes a script too.
+const THREEBOT_BRIDGE_SCRIPT_RE = /<script\b[^>]*data-t3-html-(?:render|link)-bridge[^>]*>[\s\S]*?<\/script\s*>/gi;
 
 export type WidthHeightBreakpoint = readonly [width: number, height: number];
 
@@ -124,12 +125,17 @@ export type HtmlRenderInboundMessage =
 /**
  * A validated request from a frame to open an external link. `jsonRpcId` is set when it came from
  * T3 Code's JSON-RPC `ui/open-link` bootstrap, which expects a `{ result: {} }` reply.
+ * `metaKey` / `ctrlKey` / `shiftKey` say how the link was clicked (T3 Code's bootstrap sends no
+ * `shiftKey`, so it is `false` there). They are informational: a web page cannot pick a new tab over a new
+ * window, so every accepted request, plain or modified, opens with
+ * `window.open(url, "_blank", "noopener,noreferrer")`.
  */
 export type HtmlRenderOpenLinkMessage = {
   kind: "open-link";
   url: string;
   metaKey: boolean;
   ctrlKey: boolean;
+  shiftKey: boolean;
   instanceId?: string;
   jsonRpcId?: string | number;
 };
@@ -777,13 +783,15 @@ function buildBridgeScript(instanceId: string, forwardCommandPaletteShortcut = t
  * look external while the browser resolves it into Threebot. Then it refuses anything on Threebot's origin:
  * - `href=""`: nothing (it would reload Threebot inside the card).
  * - `#anchor` / `#` / `#top`: scrolls within the card (also when the same anchor is clicked again) and
+ *   sets `location.hash` (a bare `#` clears it, so `:target` styles and hash-driven tabs reset), then
  *   asks the host to bring the target into view, since cards are sized to their content and the frame
  *   cannot scroll its host itself in WebKit (`scrollHtmlRenderFrameTo`).
  * - Anything that resolves to Threebot's own origin (`/path`, `page.html`, `?q=1`, `https:/path`, an
  *   absolute Threebot URL): nothing.
  * - Other `http(s)` URLs (scheme-relative `//host/…` included): opened by the host in a new tab, also
- *   for Ctrl / Meta / Shift clicks (forwarding `metaKey` / `ctrlKey` like T3 Code's bootstrap), which
- *   WebKit drops natively for a sandboxed frame.
+ *   for Ctrl / Meta / Shift clicks (forwarding `metaKey` / `ctrlKey` like T3 Code's bootstrap, and
+ *   `shiftKey`), which WebKit drops natively for a sandboxed frame. The host opens every one of them with
+ *   `window.open(url, "_blank", "noopener,noreferrer")`.
  * - Other schemes (`mailto:`, `javascript:` …): left to the browser and the CSP, as before; a relative
  *   `href` that only resolved to one through the base is blocked.
  *
@@ -798,8 +806,11 @@ function buildBridgeScript(instanceId: string, forwardCommandPaletteShortcut = t
  * is blocked, since the browser would resolve it against Threebot's URL and open the app itself.
  *
  * T3 Code's bootstrap would report `#anchor` and `""` links as links to the host page (and call
- * `preventDefault()` before the page's own handlers run), so a capture listener on `window` hides those
- * links from capture listeners on `document` for that click. The page's own handlers still see them,
+ * `preventDefault()` before the page's own handlers run), so when the page carries that bootstrap (an
+ * inline script that sends `ui/open-link`), a capture listener on `window` hides those links from
+ * `composedPath()` in capture listeners on `document` for that click. Nothing else changes: `target`,
+ * other phases and other listeners, and every page without the bootstrap, see the real path. The page's
+ * own handlers still see them,
  * and one that calls `preventDefault()` (`<a href="#" onclick="…; return false">`) keeps the card still.
  * A top-level copy of the page
  * (`parent === window`) has no host to ask, so the bridge stays off there.
@@ -820,16 +831,17 @@ function buildLinkBridgeScript(): string {
     `const toAnchor=(frag)=>{let id=frag;try{id=decodeURIComponent(frag);}catch{}const el=id?document.getElementById(id)||Array.from(document.getElementsByName(id)).find((n)=>n.localName==="a"):null;let top=null;`,
     `if(el&&typeof el.scrollIntoView==="function"){el.scrollIntoView();top=el.getBoundingClientRect().top;}else if(!id||id.toLowerCase()==="top"){scrollTo(0,0);top=0;}`,
     `if(top!==null&&isFinite(top))parent.postMessage({type:${scrollType},instanceId:ID,top},"*");};`,
-    `const goHash=(hash)=>{if(hash&&location.hash!==hash){try{location.hash=hash;}catch{}}toAnchor(hash.slice(1));};`,
+    `const goHash=(hash)=>{if(location.hash!==hash){try{location.hash=hash;}catch{}}toAnchor(hash.slice(1));};`,
     `addEventListener("message",(e)=>{const d=e.data;if(e.source===parent&&d&&typeof d==="object"&&d.type===${anchorType}&&typeof d.hash==="string"&&(d.hash===""||d.hash.charAt(0)==="#"))goHash(d.hash);});`,
-    `addEventListener("click",(e)=>{const l=linkOf(e);if(!l||!inPage(l.raw))return;try{Object.defineProperty(e,"composedPath",{configurable:true,value:function(){const p=Event.prototype.composedPath.call(this);return this.currentTarget===document&&this.eventPhase===1?p.filter((n)=>n!==l.n):p;}});}catch{}},true);`,
+    `const ME=document.currentScript;const hasT3=()=>Array.from(document.scripts).some((s)=>s!==ME&&String(s.text).includes("ui/open-link"));`,
+    `addEventListener("click",(e)=>{const l=linkOf(e);if(!l||!inPage(l.raw)||!hasT3())return;try{Object.defineProperty(e,"composedPath",{configurable:true,value:function(){const p=Event.prototype.composedPath.call(this);return this.currentTarget===document&&this.eventPhase===1?p.filter((n)=>n!==l.n):p;}});}catch{}},true);`,
     `const onLink=(e)=>{if(!e.isTrusted||e.defaultPrevented)return;const aux=e.type==="auxclick";if(aux?e.button!==1:e.button!==0)return;const l=linkOf(e);if(!l)return;const raw=l.raw;`,
     `const plain=!aux&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey;if(!raw){e.preventDefault();return;}`,
     `if(raw.charAt(0)==="#"){e.preventDefault();if(!plain)return;let hash="";try{hash=new URL(raw,"https://t3.invalid/").hash;}catch{}goHash(hash);return;}`,
     `let u;try{u=new URL(raw,document.baseURI);}catch{e.preventDefault();return;}let host="";try{host=new URL(document.baseURI).origin;}catch{}`,
     `if(host&&host!=="null"&&u.origin===host){e.preventDefault();return;}`,
     `if(!/^https?:$/.test(u.protocol)){try{new URL(raw);}catch{e.preventDefault();}return;}`,
-    `if(aux||e.altKey)return;e.preventDefault();parent.postMessage({type:${openType},instanceId:ID,url:u.href,metaKey:!!e.metaKey,ctrlKey:!!e.ctrlKey},"*");};`,
+    `if(aux||e.altKey)return;e.preventDefault();parent.postMessage({type:${openType},instanceId:ID,url:u.href,metaKey:!!e.metaKey,ctrlKey:!!e.ctrlKey,shiftKey:!!e.shiftKey},"*");};`,
     `addEventListener("click",onLink,false);addEventListener("auxclick",onLink,false);}`,
   ].join("");
 }
@@ -938,9 +950,12 @@ function parseOpenLink(
   url: unknown,
   metaKey: unknown,
   ctrlKey: unknown,
-): Pick<HtmlRenderOpenLinkMessage, "kind" | "url" | "metaKey" | "ctrlKey"> | null {
+  shiftKey: unknown,
+): Pick<HtmlRenderOpenLinkMessage, "kind" | "url" | "metaKey" | "ctrlKey" | "shiftKey"> | null {
   const safe = parseSafeExternalHttpUrl(url);
-  return safe ? { kind: "open-link", url: safe, metaKey: metaKey === true, ctrlKey: ctrlKey === true } : null;
+  return safe
+    ? { kind: "open-link", url: safe, metaKey: metaKey === true, ctrlKey: ctrlKey === true, shiftKey: shiftKey === true }
+    : null;
 }
 
 function withoutFragment(href: string): string {
@@ -1045,8 +1060,10 @@ function scrollableAncestor(el: Element): Element | null {
 /**
  * Bring an in-page `#anchor` target into view after a click in a frame sized to its content: the frame
  * cannot scroll its host (WebKit never propagates `scrollIntoView` out of a cross-origin frame). `top` is
- * the target's offset from the frame's top edge in the frame's CSS pixels. Same focus and activation
- * guards as links, so a frame cannot scroll the page on its own.
+ * the target's offset from the frame's top edge in the frame's CSS pixels; it is clamped to the frame's
+ * rendered box, so a frame can only bring a part of itself into view. Same focus, activation and
+ * borrowed-activation guards as links (`htmlRenderLinkNeedsConfirmation`, without a prompt: the request
+ * is just dropped), so a frame cannot scroll the page on its own or after a click elsewhere.
  */
 export function scrollHtmlRenderFrameTo(frame: HTMLIFrameElement | null | undefined, top: number): boolean {
   if (!frame || !Number.isFinite(top)) return false;
@@ -1054,12 +1071,18 @@ export function scrollHtmlRenderFrameTo(frame: HTMLIFrameElement | null | undefi
   const view = doc.defaultView;
   if (!view || doc.activeElement !== frame) return false;
   if (view.navigator.userActivation?.isActive === false) return false;
+  installHtmlRenderLinkGuard(view);
+  if (htmlRenderLinkNeedsConfirmation(frame)) return false;
   const scroller = scrollableAncestor(frame);
   if (!scroller) return false;
   const frameRect = frame.getBoundingClientRect();
-  const scale = frame.offsetHeight > 0 ? frameRect.height / frame.offsetHeight : 1;
+  const rawScale = frame.offsetHeight > 0 ? frameRect.height / frame.offsetHeight : 1;
+  const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+  // In host pixels, within the frame's rendered height (a zoomed dialog frame is scaled).
+  const rendered = Math.max(0, frameRect.height || frame.clientHeight || 0);
+  const offset = Math.min(Math.max(0, top * scale), rendered);
   const scrollerTop = scroller === doc.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
-  const delta = frameRect.top + top * (Number.isFinite(scale) && scale > 0 ? scale : 1) - scrollerTop - 12;
+  const delta = frameRect.top + offset - scrollerTop - 12;
   if (Math.abs(delta) < 1) return false;
   scroller.scrollBy({ top: delta });
   return true;
@@ -1087,14 +1110,14 @@ export function parseHtmlRenderMessage(
     const params = record.params;
     if (!params || typeof params !== "object" || Array.isArray(params)) return null;
     const p = params as Record<string, unknown>;
-    const link = parseOpenLink(p.url, p.metaKey, p.ctrlKey);
+    const link = parseOpenLink(p.url, p.metaKey, p.ctrlKey, p.shiftKey);
     return link ? { ...link, jsonRpcId: id, instanceId } : null;
   }
 
   if (record.type === HTML_RENDER_OPEN_LINK_MESSAGE_TYPE) {
     // Threebot's own bridge always sends its instance id: require it.
     if (expectedInstanceId === undefined || instanceId !== expectedInstanceId) return null;
-    const link = parseOpenLink(record.url, record.metaKey, record.ctrlKey);
+    const link = parseOpenLink(record.url, record.metaKey, record.ctrlKey, record.shiftKey);
     return link ? { ...link, instanceId } : null;
   }
 

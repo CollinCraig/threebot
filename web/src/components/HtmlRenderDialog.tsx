@@ -111,8 +111,6 @@ export function HtmlRenderDialog({
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  // Inside the modal `<dialog>`: the rest of the page is inert, so the prompt renders in place.
-  const { openLink, prompt: linkPrompt } = useHtmlRenderLinks(iframeRef, { inline: true });
   const previousFocusRef = useRef<Element | null>(null);
 
   const onCloseRef = useRef(onClose);
@@ -149,6 +147,16 @@ export function HtmlRenderDialog({
         : "",
     [html, instanceId, open],
   );
+
+  // Inside the modal `<dialog>`: the rest of the page is inert, so the prompt renders in place. It belongs
+  // to one document: closing the dialog, a new `html`, Reload, or the frame reloading itself drops it.
+  const linkResetKey = useMemo(() => ({ srcDoc, open }), [srcDoc, open]);
+  const { openLink, clearPrompt: clearLinkPrompt, prompt: linkPrompt } = useHtmlRenderLinks(iframeRef, {
+    inline: true,
+    resetKey: linkResetKey,
+  });
+  const clearLinkPromptRef = useRef(clearLinkPrompt);
+  clearLinkPromptRef.current = clearLinkPrompt;
 
   const pushTheme = useCallback((tokens: HtmlRenderThemeTokens, forwardCommandPaletteShortcut = shortcutsActiveRef.current) => {
     const win = iframeRef.current?.contentWindow;
@@ -255,7 +263,8 @@ export function HtmlRenderDialog({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onCloseRef.current();
+        // An open link prompt takes Escape first (it also listens itself, in the capture phase).
+        if (!clearLinkPromptRef.current()) onCloseRef.current();
         return;
       }
       const mod = event.metaKey || event.ctrlKey;
@@ -304,7 +313,7 @@ export function HtmlRenderDialog({
       }
       if (parsed.kind === "shortcut") {
         if (parsed.key === "Escape") {
-          onCloseRef.current();
+          if (!clearLinkPromptRef.current()) onCloseRef.current();
         } else if (parsed.key === "k" && (parsed.metaKey || parsed.ctrlKey) && globalShortcutsActive()) {
           forwardCommandPalette(parsed.metaKey, parsed.ctrlKey, parsed.shiftKey, parsed.altKey);
         }
@@ -379,7 +388,7 @@ export function HtmlRenderDialog({
       data-zoom={zoom}
       onCancel={(event) => {
         event.preventDefault();
-        onClose();
+        if (!clearLinkPrompt()) onClose();
       }}
       onClose={() => onClose()}
     >
@@ -473,7 +482,10 @@ export function HtmlRenderDialog({
             <button
               type="button"
               className="underline font-medium text-accent"
-              onClick={onReloadUpdate}
+              onClick={() => {
+                clearLinkPrompt();
+                onReloadUpdate();
+              }}
             >
               Reload
             </button>
@@ -505,7 +517,10 @@ export function HtmlRenderDialog({
               srcDoc={srcDoc}
               title={safeTitle}
               sandbox={HTML_RENDER_SANDBOX}
-              onLoad={() => pushTheme(activeThemeRef.current)}
+              onLoad={() => {
+                clearLinkPrompt();
+                pushTheme(activeThemeRef.current);
+              }}
               style={{
                 width: `${layoutWidth}px`,
                 height: `${contentHeight}px`,

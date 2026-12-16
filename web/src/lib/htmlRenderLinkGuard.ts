@@ -9,14 +9,19 @@
 // - Firefox and WebKit (iPhone taps too) report the pointer entering the frame: `pointerover` /
 //   `mouseover` on the iframe, `pointerout` / `mouseout` toward it, and `iframe:hover`.
 // - Chrome reports nothing about the pointer once it is over a frame, but a real mouse is seen moving up
-//   to the frame's edge, so the last host pointer sample lands next to it.
+//   to the frame's edge, so the last host pointer sample lands next to it (within a few pixels: a pointer
+//   resting well outside the card is not evidence). A sample over a link prompt is never evidence.
 // - Keyboard users Tab into the frame: focus enters it right after a host `Tab` keydown.
 // Without any of these (a Chrome touch tap, say) the host asks before opening instead of refusing.
 
 /** Longest transient user activation lifetime across engines (5s), plus margin. */
 export const HTML_RENDER_LINK_QUIET_MS = 6000;
 /** How far from a frame's edge Chrome's last host pointer sample may land, in CSS pixels. */
-export const HTML_RENDER_LINK_EDGE_PX = 48;
+export const HTML_RENDER_LINK_EDGE_PX = 16;
+/** Most touch / pen pointers remembered as cancelled (scrolls) at once; the oldest are forgotten first. */
+export const HTML_RENDER_LINK_MAX_CANCELLED = 64;
+/** How long a cancelled pointer is remembered while its release has not come (a long-held scroll). */
+const CANCELLED_TTL_MS = 60_000;
 /** How soon after a host `Tab` keydown focus must enter the frame to count as keyboard entry. */
 const TAB_ENTRY_MS = 500;
 
@@ -38,7 +43,8 @@ type GuardState = {
   entered: FrameStamp | null;
   /** Last time focus entered a frame right after a host `Tab` keydown. */
   tabEntry: FrameStamp | null;
-  cancelled: Set<number>;
+  /** Touch / pen pointers the browser cancelled (a scroll), by pointer id, with when; bounded. */
+  cancelled: Map<number, number>;
   now: () => number;
 };
 
@@ -48,7 +54,10 @@ function frameOf(view: Window, target: EventTarget | null): Element | null {
   return target instanceof (view as unknown as typeof globalThis).HTMLIFrameElement ? (target as Element) : null;
 }
 
-/** Start watching trusted host interactions for `view` (idempotent). Call it when a frame mounts. */
+/**
+ * Start watching trusted host interactions for `view` (idempotent). It runs when this module loads and
+ * again when a frame mounts, so the click that opened the first card is already seen.
+ */
 export function installHtmlRenderLinkGuard(view: Window | null | undefined): void {
   if (!view || typeof view.addEventListener !== "function" || states.has(view)) return;
   const state: GuardState = {
@@ -56,7 +65,7 @@ export function installHtmlRenderLinkGuard(view: Window | null | undefined): voi
     sample: null,
     entered: null,
     tabEntry: null,
-    cancelled: new Set(),
+    cancelled: new Map(),
     now: () => (typeof view.performance?.now === "function" ? view.performance.now() : Date.now()),
   };
   states.set(view, state);
@@ -73,6 +82,11 @@ export function installHtmlRenderLinkGuard(view: Window | null | undefined): voi
       state.entered = { frame, at: state.now() };
       return;
     }
+    // The pointer is on a link prompt (Open / Dismiss), not at a frame's edge, even if the prompt is.
+    if (onPrompt(view, event.target)) {
+      state.sample = null;
+      return;
+    }
     // A finger has no position between taps, so only mouse and pen positions say where the user went.
     if ((event as PointerEvent).pointerType === "touch") return;
     // Browsers repeat a move at the same spot after scrolling or layout changes; only real movement counts.
@@ -81,13 +95,26 @@ export function installHtmlRenderLinkGuard(view: Window | null | undefined): voi
     state.sample = { x: event.clientX, y: event.clientY, at: state.now() };
   };
 
+  // Browsers that number touches afresh would otherwise grow this with every scroll: keep it bounded.
+  const pruneCancelled = () => {
+    const now = state.now();
+    for (const [id, at] of state.cancelled) {
+      if (state.cancelled.size > HTML_RENDER_LINK_MAX_CANCELLED || now - at > CANCELLED_TTL_MS) state.cancelled.delete(id);
+    }
+  };
+
   // Mouse activation comes on press; touch and pen activation on a release that was not a scroll.
   listen("pointerdown", (event) => {
     if (event.pointerType !== "mouse") state.cancelled.delete(event.pointerId);
+    pruneCancelled();
     sample(event);
     if (event.pointerType === "mouse" || !event.pointerType) outside("pointer");
   });
-  listen("pointercancel", (event) => state.cancelled.add(event.pointerId));
+  listen("pointercancel", (event) => {
+    state.cancelled.delete(event.pointerId);
+    state.cancelled.set(event.pointerId, state.now());
+    pruneCancelled();
+  });
   listen("pointerup", (event) => {
     if (event.pointerType === "mouse" || !event.pointerType) return;
     if (!state.cancelled.delete(event.pointerId)) outside("pointer");
@@ -115,6 +142,16 @@ export function installHtmlRenderLinkGuard(view: Window | null | undefined): voi
       if (frame) state.entered = { frame, at: state.now() };
     });
   }
+}
+
+function onPrompt(view: Window, target: EventTarget | null): boolean {
+  const ElementCtor = (view as unknown as typeof globalThis).Element;
+  return typeof ElementCtor === "function" && target instanceof ElementCtor && target.closest("[data-html-render-link-prompt]") !== null;
+}
+
+/** How many cancelled pointers the guard for `view` remembers (for tests). */
+export function htmlRenderLinkGuardCancelledCount(view: Window): number {
+  return states.get(view)?.cancelled.size ?? 0;
 }
 
 function hovered(frame: Element): boolean {
@@ -152,3 +189,6 @@ export function htmlRenderLinkNeedsConfirmation(frame: Element): boolean {
   }
   return true;
 }
+
+// Install eagerly: a card's frame mounts (and its effects run) after the click that showed it.
+if (typeof window !== "undefined") installHtmlRenderLinkGuard(window);
