@@ -189,3 +189,27 @@ test("a routine shows its last failover, and its fallback editor shows without T
   await act(async () => root.render(h(RoutineAdvancedFields, { value: { fallbackModels: [], gateScript: null }, onChange: () => {}, providers, primary: CODEX, fallbacksSupported: false, gateSupported: false })));
   assert.equal(host.querySelector("[data-routine-advanced]"), null, "another machine's routine without T3 support stays hidden");
 });
+
+test("switching back keeps the failover notice and reports a partial update when the main thread fails", async () => {
+  handler = (url) => url.startsWith("/api/model-failover?") ? json({ events: [event()] }) : json({}, 404);
+  useApp.setState({ botModelSync: {} } as any);
+  const original = t3.call.bind(t3);
+  t3.call = async (tag: string, payload: Record<string, unknown>) => {
+    if (tag === "orchestration.dispatchCommand" && payload.type === "thread.model-selection.set") throw new Error("thread offline");
+    return tag === "orchestration.dispatchCommand" ? { sequence: 1 } : {};
+  };
+  try {
+    await act(async () => root.render(h(ModelFailoverNotice, { bot, threadId: "main" })));
+    await settle();
+    const back = [...host.querySelectorAll("button")].find((button) => /Switch back to GPT-6\.1 Sol/.test(button.textContent ?? ""));
+    assert.ok(back);
+    await act(async () => back!.click());
+    await settle();
+    assert.match(host.textContent ?? "", /Backup model/);
+    assert.equal((host.querySelector(".model-failover-notice") === null), false, "the failover notice stays visible after a partial switch back");
+    assert.match(useApp.getState().toast ?? "", /New threads now use GPT-6\.1 Sol/);
+    assert.match(useApp.getState().toast ?? "", /couldn't be switched back/);
+    assert.equal(/^Switched back to/.test(useApp.getState().toast ?? ""), false);
+    assert.equal(useApp.getState().botModelSync.project?.partial?.retryTarget, "mainThread");
+  } finally { t3.call = original; }
+});

@@ -1,0 +1,521 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { after, afterEach, beforeEach, test } from "node:test";
+import { MessageChannel } from "node:worker_threads";
+import { Window } from "happy-dom";
+import { buildOnce, domWindow, entryChunk } from "./support.mts";
+
+const channels: MessageChannel[] = [];
+globalThis.MessageChannel = class extends MessageChannel {
+  constructor() { super(); channels.push(this); }
+} as unknown as typeof MessageChannel;
+
+const window = domWindow(new Window({ url: "http://bot-model-ui.test", width: 390, height: 844, settings: { device: { prefersReducedMotion: "reduce" } } }));
+for (const key of [
+  "window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent",
+  "FocusEvent", "PointerEvent", "localStorage", "location", "history", "requestAnimationFrame", "cancelAnimationFrame",
+  "MutationObserver", "ResizeObserver", "IntersectionObserver", "getComputedStyle", "matchMedia",
+]) {
+  Object.defineProperty(globalThis, key, {
+    configurable: true,
+    value: typeof (window as any)[key] === "function" && (key === "getComputedStyle" || key === "matchMedia")
+      ? (window as any)[key].bind(window)
+      : (window as any)[key],
+  });
+}
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+(window as any).HTMLElement.prototype.getClientRects = () => [{ width: 32, height: 32 }] as unknown as DOMRectList;
+(window as any).HTMLElement.prototype.scrollIntoView = () => {};
+if (!(window as any).matchMedia) {
+  (window as any).matchMedia = (query: string) => ({
+    matches: false, media: query, addEventListener() {}, removeEventListener() {},
+    addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false,
+  });
+}
+globalThis.fetch = (async () => Response.json({ configured: false })) as typeof fetch;
+
+const src = fileURLToPath(new URL("../src/", import.meta.url));
+const bundle = await buildOnce({
+  configFile: false,
+  logLevel: "silent",
+  define: { "process.env.NODE_ENV": '"development"' },
+  plugins: [{
+    name: "bot-model-ui-test",
+    resolveId: (id) => (id.endsWith("virtual:bot-model-ui") ? "\0bot-model-ui" : undefined),
+    load: (id) => (id === "\0bot-model-ui" ? `
+      export { createElement as h, act } from "react";
+      export { createRoot } from "react-dom/client";
+      export { ModelSection } from ${JSON.stringify(`${src}components/details/DetailsOverviewTab.tsx`)};
+      export { ChatComposer } from ${JSON.stringify(`${src}components/ChatComposer.tsx`)};
+      export { SearchDialog } from ${JSON.stringify(`${src}components/SearchDialog.tsx`)};
+      export { setKeyboardShortcutsMode } from ${JSON.stringify(`${src}lib/shortcuts.ts`)};
+      export { chatDraft } from ${JSON.stringify(`${src}lib/chatDrafts.ts`)};
+      export { useApp, toast } from ${JSON.stringify(`${src}store.ts`)};
+      export { t3, environmentT3, T3Client } from ${JSON.stringify(`${src}lib/t3.ts`)};
+    ` : undefined),
+  }],
+  ssr: { noExternal: true },
+  build: { ssr: "virtual:bot-model-ui", write: false },
+});
+const directory = await mkdtemp(join(tmpdir(), "bot-model-ui-"));
+await writeFile(join(directory, "entry.mjs"), entryChunk(bundle).code);
+const runtime = await import(pathToFileURL(join(directory, "entry.mjs")).href);
+const { h, act, createRoot, ModelSection, ChatComposer, SearchDialog, setKeyboardShortcutsMode, useApp, t3, T3Client } = runtime;
+
+const providers = [
+  {
+    instanceId: "codex", driver: "codex", displayName: "Codex", enabled: true, status: "ready",
+    models: [
+      {
+        slug: "gpt-fast", name: "GPT Fast", inputModalities: ["text"],
+        capabilities: { optionDescriptors: [{ id: "effort", label: "Effort", type: "select", currentValue: "medium", options: [{ id: "low", label: "Low" }, { id: "medium", label: "Medium" }, { id: "high", label: "High" }] }] },
+      },
+      {
+        slug: "gpt-deep", name: "GPT Deep",
+        capabilities: { optionDescriptors: [{ id: "effort", label: "Effort", type: "select", currentValue: "medium", options: [{ id: "low", label: "Low" }, { id: "medium", label: "Medium" }, { id: "high", label: "High" }] }] },
+      },
+      { slug: "gpt-vision", name: "GPT Vision", inputModalities: ["text", "image"] },
+    ],
+  },
+  {
+    instanceId: "claude", driver: "claudeAgent", displayName: "Claude", enabled: true, status: "ready",
+    models: [{ slug: "claude-opus-5-5", name: "Claude Opus 5.5" }],
+  },
+];
+const FAST = { instanceId: "codex", model: "gpt-fast", options: [] };
+const FAST_HIGH = { instanceId: "codex", model: "gpt-fast", options: [{ id: "effort", value: "high" }] };
+const DEEP = { instanceId: "codex", model: "gpt-deep", options: [] };
+const CLAUDE = { instanceId: "claude", model: "claude-opus-5-5", options: [] };
+const bot = { slug: "alpha", name: "Alpha", projectId: "project", mainThreadId: "main", shape: "blob", color: "blue", createdAt: "2026-01-01", workspaceRoot: "/fixture", notifications: true };
+const shell = (id: string, modelSelection: any, patch: Record<string, unknown> = {}) => ({
+  id, projectId: "project", title: "Conversation", status: "completed", activityRunStatus: null, pendingRuntimeRequest: null,
+  settledOverride: null, settledAt: null, archivedAt: null, snoozedUntil: null,
+  lineage: { parentThreadId: null, rootThreadId: id }, updatedAt: "2026-01-02T00:00:00Z", modelSelection, ...patch,
+});
+const project = (defaultModelSelection: any) => ({ id: "project", title: "Project", workspaceRoot: "/fixture", defaultModelSelection, archivedAt: null, createdAt: "2026-01-01", updatedAt: "2026-01-01" });
+const syncKey = "project";
+const partial = (requested: any, savedProject = requested, patch: Record<string, unknown> = {}) => ({
+  botKey: syncKey, slug: bot.slug, busy: false, target: null,
+  partial: { requested, savedProject, retryTarget: "mainThread", error: "thread offline", uncertain: false, ...patch },
+});
+
+const calls: { tag: string; payload: any }[] = [];
+const dispatchCalls = () => calls.filter((call) => call.tag === "orchestration.dispatchCommand").map((call) => call.payload);
+let fetchHandler: (tag: string, payload: any) => Promise<any> = async (tag) => tag === "orchestration.dispatchCommand" ? { sequence: 1 } : {};
+const installTransport = (handler?: (tag: string, payload: any) => Promise<any>) => {
+  calls.length = 0;
+  fetchHandler = handler ?? (async (tag) => tag === "orchestration.dispatchCommand" ? { sequence: 1 } : {});
+  t3.call = async (tag: string, payload: any) => { calls.push({ tag, payload }); return fetchHandler(tag, payload); };
+  t3.dispatch = async (command: any) => { calls.push({ tag: "orchestration.dispatchCommand", payload: { commandId: "test", ...command } }); return fetchHandler("orchestration.dispatchCommand", command); };
+  T3Client.prototype.connect = () => {};
+};
+
+let host: HTMLElement;
+let root: ReturnType<typeof createRoot>;
+let botSeq = 0;
+const freshBot = (patch: Record<string, unknown> = {}) => ({ ...bot, slug: `alpha-${++botSeq}`, ...patch });
+const baseState = (overrides: Record<string, unknown> = {}) => ({
+  bots: { alpha: bot }, historicalBots: {}, botModelSync: {}, projects: { [syncKey]: project(FAST) }, threads: { main: shell("main", FAST) },
+  providers, providerModelPreferences: {}, allProviders: providers, machines: null,
+  auth: "ready", connection: "open", offline: false, selected: "alpha", selectedThreadId: "main",
+  dialog: null, detailsOpen: true, detailsTab: "details", page: null, routineAlerts: {}, rooms: {}, previews: {}, tasks: [],
+  searchSession: { query: "", filter: "All", index: 0, scrollTop: 0 }, searchResultRevision: 0, settings: { sections: [], autoReview: true },
+  runtimeFeatures: { ...useApp.getState().runtimeFeatures, sideChats: false },
+  toast: null, toastLink: null, ...overrides,
+});
+
+beforeEach(() => {
+  window.localStorage.clear();
+  calls.length = 0;
+  installTransport();
+  setKeyboardShortcutsMode("auto");
+  useApp.setState(baseState() as any);
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  document.body.replaceChildren();
+});
+after(async () => {
+  for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
+  await window.happyDOM.close();
+  await rm(directory, { recursive: true, force: true });
+});
+
+const settle = async () => { for (let i = 0; i < 5; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); }); };
+const closePicker = async () => {
+  const close = [...document.querySelectorAll<HTMLButtonElement>('[data-bot-modal] button[aria-label="Close"]')].at(-1);
+  if (close) await act(async () => close.click());
+};
+const buttons = () => [...host.querySelectorAll<HTMLButtonElement>("button")];
+const byText = (pattern: RegExp) => buttons().find((button) => pattern.test(button.textContent ?? ""));
+const byAria = (pattern: RegExp) => buttons().find((button) => pattern.test(button.getAttribute("aria-label") ?? ""));
+const containsNull = (value: unknown) => value === null;
+
+test("aligned main thread shows one compact picker, changes both, and Set separately keeps both rows open", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({ bots: { [target.slug]: target }, selected: target.slug }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
+  const text = host.textContent ?? "";
+  assert.match(text, /Used for the main thread and new threads\./);
+  assert.ok(byText(/Set separately/));
+  assert.ok(byAria(/^Model: Fast/));
+  assert.equal(/Different models are set/.test(text), false);
+
+  const trigger = byAria(/^Model: Fast/);
+  await act(async () => trigger!.click());
+  const deep = document.querySelector<HTMLButtonElement>('button.model-row[data-model-slug="gpt-deep"]');
+  assert.ok(deep);
+  await act(async () => deep!.click());
+  await closePicker();
+  await settle();
+  assert.equal(calls.filter((call) => call.tag === "projects.mutate").length, 1);
+  assert.deepEqual(calls.find((call) => call.tag === "projects.mutate")!.payload.defaultModelSelection, DEEP);
+  assert.deepEqual(dispatchCalls().map((command) => [command.type, command.threadId]), [["thread.model-selection.set", "main"]]);
+  assert.equal(calls.find((call) => call.tag === "projects.mutate")!.payload.projectId, "project");
+
+  await act(async () => byText(/Set separately/)!.click());
+  assert.ok(byAria(/^Main thread:/));
+  assert.ok(byAria(/^New threads:/));
+  assert.match(host.textContent ?? "", /Use one model for both/);
+  assert.equal(/Used for the main thread and new threads\./.test(host.textContent ?? ""), false);
+
+  await act(async () => byAria(/^Main thread:/)!.click());
+  const deepMain = document.querySelector<HTMLButtonElement>('button.model-row[data-model-slug="gpt-deep"]');
+  assert.ok(deepMain);
+  await act(async () => deepMain!.click());
+  await closePicker();
+  await settle();
+  const lastDispatch = dispatchCalls().at(-1);
+  assert.deepEqual([lastDispatch.type, lastDispatch.threadId], ["thread.model-selection.set", "main"]);
+  assert.equal(lastDispatch.modelSelection.model, "gpt-deep");
+  assert.equal(calls.filter((call) => call.tag === "projects.mutate").length, 1, "the main thread picker never rewrites new threads");
+
+  await act(async () => byText(/Use one model for both/)!.click());
+  assert.match(host.textContent ?? "", /Used for the main thread and new threads\./);
+
+  await act(async () => byText(/Set separately/)!.click());
+  const otherBot = { ...target, slug: `${target.slug}-moved` };
+  await act(async () => root.render(h(ModelSection, { bot: otherBot, threadId: "main" })));
+  assert.equal(byAria(/^Main thread:/) === undefined, true, "changing the Bot resets the local separate state");
+});
+
+test("divergent rows name each picker, distinguish options-only differences, and copy the main thread model to new threads", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    projects: { [syncKey]: project(DEEP) },
+    threads: { main: shell("main", FAST) },
+  }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
+  const text = host.textContent ?? "";
+  assert.match(text, /Different models are set for the main thread and new threads\./);
+  assert.ok(byAria(/^Main thread: Fast/));
+  assert.ok(byAria(/^New threads: Deep/));
+  assert.ok(byText(/Use main thread model for new threads/));
+  assert.match(byAria(/^Main thread:/)!.textContent ?? "", /Fast/);
+  assert.match(byAria(/^New threads:/)!.textContent ?? "", /Deep/);
+  assert.ok(host.querySelector(".rounded-2xl.bg-card.min-w-0"));
+  for (const button of buttons().filter((entry) => /Main thread|New threads|Use main thread|Set separately/.test(entry.getAttribute("aria-label") ?? entry.textContent ?? ""))) {
+    assert.match(button.className, /min-h-11/);
+  }
+
+  await act(async () => byText(/Use main thread model for new threads/)!.click());
+  await settle();
+  assert.equal(calls.filter((call) => call.tag === "projects.mutate").length, 1);
+  assert.deepEqual(calls.find((call) => call.tag === "projects.mutate")!.payload.defaultModelSelection, FAST);
+  assert.equal(dispatchCalls().length, 0, "copying to new threads leaves the main thread untouched");
+
+  const optionsTarget = freshBot();
+  useApp.setState(baseState({
+    bots: { [optionsTarget.slug]: optionsTarget }, selected: optionsTarget.slug,
+    projects: { [syncKey]: project(FAST_HIGH) },
+    threads: { main: shell("main", FAST) },
+  }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: optionsTarget, threadId: "main" })));
+  const optionsText = host.textContent ?? "";
+  assert.match(optionsText, /Different models are set for the main thread and new threads\./);
+  assert.match(optionsText, /High/);
+  assert.match(optionsText, /Medium/);
+});
+
+test("a null default for new threads is shown as Not set while divergent", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    projects: { [syncKey]: project(null) },
+    threads: { main: shell("main", FAST) },
+  }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
+  assert.match(host.textContent ?? "", /Different models are set for the main thread and new threads\./);
+  assert.match(host.textContent ?? "", /Not set/);
+  assert.ok(byAria(/^New threads: Not set/));
+  assert.equal(/Used for the main thread and new threads\./.test(host.textContent ?? ""), false);
+});
+
+test("a partial update shows an inline alert, disables actions while retrying, and retries only the main thread", async () => {
+  const target = freshBot();
+  let releaseRetry!: () => void;
+  installTransport((tag, payload) => {
+    if (tag === "orchestration.dispatchCommand" && payload.type === "thread.model-selection.set") {
+      return new Promise((resolve) => { releaseRetry = () => resolve({ sequence: 1 }); });
+    }
+    return Promise.resolve({});
+  });
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    projects: { [syncKey]: project(DEEP) },
+    threads: { main: shell("main", FAST) },
+    botModelSync: { [syncKey]: { ...partial(DEEP), slug: target.slug } },
+  }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
+  const alert = host.querySelector<HTMLElement>('[role="alert"]');
+  assert.ok(alert);
+  assert.match(alert!.textContent ?? "", /Model partially updated/);
+  assert.match(alert!.textContent ?? "", /New threads: Deep\. Main thread: Fast\. Couldn't update the main thread\./);
+  assert.ok(byText(/Retry main thread/));
+  assert.ok(byAria(/^Main thread: Fast/));
+  assert.ok(byAria(/^New threads: Deep/));
+  assert.equal(byText(/Use main thread model for new threads/) === undefined, true, "the directional action is hidden during a partial failure");
+
+  await act(async () => byText(/Retry main thread/)!.click());
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const retrying = byText(/Retrying…/);
+  assert.ok(retrying);
+  assert.equal(retrying!.disabled, true);
+  const status = host.querySelector<HTMLElement>('[role="status"][aria-live="polite"]');
+  assert.ok(status);
+  assert.equal(byAria(/^Main thread:/)!.disabled, true);
+  assert.equal(byAria(/^New threads:/)!.disabled, true);
+  assert.equal(byText(/Dismiss/)!.disabled, true);
+
+  await act(async () => releaseRetry());
+  await settle();
+  assert.equal(calls.filter((call) => call.tag === "projects.mutate").length, 0, "retry does not rewrite the project");
+  assert.deepEqual(dispatchCalls().map((command) => [command.type, command.threadId]), [["thread.model-selection.set", "main"]]);
+  assert.deepEqual(dispatchCalls()[0].modelSelection, DEEP);
+  assert.equal(containsNull(host.querySelector('[role="alert"]')), true);
+  assert.equal(useApp.getState().botModelSync[syncKey], undefined);
+});
+
+test("partial options-only failures show option labels and can be dismissed", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    projects: { [syncKey]: project(FAST_HIGH) },
+    threads: { main: shell("main", FAST) },
+    botModelSync: { [syncKey]: { ...partial(FAST_HIGH), slug: target.slug } },
+  }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
+  const alert = host.querySelector<HTMLElement>('[role="alert"]');
+  assert.ok(alert);
+  assert.match(alert!.textContent ?? "", /Fast \(High\)/);
+  assert.match(alert!.textContent ?? "", /Fast \(Medium\)/);
+  await act(async () => byText(/Dismiss/)!.click());
+  assert.equal(containsNull(host.querySelector('[role="alert"]')), true);
+  assert.equal(useApp.getState().botModelSync[syncKey], undefined);
+});
+
+test("busy state disables every model action for that Bot", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    botModelSync: { [syncKey]: { botKey: syncKey, slug: target.slug, busy: true, target: "both", partial: null } },
+  }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
+  assert.equal(byAria(/^Model:/)!.disabled, true);
+  assert.equal(byText(/Set separately/)!.disabled, true);
+});
+
+test("a secondary thread has one This thread picker, notes a default fallback, and writes only that thread", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    projects: { [syncKey]: project(FAST) },
+    threads: { main: shell("main", FAST), side: shell("side", DEEP, { projectId: "project" }) },
+  }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "side" })));
+  let text = host.textContent ?? "";
+  assert.match(text, /This thread/);
+  assert.match(text, /Changes only this thread\./);
+  assert.equal(/Used for the main thread and new threads\./.test(text), false);
+  assert.equal(/Main thread/.test(text), false);
+  assert.ok(byAria(/^This thread: Deep/));
+  await act(async () => byAria(/^This thread:/)!.click());
+  const fast = document.querySelector<HTMLButtonElement>('button.model-row[data-model-slug="gpt-fast"]');
+  assert.ok(fast);
+  await act(async () => fast!.click());
+  await closePicker();
+  await settle();
+  assert.equal(calls.filter((call) => call.tag === "projects.mutate").length, 0);
+  assert.deepEqual(dispatchCalls().map((command) => [command.type, command.threadId]), [["thread.model-selection.set", "side"]]);
+  assert.equal(dispatchCalls()[0].modelSelection.model, "gpt-fast");
+
+  await act(async () => { useApp.setState({ threads: { main: shell("main", FAST), side: shell("side", null) } } as any); });
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "side" })));
+  text = host.textContent ?? "";
+  assert.match(text, /Using the default for new threads\./);
+  assert.ok(byAria(/^This thread: Fast/));
+});
+
+test("loading never claims the models match or differ", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({ bots: { [target.slug]: target }, selected: target.slug, projects: {}, threads: {} }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
+  const text = host.textContent ?? "";
+  assert.equal(/Used for the main thread and new threads\./.test(text), false);
+  assert.equal(/Different models are set/.test(text), false);
+  assert.equal(/Set separately/.test(text), false);
+});
+
+test("ChatComposer reports a partial vision-model switch honestly instead of Switched to", async () => {
+  const target = freshBot();
+  const draftKey = `bot.draft.state.${JSON.stringify([target.slug, target.mainThreadId])}`;
+  window.localStorage.setItem(draftKey, JSON.stringify({
+    pendingCount: 0,
+    attachments: [{ type: "image", id: "img1", name: "shot.png", mimeType: "image/png", sizeBytes: 12 }],
+    failed: [], inFlight: null, retryMessageId: null, replyTo: null, fresh: false,
+  }));
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    projects: { [syncKey]: project(FAST) },
+    threads: { main: shell("main", { instanceId: "codex", model: "gpt-fast", options: [] }) },
+    botModelSync: {},
+  }) as any);
+  installTransport(async (tag, payload) => {
+    if (tag === "orchestration.dispatchCommand" && payload.type === "thread.model-selection.set") throw new Error("thread offline");
+    return tag === "orchestration.dispatchCommand" ? { sequence: 1 } : {};
+  });
+  await act(async () => root.render(h(ChatComposer, { bot: target, threadId: target.mainThreadId, working: false, embedded: false, offline: false, inVoiceChat: false, onVoiceChat: () => {} })));
+  await settle();
+  const banner = host.querySelector<HTMLElement>("[data-vision-guard-banner]");
+  assert.ok(banner, "the text-only model warns about the attached image");
+  const switchButton = [...banner!.querySelectorAll<HTMLButtonElement>("button")].find((button) => /Switch model/.test(button.textContent ?? ""));
+  assert.ok(switchButton);
+  await act(async () => switchButton!.click());
+  await settle();
+  const toast = useApp.getState().toast ?? "";
+  assert.match(toast, /New threads now use GPT Vision/);
+  assert.match(toast, /couldn't be switched/i);
+  assert.equal(/^Switched to/.test(toast), false);
+  assert.equal(useApp.getState().botModelSync[syncKey]?.partial?.requested.model, "gpt-vision");
+});
+
+test("ChatComposer reports a failed vision-model switch as an error", async () => {
+  const target = freshBot();
+  const draftKey = `bot.draft.state.${JSON.stringify([target.slug, target.mainThreadId])}`;
+  window.localStorage.setItem(draftKey, JSON.stringify({
+    pendingCount: 0,
+    attachments: [{ type: "image", id: "img2", name: "shot.png", mimeType: "image/png", sizeBytes: 12 }],
+    failed: [], inFlight: null, retryMessageId: null, replyTo: null, fresh: false,
+  }));
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    projects: { [syncKey]: project(FAST) },
+    threads: { main: shell("main", FAST) },
+    botModelSync: {},
+  }) as any);
+  installTransport(async (tag) => {
+    if (tag === "projects.mutate") throw new Error("project offline");
+    return tag === "orchestration.dispatchCommand" ? { sequence: 1 } : {};
+  });
+  await act(async () => root.render(h(ChatComposer, { bot: target, threadId: target.mainThreadId, working: false, embedded: false, offline: false, inVoiceChat: false, onVoiceChat: () => {} })));
+  await settle();
+  const banner = host.querySelector<HTMLElement>("[data-vision-guard-banner]");
+  assert.ok(banner);
+  const switchButton = [...banner!.querySelectorAll<HTMLButtonElement>("button")].find((button) => /Switch model/.test(button.textContent ?? ""));
+  await act(async () => switchButton!.click());
+  await settle();
+  const toast = useApp.getState().toast ?? "";
+  assert.match(toast, /project offline/);
+  assert.equal(/^Switched to/.test(toast), false);
+  assert.equal(useApp.getState().botModelSync[syncKey], undefined);
+});
+
+const openSearch = async () => {
+  await act(async () => root.render(h(SearchDialog)));
+  await settle();
+};
+const searchInput = () => document.querySelector<HTMLInputElement>(".search-dialog input")!;
+const typeSearch = (value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor((window as any).HTMLInputElement.prototype, "value")!.set!.call(searchInput(), value);
+  searchInput().dispatchEvent(new (window as any).Event("input", { bubbles: true }));
+});
+const keySearch = (name: string, init: KeyboardEventInit = {}) => act(async () => {
+  searchInput().dispatchEvent(new (window as any).KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...init }));
+});
+const pickDeepFromSearch = async () => {
+  await typeSearch("switch mod");
+  await keySearch("Enter");
+  await typeSearch("deep");
+  await keySearch("Enter");
+  await settle();
+};
+
+test("SearchDialog reports a partial model update and leaves the Details retry warning", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug, dialog: "search",
+    projects: { [syncKey]: project(FAST) },
+    threads: { main: shell("main", FAST) },
+    botModelSync: {},
+    sidebarCompact: false,
+  }) as any);
+  installTransport(async (tag, payload) => {
+    if (tag === "orchestration.dispatchCommand" && payload.type === "thread.model-selection.set") throw new Error("thread offline");
+    if (tag.startsWith("orchestration.")) return { entries: [], truncated: false, matches: [] };
+    return tag === "orchestration.dispatchCommand" ? { sequence: 1 } : {};
+  });
+  await openSearch();
+  await pickDeepFromSearch();
+  const toast = useApp.getState().toast ?? "";
+  assert.match(toast, /New threads for Alpha now use GPT Deep/);
+  assert.match(toast, /main thread couldn't be updated/);
+  assert.match(toast, /Retry in Details/);
+  assert.equal(useApp.getState().dialog === null, true);
+  assert.equal(useApp.getState().botModelSync[syncKey]?.partial?.savedProject.model, "gpt-deep");
+});
+
+test("SearchDialog reports a failed model update instead of success", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug, dialog: "search",
+    projects: { [syncKey]: project(FAST) },
+    threads: { main: shell("main", FAST) },
+    botModelSync: {}, sidebarCompact: false,
+  }) as any);
+  installTransport(async (tag) => {
+    if (tag === "projects.mutate") throw new Error("project offline");
+    if (tag.startsWith("orchestration.")) return { entries: [], truncated: false, matches: [] };
+    return {};
+  });
+  await openSearch();
+  await pickDeepFromSearch();
+  const toast = useApp.getState().toast ?? "";
+  assert.match(toast, /project offline/);
+  assert.equal(/now uses GPT Deep/.test(toast), false);
+});
+
+test("SearchDialog uses an honest default-only message when the Bot has no main thread", async () => {
+  const target = freshBot({ mainThreadId: null });
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug, dialog: "search",
+    projects: { [syncKey]: project(FAST) },
+    threads: {}, botModelSync: {}, sidebarCompact: false,
+  }) as any);
+  installTransport(async (tag) => {
+    if (tag.startsWith("orchestration.")) return { entries: [], truncated: false, matches: [] };
+    return {};
+  });
+  await openSearch();
+  await pickDeepFromSearch();
+  assert.equal(useApp.getState().toast, "Alpha now uses GPT Deep for new threads");
+  assert.equal(dispatchCalls().length, 0);
+  assert.equal(calls.filter((call) => call.tag === "projects.mutate").length, 1);
+});
