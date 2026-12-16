@@ -1236,6 +1236,11 @@ const EDGE_LINKS_BODY = `<a id="ext" href="https://example.com/docs">Docs</a>
 <a id="same-scheme-4" href="https:\\settings">Same scheme, backslash</a>
 <a id="same-scheme-5" href="HTTPS:/settings">Same scheme, upper case</a>
 <a id="other-scheme" href="http:/other-host/x">Other scheme, one slash</a>
+<a id="nbsp-https" href="&#160;https://example.com/../../../../settings">NBSP, https</a>
+<a id="nbsp-mailto" href="&#160;mailto:a/../../../settings">NBSP, mailto</a>
+<a id="bom-https" href="&#xFEFF;https://example.com/x">BOM, https</a>
+<a id="ideographic-https" href="&#x3000;https://example.com/x">U+3000, https</a>
+<a id="ws-ext" href=" &#9;https://exa&#10;mple.com/ws&#13; ">ASCII whitespace, external</a>
 <a id="empty" href="">Empty</a>
 <a id="spaces" href="   ">Spaces</a>
 <a id="top" href="#">Top</a>
@@ -1289,7 +1294,8 @@ test("link bridge: SVG (href and xlink:href), area, shadow DOM, and never Threeb
     // Relative URLs only ever point into Threebot (a srcdoc frame's base URL is the host page): blocked,
     // neither sent to the host nor left to navigate the frame. That includes `https:/x` and `https:x`,
     // which the URL standard resolves against a base of the same scheme, as the browser would.
-    const sameScheme = ["#same-scheme-1", "#same-scheme-2", "#same-scheme-3", "#same-scheme-4", "#same-scheme-5"];
+    // So do hrefs led by a Unicode space the URL parser keeps (unlike `trim()`): U+00A0, U+FEFF, U+3000.
+    const sameScheme = ["#same-scheme-1", "#same-scheme-2", "#same-scheme-3", "#same-scheme-4", "#same-scheme-5", "#nbsp-https", "#nbsp-mailto", "#bom-https", "#ideographic-https"];
     for (const id of sameScheme) {
       const href = page.page.document.querySelector(id)?.getAttribute("href") ?? "";
       assert.equal(new URL(href, "https://html-render-parity.test/chat/1").origin, "https://html-render-parity.test", `${id} is relative`);
@@ -1319,6 +1325,10 @@ test("link bridge: SVG (href and xlink:href), area, shadow DOM, and never Threeb
     assert.equal(page.click("#rel-root", { button: 2 }, { type: "auxclick" }).defaultPrevented, false);
     assert.equal(page.links().length, sent);
 
+    // ASCII whitespace the URL parser strips (ends) or removes (tab / newline anywhere) is stripped too.
+    assert.equal(page.click("#ws-ext").defaultPrevented, true);
+    assert.equal(urlOf(page.links().at(-1)), "https://example.com/ws");
+    page.posted.pop();
     // Another scheme is not relative: `http:/other-host/x` is http://other-host/x, an external link.
     assert.equal(page.click("#other-scheme").defaultPrevented, true);
     assert.equal(urlOf(page.links().at(-1)), "http://other-host/x");
