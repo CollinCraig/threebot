@@ -2,7 +2,7 @@
   "name": "bot-gateway",
   "private": true,
   "type": "module",
-  "version": "0.1.57",
+  "version": "0.1.58",
   "scripts": {
     "start": "node gateway.mjs",
     "typecheck": "tsrs -p tsconfig.json"
