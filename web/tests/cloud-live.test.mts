@@ -100,3 +100,90 @@ test("live dictation applies socket turn metadata without editing a draft before
     }
   }
 });
+
+test("aborting signal while AudioContext.resume() is pending closes mic, context, and socket without sending audio or firing onText", async () => {
+  let socket!: FakeWebSocket;
+  let audioProcessor: { onaudioprocess: ((ev: any) => void) | null } | null = null;
+  const sent: unknown[] = [];
+  let socketClosed = 0;
+  let contextClosed = 0;
+  let trackStopped = 0;
+  let resolveResume!: () => void;
+  const resumePromise = new Promise<void>((resolve) => { resolveResume = resolve; });
+
+  class FakeWebSocket {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    readyState = 0;
+    onopen: (() => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: ((event: { code: number }) => void) | null = null;
+    constructor() { socket = this; }
+    send(data: unknown) { sent.push(data); }
+    close() { socketClosed += 1; this.readyState = 3; }
+  }
+  class FakeAudioContext {
+    state = "suspended";
+    sampleRate = 24_000;
+    destination = {};
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createScriptProcessor() {
+      audioProcessor = { onaudioprocess: null };
+      return { connect() {}, disconnect() {}, get onaudioprocess() { return audioProcessor!.onaudioprocess; }, set onaudioprocess(fn) { audioProcessor!.onaudioprocess = fn; } };
+    }
+    resume() { return resumePromise; }
+    async close() { contextClosed += 1; }
+  }
+
+  const globals = {
+    navigator: { mediaDevices: { async getUserMedia() { return { getTracks: () => [{ stop() { trackStopped += 1; } }] }; } } },
+    window: { AudioContext: FakeAudioContext },
+    location: { protocol: "http:", host: "gateway.invalid" },
+    WebSocket: FakeWebSocket,
+  };
+  const originals = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+
+  const written: string[] = [];
+  const errors: string[] = [];
+  const controller = new AbortController();
+
+  try {
+    const pending = startLiveDictation({
+      lang: "en-US",
+      signal: controller.signal,
+      onText: (text: string) => written.push(text),
+      onError: (msg: string) => errors.push(msg),
+      onLimit() {},
+      onEnd() {},
+    });
+
+    // Wait for getUserMedia + WebSocket + suspended AudioContext.resume() to be in flight
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.ok(socket, "WebSocket created before resume finishes");
+
+    // Abort while AudioContext.resume() is still pending
+    controller.abort();
+    assert.equal(trackStopped, 1, "microphone track stopped immediately on abort");
+    assert.equal(contextClosed, 1, "AudioContext closed immediately on abort");
+    assert.equal(socketClosed, 1, "WebSocket closed immediately on abort");
+
+    // Late audio frames, socket open, and messages must be completely ignored
+    audioProcessor?.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(64) } });
+    socket.readyState = 1;
+    socket.onopen?.();
+    socket.onmessage?.({ data: JSON.stringify({ type: "done", item: "a", text: "stale phrase" }) });
+
+    resolveResume();
+    await pending;
+
+    assert.deepEqual(sent, [], "no audio frames sent after abort");
+    assert.deepEqual(written, [], "no onText fired after abort");
+    assert.deepEqual(errors, [], "no spurious onError fired after abort");
+  } finally {
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

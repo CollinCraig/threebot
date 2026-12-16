@@ -475,7 +475,8 @@ export function startBrowserDictation(options: BrowserDictationOptions): Browser
       if (ended || currentRec !== rec) return;
       const code = typeof event?.error === "string" && event.error ? event.error : "unknown";
       if (stopping) {
-        finish("user-stop", "none");
+        logDictation("error", { engine: "browser", lang, code, fatal: false, restartCount });
+        finish("user-stop", "abort");
         return;
       }
       const fatal = isFatalSpeechError(code);

@@ -749,14 +749,20 @@ test("browser dictation auto-restarts across premature onend, preserves text wit
     });
     assert.equal(textarea().value, "Draft: first sentence second sentence");
 
-    // Explicit Stop tap preserves final words emitted before onend and ends cleanly without restarting
+    // Explicit Stop tap enters brief flushing state (blocking immediate restart), preserves final words before onend, and ends cleanly
     await click(mic());
     assert.equal(mic().getAttribute("aria-pressed"), "false");
+    assert.equal(mic().getAttribute("aria-busy"), "true", "mic shows flushing state until final result arrives");
+    assert.equal(mic().disabled, true, "tapping Mic again during Stop flush cannot abort and drop trailing words");
     assert.equal(recognitions[1].stopped, true);
+    await click(mic());
+    assert.equal(recognitions[1].aborted, false, "second tap during Stop flush does not abort the flushing recognizer");
     await runtime.act(async () => {
       recognitions[1].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: "second sentence finalized" } }] });
       recognitions[1].onend();
     });
+    assert.equal(mic().getAttribute("aria-busy"), "false");
+    assert.equal(mic().disabled, false);
     await waitMs(250);
     assert.equal(recognitions.length, 2, "no restart after explicit Stop");
     assert.equal(textarea().value, "Draft: first sentence second sentence finalized");
@@ -936,9 +942,10 @@ test("iOS WebKit skips the getUserMedia pre-probe before webkitSpeechRecognition
   (window as SpeechWindow).webkitSpeechRecognition = class {
     started = false;
     continuous = false;
+    declare onend: () => void;
     constructor() { iosRecognitions.push(this); }
     start() { this.started = true; }
-    stop() {}
+    stop() { this.onend?.(); }
     abort() {}
   };
   try {
@@ -1073,5 +1080,81 @@ test("pending async dictation start is cancelled by a second mic tap, draft edit
     assert.equal(recognitions.length, 0, "inVoiceChat=true cancels pending dictation");
   } finally {
     delete globalThis.MediaRecorder;
+  }
+});
+
+test("cancelling OpenAI live dictation while AudioContext.resume() is pending stops capture and blocks late onText", async () => {
+  const resumeGate = deferred<void>();
+  const tracks = [];
+  let socket: any = null;
+  let socketClosed = 0;
+  let contextClosed = 0;
+
+  Object.defineProperty(window.navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      getUserMedia: async () => {
+        const track = { stopped: false, stop() { this.stopped = true; } };
+        tracks.push(track);
+        return { getTracks: () => [track] };
+      },
+    },
+  });
+  globalThis.MediaRecorder = class {} as unknown as typeof MediaRecorder;
+  window.AudioContext = class {
+    state = "suspended";
+    sampleRate = 24_000;
+    destination = {};
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createScriptProcessor() { return { connect() {}, disconnect() {}, onaudioprocess: null }; }
+    resume() { return resumeGate.promise; }
+    async close() { contextClosed += 1; }
+  } as unknown as typeof AudioContext;
+  const originalWebSocket = globalThis.WebSocket;
+  const originalLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: window.location });
+  globalThis.WebSocket = class {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    readyState = 1;
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: { data: string }) => void) | null = null;
+    onclose: ((ev: { code: number }) => void) | null = null;
+    constructor() { socket = this; }
+    send() {}
+    close() { socketClosed += 1; this.readyState = 3; }
+  } as unknown as typeof WebSocket;
+  globalThis.fetch = async (url: string) => {
+    if (url === "/api/voice/cloud") return Response.json({ provider: "openai" });
+    return new Response("{}", { status: 404 });
+  };
+
+  try {
+    await render({ threadId: bot.mainThreadId });
+    await click(host.querySelector('.composer-dictate'));
+    await runtime.act(async () => { for (let i = 0; i < 8; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+    assert.ok(socket, "OpenAI live WebSocket opened while awaiting AudioContext.resume()");
+    assert.equal(tracks.length, 2, "mic probe and live stream opened");
+
+    // Enter Voice Chat while startLiveDictation() is still awaiting AudioContext.resume()
+    await runtime.act(async () => root.render(runtime.createElement(runtime.Composer, { key: "composer", bot, threadId: bot.mainThreadId, working: false, inVoiceChat: true, onVoiceChat: () => {} })));
+    assert.ok(tracks.every((track) => track.stopped), "all mic tracks stopped immediately");
+    assert.equal(contextClosed, 1, "AudioContext closed immediately");
+    assert.equal(socketClosed, 1, "live WebSocket closed immediately");
+
+    // Late message and resume completion must never write to the draft
+    await runtime.act(async () => {
+      socket.onmessage?.({ data: JSON.stringify({ type: "done", item: "a", text: "late live words" }) });
+      resumeGate.resolve();
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(textarea().value, "", "cancelled pending live dictation never writes into the draft");
+  } finally {
+    globalThis.WebSocket = originalWebSocket;
+    if (originalLocation) Object.defineProperty(globalThis, "location", originalLocation);
+    else Reflect.deleteProperty(globalThis, "location");
+    Reflect.deleteProperty(window.navigator, "mediaDevices");
+    delete globalThis.MediaRecorder;
+    delete window.AudioContext;
   }
 });

@@ -331,6 +331,18 @@ test("stop cleans up via bounded safety timeout when onend never fires, and abor
   assert.deepEqual(h2.ends, ["draft-changed"]);
   h2.recognitions[0].onresult?.({ results: [{ isFinal: true, 0: { transcript: "send the report" } }] });
   assert.equal(h2.text, "send the invoice", "late flush never overwrites user edit");
+
+  // 3) Error emitted during stopping explicitly aborts the recognizer and clears the flush timeout
+  const h3 = createHarness();
+  h3.recognitions[0].onresult({ results: [{ isFinal: true, 0: { transcript: "partial" } }] });
+  h3.session!.stop();
+  assert.equal(h3.session!.stopping, true);
+  h3.recognitions[0].onerror({ error: "audio-capture" });
+  assert.equal(h3.session!.stopping, false);
+  assert.equal(h3.recognitions[0].aborted, 1, "error during stop explicitly aborts the recognizer");
+  assert.equal(h3.activeTimers().length, 0, "stop flush timeout is cleared");
+  assert.deepEqual(h3.ends, ["user-stop"]);
+  assert.equal(h3.errors.length, 0, "does not show a spurious error toast while stopping");
 });
 
 test("withdrawn interim results restore the committed prefix or original draft, and punctuation joins without extra spaces", (t) => {
