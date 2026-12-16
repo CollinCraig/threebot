@@ -10,14 +10,15 @@ import {
   HTML_RENDER_MAX_FIT_HEIGHT,
   HTML_RENDER_SANDBOX,
   measuredContentHeights,
-  openHtmlRenderLink,
   parseHtmlRenderMessage,
+  scrollHtmlRenderFrameTo,
   resolveInitialRenderHeight,
   type HtmlRenderThemeTokens,
   type LruHeightCache,
   type WidthHeightBreakpoint,
 } from "../lib/htmlRenderProtocol";
 import { useHtmlRenderTheme } from "../lib/useHtmlRenderTheme";
+import { useHtmlRenderLinks } from "./HtmlRenderLinkPrompt";
 import { globalShortcutsActive, useGlobalShortcutsActive } from "../lib/shortcuts";
 import "./HtmlRender.css";
 
@@ -78,7 +79,8 @@ export type HtmlRenderFrameProps = {
  * - Resolves width-breakpoint heights via `ResizeObserver` and persists measured heights in an LRU cache
  *   (auto-fit up to `20,000px`) to prevent double scrollbars and layout jumps on remount.
  * - Pushes live Threebot theme updates via `postMessage` without rebuilding `srcDoc` or wiping state.
- * - Enforces strict `sandbox="allow-scripts"` and inline CSP; external links open in a new tab through the host.
+ * - Enforces strict `sandbox="allow-scripts"` and inline CSP; external links open in a new tab through the host
+ *   (`useHtmlRenderLinks`), and in-page anchors scroll the page to their target.
  */
 export function HtmlRenderFrame({
   html,
@@ -114,6 +116,9 @@ export function HtmlRenderFrame({
   const viewportRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const widthRef = useRef<number>(0);
+  const { openLink, prompt: linkPrompt } = useHtmlRenderLinks(iframeRef);
+  const openLinkRef = useRef(openLink);
+  openLinkRef.current = openLink;
 
   const onCommandPaletteRef = useRef(onCommandPalette);
   onCommandPaletteRef.current = onCommandPalette;
@@ -202,7 +207,11 @@ export function HtmlRenderFrame({
       const parsed = parseHtmlRenderMessage(event, iframeRef.current?.contentWindow, instanceId);
       if (!parsed) return;
       if (parsed.kind === "open-link") {
-        openHtmlRenderLink(iframeRef.current, parsed);
+        openLinkRef.current(parsed);
+        return;
+      }
+      if (parsed.kind === "scroll") {
+        scrollHtmlRenderFrameTo(iframeRef.current, parsed.top);
         return;
       }
       if (parsed.kind === "ready") {
@@ -269,6 +278,7 @@ export function HtmlRenderFrame({
           <Maximize2 size={15} aria-hidden="true" />
         </button>
       )}
+      {linkPrompt}
       {statusText !== undefined && (
         <span role="status" className={clsx("html-render-frame-status", statusClassName)}>
           {statusText || null}

@@ -71,6 +71,7 @@ const bundle = await buildOnce({
             export * from ${JSON.stringify(`${src}lib/vscodeThemeImport.ts`)};
             export * from ${JSON.stringify(`${src}lib/themeEngine.ts`)};
             export * from ${JSON.stringify(`${src}lib/htmlRenderProtocol.ts`)};
+            export * from ${JSON.stringify(`${src}lib/htmlRenderLinkGuard.ts`)};
             export * from ${JSON.stringify(`${src}lib/workspacePage.ts`)};
             export * from ${JSON.stringify(`${src}lib/useHtmlRenderTheme.ts`)};
             export { setKeyboardShortcutsMode } from ${JSON.stringify(`${src}lib/shortcuts.ts`)};
@@ -112,6 +113,12 @@ const {
   parseSafeExternalHttpUrl,
   parseHtmlRenderMessage,
   openHtmlRenderLink,
+  openConfirmedHtmlRenderLink,
+  scrollHtmlRenderFrameTo,
+  HTML_RENDER_SCROLL_MESSAGE_TYPE,
+  HTML_RENDER_LINK_QUIET_MS,
+  htmlRenderLinkNeedsConfirmation,
+  installHtmlRenderLinkGuard,
   buildHtmlLinkBridgeScript,
   BOT_PAGE_SANDBOX,
   BOT_PAGE_CSP,
@@ -807,6 +814,8 @@ async function withLinkHost(
   options: { focused: HTMLIFrameElement | null; userActivation?: { isActive: boolean } },
   fn: (opened: unknown[][]) => Promise<void>,
 ) {
+  // Start clean: no recent interaction elsewhere in the page from an earlier test (see the link guard).
+  skipQuietPeriod();
   const opened: unknown[][] = [];
   const openDescriptor = Object.getOwnPropertyDescriptor(window, "open");
   const activeDescriptor = Object.getOwnPropertyDescriptor(document, "activeElement");
@@ -967,26 +976,26 @@ test("openHtmlRenderLink opens only for the focused frame with live user activat
   };
   const link = (extra: Record<string, unknown> = {}) => ({ kind: "open-link", url: "https://example.com/", metaKey: false, ctrlKey: false, ...extra });
 
-  assert.equal(openHtmlRenderLink(makeFrame({ userActivation: { isActive: true } }), link({ jsonRpcId: "t3-link-1" })), true);
+  assert.equal(openHtmlRenderLink(makeFrame({ userActivation: { isActive: true } }), link({ jsonRpcId: "t3-link-1" })), "opened");
   assert.deepEqual(opens.at(-1), ["https://example.com/", "_blank", "noopener,noreferrer"]);
   assert.deepEqual(acks.at(-1), [{ jsonrpc: "2.0", id: "t3-link-1", result: {} }, "*"]);
 
   // No `navigator.userActivation` (older engines): allowed, like T3 Code. No ack without a JSON-RPC id.
   const acksBefore = acks.length;
-  assert.equal(openHtmlRenderLink(makeFrame({}), link({ instanceId: "hrf-1" })), true);
+  assert.equal(openHtmlRenderLink(makeFrame({}), link({ instanceId: "hrf-1" })), "opened");
   assert.equal(acks.length, acksBefore);
   assert.equal(opens.length, 2);
 
   // Unfocused frame, expired activation, missing frame, and unsafe URLs handed in directly never open.
-  assert.equal(openHtmlRenderLink(makeFrame({ focused: false, userActivation: { isActive: true } }), link({ jsonRpcId: 2 })), false);
-  assert.equal(openHtmlRenderLink(makeFrame({ userActivation: { isActive: false } }), link({ jsonRpcId: 3 })), false);
-  assert.equal(openHtmlRenderLink(null, link()), false);
+  assert.equal(openHtmlRenderLink(makeFrame({ focused: false, userActivation: { isActive: true } }), link({ jsonRpcId: 2 })), "refused");
+  assert.equal(openHtmlRenderLink(makeFrame({ userActivation: { isActive: false } }), link({ jsonRpcId: 3 })), "refused");
+  assert.equal(openHtmlRenderLink(null, link()), "refused");
   for (const url of ["javascript:alert(1)", "data:text/html,hi", "/settings", " https://example.com/", "https://u:p@example.com/"]) {
-    assert.equal(openHtmlRenderLink(makeFrame({}), link({ url })), false, `defense in depth: ${url}`);
+    assert.equal(openHtmlRenderLink(makeFrame({}), link({ url })), "refused", `defense in depth: ${url}`);
   }
   // Threebot's own origin never opens: relative links a srcdoc frame resolved against the host, any path.
   for (const url of ["https://threebot.test/settings", "https://threebot.test/t3/assets/x", "https://threebot.test/chat/1?tab=2", "https://threebot.test/chat/1"]) {
-    assert.equal(openHtmlRenderLink(makeFrame({}), link({ url, jsonRpcId: 9 })), false, url);
+    assert.equal(openHtmlRenderLink(makeFrame({}), link({ url, jsonRpcId: 9 })), "refused", url);
   }
   assert.equal(opens.length, 2);
   assert.equal(acks.length, acksBefore, "no ack and no scroll request for same-origin pages");
@@ -994,17 +1003,229 @@ test("openHtmlRenderLink opens only for the focused frame with live user activat
   // T3 Code's bootstrap reports in-page anchors as this page's URL + #fragment: bounce them back as a scroll.
   assert.equal(
     openHtmlRenderLink(makeFrame({ href: "https://threebot.test/chat/1#top" }), link({ url: "https://threebot.test/chat/1#section-2", jsonRpcId: 4 })),
-    false,
+    "refused",
   );
   assert.deepEqual(acks.at(-1), [{ type: HTML_RENDER_ANCHOR_MESSAGE_TYPE, hash: "#section-2" }, "*"]);
-  assert.equal(openHtmlRenderLink(makeFrame({}), link({ url: "https://threebot.test/chat/1#", jsonRpcId: 5 })), false);
+  assert.equal(openHtmlRenderLink(makeFrame({}), link({ url: "https://threebot.test/chat/1#", jsonRpcId: 5 })), "refused");
   assert.deepEqual(acks.at(-1), [{ type: HTML_RENDER_ANCHOR_MESSAGE_TYPE, hash: "" }, "*"], "`#` scrolls to the top");
   // Threebot's own bridge handles anchors itself and never sends them; a guard-failing request gets nothing.
   const before = acks.length;
-  assert.equal(openHtmlRenderLink(makeFrame({}), link({ url: "https://threebot.test/chat/1#x", instanceId: "hrf-1" })), false);
-  assert.equal(openHtmlRenderLink(makeFrame({ focused: false }), link({ url: "https://threebot.test/chat/1#x", jsonRpcId: 6 })), false);
+  assert.equal(openHtmlRenderLink(makeFrame({}), link({ url: "https://threebot.test/chat/1#x", instanceId: "hrf-1" })), "refused");
+  assert.equal(openHtmlRenderLink(makeFrame({ focused: false }), link({ url: "https://threebot.test/chat/1#x", jsonRpcId: 6 })), "refused");
   assert.equal(acks.length, before);
   assert.equal(opens.length, 2);
+});
+
+/** Threebot's own page in these tests (happy-dom's `location`). */
+const HOST_PAGE_URL = "https://html-render-parity.test/";
+
+let clockOffset = 0;
+{
+  const realNow = window.performance.now.bind(window.performance);
+  Object.defineProperty(window.performance, "now", { configurable: true, value: () => realNow() + clockOffset });
+}
+const skipQuietPeriod = () => {
+  clockOffset += HTML_RENDER_LINK_QUIET_MS + 1000;
+};
+const trusted = <E extends Event>(event: E): E => {
+  Object.defineProperty(event, "isTrusted", { value: true });
+  return event;
+};
+/** A trusted pointer event in the host page (outside any frame unless `target` is one). */
+const hostPointer = (type: string, target: EventTarget, init: Record<string, unknown> = {}) =>
+  target.dispatchEvent(
+    trusted(new window.PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerType: "mouse", pointerId: 1, clientX: 900, clientY: 700, ...init })),
+  );
+const hostKey = (key: string) =>
+  document.body.dispatchEvent(trusted(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+
+function fakeLinkFrame(opts: { focused?: boolean; userActivation?: { isActive: boolean }; href?: string; open?: (...args: unknown[]) => unknown }) {
+  const acks: unknown[] = [];
+  const opens: unknown[][] = [];
+  const href = opts.href ?? "https://threebot.test/chat/1";
+  const view = {
+    navigator: opts.userActivation === undefined ? {} : { userActivation: opts.userActivation },
+    location: { href, origin: new URL(href).origin },
+    performance: { now: () => 0 },
+    addEventListener() {},
+    setTimeout() {},
+    open: (...args: unknown[]) => {
+      opens.push(args);
+      return opts.open ? opts.open(...args) : null;
+    },
+  };
+  const doc = { defaultView: view, activeElement: null as unknown, baseURI: href };
+  const frame = { ownerDocument: doc, contentWindow: { postMessage: (msg: unknown, origin: string) => acks.push([msg, origin]) } };
+  if (opts.focused !== false) doc.activeElement = frame;
+  return { frame: frame as unknown as HTMLIFrameElement, view: view as unknown as Window, acks, opens };
+}
+const linkTo = (url: string, extra: Record<string, unknown> = {}) => ({ kind: "open-link", url, metaKey: false, ctrlKey: false, ...extra });
+
+test("openHtmlRenderLink outcomes: same-origin variants, a throwing open(), confirmation, and the confirmed path", () => {
+  let host = fakeLinkFrame({ userActivation: { isActive: true } });
+  assert.equal(openHtmlRenderLink(host.frame, linkTo("https://example.com/", { jsonRpcId: "t3-link-1" })), "opened");
+  assert.deepEqual(host.opens, [["https://example.com/", "_blank", "noopener,noreferrer"]]);
+  assert.deepEqual(host.acks, [[{ jsonrpc: "2.0", id: "t3-link-1", result: {} }, "*"]]);
+
+  // No `navigator.userActivation` (older engines): allowed, like T3 Code. No ack without a JSON-RPC id.
+  host = fakeLinkFrame({});
+  assert.equal(openHtmlRenderLink(host.frame, linkTo("http://example.org/a", { instanceId: "hrf-1" })), "opened");
+  assert.equal(host.opens.length, 1);
+  assert.equal(host.acks.length, 0);
+
+  // Unfocused frame, expired activation, missing frame, unsafe URLs: refused, never acknowledged.
+  for (const [setup, link] of [
+    [{ focused: false, userActivation: { isActive: true } }, linkTo("https://example.com/", { jsonRpcId: 2 })],
+    [{ userActivation: { isActive: false } }, linkTo("https://example.com/", { jsonRpcId: 3 })],
+    [{}, linkTo("javascript:alert(1)", { jsonRpcId: 4 })],
+  ] as const) {
+    host = fakeLinkFrame(setup);
+    assert.equal(openHtmlRenderLink(host.frame, link), "refused");
+    assert.equal(host.opens.length + host.acks.length, 0);
+  }
+  assert.equal(openHtmlRenderLink(null, linkTo("https://example.com/")), "refused");
+
+  // This app's own origin is never opened: in-page anchors (T3 Code reports `#part` against the host URL),
+  // other routes, query variants, and the origin root.
+  for (const url of [
+    "https://threebot.test/chat/1#section-2",
+    "https://threebot.test/chat/1?x=1",
+    "https://threebot.test/settings/vault",
+    "https://threebot.test/api/logout",
+    "https://threebot.test/",
+    "https://THREEBOT.test:443/other",
+  ]) {
+    host = fakeLinkFrame({ userActivation: { isActive: true } });
+    assert.equal(openHtmlRenderLink(host.frame, linkTo(url, { jsonRpcId: 5 })), "refused", url);
+    assert.equal(host.opens.length, 0, url);
+    // No JSON-RPC ack; an in-page anchor only bounces back to the frame as a scroll request.
+    assert.ok(host.acks.every(([msg]) => (msg as { type?: string }).type === HTML_RENDER_ANCHOR_MESSAGE_TYPE), url);
+    assert.equal(openConfirmedHtmlRenderLink(host.view, host.frame, linkTo(url)), false, url);
+  }
+  // Other ports, subdomains and schemes of the same host name are other origins.
+  host = fakeLinkFrame({});
+  assert.equal(openHtmlRenderLink(host.frame, linkTo("https://docs.threebot.test/")), "opened");
+  assert.equal(openHtmlRenderLink(host.frame, linkTo("http://threebot.test/")), "opened");
+
+  // A throwing `open()` cannot escape into the message listener, and is not acknowledged.
+  host = fakeLinkFrame({
+    open: () => {
+      throw new Error("blocked");
+    },
+  });
+  assert.equal(openHtmlRenderLink(host.frame, linkTo("https://example.com/", { jsonRpcId: 6 })), "refused");
+  assert.equal(host.acks.length, 0);
+  assert.equal(openConfirmedHtmlRenderLink(host.view, host.frame, linkTo("https://example.com/", { jsonRpcId: 7 })), false);
+
+  // The confirmed path opens and acks without needing frame focus (the user clicked the host's prompt).
+  host = fakeLinkFrame({ focused: false });
+  assert.equal(openConfirmedHtmlRenderLink(host.view, host.frame, linkTo("https://example.com/c", { jsonRpcId: 8 })), true);
+  assert.deepEqual(host.opens, [["https://example.com/c", "_blank", "noopener,noreferrer"]]);
+  assert.deepEqual(host.acks, [[{ jsonrpc: "2.0", id: 8, result: {} }, "*"]]);
+});
+
+test("parseHtmlRenderMessage accepts bounded scroll requests only", () => {
+  const frameWin = { postMessage() {} } as unknown as Window;
+  const parse = (data: unknown) => parseHtmlRenderMessage({ source: frameWin, data }, frameWin, "hrf-1");
+  assert.deepEqual(parse({ type: HTML_RENDER_SCROLL_MESSAGE_TYPE, instanceId: "hrf-1", top: 420.5 }), { kind: "scroll", top: 420.5, instanceId: "hrf-1" });
+  for (const top of [Number.NaN, Number.POSITIVE_INFINITY, "10", null, 1e9]) {
+    assert.equal(parse({ type: HTML_RENDER_SCROLL_MESSAGE_TYPE, instanceId: "hrf-1", top }), null, String(top));
+  }
+  assert.equal(parse({ type: HTML_RENDER_SCROLL_MESSAGE_TYPE, instanceId: "hrf-2", top: 1 }), null);
+});
+
+test("link guard: after a click elsewhere, a request needs evidence the user went to the frame", async () => {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  installHtmlRenderLinkGuard(window);
+  const needs = () => htmlRenderLinkNeedsConfirmation(frame);
+
+  skipQuietPeriod();
+  assert.equal(needs(), false, "no interaction elsewhere: the activation came from the frame");
+
+  // Borrowed activation: a click elsewhere, then the frame focuses itself and asks.
+  hostPointer("pointerdown", document.body);
+  assert.equal(needs(), true);
+  // ...until the quiet period (longer than any transient activation) passes.
+  skipQuietPeriod();
+  assert.equal(needs(), false);
+
+  // Firefox / WebKit: the pointer is seen entering the frame (pointerover, or out toward it).
+  hostPointer("pointerdown", document.body);
+  hostPointer("pointerover", frame);
+  assert.equal(needs(), false);
+  hostPointer("pointerdown", document.body);
+  assert.equal(needs(), true, "entering before the latest click elsewhere does not count");
+  hostPointer("pointerout", document.body, { relatedTarget: frame });
+  assert.equal(needs(), false);
+
+  // Chrome: only host positions are seen; the last one must land at the frame's edge (rect is 0x0 here).
+  hostPointer("pointerdown", document.body);
+  hostPointer("pointermove", document.body, { clientX: 500, clientY: 500 });
+  assert.equal(needs(), true, "pointer still far from the frame");
+  hostPointer("pointermove", document.body, { clientX: 30, clientY: 20 });
+  assert.equal(needs(), false, "pointer moved up to the frame");
+  hostPointer("pointermove", document.body, { clientX: 300, clientY: 20 });
+  assert.equal(needs(), true, "and left again");
+  // A click at the frame's edge, then the same position repeated (browsers do that after a scroll).
+  hostPointer("pointermove", document.body, { clientX: 30, clientY: 20 });
+  hostPointer("pointerdown", document.body, { clientX: 30, clientY: 20 });
+  hostPointer("pointermove", document.body, { clientX: 30, clientY: 20 });
+  assert.equal(needs(), true, "a repeated position is not movement");
+
+  // Touch: a tap elsewhere counts on release, a scroll (cancelled pointer) does not; touch has no positions.
+  skipQuietPeriod();
+  hostPointer("pointerdown", document.body, { pointerType: "touch", pointerId: 7 });
+  hostPointer("pointercancel", document.body, { pointerType: "touch", pointerId: 7 });
+  hostPointer("pointerup", document.body, { pointerType: "touch", pointerId: 7 });
+  assert.equal(needs(), false, "scrolling the page is not a click elsewhere");
+  hostPointer("pointerdown", document.body, { pointerType: "touch", pointerId: 8 });
+  hostPointer("pointerup", document.body, { pointerType: "touch", pointerId: 8 });
+  assert.equal(needs(), true, "a tap elsewhere is");
+  hostPointer("pointermove", document.body, { pointerType: "touch", pointerId: 8, clientX: 10, clientY: 10 });
+  assert.equal(needs(), true, "a finger position is not evidence");
+  hostPointer("pointerover", frame, { pointerType: "touch", pointerId: 9 });
+  assert.equal(needs(), false, "a tap that lands on the frame is");
+
+  // Keyboard: typing elsewhere needs evidence; modifier keys alone do not count; Tab into the frame does.
+  skipQuietPeriod();
+  hostKey("Control");
+  hostKey("Shift");
+  assert.equal(needs(), false);
+  hostKey("a");
+  assert.equal(needs(), true);
+  Object.defineProperty(document, "activeElement", { configurable: true, get: () => frame });
+  try {
+    hostKey("Tab");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(needs(), false, "Tab moved focus into the frame");
+  } finally {
+    delete (document as unknown as Record<string, unknown>).activeElement;
+  }
+  hostKey("Tab");
+  await new Promise((resolve) => setTimeout(resolve, 450));
+  assert.equal(needs(), true, "a later Tab that did not land in the frame");
+
+  // Chrome: a quick second Tab can reach the host while the frame is focused; Enter may beat the timers.
+  Object.defineProperty(document, "activeElement", { configurable: true, get: () => frame });
+  try {
+    hostKey("Tab");
+    assert.equal(needs(), false, "request right after Tab entered the frame, before any timed check");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    hostKey("Tab");
+    assert.equal(needs(), false, "a second Tab while the frame holds focus keeps the entry");
+    hostKey("a");
+    assert.equal(needs(), true, "typing (the frame's focus() could follow it) does not");
+  } finally {
+    delete (document as unknown as Record<string, unknown>).activeElement;
+  }
+
+  // Untrusted events are ignored entirely.
+  skipQuietPeriod();
+  document.body.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+  document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "a", bubbles: true }));
+  assert.equal(needs(), false);
+  frame.remove();
 });
 
 test("HtmlRenderFrame opens external links from T3 Code's ui/open-link and Threebot's bridge, guarded like T3 Code", async () => {
@@ -1065,6 +1286,119 @@ test("HtmlRenderFrame opens external links from T3 Code's ui/open-link and Three
   });
 });
 
+test("HtmlRenderFrame asks before opening a link that may borrow activation from a click elsewhere", async () => {
+  await settle(() => root.render(h(HtmlRenderFrame, { html: "<a href='https://example.com/'>Docs</a>", title: "Links", cacheKey: "att-links-1" })));
+  const iframe = host.querySelector("iframe") as HTMLIFrameElement;
+  assert.equal(iframe.getAttribute("sandbox"), "allow-scripts", "no allow-popups needed: the host opens links");
+  assert.ok(iframe.srcdoc.includes(HTML_RENDER_OPEN_LINK_MESSAGE_TYPE), "srcDoc bridge carries the link handler");
+  const acks: unknown[] = [];
+  const fakeWin = { postMessage: (msg: unknown) => acks.push(msg) } as unknown as MessageEventSource;
+  Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWin });
+  const instanceId = /const ID="([^"]+)"/.exec(iframe.srcdoc)?.[1];
+  assert.ok(instanceId);
+  const send = (data: unknown, source: MessageEventSource = fakeWin) =>
+    settle(() => window.dispatchEvent(new window.MessageEvent("message", { source, data })));
+  const jsonRpcAcks = () => acks.filter((msg) => (msg as { jsonrpc?: string }).jsonrpc === "2.0");
+  const prompt = () => document.querySelector<HTMLElement>("[data-html-render-link-prompt]");
+  skipQuietPeriod();
+
+  await withLinkHost({ focused: iframe, userActivation: { isActive: true } }, async (opened) => {
+    await send(t3OpenLink("https://example.com/docs?a=1", "t3-link-9", { metaKey: true }));
+    assert.deepEqual(opened, [["https://example.com/docs?a=1", "_blank", "noopener,noreferrer"]]);
+    assert.deepEqual(jsonRpcAcks(), [{ jsonrpc: "2.0", id: "t3-link-9", result: {} }]);
+
+    await send({ type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, instanceId, url: "http://example.org/x", metaKey: false, ctrlKey: true });
+    assert.deepEqual(opened.at(-1), ["http://example.org/x", "_blank", "noopener,noreferrer"]);
+    assert.equal(jsonRpcAcks().length, 1, "Threebot's own bridge gets no JSON-RPC reply");
+
+    // Rejected: forged source, other instance, unsafe schemes, this app's own origin.
+    await send(t3OpenLink("https://example.com/forged"), window as unknown as MessageEventSource);
+    await send({ type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, instanceId: "someone-else", url: "https://example.com/other" });
+    await send(t3OpenLink("javascript:alert(1)"));
+    await send(t3OpenLink("data:text/html,hi"));
+    await send({ type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, instanceId, url: "blob:https://example.com/1" });
+    await send({ type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, instanceId, url: "file:///etc/passwd" });
+    await send(t3OpenLink(`${HOST_PAGE_URL}#details`, "t3-link-own"));
+    await send(t3OpenLink(`${HOST_PAGE_URL}settings?tab=vault`, "t3-link-own-2"));
+    assert.equal(opened.length, 2);
+    assert.equal(prompt(), null);
+
+    // Borrowed activation: a click elsewhere, then a request with no sign the user went to the card.
+    hostPointer("pointerdown", document.body);
+    await send(t3OpenLink("https://example.com/borrowed", "t3-link-12"));
+    assert.equal(opened.length, 2, "not opened directly");
+    assert.equal(jsonRpcAcks().length, 1, "and not acknowledged yet");
+    const shown = prompt();
+    assert.ok(shown, "the host asks instead");
+    assert.match(shown.textContent ?? "", /Open example\.com in a new tab\?/);
+    assert.ok(!iframe.parentElement?.contains(shown), "rendered in the page, outside the card's clipped viewport");
+    const openButton = [...shown.querySelectorAll("button")].find((b) => b.textContent?.includes("Open"));
+    assert.ok(openButton);
+    await settle(() => openButton.click());
+    assert.deepEqual(opened.at(-1), ["https://example.com/borrowed", "_blank", "noopener,noreferrer"]);
+    assert.deepEqual(jsonRpcAcks().at(-1), { jsonrpc: "2.0", id: "t3-link-12", result: {} });
+    assert.equal(prompt(), null);
+
+    // Dismissing opens nothing.
+    hostPointer("pointerdown", document.body);
+    await send(t3OpenLink("https://example.com/dismissed", "t3-link-13"));
+    await settle(() => prompt()?.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]')?.click());
+    assert.equal(prompt(), null);
+    assert.equal(opened.length, 3);
+
+    // With evidence (the pointer entered the card after the click elsewhere) it opens in one click.
+    hostPointer("pointerdown", document.body);
+    hostPointer("pointerover", iframe);
+    await send(t3OpenLink("https://example.com/direct", "t3-link-14"));
+    assert.deepEqual(opened.at(-1), ["https://example.com/direct", "_blank", "noopener,noreferrer"]);
+    assert.equal(prompt(), null);
+  });
+
+  await withLinkHost({ focused: null, userActivation: { isActive: true } }, async (opened) => {
+    await send(t3OpenLink("https://example.com/unfocused", "t3-link-10"));
+    assert.equal(opened.length, 0, "an unfocused frame cannot open tabs");
+  });
+  await withLinkHost({ focused: iframe, userActivation: { isActive: false } }, async (opened) => {
+    await send(t3OpenLink("https://example.com/inactive", "t3-link-11"));
+    assert.equal(opened.length, 0, "no tabs without live user activation");
+  });
+  assert.equal(prompt(), null, "refused requests never prompt");
+});
+
+test("HtmlRenderFrame scrolls its page to an in-page anchor the bridge reports, with the same guards", async () => {
+  await settle(() => root.render(h(HtmlRenderFrame, { html: "<p>x</p>", title: "Anchors", cacheKey: "att-anchors-1" })));
+  const iframe = host.querySelector("iframe") as HTMLIFrameElement;
+  const fakeWin = { postMessage() {} } as unknown as MessageEventSource;
+  Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWin });
+  const instanceId = /const ID="([^"]+)"/.exec(iframe.srcdoc)?.[1];
+  const scroller = document.createElement("div");
+  host.replaceWith(scroller);
+  scroller.append(host);
+  scroller.style.overflowY = "auto";
+  Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 5000 });
+  Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 600 });
+  const scrolls: number[] = [];
+  scroller.scrollBy = ((options: ScrollToOptions) => scrolls.push(options.top ?? 0)) as typeof scroller.scrollBy;
+  const send = (data: unknown) => settle(() => window.dispatchEvent(new window.MessageEvent("message", { source: fakeWin, data })));
+  try {
+    await withLinkHost({ focused: iframe, userActivation: { isActive: true } }, async () => {
+      await send({ type: HTML_RENDER_SCROLL_MESSAGE_TYPE, instanceId, top: 1200 });
+      assert.equal(scrolls.length, 1);
+      assert.equal(Math.round(scrolls[0]!), 1200 - 12);
+    });
+    await withLinkHost({ focused: null }, async () => {
+      await send({ type: HTML_RENDER_SCROLL_MESSAGE_TYPE, instanceId, top: 900 });
+    });
+    await withLinkHost({ focused: iframe, userActivation: { isActive: false } }, async () => {
+      await send({ type: HTML_RENDER_SCROLL_MESSAGE_TYPE, instanceId, top: 900 });
+    });
+    assert.equal(scrolls.length, 1, "an unfocused or inactive frame cannot scroll the page");
+    assert.equal(scrollHtmlRenderFrameTo(null, 10), false);
+  } finally {
+    scroller.replaceWith(host);
+  }
+});
+
 test("HtmlRenderDialog opens external links with the same guards", async () => {
   await settle(() =>
     root.render(h(HtmlRenderDialog, { open: true, onClose: () => {}, html: "<a href='https://example.com/'>Docs</a>", title: "Links" })),
@@ -1116,6 +1450,56 @@ test("HtmlRenderDialog opens external links with the same guards", async () => {
   });
 });
 
+test("HtmlRenderDialog prompts inside the modal when a link may borrow activation", async () => {
+  await settle(() =>
+    root.render(h(HtmlRenderDialog, { open: true, onClose: () => {}, html: "<a href='https://example.com/'>Docs</a>", title: "Links" })),
+  );
+  const dialog = document.querySelector<HTMLDialogElement>("dialog[data-html-render-dialog]");
+  const iframe = dialog?.querySelector<HTMLIFrameElement>("iframe");
+  assert.ok(dialog && iframe);
+  assert.equal(iframe.getAttribute("sandbox"), "allow-scripts");
+  const acks: unknown[] = [];
+  const fakeWin = { postMessage: (msg: unknown) => acks.push(msg) } as unknown as MessageEventSource;
+  Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWin });
+  const instanceId = /const ID="([^"]+)"/.exec(iframe.srcdoc)?.[1];
+  const send = (data: unknown, source: MessageEventSource = fakeWin) =>
+    settle(() => window.dispatchEvent(new window.MessageEvent("message", { source, data })));
+  skipQuietPeriod();
+
+  await withLinkHost({ focused: iframe, userActivation: { isActive: true } }, async (opened) => {
+    await send(t3OpenLink("https://example.com/report", 3));
+    await send({ type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, instanceId, url: "https://example.com/bridge" });
+    await send(t3OpenLink("vbscript:msgbox(1)", 4));
+    await send(t3OpenLink("https://example.com/forged", 5), window as unknown as MessageEventSource);
+    await send(t3OpenLink(`${HOST_PAGE_URL}admin`, 15));
+    assert.deepEqual(opened, [
+      ["https://example.com/report", "_blank", "noopener,noreferrer"],
+      ["https://example.com/bridge", "_blank", "noopener,noreferrer"],
+    ]);
+    assert.deepEqual(
+      acks.filter((msg) => (msg as { jsonrpc?: string }).jsonrpc === "2.0"),
+      [{ jsonrpc: "2.0", id: 3, result: {} }],
+    );
+
+    // A click on the dialog's toolbar, then a request without evidence: the prompt shows inside the modal.
+    hostPointer("pointerdown", dialog);
+    await send(t3OpenLink("https://example.com/borrowed", 16));
+    const prompt = dialog.querySelector<HTMLElement>("[data-html-render-link-prompt]");
+    assert.ok(prompt, "inside the <dialog>, since the rest of the page is inert");
+    assert.equal(opened.length, 2);
+    await settle(() => [...prompt.querySelectorAll("button")].find((b) => b.textContent?.includes("Open"))?.click());
+    assert.deepEqual(opened.at(-1), ["https://example.com/borrowed", "_blank", "noopener,noreferrer"]);
+  });
+  await withLinkHost({ focused: null }, async (opened) => {
+    await send(t3OpenLink("https://example.com/unfocused", 6));
+    assert.equal(opened.length, 0);
+  });
+  await withLinkHost({ focused: iframe, userActivation: { isActive: false } }, async (opened) => {
+    await send(t3OpenLink("https://example.com/inactive", 7));
+    assert.equal(opened.length, 0);
+  });
+});
+
 // T3 Code's `html_render` bootstrap click listener (capture phase), as it ships in published cards.
 const T3_BOOTSTRAP_LINKS = `<script>(function(){var n=0;document.addEventListener("click",function(e){var l=e.isTrusted?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,u;if(!l)return;try{u=new URL(l.getAttribute("href"),document.baseURI);}catch(x){return;}if(!/^https?:$/.test(u.protocol)||u.href.split("#")[0]===location.href.split("#")[0])return;if(window.parent!==window){e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",id:"t3-link-"+(++n),method:"ui/open-link",params:{url:u.href,metaKey:e.metaKey,ctrlKey:e.ctrlKey}},"*");}},true);})();</script>`;
 
@@ -1128,7 +1512,7 @@ const LINKS_BODY = `<a id="ext" href="https://example.com/docs">Docs</a>
 <script>document.getElementById("own").addEventListener("click",(e)=>e.preventDefault());</script>`;
 
 /** Load a document into a script-running happy-dom window whose `parent` records `postMessage`. */
-async function loadBridgePage(docHtml: string) {
+async function loadBridgePage(docHtml: string, opts: { baseURI?: string } = {}) {
   const posted: unknown[] = [];
   const page = new Window({
     url: "https://html-render-parity.test/chat/1",
@@ -1140,6 +1524,8 @@ async function loadBridgePage(docHtml: string) {
   });
   const fakeParent = { postMessage: (msg: unknown) => posted.push(msg) };
   Object.defineProperty(page, "parent", { configurable: true, get: () => fakeParent });
+  // As in a `srcdoc` frame, links can resolve against the host page while `location` is the frame's own.
+  if (opts.baseURI) Object.defineProperty(page.document, "baseURI", { configurable: true, get: () => opts.baseURI });
   page.document.write(docHtml);
   await page.happyDOM.waitUntilComplete();
   const click = (
@@ -1159,11 +1545,11 @@ async function loadBridgePage(docHtml: string) {
     return event;
   };
   // Messages are built in the page's realm: compare them as plain JSON.
-  const links = (): unknown[] =>
-    JSON.parse(JSON.stringify(posted)).filter((msg: { type?: string; method?: string }) =>
-      msg.type === HTML_RENDER_OPEN_LINK_MESSAGE_TYPE || msg.method === "ui/open-link",
-    );
-  return { page, posted, links, click, close: () => page.happyDOM.close() };
+  type Posted = { type?: string; method?: string; url?: string; top?: number; metaKey?: boolean; ctrlKey?: boolean };
+  const all = (): Posted[] => JSON.parse(JSON.stringify(posted));
+  const links = () => all().filter((msg) => msg.type === HTML_RENDER_OPEN_LINK_MESSAGE_TYPE || msg.method === "ui/open-link");
+  const scrolls = () => all().filter((msg) => msg.type === HTML_RENDER_SCROLL_MESSAGE_TYPE);
+  return { page, posted, links, scrolls, click, close: () => page.happyDOM.close() };
 }
 
 test("html_render bridge opens plain links through the host, and never doubles T3 Code's capture-phase bootstrap", async () => {
@@ -1182,24 +1568,32 @@ test("html_render bridge opens plain links through the host, and never doubles T
     plain.click("#ext");
     assert.equal(plain.links().length, 3, "one request per click");
 
-    // Left to the page or the browser: the page's own preventDefault, untrusted clicks, modified and
-    // middle clicks (browsers open those natively even from a sandboxed frame), and non-http(s) links.
+    // Ctrl / Meta / Shift clicks go through the host too (WebKit drops them natively), with their keys.
+    for (const init of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }]) {
+      assert.equal(plain.click("#ext", init).defaultPrevented, true, JSON.stringify(init));
+    }
+    assert.deepEqual(
+      plain.links().slice(-3).map((m) => [(m as { metaKey: boolean }).metaKey, (m as { ctrlKey: boolean }).ctrlKey]),
+      [[false, true], [true, false], [false, false]],
+    );
+    assert.equal(plain.links().length, 6);
+
+    // Left to the page or the browser: the page's own preventDefault, untrusted clicks, Alt and middle
+    // clicks (browsers handle those natively even from a sandboxed frame), and non-http(s) links.
     const own = plain.click("#own");
     assert.equal(own.defaultPrevented, true);
     const untrusted = plain.click("#ext", {}, { trusted: false });
-    const ctrl = plain.click("#ext", { ctrlKey: true });
-    const meta = plain.click("#ext", { metaKey: true });
-    const shift = plain.click("#ext", { shiftKey: true });
+    const alt = plain.click("#ext", { altKey: true });
     const middle = plain.click("#ext", { button: 1 }, { type: "auxclick" });
     const js = plain.click("#js");
-    for (const event of [untrusted, ctrl, meta, shift, middle, js]) assert.equal(event.defaultPrevented, false);
-    assert.equal(plain.links().length, 3);
+    for (const event of [untrusted, alt, middle, js]) assert.equal(event.defaultPrevented, false);
+    assert.equal(plain.links().length, 6);
 
     // In-page anchors stay in the card (a srcdoc frame would otherwise load the host app inside it).
     const hash = plain.click("#hash");
     assert.equal(hash.defaultPrevented, true);
     assert.equal(plain.page.location.hash, "#details");
-    assert.equal(plain.links().length, 3);
+    assert.equal(plain.links().length, 6);
 
   } finally {
     await plain.close();
@@ -1288,7 +1682,7 @@ test("link bridge: SVG (href and xlink:href), area, shadow DOM, and never Threeb
     shadowLink.dispatchEvent(shadowClick);
     assert.equal(shadowClick.defaultPrevented, true);
     assert.equal(urlOf(page.links().at(-1)), "https://example.com/shadow");
-    const sent = page.links().length;
+    let sent = page.links().length;
     assert.equal(sent, 5);
 
     // Relative URLs only ever point into Threebot (a srcdoc frame's base URL is the host page): blocked,
@@ -1317,10 +1711,17 @@ test("link bridge: SVG (href and xlink:href), area, shadow DOM, and never Threeb
       assert.equal(page.click(selector, { button: 1 }, { type: "auxclick" }).defaultPrevented, true, `${selector} middle`);
     }
     assert.equal(page.page.location.hash, hashBefore, "a modified click on an anchor does not navigate");
+    // External links: Ctrl / Meta / Shift clicks are forwarded to the host with their keys (WebKit drops
+    // them natively for a sandboxed frame); Alt and middle clicks stay with the browser.
     for (const selector of ["#ext", "#proto", "#svg1-rect", "#area"]) {
-      for (const init of modified) assert.equal(page.click(selector, init).defaultPrevented, false, `${selector} ${JSON.stringify(init)}`);
+      for (const init of modified) {
+        const forwarded = !("altKey" in init);
+        assert.equal(page.click(selector, init).defaultPrevented, forwarded, `${selector} ${JSON.stringify(init)}`);
+      }
       assert.equal(page.click(selector, { button: 1 }, { type: "auxclick" }).defaultPrevented, false, `${selector} middle opens natively`);
     }
+    assert.equal(page.links().length, sent + 12, "three forwarded modified clicks per external link");
+    sent = page.links().length;
     // Right-button auxclick (context menu) is not a link activation.
     assert.equal(page.click("#rel-root", { button: 2 }, { type: "auxclick" }).defaultPrevented, false);
     assert.equal(page.links().length, sent);
@@ -1364,16 +1765,16 @@ test("link bridge: #anchor and # scroll in the card, repeat clicks included, and
 
     assert.equal(page.click("#hash").defaultPrevented, true);
     assert.equal(page.page.location.hash, "#details");
-    // Same hash again: the browser would do nothing, so the bridge scrolls itself.
+    // Same hash again: the browser would do nothing; the bridge scrolls itself every time.
     assert.equal(page.click("#hash").defaultPrevented, true);
-    assert.deepEqual(scrolledInto, ["details"]);
+    assert.deepEqual(scrolledInto, ["details", "details"]);
     assert.equal(page.click("#top").defaultPrevented, true);
     assert.deepEqual(scrolledTo, [[0, 0]], "`#` scrolls to the top");
     assert.equal(page.links().length, 0, "in-page anchors never reach the host");
     // `name` anchors: only an <a name>, as the browser's own fragment search does (not an <input name>).
     page.click("#named-link");
     page.click("#named-link");
-    assert.deepEqual(scrolledInto, ["details", "named-a"]);
+    assert.deepEqual(scrolledInto, ["details", "details", "named-a", "named-a"]);
     scrolledInto.length = 0;
     scrolledInto.push("details");
     page.page.location.hash = "#details";
@@ -1394,6 +1795,124 @@ test("link bridge: #anchor and # scroll in the card, repeat clicks included, and
     assert.equal(page.page.location.hash, "#details");
   } finally {
     await page.close();
+  }
+});
+
+const SRCDOC_HOST_PAGE = "https://html-render-parity.test/app/thread";
+
+// (`onclick="return false"` is covered in real browsers: happy-dom does not cancel on it.)
+const ANCHOR_LINKS_BODY = `<a id="ext" href="https://example.com/docs">Docs</a>
+<a id="blank" href="https://example.com/blank" target="_blank">Blank</a>
+<a id="hash" href="#details">Details</a>
+<a id="top" href="#">Top</a>
+<a id="empty" href="">Empty</a>
+<a id="tab" href="#" onclick="event.preventDefault()">Tab</a>
+<a id="js" href="javascript:void(0)">JS</a>
+<a id="own" href="https://example.com/own">Own handler</a>
+<svg><a id="svg-xlink" xlink:href="https://example.com/svg"><rect width="10" height="10"/></a><a id="svg-href" href="https://example.com/svg2"><rect width="10" height="10"/></a></svg>
+<p id="details">Details</p>
+<script>document.getElementById("own").addEventListener("click",(e)=>e.preventDefault());</script>`;
+
+
+test("link bridge: modified clicks reach the host, anchors scroll the host, and the page's own preventDefault wins over T3 Code", async () => {
+  const theme = readActiveHtmlRenderTheme(document);
+
+  // Plain HTML (no T3 Code bootstrap): the bridge alone handles primary clicks.
+  const plain = await loadBridgePage(buildHtmlRenderSrcDoc(ANCHOR_LINKS_BODY, theme, { instanceId: "hrf-plain" }), { baseURI: SRCDOC_HOST_PAGE });
+  try {
+    const ext = plain.click("#ext");
+    assert.equal(ext.defaultPrevented, true, "keeps the site out of the sandboxed frame");
+    assert.deepEqual(plain.links(), [
+      { type: HTML_RENDER_OPEN_LINK_MESSAGE_TYPE, instanceId: "hrf-plain", url: "https://example.com/docs", metaKey: false, ctrlKey: false },
+    ]);
+    plain.click("#blank");
+    assert.equal(plain.links().at(-1)?.url, "https://example.com/blank", "target=_blank is no longer silently blocked");
+
+    // Modified primary clicks go through the host too (WebKit drops them natively), forwarding the keys.
+    for (const init of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }]) {
+      assert.equal(plain.click("#blank", init).defaultPrevented, true);
+    }
+    assert.deepEqual(
+      plain.links().slice(-3).map((m) => JSON.stringify([(m as { metaKey?: boolean }).metaKey, (m as { ctrlKey?: boolean }).ctrlKey])),
+      ["[false,true]", "[true,false]", "[false,false]"],
+    );
+    assert.equal(plain.links().length, 5);
+
+    // SVG links, with `href` and with `xlink:href`.
+    plain.click("#svg-href rect");
+    plain.click("#svg-xlink rect");
+    assert.deepEqual(plain.links().slice(-2).map((m) => m.url), ["https://example.com/svg2", "https://example.com/svg"]);
+
+    const count = plain.links().length;
+    // In-page anchors stay in the card and scroll there, asking the host to bring the target into view.
+    assert.equal(plain.click("#hash").defaultPrevented, true);
+    assert.equal(plain.page.location.hash, "#details");
+    assert.equal(plain.scrolls().length, 1);
+    // `#` scrolls to the top even with no hash set; `""` stays put; a page's own handler wins.
+    assert.equal(plain.click("#top").defaultPrevented, true);
+    assert.equal(plain.scrolls().at(-1)?.top, 0);
+    assert.equal(plain.click("#empty").defaultPrevented, true);
+    assert.equal(plain.scrolls().length, 2, "href=\"\" neither reloads nor scrolls");
+    plain.page.location.hash = "#kept";
+    assert.equal(plain.click("#tab").defaultPrevented, true);
+    assert.equal(plain.page.location.hash, "#kept", "the page's own handler decided");
+    assert.equal(plain.scrolls().length, 2);
+    // Ctrl / Meta / Shift / middle clicks on in-page anchors never open the host app in another tab.
+    for (const [init, type] of [[{ ctrlKey: true }, "click"], [{ metaKey: true }, "click"], [{ shiftKey: true }, "click"], [{ button: 1 }, "auxclick"]] as const) {
+      assert.equal(plain.click("#hash", init, { type }).defaultPrevented, true, `${type} ${JSON.stringify(init)}`);
+      assert.equal(plain.click("#empty", init, { type }).defaultPrevented, true);
+    }
+    assert.equal(plain.scrolls().length, 2, "and do not scroll");
+    assert.equal(plain.links().length, count, "in-page anchors never become open-link requests");
+    // Left to the page or the browser: the page's own preventDefault, untrusted clicks, middle and Alt
+    // clicks on external links, and non-http(s) links. (Last: happy-dom then runs the default navigation.)
+    assert.equal(plain.click("#own").defaultPrevented, true);
+    for (const [label, event] of [
+      ["middle click", () => plain.click("#ext", { button: 1 }, { type: "auxclick" })],
+      ["alt click", () => plain.click("#ext", { altKey: true })],
+      ["javascript: link", () => plain.click("#js")],
+      ["untrusted click", () => plain.click("#ext", {}, { trusted: false })],
+    ] as const) {
+      assert.equal(event().defaultPrevented, false, label);
+    }
+    assert.equal(plain.links().length, count);
+
+  } finally {
+    await plain.close();
+  }
+
+  // Control: T3 Code's bootstrap alone turns an in-page anchor into `ui/open-link` of the host page.
+  const t3Only = await loadBridgePage(`<html><head>${T3_BOOTSTRAP_LINKS}</head><body>${ANCHOR_LINKS_BODY}</body></html>`, { baseURI: SRCDOC_HOST_PAGE });
+  try {
+    assert.equal(t3Only.click("#hash").defaultPrevented, true);
+    assert.equal(t3Only.links().length, 1);
+  } finally {
+    await t3Only.close();
+  }
+
+  // With the bridge, T3 Code's bootstrap still sends external links (exactly once), but in-page anchors
+  // reach the page and the bridge instead.
+  const withT3 = await loadBridgePage(buildHtmlRenderSrcDoc(`<html><head>${T3_BOOTSTRAP_LINKS}</head><body>${ANCHOR_LINKS_BODY}</body></html>`, theme, { instanceId: "hrf-t3" }), { baseURI: SRCDOC_HOST_PAGE });
+  try {
+    withT3.click("#ext");
+    withT3.click("#blank", { ctrlKey: true });
+    assert.deepEqual(withT3.links(), [
+      { jsonrpc: "2.0", id: "t3-link-1", method: "ui/open-link", params: { url: "https://example.com/docs", metaKey: false, ctrlKey: false } },
+      { jsonrpc: "2.0", id: "t3-link-2", method: "ui/open-link", params: { url: "https://example.com/blank", metaKey: false, ctrlKey: true } },
+    ]);
+    assert.equal(withT3.click("#hash").defaultPrevented, true);
+    assert.equal(withT3.page.location.hash, "#details", "the anchor works in T3 Code's cards");
+    assert.equal(withT3.scrolls().length, 1);
+    withT3.page.location.hash = "#kept";
+    assert.equal(withT3.click("#tab").defaultPrevented, true);
+    assert.equal(withT3.page.location.hash, "#kept", "a page's own preventDefault() still wins");
+    assert.equal(withT3.click("#hash", { ctrlKey: true }).defaultPrevented, true);
+    assert.equal(withT3.links().length, 2, "no ui/open-link for in-page anchors");
+    // T3 Code does not handle middle clicks; neither does the bridge, so the browser's own new tab wins.
+    assert.equal(withT3.click("#ext", { button: 1 }, { type: "auxclick" }).defaultPrevented, false);
+    assert.equal(withT3.links().length, 2);
+  } finally {
+    await withT3.close();
   }
 });
 

@@ -14,15 +14,16 @@ import {
   HTML_RENDER_SANDBOX,
   HTML_RENDER_ZOOM_MAX,
   HTML_RENDER_ZOOM_MIN,
-  openHtmlRenderLink,
   parseHtmlRenderMessage,
   renderHtmlToPngBlob,
   safeDownloadFilename,
+  scrollHtmlRenderFrameTo,
   stepHtmlRenderZoom,
   triggerBlobDownload,
   type HtmlRenderThemeTokens,
 } from "../lib/htmlRenderProtocol";
 import { useHtmlRenderTheme } from "../lib/useHtmlRenderTheme";
+import { useHtmlRenderLinks } from "./HtmlRenderLinkPrompt";
 import { globalShortcutsActive, useGlobalShortcutsActive } from "../lib/shortcuts";
 import "./HtmlRender.css";
 
@@ -110,6 +111,8 @@ export function HtmlRenderDialog({
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  // Inside the modal `<dialog>`: the rest of the page is inert, so the prompt renders in place.
+  const { openLink, prompt: linkPrompt } = useHtmlRenderLinks(iframeRef, { inline: true });
   const previousFocusRef = useRef<Element | null>(null);
 
   const onCloseRef = useRef(onClose);
@@ -284,7 +287,11 @@ export function HtmlRenderDialog({
       const parsed = parseHtmlRenderMessage(event, iframeRef.current?.contentWindow, instanceId);
       if (!parsed) return;
       if (parsed.kind === "open-link") {
-        openHtmlRenderLink(iframeRef.current, parsed);
+        openLink(parsed);
+        return;
+      }
+      if (parsed.kind === "scroll") {
+        scrollHtmlRenderFrameTo(iframeRef.current, parsed.top);
         return;
       }
       if (parsed.kind === "ready") {
@@ -305,7 +312,7 @@ export function HtmlRenderDialog({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [open, instanceId, pushTheme, forwardCommandPalette]);
+  }, [open, instanceId, pushTheme, forwardCommandPalette, openLink]);
 
   if (!open) return null;
 
@@ -510,6 +517,7 @@ export function HtmlRenderDialog({
         </div>
       </div>
 
+      {linkPrompt}
       {footer}
     </dialog>
   );

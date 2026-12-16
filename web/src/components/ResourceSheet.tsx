@@ -4,12 +4,13 @@ import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { workspaceFileKind, type LibraryResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
 import { BOT_PAGE_SANDBOX, themedWorkspacePage } from "../lib/workspacePage";
-import { buildHtmlLinkBridgeScript, openHtmlRenderLink, parseHtmlRenderMessage } from "../lib/htmlRenderProtocol";
+import { buildHtmlLinkBridgeScript, parseHtmlRenderMessage } from "../lib/htmlRenderProtocol";
 import { parseCsv } from "../lib/vaultCsv";
 import { useVisualViewport } from "../lib/useVisualViewport";
 import { useApp } from "../store";
 import { IconButton, Modal } from "./ui";
 import { ResourceComposer, WorkspaceFileContext, type ResourceViewerProps } from "./WorkspaceResource";
+import { useHtmlRenderLinks } from "./HtmlRenderLinkPrompt";
 import PdfDocument from "./PdfDocument";
 import OfficeDocument from "./OfficeDocument";
 
@@ -41,16 +42,19 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
   const resolvedFileKind = fileKind ?? workspaceFileKind(resource?._tag === "workspace-file" ? resource.path : title);
   const resourceKey = JSON.stringify(resource);
   // An HTML page's frame is sandboxed without popups, so its links ask this sheet to open them in a new tab.
+  // (The page scrolls itself to `#anchors`: its frame fills the sheet, unlike a card sized to its content.)
   const pageFrame = useRef<HTMLIFrameElement>(null);
+  // Inline: the sheet's focus trap keeps Tab inside its panel, so the prompt must live there too.
+  const { openLink, prompt: linkPrompt } = useHtmlRenderLinks(pageFrame, { inline: true });
   useEffect(() => {
     if (resolvedFileKind !== "html") return;
     const onMessage = (event: MessageEvent<unknown>) => {
       const parsed = parseHtmlRenderMessage(event, pageFrame.current?.contentWindow, PAGE_LINK_BRIDGE_ID);
-      if (parsed?.kind === "open-link") openHtmlRenderLink(pageFrame.current, parsed);
+      if (parsed?.kind === "open-link") openLink(parsed);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [resolvedFileKind]);
+  }, [resolvedFileKind, openLink]);
   useEffect(() => {
     if (!resource) { setState({ kind: "error" }); return; }
     let live = true;
@@ -135,6 +139,7 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
         {resolvedFileKind === "file" && <p className="p-6 text-center text-[14px] text-muted">Preview isn't available for this file.</p>}
       </>}
       </div>
+      {linkPrompt}
       {onAsk && <ResourceComposer title={title} draftKey={JSON.stringify([ownerThreadId, resource?._tag === "workspace-file" ? resource.path : resourceKey])} onAsk={onAsk} />}
     </div>
   </Modal>;
