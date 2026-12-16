@@ -66,6 +66,11 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://threebot.dev/docs/bot-avatars/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://threebot.dev/docs/catalog-templates/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
@@ -81,6 +86,11 @@
     <priority>0.8</priority>
   </url>
   <url>
+    <loc>https://threebot.dev/docs/connected-apps/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://threebot.dev/docs/self-hosting/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
@@ -92,6 +102,11 @@
   </url>
   <url>
     <loc>https://threebot.dev/docs/sandbox/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://threebot.dev/docs/vault/</loc>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>

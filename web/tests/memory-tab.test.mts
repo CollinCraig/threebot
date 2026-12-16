@@ -41,7 +41,7 @@ const revision = (text: string) => `r${text.length}:${text.slice(-8)}`;
 let root, host, disk, puts, tidies, notes;
 beforeEach(() => {
   useApp.setState({ tasks: [] });
-  disk = { bot: "# Alpha memory\n\n## People\n- **Ana** runs payroll.\n", shared: "" };
+  disk = { bot: "# Alpha memory\n\n## People\n- **Ana** runs payroll.\n", shared: "", instructionsSize: undefined as { file: string; bytes: number; warnAt: number; cutAt?: number; clipped?: string[] } | undefined };
   puts = [];
   tidies = [];
   notes = {};
@@ -73,6 +73,7 @@ beforeEach(() => {
       bot: { path: "memory/MEMORY.md", text: disk.bot, revision: revision(disk.bot), snapshot: measureMemorySnapshot(disk.bot, "bot") },
       shared: { path: ".botapp/shared-memory.md", text: disk.shared, revision: revision(disk.shared), snapshot: measureMemorySnapshot(disk.shared, "shared") },
       tidyPrompt: "Tidy your memory now.\n",
+      instructionsSize: disk.instructionsSize,
     }), { status: 200 });
   }) as typeof fetch;
   host = document.createElement("main"); document.body.append(host); root = createRoot(host);
@@ -515,4 +516,48 @@ test("the conflict banner keeps its priority beside the draft's limit notice", a
   await click(button("Load theirs", mine));
   assert.equal((mine.querySelector("textarea") as HTMLTextAreaElement).value, "# Alpha memory\n\n- Bot edit\n");
   assert.equal(Boolean(notice(mine, "Draft exceeds the session limit")), false);
+});
+
+test("the Memory tab warns when the instructions file memory is copied into passes 22 KB", async () => {
+  const warning = () => host.querySelector(".instructions-size-warning");
+  // An older gateway sends no size: no warning.
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  assert.equal(warning(), null);
+  await act(async () => root.unmount());
+
+  disk.instructionsSize = { file: "AGENTS.md", bytes: 21_999, warnAt: 22_000 };
+  root = createRoot(host);
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  assert.equal(warning(), null, "under the threshold, nothing to say");
+  await act(async () => root.unmount());
+
+  disk.instructionsSize = { file: "AGENTS.md", bytes: 23_552, warnAt: 22_000 };
+  root = createRoot(host);
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  const text = warning()?.textContent ?? "";
+  assert.equal(warning()?.getAttribute("role"), "status");
+  assert.match(text, /Alpha’s instructions file \(AGENTS\.md\) is 23\.0 KB/u);
+  assert.match(text, /Antigravity stops at 24 KB and Codex at 32 KB/u);
+  assert.match(text, /Your instructions and the safety rules come first/u);
+  assert.match(text, /Tidy Alpha’s memory below, or shorten its instructions in the Instructions tab\./u);
+});
+
+test("the Memory tab names what a 24 KB cut drops from the instructions file", async () => {
+  const warning = () => host.querySelector(".instructions-size-warning");
+  disk.instructionsSize = { file: "AGENTS.override.md", bytes: 26_000, warnAt: 22_000, cutAt: 24_576, clipped: ["memory", "project"] };
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  assert.equal(warning()?.getAttribute("role"), "status");
+  assert.match(warning()?.textContent ?? "", /\(AGENTS\.override\.md\) is 25\.4 KB[\s\S]*missed by those providers: Alpha’s memory and the project’s own instructions\./u);
+  await act(async () => root.unmount());
+
+  disk.instructionsSize = { file: "AGENTS.md", bytes: 30_000, warnAt: 22_000, cutAt: 24_576, clipped: ["instructions", "guide", "memory"] };
+  root = createRoot(host);
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  assert.equal(warning()?.getAttribute("role"), "alert");
+  assert.match(warning()?.textContent ?? "", /your standing instructions, Threebot’s guide to its tools and Alpha’s memory\./u);
 });

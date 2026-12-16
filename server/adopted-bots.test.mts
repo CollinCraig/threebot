@@ -10,7 +10,7 @@ import {
   projectAgentsMd, stripManaged, undoAdoptionFiles, unregisterAdopted, withProjectAgents, writeExcludeBlock, type AdoptedBot, type AdoptedFile,
 } from './adopted-bots.mts';
 import { createMainBotRegistry } from './main-bot.mts';
-import { mergeManaged, renderAgentsMd, MANAGED_END } from './bot-template.mts';
+import { mergeManaged, renderAgentsMd, MANAGED_END, MANAGED_START } from './bot-template.mts';
 
 async function tempDir(t: TestContext, prefix: string) {
   const dir = await realpath(await mkdtemp(path.join(tmpdir(), prefix)));
@@ -209,6 +209,114 @@ test("merged instruction files give back the user's text exactly, and Codex's ov
   assert.match(override, /## This project's own instructions[\s\S]*Run the tests before you push\.\n<!-- bot:managed:end -->/);
   assert.ok(override.endsWith(`${MANAGED_END}\n`));
   assert.equal(withProjectAgents(block, ''), block);
+});
+
+test("an adopted Bot's files keep the block on top and the project's own text after it, untouched, across rewrites", () => {
+  const block = renderAgentsMd({ bot: { name: 'Repo Bot', slug: 'repo-bot', adopted: true, workspaceRoot: '/work/repo' }, settings: { userName: 'Sam' }, botsRoot: '/bots', instructions: '## Job\n- Triage issues.' });
+  const own = '# My local notes\n\n    indented, kept as is\n';
+  const merged = mergeManaged(own, block);
+  assert.ok(merged.startsWith(MANAGED_START));
+  assert.ok(merged.endsWith(`${MANAGED_END}\n\n${own}`));
+  assert.equal(mergeManaged(merged, block), merged);
+  assert.equal(stripManaged(merged), own);
+  // The Bot's own standing instructions sit near the top of the block, right after the safety rules.
+  assert.ok(merged.indexOf('## Standing instructions') < merged.indexOf('## How you talk'));
+});
+
+test("release gives back a project's local notes byte for byte, even when they show the managed markers as examples", async (t) => {
+  // #433: notes that quote the markers, in fences and mid-line, and even a whole example block.
+  const notes = [
+    '# My local notes',
+    'The gateway writes `<!-- bot:managed:start -->` … `<!-- bot:managed:end -->` mid-line here.',
+    '',
+    '```md',
+    '<!-- bot:managed:start -->',
+    '# You are Example',
+    '<!-- bot:managed:end -->',
+    '```',
+    '~~~',
+    '<!-- bot:managed:end -->',
+    '~~~',
+    'Trailing spaces stay.  ',
+    '',
+  ].join('\n');
+  const dir = await tempDir(t, 'adopt-fenced-');
+  for (const name of ['CLAUDE.local.md', 'AGENTS.override.md']) await writeFile(path.join(dir, name), notes);
+  const { files } = await planAdoption(dir, null);
+  assert.equal(files.find((f) => f.path === 'CLAUDE.local.md')!.mode, 'merged');
+  assert.equal(files.find((f) => f.path === 'AGENTS.override.md')!.mode, 'merged');
+  const render = (instructions: string) => renderAgentsMd({ bot: { name: 'Repo Bot', slug: 'repo-bot', adopted: true, workspaceRoot: dir }, settings: { userName: 'Sam' }, botsRoot: '/bots', instructions });
+  for (const name of ['CLAUDE.local.md', 'AGENTS.override.md']) {
+    const file = path.join(dir, name);
+    // Adoption, then rewrites as the instructions change: the notes stay after the block, untouched.
+    for (const instructions of ['## Job\n- Triage issues.', '## Job\n- Triage and label issues.', '']) {
+      await writeFile(file, mergeManaged(await readFile(file, 'utf8'), render(instructions)));
+      const text = await readFile(file, 'utf8');
+      assert.ok(text.startsWith(MANAGED_START));
+      assert.ok(text.endsWith(`${MANAGED_END}\n\n${notes}`), `${name}: ${JSON.stringify(text.slice(-200))}`);
+      assert.equal(text.split(MANAGED_START).length, notes.split(MANAGED_START).length + 1, 'one block, plus the examples');
+    }
+  }
+  await undoAdoptionFiles(entryFor(dir, 'repo-bot', { files }));
+  for (const name of ['CLAUDE.local.md', 'AGENTS.override.md']) assert.equal(await readFile(path.join(dir, name), 'utf8'), notes, name);
+  // Nothing to take out: the notes alone are left as they are.
+  assert.equal(stripManaged(notes), notes);
+});
+
+test('adopted files with an unclosed tilde or backtick fence at EOF never misparse example markers', async (t) => {
+  const block = renderAgentsMd({ bot: { name: 'Repo Bot', slug: 'repo-bot', adopted: true, workspaceRoot: '/work/repo' }, settings: { userName: 'Sam' }, botsRoot: '/bots', instructions: '## Job\n- Review PRs.' });
+  const updated = renderAgentsMd({ bot: { name: 'Repo Bot', slug: 'repo-bot', adopted: true, workspaceRoot: '/work/repo' }, settings: { userName: 'Sam' }, botsRoot: '/bots', instructions: '## Job\n- Review PRs and issues.' });
+  for (const [label, eol, fence] of [
+    ['tilde LF', '\n', '~~~md'],
+    ['tilde plain LF', '\n', '~~~'],
+    ['backtick LF', '\n', '```md'],
+    ['tilde CRLF', '\r\n', '~~~'],
+    ['backtick CRLF', '\r\n', '```'],
+  ] as const) {
+    const notes = [
+      '# Local notes',
+      fence,
+      MANAGED_START,
+      '# You are Example',
+      MANAGED_END,
+    ].join(eol);
+    // Before adoption: nothing to strip, and mergeManaged must prepend instead of overwriting inside the fence.
+    assert.equal(stripManaged(notes), notes, `${label}: stripManaged before adoption`);
+    const merged = mergeManaged(notes, block);
+    assert.ok(merged.startsWith(`${MANAGED_START}\n# You are Repo Bot`), `${label}: prepended at start`);
+    assert.ok(merged.endsWith(`${MANAGED_END}\n\n${notes}`), `${label}: notes untouched at EOF`);
+    assert.equal(merged.split(MANAGED_START).length, 3, `${label}: real block plus fenced example`);
+    // Subsequent rewrites replace only the real block at start.
+    const rewritten = mergeManaged(merged, updated);
+    assert.ok(rewritten.includes('Review PRs and issues.'), `${label}: updated real block`);
+    assert.ok(rewritten.endsWith(`${MANAGED_END}\n\n${notes}`), `${label}: notes still untouched after rewrite`);
+    // Release restores the user's file byte for byte.
+    assert.equal(stripManaged(rewritten), notes, `${label}: release restores exact notes`);
+    // CRLF-converted merged file also strips cleanly.
+    const crlfMerged = `${block.trimEnd().replace(/\n/g, '\r\n')}\r\n\r\n${notes}`;
+    assert.equal(stripManaged(crlfMerged), notes, `${label}: CRLF stripManaged restores exact notes`);
+  }
+  // End-to-end on disk for both CLAUDE.local.md and AGENTS.override.md.
+  const dir = await tempDir(t, 'adopt-unclosed-tilde-');
+  const tildeNotes = `# Project notes\n~~~\n${MANAGED_START}\n# You are Example\n${MANAGED_END}`;
+  for (const name of ['CLAUDE.local.md', 'AGENTS.override.md']) await writeFile(path.join(dir, name), tildeNotes);
+  const { files } = await planAdoption(dir, null);
+  for (const name of ['CLAUDE.local.md', 'AGENTS.override.md']) {
+    const file = path.join(dir, name);
+    await writeFile(file, mergeManaged(await readFile(file, 'utf8'), block));
+  }
+  await undoAdoptionFiles(entryFor(dir, 'repo-bot', { files }));
+  for (const name of ['CLAUDE.local.md', 'AGENTS.override.md']) {
+    assert.equal(await readFile(path.join(dir, name), 'utf8'), tildeNotes, `${name} restored byte for byte`);
+  }
+  // A leading UTF-8 BOM on an adopted file still strips the managed block cleanly on release.
+  const bomMerged = `\uFEFF${block}\nUser notes.\n`;
+  assert.equal(stripManaged(bomMerged), '\uFEFFUser notes.\n');
+  assert.equal(mergeManaged(bomMerged, updated).split(MANAGED_START).length, 2);
+  // An unclosed fence added above a genuine adopted Threebot block (containing RULES_END) must not duplicate it.
+  const aboveFence = `# User header\n~~~\nunclosed\n\n${block}\nUser footer.\n`;
+  assert.equal(mergeManaged(aboveFence, updated).split(MANAGED_START).length, 2);
+  assert.equal(stripManaged(aboveFence), '# User header\n~~~\nunclosed\n\nUser footer.\n');
 });
 
 test("project instructions may be missing, but other read failures propagate", async (t) => {

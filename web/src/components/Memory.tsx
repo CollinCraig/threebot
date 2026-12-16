@@ -12,6 +12,7 @@ import { threadKey } from "../lib/t3";
 import { useScopedModelLabelData } from "../lib/useModelPickerData";
 import { ModelPicker, modelDisplayName } from "./ModelPicker";
 import { ExternalMemoryCard } from "./MemoryExternal";
+import { InstructionsSizeWarning } from "./InstructionsSizeWarning";
 import type { Bot, ModelSelection } from "../lib/types";
 
 // While no one is editing, the tab picks up the Bot's own edits on this beat.
@@ -110,6 +111,7 @@ export function MemoryTab({ bot }: { bot: Bot }) {
       </div>
       <p className="mb-4 text-[12.5px] leading-relaxed text-muted">What {bot.name} remembers between sessions. It edits these files as it learns, and so can you. New sessions automatically load the beginning of these files, up to a limit.</p>
       {error && <div role="alert" className="mb-3 rounded-xl border border-line p-3 text-[13px] text-danger">Couldn't refresh memory: {error}</div>}
+      {files.instructionsSize && <InstructionsSizeWarning botName={bot.name} {...files.instructionsSize} fix={`Tidy ${bot.name}’s memory below, or shorten its instructions in the Instructions tab.`} />}
 
       <MemoryFileCard
         key={`${bot.slug}:bot`}

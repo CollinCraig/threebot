@@ -14,7 +14,7 @@ type View = "write" | "preview";
  * draft and makes the save/discard decisions visible.
  */
 export function InstructionsEditor({
-  bot, file, draft, onDraft, totalBytes, tooLong, overWarn, lengthError,
+  bot, file, draft, onDraft, totalBytes, tooLong, overWarn, sizeNote, lengthError,
   unchanged, saving, conflict, error, confirmDiscard, onSave, onOverwrite, onUseTheirs,
   onRequestClose, onCancel, onKeepEditing,
 }: {
@@ -25,6 +25,8 @@ export function InstructionsEditor({
   totalBytes: number;
   tooLong: boolean;
   overWarn: boolean;
+  /** What a provider's cut would do to the file at this size, or "". */
+  sizeNote: string;
   lengthError: string;
   unchanged: boolean;
   saving: boolean;
@@ -105,7 +107,7 @@ export function InstructionsEditor({
 
       {error && <p role="alert" className="instructions-editor-alert text-danger">Couldn't refresh instructions: {error}</p>}
       {lengthError && <p role="alert" className="instructions-editor-alert text-danger">{lengthError}</p>}
-      {overWarn && !tooLong && <p className="instructions-editor-alert text-attention"><TriangleAlert size={12} className="mr-1 inline-block align-[-2px]" aria-hidden="true" />Some models may cut a file this long. Consider tightening it.</p>}
+      {sizeNote && !tooLong && <p className="instructions-editor-alert instructions-editor-size text-attention"><TriangleAlert size={12} className="mr-1 inline-block align-[-2px]" aria-hidden="true" />{sizeNote}</p>}
 
       {conflict && <div role="alert" className="instructions-editor-conflict">
         These instructions changed while you were editing, maybe by {bot.name} or in another tab.
@@ -126,10 +128,8 @@ export function InstructionsEditor({
       <div className="instructions-editor-footer">
         <div className="instructions-editor-meta">
           <span>{draft.length.toLocaleString()} / {file.maxChars.toLocaleString()} characters</span>
-          {file.maxTotalBytes !== null && <>
-            <span aria-hidden="true">·</span>
-            <span className={overWarn ? "text-attention" : undefined}>{formatBytes(totalBytes)} total / {formatBytes(file.maxTotalBytes)} max</span>
-          </>}
+          <span aria-hidden="true">·</span>
+          <span className={overWarn ? "text-attention" : undefined}>{formatBytes(totalBytes)} total{file.maxTotalBytes !== null ? ` / ${formatBytes(file.maxTotalBytes)} max` : ""}</span>
         </div>
         <div className="instructions-editor-actions">
           <Pill variant="soft" className="instructions-editor-cancel" onClick={onRequestClose}>Cancel</Pill>

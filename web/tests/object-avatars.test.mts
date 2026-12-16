@@ -112,7 +112,7 @@ test("a drawing is the newest set of hidden side chats in the Bot's project, whi
   assert.equal(drawingDescription(side({ title: drawingTitle(` ${long}\n`) })), long, "Try again asks for the whole description");
 });
 
-test("the drawing prompt is only the avatar rules and the description, the same rules as AGENTS.md", async () => {
+test("the drawing prompt is only the avatar rules and the description, the same rules as the bot-avatars guide AGENTS.md points to", async () => {
   const prompt = drawingPrompt("  a fox with a scarf ", 2, 3);
   assert.match(prompt, /^Draw one object avatar: a fox with a scarf\./);
   assert.match(prompt, /```json/);
@@ -120,10 +120,13 @@ test("the drawing prompt is only the avatar rules and the description, the same 
   assert.doesNotMatch(drawingPrompt("a fox"), /option/);
   assert.doesNotMatch(prompt, /bot\.json|yourself|your instructions/, "nothing about the Bot");
   const { readFile } = await import("node:fs/promises");
+  // AGENTS.md keeps the basics and sends a Bot to `threebot_docs` slug `bot-avatars` for the drawing format.
   const agents = await readFile(new URL("../../server/bot-template.mts", import.meta.url), "utf8");
+  assert.match(agents, /threebot_docs\\?` slug \\?`bot-avatars/u, "AGENTS.md points to the guide");
+  const guide = await readFile(new URL("../../docs/bot-avatars.md", import.meta.url), "utf8");
   for (const rule of ["0 0 100 100", "within 8..92", "wound clockwise", "M L H V C S Q T A Z", "under 1500 characters", "Put the eyes on the biggest part, with about 36 by 25 units of solid fill around them"]) {
     assert.ok(DRAWING_RULES.includes(rule), `prompt has: ${rule}`);
-    assert.ok(agents.includes(rule), `AGENTS.md has: ${rule}`);
+    assert.ok(guide.includes(rule), `the bot-avatars guide has: ${rule}`);
   }
   assert.match(fixPrompt("The drawing didn't validate: body.path: path is empty"), /^That avatar didn't validate: body\.path: path is empty/);
 });

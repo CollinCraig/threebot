@@ -24,15 +24,14 @@ const MAX_LIST_HEADINGS = 16;
 
 /** Short MCP server instructions appended to `initialize` alongside Vault/Memory/Routine instructions. */
 export const DOCS_MCP_INSTRUCTIONS =
-  "Also read-only bundled Threebot documentation (threebot_docs): list, search, or read offline guides for iOS/Android PWA setup, Tailscale/Cloudflare remote access, routines, gate scripts, themes, MCP servers, and troubleshooting matching this running Threebot version.";
+  "Also read-only bundled Threebot documentation (threebot_docs): list, search, or read offline guides for iOS/Android PWA setup, Tailscale/Cloudflare remote access, routines, gate scripts, themes, avatars, the Vault, connected apps and OAuth setup, MCP servers, and troubleshooting matching this running Threebot version.";
 
 /**
  * Ready-to-wire Markdown snippet for Bot system instructions (`server/bot-template.mts` / `AGENTS.md`).
  * Keeps Bots grounded in the exact docs bundled with the running Threebot installation.
  */
 export const BOT_DOCS_INSTRUCTIONS_SNIPPET = `## Threebot documentation
-- Whenever asked how to set up, configure, customize, or troubleshoot Threebot (iOS/Android PWA install, Web Push, Tailscale or Cloudflare Access, linking machines, Threebot node sync & failover, MCP OAuth sign-in, routines, Fallback Model Chains, Zero-Token Gate Scripts, themes, templates, or updates/rollbacks), check \`threebot_docs\` on the \`bot\` MCP server instead of guessing.
-- Start with \`threebot_docs\` \`{"action": "search", "query": "..."}\` (or \`{"action": "list"}\`), then call \`{"action": "read", "slug": "..."}\` for the exact guide bundled with this running version.`;
+- To set up, configure, customize or troubleshoot Threebot (phone app and Web Push, Tailscale or Cloudflare Access, linked machines and node sync, MCP and OAuth, routines, Fallback Model Chains, Zero-Token Gate Scripts, themes, templates, updates), don't guess: \`threebot_docs\` on the \`bot\` MCP server, \`{"action": "search", "query": "..."}\` (or \`{"action": "list"}\`), then \`{"action": "read", "slug": "..."}\` for the guide bundled with this version.`;
 
 /** Helper returning the Bot system instructions snippet for `threebot_docs`. */
 export function docsBotInstructionsSection(): string {
@@ -45,7 +44,7 @@ export const DOCS_MCP_TOOLS = [
     name: "threebot_docs",
     title: "Read Threebot documentation",
     description:
-      "List, search, or read the always-current offline documentation bundled with this running Threebot version (iOS/Android PWA setup, Web Push, Tailscale & Cloudflare Access, remote connections, machine linking & node sync, MCP servers & OAuth, routines, Fallback Model Chains, Zero-Token Gate Scripts, themes, Bot templates, and troubleshooting). Read-only.",
+      "List, search, or read the always-current offline documentation bundled with this running Threebot version (iOS/Android PWA setup, Web Push, Tailscale & Cloudflare Access, remote connections, machine linking & node sync, MCP servers & OAuth, connected apps & Google OAuth clients, Vault sign-in & API tokens, Bot avatars, routines, Fallback Model Chains, Zero-Token Gate Scripts, themes, Bot templates, and troubleshooting). Read-only.",
     inputSchema: {
       type: "object",
       properties: {

@@ -9,7 +9,7 @@ import { avatarColorPatch } from "../shared/avatar-color.mts";
 import { avatarMaterial } from "../shared/avatar-material.mts";
 import { readAvatarImage, decodeAvatarImage } from "./avatar-images.mts";
 import { decodeAvatarAnimation, readAvatarAnimation } from "./avatar-animation.mts";
-import { MANAGED_START, splitManaged } from "./bot-template.mts";
+import { ownerText } from "./bot-template.mts";
 import { sanitizeInstructions } from "./instructions.mts";
 import { redactSecrets } from "../shared/secret-text.mts";
 import type { Bot } from "./main-bot.mts";
@@ -164,8 +164,8 @@ export async function exportBotArchive(bot: Bot, { managed = [], sharedSkills: e
   addText(".bot/bot.json", JSON.stringify(portableBot(bot), null, 2));
   const instructionPath = bot.adopted ? ".bot/INSTRUCTIONS.md" : "AGENTS.md";
   const sourceInstructions = (await readLocalFile(bot.workspaceRoot, instructionPath))?.toString("utf8") ?? "";
-  const parts = splitManaged(sourceInstructions);
-  const instructions = bot.adopted || !parts ? sourceInstructions : (sourceInstructions.slice(0, sourceInstructions.indexOf(MANAGED_START)) + parts.custom).replace(/^\n+/u, "");
+  // A Bot's own AGENTS.md: only the owner's text, above the block (or below it in an older file).
+  const instructions = bot.adopted ? sourceInstructions : ownerText(sourceInstructions) ?? sourceInstructions;
   if (instructions.length > 12000) throw bad("Instructions exceed the supported import limit.");
   addText("AGENTS.md", instructions);
   const memoryPath = bot.adopted ? ".bot/memory/MEMORY.md" : "memory/MEMORY.md";
