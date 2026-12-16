@@ -1232,27 +1232,15 @@ test("link guard: after a click elsewhere, a request needs evidence the user wen
   hostKey("a");
   assert.equal(needs(), true);
   Object.defineProperty(document, "activeElement", { configurable: true, get: () => frame });
-  try {
-    hostKey("Tab");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(needs(), false, "Tab moved focus into the frame");
-  } finally {
-    delete (document as unknown as Record<string, unknown>).activeElement;
-  }
-  hostKey("Tab");
-  await new Promise((resolve) => setTimeout(resolve, 450));
-  assert.equal(needs(), true, "a later Tab that did not land in the frame");
-
-  // Chrome: a quick second Tab can reach the host while the frame is focused; Enter may beat the timers.
+  // Host Tab (like any other activating key) stays on the confirmation path even if the frame holds
+  // focus: Chromium grants transient activation on Tab and cannot distinguish native Tab traversal
+  // from script-driven iframe focus.
   Object.defineProperty(document, "activeElement", { configurable: true, get: () => frame });
   try {
     hostKey("Tab");
-    assert.equal(needs(), false, "request right after Tab entered the frame, before any timed check");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    hostKey("Tab");
-    assert.equal(needs(), false, "a second Tab while the frame holds focus keeps the entry");
+    assert.equal(needs(), true, "host Tab followed by frame focus still requires confirmation");
     hostKey("a");
-    assert.equal(needs(), true, "typing (the frame's focus() could follow it) does not");
+    assert.equal(needs(), true, "typing (the frame's focus() could follow it) also requires confirmation");
   } finally {
     delete (document as unknown as Record<string, unknown>).activeElement;
   }
