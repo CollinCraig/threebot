@@ -56,7 +56,10 @@ async function startGateway(env: Record<string, string>) {
       PATH: process.env.PATH,
       SystemRoot: process.env.SystemRoot,
       ComSpec: process.env.ComSpec,
-      USERPROFILE: process.env.USERPROFILE,
+      // Without a HOME, Node falls back to the account's real one, and the gateway points the
+      // developer's own ~/.gemini/config/mcp_config.json at this checkout.
+      HOME: env.THREEBOT_HOME,
+      USERPROFILE: env.THREEBOT_HOME,
       TEMP: process.env.TEMP,
       TMP: process.env.TMP,
       NODE_OPTIONS: "",
