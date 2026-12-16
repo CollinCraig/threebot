@@ -1334,7 +1334,13 @@ test("link bridge: SVG (href and xlink:href), area, shadow DOM, and never Threeb
     assert.equal(urlOf(page.links().at(-1)), "http://other-host/x");
     page.posted.pop();
 
-    // Not links, or not http(s): left alone.
+    // Not links, or not http(s): left alone. An HTML <a> with only an xlink:href is not a link either.
+    const htmlXlink = page.page.document.createElement("a");
+    htmlXlink.id = "html-xlink";
+    htmlXlink.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "https://example.com/not-a-link");
+    htmlXlink.textContent = "HTML xlink";
+    page.page.document.body.append(htmlXlink);
+    assert.equal(page.click("#html-xlink").defaultPrevented, false);
     assert.equal(page.click("#nohref-inner").defaultPrevented, false);
     assert.equal(page.click("#mailto").defaultPrevented, false);
     assert.equal(page.links().length, sent);
