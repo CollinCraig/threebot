@@ -14,6 +14,7 @@ import {
   HTML_RENDER_SANDBOX,
   HTML_RENDER_ZOOM_MAX,
   HTML_RENDER_ZOOM_MIN,
+  openHtmlRenderLink,
   parseHtmlRenderMessage,
   renderHtmlToPngBlob,
   safeDownloadFilename,
@@ -276,12 +277,16 @@ export function HtmlRenderDialog({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, forwardCommandPalette]);
 
-  // Listen for validated bridge messages from the dialog iframe (`ready`, `resize`, `shortcut`).
+  // Listen for validated bridge messages from the dialog iframe (`ready`, `resize`, `shortcut`, `open-link`).
   useEffect(() => {
     if (!open) return;
     const onMessage = (event: MessageEvent<unknown>) => {
       const parsed = parseHtmlRenderMessage(event, iframeRef.current?.contentWindow, instanceId);
       if (!parsed) return;
+      if (parsed.kind === "open-link") {
+        openHtmlRenderLink(iframeRef.current, parsed);
+        return;
+      }
       if (parsed.kind === "ready") {
         pushTheme(activeThemeRef.current);
         return;

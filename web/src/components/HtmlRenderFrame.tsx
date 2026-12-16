@@ -10,6 +10,7 @@ import {
   HTML_RENDER_MAX_FIT_HEIGHT,
   HTML_RENDER_SANDBOX,
   measuredContentHeights,
+  openHtmlRenderLink,
   parseHtmlRenderMessage,
   resolveInitialRenderHeight,
   type HtmlRenderThemeTokens,
@@ -77,7 +78,7 @@ export type HtmlRenderFrameProps = {
  * - Resolves width-breakpoint heights via `ResizeObserver` and persists measured heights in an LRU cache
  *   (auto-fit up to `20,000px`) to prevent double scrollbars and layout jumps on remount.
  * - Pushes live Threebot theme updates via `postMessage` without rebuilding `srcDoc` or wiping state.
- * - Enforces strict `sandbox="allow-scripts"` and inline CSP.
+ * - Enforces strict `sandbox="allow-scripts"` and inline CSP; external links open in a new tab through the host.
  */
 export function HtmlRenderFrame({
   html,
@@ -195,11 +196,15 @@ export function HtmlRenderFrame({
     return () => observer.disconnect();
   }, []);
 
-  // Listen for validated resize, ready, and shortcut messages from this iframe's contentWindow only.
+  // Listen for validated resize, ready, shortcut, and open-link messages from this iframe's contentWindow only.
   useEffect(() => {
     const onMessage = (event: MessageEvent<unknown>) => {
       const parsed = parseHtmlRenderMessage(event, iframeRef.current?.contentWindow, instanceId);
       if (!parsed) return;
+      if (parsed.kind === "open-link") {
+        openHtmlRenderLink(iframeRef.current, parsed);
+        return;
+      }
       if (parsed.kind === "ready") {
         pushTheme(activeThemeRef.current);
         return;

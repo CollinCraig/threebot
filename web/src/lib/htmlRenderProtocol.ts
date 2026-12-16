@@ -28,6 +28,12 @@ export const HTML_RENDER_THEME_MESSAGE_TYPE = "t3-html-render-theme" as const;
 export const HTML_RENDER_RESIZE_MESSAGE_TYPE = "t3-html-render-resize" as const;
 export const HTML_RENDER_SHORTCUT_MESSAGE_TYPE = "t3-html-render-shortcut" as const;
 export const HTML_RENDER_READY_MESSAGE_TYPE = "t3-html-render-ready" as const;
+/** Threebot bridge request to open an external `http(s)` link in a new browser tab. */
+export const HTML_RENDER_OPEN_LINK_MESSAGE_TYPE = "t3-html-render-open-link" as const;
+/** T3 Code's `html_render` bootstrap (and MCP Apps) JSON-RPC request to open an external link. */
+export const HTML_RENDER_JSONRPC_OPEN_LINK_METHOD = "ui/open-link" as const;
+/** Longest link URL the host will open; anything longer is treated as hostile payload, not a link. */
+export const HTML_RENDER_MAX_LINK_URL_LENGTH = 32_768;
 
 export type WidthHeightBreakpoint = readonly [width: number, height: number];
 
@@ -97,7 +103,21 @@ export type HtmlRenderInboundMessage =
       shiftKey: boolean;
       altKey: boolean;
       instanceId?: string;
-    };
+    }
+  | HtmlRenderOpenLinkMessage;
+
+/**
+ * A validated request from a frame to open an external link. `jsonRpcId` is set when it came from
+ * T3 Code's JSON-RPC `ui/open-link` bootstrap, which expects a `{ result: {} }` reply.
+ */
+export type HtmlRenderOpenLinkMessage = {
+  kind: "open-link";
+  url: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  instanceId?: string;
+  jsonRpcId?: string | number;
+};
 
 // ---------- Color parsing & WCAG contrast math ----------
 
@@ -716,10 +736,38 @@ function buildBridgeScript(instanceId: string, forwardCommandPaletteShortcut = t
   const resizeType = escapeInlineScript(HTML_RENDER_RESIZE_MESSAGE_TYPE);
   const shortcutType = escapeInlineScript(HTML_RENDER_SHORTCUT_MESSAGE_TYPE);
   const readyType = escapeInlineScript(HTML_RENDER_READY_MESSAGE_TYPE);
+  const linkScript = buildLinkBridgeScript();
   const maxHeight = String(HTML_RENDER_MAX_FIT_HEIGHT);
   const fwdKInit = forwardCommandPaletteShortcut ? "true" : "false";
 
-  return `<script data-t3-html-render-bridge>(()=>{const ID=${idLiteral};let fwdK=${fwdKInit};let lastH=0;let raf=0;const measure=()=>{const b=document.body;const d=document.documentElement;const h=Math.ceil(Math.max(b?b.scrollHeight:0,b?b.offsetHeight:0,d?d.scrollHeight:0));return Math.min(${maxHeight},Math.max(0,h));};const postHeight=()=>{if(raf)return;raf=requestAnimationFrame(()=>{raf=0;const h=measure();if(h>0&&h!==lastH){lastH=h;parent.postMessage({type:${resizeType},instanceId:ID,height:h,botPageHeight:h},"*");}});};addEventListener("message",(e)=>{const d=e.data;if(!d||typeof d!=="object"||d.type!==${themeType})return;if(typeof d.forwardCommandPaletteShortcut==="boolean"){fwdK=d.forwardCommandPaletteShortcut;}let tag=document.getElementById("t3-theme");if(!tag){tag=document.createElement("style");tag.id="t3-theme";(document.head||document.documentElement).appendChild(tag);}if(typeof d.css==="string"){tag.textContent=d.css;}if(d.colorScheme==="dark"||d.colorScheme==="light"){document.documentElement.style.colorScheme=d.colorScheme;}try{window.dispatchEvent(new CustomEvent("t3-theme-change",{detail:{colorScheme:d.colorScheme,variables:d.variables||null,theme:d.theme||null}}));}catch{}});addEventListener("keydown",(e)=>{if(e.key==="Escape"&&!e.defaultPrevented){parent.postMessage({type:${shortcutType},instanceId:ID,key:"Escape",metaKey:false,ctrlKey:false,shiftKey:false,altKey:false},"*");return;}if(fwdK&&(e.metaKey||e.ctrlKey)&&!e.altKey&&!e.shiftKey&&String(e.key).toLowerCase()==="k"){e.preventDefault();parent.postMessage({type:${shortcutType},instanceId:ID,key:"k",metaKey:!!e.metaKey,ctrlKey:!!e.ctrlKey,shiftKey:!!e.shiftKey,altKey:!!e.altKey},"*");}},true);if(typeof ResizeObserver==="function"){const ro=new ResizeObserver(postHeight);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body);}if(typeof MutationObserver==="function"&&document.body){new MutationObserver(postHeight).observe(document.body,{childList:true,subtree:true,attributes:true});}addEventListener("load",postHeight);parent.postMessage({type:${readyType},instanceId:ID},"*");postHeight();})();</script>`;
+  return `<script data-t3-html-render-bridge>(()=>{const ID=${idLiteral};let fwdK=${fwdKInit};let lastH=0;let raf=0;const measure=()=>{const b=document.body;const d=document.documentElement;const h=Math.ceil(Math.max(b?b.scrollHeight:0,b?b.offsetHeight:0,d?d.scrollHeight:0));return Math.min(${maxHeight},Math.max(0,h));};const postHeight=()=>{if(raf)return;raf=requestAnimationFrame(()=>{raf=0;const h=measure();if(h>0&&h!==lastH){lastH=h;parent.postMessage({type:${resizeType},instanceId:ID,height:h,botPageHeight:h},"*");}});};addEventListener("message",(e)=>{const d=e.data;if(!d||typeof d!=="object"||d.type!==${themeType})return;if(typeof d.forwardCommandPaletteShortcut==="boolean"){fwdK=d.forwardCommandPaletteShortcut;}let tag=document.getElementById("t3-theme");if(!tag){tag=document.createElement("style");tag.id="t3-theme";(document.head||document.documentElement).appendChild(tag);}if(typeof d.css==="string"){tag.textContent=d.css;}if(d.colorScheme==="dark"||d.colorScheme==="light"){document.documentElement.style.colorScheme=d.colorScheme;}try{window.dispatchEvent(new CustomEvent("t3-theme-change",{detail:{colorScheme:d.colorScheme,variables:d.variables||null,theme:d.theme||null}}));}catch{}});addEventListener("keydown",(e)=>{if(e.key==="Escape"&&!e.defaultPrevented){parent.postMessage({type:${shortcutType},instanceId:ID,key:"Escape",metaKey:false,ctrlKey:false,shiftKey:false,altKey:false},"*");return;}if(fwdK&&(e.metaKey||e.ctrlKey)&&!e.altKey&&!e.shiftKey&&String(e.key).toLowerCase()==="k"){e.preventDefault();parent.postMessage({type:${shortcutType},instanceId:ID,key:"k",metaKey:!!e.metaKey,ctrlKey:!!e.ctrlKey,shiftKey:!!e.shiftKey,altKey:!!e.altKey},"*");}},true);if(typeof ResizeObserver==="function"){const ro=new ResizeObserver(postHeight);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body);}if(typeof MutationObserver==="function"&&document.body){new MutationObserver(postHeight).observe(document.body,{childList:true,subtree:true,attributes:true});}addEventListener("load",postHeight);${linkScript}parent.postMessage({type:${readyType},instanceId:ID},"*");postHeight();})();</script>`;
+}
+
+/**
+ * In-frame link handling for `srcdoc` frames sandboxed to `allow-scripts` (no `allow-popups`), where a
+ * plain click on `<a href="https://…">` otherwise does nothing (`target="_blank"` is blocked) or loads the
+ * site inside the card. It asks the host to open the link instead (`openHtmlRenderLink`), and keeps
+ * in-page `#anchor` links in the card: a `srcdoc` document resolves them against the host page's URL,
+ * so left alone they would load the host app inside the frame.
+ *
+ * It listens at the very end of the click's path (bubble phase on `window`, after every document
+ * listener) and steps aside once the click is handled: a page that called `preventDefault()` keeps its
+ * own behavior, and T3 Code's capture-phase bootstrap (which already sent `ui/open-link` and called
+ * `preventDefault()`) is never doubled. Clicks with a modifier and middle
+ * clicks are left to the browser, which opens those in a new tab even from a sandboxed frame.
+ * Expects `ID` (this frame's instance id) in scope.
+ */
+function buildLinkBridgeScript(): string {
+  const openType = escapeInlineScript(HTML_RENDER_OPEN_LINK_MESSAGE_TYPE);
+  return `const pageOf=(h)=>String(h).split("#")[0];addEventListener("click",(e)=>{if(!e.isTrusted||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const path=typeof e.composedPath==="function"?e.composedPath():[e.target];const a=path.find((n)=>n&&n.nodeType===1&&typeof n.matches==="function"&&n.matches("a[href],area[href]"));if(!a)return;const raw=String(a.getAttribute("href")||"").trim();let u;try{u=new URL(raw,document.baseURI);}catch{return;}if(raw.charAt(0)==="#"||pageOf(u.href)===pageOf(document.baseURI)||pageOf(u.href)===pageOf(location.href)){e.preventDefault();try{location.hash=u.hash;}catch{}return;}if(!/^https?:$/.test(u.protocol))return;e.preventDefault();parent.postMessage({type:${openType},instanceId:ID,url:u.href,metaKey:false,ctrlKey:false},"*");},false);`;
+}
+
+/**
+ * The link handling of the `html_render` bridge on its own, for other `srcdoc` frames sandboxed to
+ * `allow-scripts` (workspace HTML pages). Pair it with `parseHtmlRenderMessage` + `openHtmlRenderLink`.
+ */
+export function buildHtmlLinkBridgeScript(instanceId: string): string {
+  return `<script data-t3-html-link-bridge>(()=>{const ID=${escapeInlineScript(instanceId)};${buildLinkBridgeScript()}})();</script>`;
 }
 
 /**
@@ -793,6 +841,63 @@ export function buildStandaloneDownloadHtml(
   return injectBotPageHead(out, headInject);
 }
 
+/**
+ * The normalized `href` of an absolute `http:` / `https:` URL a frame asked to open, or `null`.
+ * Rejects anything else: non-strings, relative paths, `javascript:` / `data:` / `blob:` / `file:` /
+ * `vbscript:` and other schemes, embedded credentials, control characters or surrounding whitespace
+ * (which the URL parser would silently strip), and absurdly long payloads.
+ */
+export function parseSafeExternalHttpUrl(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > HTML_RENDER_MAX_LINK_URL_LENGTH) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(raw) || raw.trim() !== raw) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (!url.hostname || url.username || url.password) return null;
+  return url.href;
+}
+
+function parseOpenLink(
+  url: unknown,
+  metaKey: unknown,
+  ctrlKey: unknown,
+): Pick<HtmlRenderOpenLinkMessage, "kind" | "url" | "metaKey" | "ctrlKey"> | null {
+  const safe = parseSafeExternalHttpUrl(url);
+  return safe ? { kind: "open-link", url: safe, metaKey: metaKey === true, ctrlKey: ctrlKey === true } : null;
+}
+
+/**
+ * Open a link a frame asked for, in a new tab, only when it follows the user's own click in that frame.
+ * Same guards as T3 Code's `html_render` host: the frame must hold focus (a click inside it moves the
+ * host's `activeElement` to it before the message arrives) and the page must still have transient user
+ * activation, so a frame cannot open tabs on its own, in the background, or by forging a click later.
+ * `userActivation` is only enforced where the browser exposes it. Replies to T3 Code's JSON-RPC request.
+ */
+export function openHtmlRenderLink(frame: HTMLIFrameElement | null | undefined, link: HtmlRenderOpenLinkMessage): boolean {
+  if (!frame) return false;
+  const doc = frame.ownerDocument;
+  const view = doc.defaultView;
+  if (!view || doc.activeElement !== frame) return false;
+  if (view.navigator.userActivation?.isActive === false) return false;
+  // A `srcdoc` frame resolves `href="#part"` against the host page's URL, so T3 Code's bootstrap reports
+  // in-page anchors as this very page: never open the app itself in a second tab for those.
+  if (link.url.split("#")[0] === view.location.href.split("#")[0]) return false;
+  view.open(link.url, "_blank", "noopener,noreferrer");
+  if (link.jsonRpcId !== undefined) {
+    try {
+      frame.contentWindow?.postMessage({ jsonrpc: "2.0", id: link.jsonRpcId, result: {} }, "*");
+    } catch {
+      // The frame may have gone away; the link is open either way.
+    }
+  }
+  return true;
+}
+
 /** Validate and parse a `postMessage` event sent by an `html_render` iframe. */
 export function parseHtmlRenderMessage(
   event: Pick<MessageEvent<unknown>, "source" | "data">,
@@ -805,6 +910,22 @@ export function parseHtmlRenderMessage(
   const record = data as Record<string, unknown>;
   const instanceId = typeof record.instanceId === "string" ? record.instanceId : undefined;
   if (expectedInstanceId && instanceId && instanceId !== expectedInstanceId) return null;
+
+  // T3 Code's `html_render` bootstrap: `{ jsonrpc: "2.0", id, method: "ui/open-link", params: { url, metaKey, ctrlKey } }`.
+  if (record.jsonrpc === "2.0" && record.method === HTML_RENDER_JSONRPC_OPEN_LINK_METHOD) {
+    const id = record.id;
+    if (typeof id !== "string" && !(typeof id === "number" && Number.isFinite(id))) return null;
+    const params = record.params;
+    if (!params || typeof params !== "object" || Array.isArray(params)) return null;
+    const p = params as Record<string, unknown>;
+    const link = parseOpenLink(p.url, p.metaKey, p.ctrlKey);
+    return link ? { ...link, jsonRpcId: id, instanceId } : null;
+  }
+
+  if (record.type === HTML_RENDER_OPEN_LINK_MESSAGE_TYPE) {
+    const link = parseOpenLink(record.url, record.metaKey, record.ctrlKey);
+    return link ? { ...link, instanceId } : null;
+  }
 
   if (record.type === HTML_RENDER_READY_MESSAGE_TYPE) {
     return { kind: "ready", instanceId };
