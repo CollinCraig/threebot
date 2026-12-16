@@ -4,10 +4,11 @@ import { ArrowLeft, ChevronRight, FolderKanban, Map as MapIcon } from "lucide-re
 import { botReferenceKey, openBotMap, openProjects, select, selectThread, useApp, useProjectsOn } from "../store";
 import { isSettled } from "../store/botsSlice";
 import { readThreadGroupsSetting } from "../store/threadsSlice";
-import { threadTarget } from "../lib/t3";
+import { threadKey, threadTarget } from "../lib/t3";
+import type { Machine } from "../lib/types";
 import { groupedList, placeDifferences, placeOf } from "../lib/threadGroups";
 import type { ThreadGroup } from "../lib/types";
-import { idleBots, isoDuration, isRecentWork, runMinutes, sameLocalDay, type IdleBot, type WorkRow, type WorkStatus } from "../lib/workOverview";
+import { idleBots, isoDuration, isRecentWork, observableBot, runMinutes, sameLocalDay, type IdleBot, type WorkRow, type WorkStatus } from "../lib/workOverview";
 import { Avatar } from "./Avatar";
 import { useWorkRows } from "./useWorkOverview";
 import { PendingThreadCards } from "./RunControls";
@@ -47,11 +48,23 @@ function duration(minutes: number, t: TranslateFn) {
   return hours ? t("work.elapsed.hoursMinutes", { hours, minutes: minutes % 60 }) : t("work.elapsed.minutes", { minutes });
 }
 
-/** The time of day, with the short date when it isn't on `day` (today, or the run's start). */
-const clock = (at: string, format: Formatters, day: string | number) => sameLocalDay(at, day)
-  ? format.formatTime(at, { hour: "numeric", minute: "2-digit" })
-  : format.formatDate(at, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-const fullTime = (at: string, format: Formatters) => format.formatDate(at, { dateStyle: "full", timeStyle: "short" });
+const NO_MACHINES: Machine[] = [];
+
+/**
+ * The time of day, with the short date when it isn't on `day` (today, or the run's start). `zone` adds the
+ * time zone's short name, for a range across a clock change (1:50 AM EDT–1:10 AM EST).
+ */
+const clock = (at: string, format: Formatters, day: string | number, zone = false) => {
+  const timeZoneName = zone ? "short" as const : undefined;
+  return sameLocalDay(at, day)
+    ? format.formatTime(at, { hour: "numeric", minute: "2-digit", timeZoneName })
+    : format.formatDate(at, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName });
+};
+const fullTime = (at: string, format: Formatters, zone = false) => zone
+  ? format.formatDate(at, { weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" })
+  : format.formatDate(at, { dateStyle: "full", timeStyle: "short" });
+/** Whether the local clock's offset from UTC changed between two instants (a daylight saving switch). */
+const offsetChanged = (a: string, b: string) => new Date(a).getTimezoneOffset() !== new Date(b).getTimezoneOffset();
 
 /** The status word with its colour, and a dot that pulses while the run is going. */
 function StatusBadge({ status }: { status: WorkStatus }) {
@@ -64,23 +77,27 @@ function StatusBadge({ status }: { status: WorkStatus }) {
 
 /**
  * When the run started and, once over, when it stopped and how long it took: "Started 2:14 PM" while it
- * runs, "2:14 PM–2:40 PM · 26m" after. Older shells without a start show only when it ended.
+ * runs, "2:14 PM–2:40 PM · 26m" after. Only times T3 recorded are shown, so a run without a recorded start
+ * shows when it ended, and one without a recorded end shows only when it started.
  */
 function runTiming(row: WorkRow, now: number, t: TranslateFn, format: Formatters): ReactNode {
   const startedAt = row.startedAt ?? null;
   const endedAt = row.endedAt ?? null;
-  if (endedAt && row.status !== "Needs you" && row.status !== "Working") {
-    if (!startedAt) return <time data-work-timing dateTime={endedAt} title={fullTime(endedAt, format)} className="whitespace-nowrap tabular-nums">{t("work.timing.ended", { time: clock(endedAt, format, now) })}</time>;
+  if (startedAt && endedAt) {
     const minutes = runMinutes(startedAt, endedAt);
-    // The range and its duration each stay whole; on a narrow screen the duration wraps below.
+    const zone = offsetChanged(startedAt, endedAt);
+    // Each time stays whole, with a break allowed after the dash and before the duration, so a long range
+    // wraps on a narrow screen (or in an indented group) instead of pushing into the status.
     return <span data-work-timing className="min-w-0 tabular-nums">
-      <span className="whitespace-nowrap" title={t("work.timing.rangeTitle", { start: fullTime(startedAt, format), end: fullTime(endedAt, format) })}>
-        <time dateTime={startedAt}>{clock(startedAt, format, now)}</time>–<time dateTime={endedAt}>{clock(endedAt, format, startedAt)}</time>
+      <span title={t("work.timing.rangeTitle", { start: fullTime(startedAt, format, zone), end: fullTime(endedAt, format, zone) })}>
+        <span className="whitespace-nowrap"><time dateTime={startedAt}>{clock(startedAt, format, now, zone)}</time>–</span><wbr />
+        <time dateTime={endedAt} className="whitespace-nowrap">{clock(endedAt, format, startedAt, zone)}</time>
       </span>
       {minutes !== null && <> <span className="whitespace-nowrap"><span aria-hidden="true">·</span> <time dateTime={isoDuration(minutes)} title={t("work.timing.ranFor", { duration: duration(minutes, t) })}>{duration(minutes, t)}</time></span></>}
     </span>;
   }
-  if (!startedAt || endedAt) return null;
+  if (endedAt) return <time data-work-timing dateTime={endedAt} title={fullTime(endedAt, format)} className="whitespace-nowrap tabular-nums">{t("work.timing.ended", { time: clock(endedAt, format, now) })}</time>;
+  if (!startedAt) return null;
   return <time data-work-timing dateTime={startedAt} title={fullTime(startedAt, format)} className="whitespace-nowrap tabular-nums">{t("work.timing.started", { time: clock(startedAt, format, now) })}</time>;
 }
 
@@ -89,7 +106,8 @@ function RunAge({ row, now }: { row: WorkRow; now: number }) {
   const t = useT();
   const format = useFormat();
   if (row.group === "working") {
-    const minutes = runMinutes(row.startedAt ?? row.at, now);
+    // Only a recorded start: a row ordered by its last message has no honest elapsed time.
+    const minutes = runMinutes(row.startedAt, now);
     if (minutes === null) return null;
     const label = duration(minutes, t);
     return <time dateTime={isoDuration(minutes)} title={t("work.timing.runningFor", { duration: label })} className="tabular-nums text-muted">{label}</time>;
@@ -203,6 +221,8 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
   const rows = useWorkRows();
   const projectsOn = useProjectsOn();
   const bots = useApp(s => s.bots);
+  const threads = useApp(s => s.threads);
+  const machines = useApp(s => s.machines) ?? NO_MACHINES;
   const botCount = useMemo(() => Object.values(bots).filter(bot => !bot.hidden).length, [bots]);
   const [now, setNow] = useState(Date.now);
   const [filter, setFilter] = useState<Filter>("all");
@@ -234,7 +254,11 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const visible = rows.filter((row) => isRecentWork(row, now));
-  const idle = useMemo(() => idleBots(Object.values(bots), rows, now), [bots, rows, now]);
+  const idle = useMemo(() => {
+    const local = machines.find((machine) => machine.local)?.environmentId;
+    const environmentKey = (environmentId: string, threadId: string) => environmentId === local ? threadId : threadKey({ environmentId, threadId });
+    return idleBots(Object.values(bots), rows, now, (bot) => observableBot(bot, threads, machines, environmentKey));
+  }, [bots, rows, now, threads, machines]);
   const count = (id: Filter) => id === "all" ? visible.length + idle.length : id === "idle" ? idle.length : visible.filter((row) => row.group === id).length;
   const shown = groups.filter(({ id }) => filter === "all" || filter === id);
   const showIdle = (filter === "all" || filter === "idle") && idle.length > 0;
@@ -259,7 +283,7 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
         </div>
         {filter === "idle"
           ? !idle.length && <p className="px-1 text-[13.5px] text-muted">{t("work.idle.empty")}</p>
-          : !shown.some(({ id }) => count(id)) && <p className="px-1 text-[13.5px] text-muted">{filter === "needs" ? t("nav.needsYouSummary", { count: 0 }) : t("nav.workEmpty")}</p>}
+          : !shown.some(({ id }) => count(id)) && !showIdle && <p className="px-1 text-[13.5px] text-muted">{filter === "needs" ? t("nav.needsYouSummary", { count: 0 }) : t("nav.workEmpty")}</p>}
         {shown.map(({ id, labelKey }) => {
           const items = visible.filter((row) => row.group === id);
           if (!items.length) return null;

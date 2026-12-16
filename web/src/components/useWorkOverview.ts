@@ -109,7 +109,7 @@ export function useWorkOverview(open: boolean): WorkRow[] {
   const activeDelegates = useMemo(() => [...delegates.keys()].filter((id) => workState(undefined, agents.get(id))?.group === "working"), [agents, delegates]);
   const findLinkedWork = machines.some((machine) => machine.route === "linked");
   const ancestry = useMemo(() => ({ threads, environmentKey, delegates }), [threads, environmentKey, delegates]);
-  const roster = useMemo(() => workRoots(Object.values(bots), tasks, records), [bots, tasks, records]);
+  const roster = useMemo(() => workRoots(Object.values(bots), tasks, records, environmentKey), [bots, tasks, records, environmentKey]);
   const [origins, setOrigins] = useState<Record<string, RoutineOrigin>>({});
   const requested = useRef(new Map<string, { phase: string; stamp: string; complete: boolean }>());
 

@@ -1,6 +1,6 @@
 import { routineOwner, type RoutineRecord } from "./routineAlerts.ts";
 import { threadGroupOf, type ThreadGroupMachines, type ThreadPlace } from "./threadGroups.ts";
-import type { Bot, ScheduledTask, Subagent, ThreadGroup, ThreadShell } from "./types.ts";
+import type { Bot, Machine, ScheduledTask, Subagent, ThreadGroup, ThreadShell } from "./types.ts";
 
 export const WORK_DAY = 24 * 60 * 60 * 1_000;
 
@@ -12,7 +12,17 @@ const terminal: Record<string, "Completed" | "Failed" | "Stopped" | undefined> =
 
 export type RoutineOrigin = { taskId: string; runId: string };
 
-export function workRoots(bots: Bot[], tasks: ScheduledTask[], records: Record<string, RoutineRecord>) {
+/** The machine a Bot works on, when it isn't this one. */
+const remoteEnvironment = (bot: Pick<Bot, "environmentId" | "activeEnvironmentId">) => {
+  const environmentId = bot.activeEnvironmentId ?? bot.environmentId;
+  return environmentId && environmentId !== "local" ? environmentId : undefined;
+};
+
+/**
+ * Each Bot's main thread is a root. A directly paired machine's shells are stored under machine-scoped
+ * keys, so a Bot working there is registered under that key too (as botMainThreadKey and botGroups read it).
+ */
+export function workRoots(bots: Bot[], tasks: ScheduledTask[], records: Record<string, RoutineRecord>, environmentKey?: (environmentId: string, threadId: string) => string) {
   const roots = new Map<string, Bot>();
   const unbound = new Map<string, Bot>();
   const routineProjects = new Set<string>();
@@ -25,7 +35,12 @@ export function workRoots(bots: Bot[], tasks: ScheduledTask[], records: Record<s
       routineProjects.add(task.projectId);
     }
   }
-  for (const bot of bots) if (bot.mainThreadId) roots.set(bot.mainThreadId, bot);
+  for (const bot of bots) {
+    if (!bot.mainThreadId) continue;
+    roots.set(bot.mainThreadId, bot);
+    const environmentId = remoteEnvironment(bot);
+    if (environmentId && environmentKey) roots.set(environmentKey(environmentId, bot.mainThreadId), bot);
+  }
   return { roots, unbound, routineProjects };
 }
 
@@ -157,7 +172,10 @@ export function workState(thread: ThreadShell | undefined, agent?: Subagent, now
   if (!outcome || !at || !Number.isFinite(Date.parse(at))) return;
   // Same rule as the coral dot: a failure waits on the user until they open the thread.
   const failed = outcome === "Failed" || !!thread?.lastErrorClass;
-  const timing = { startedAt: runStart(ownRun ? thread.latestRunStartedAt ?? thread.latestRunRequestedAt : agent?.startedAt, at), endedAt: at };
+  // Only a recorded completion ends a run's range: an older shell's updatedAt or last message moves for
+  // other reasons, so it orders the row but never measures the run.
+  const endedAt = (ownRun ? thread.latestRunCompletedAt : agent?.completedAt) ?? null;
+  const timing = { startedAt: runStart(ownRun ? thread.latestRunStartedAt ?? thread.latestRunRequestedAt : agent?.startedAt, endedAt ?? at), endedAt: validTime(endedAt) ? endedAt : null };
   const unseen = !thread?.lastVisitedAt || Date.parse(at) > Date.parse(thread.lastVisitedAt);
   if (ownRun && failed && unseen && !thread.archivedAt && Date.parse(at) >= now - WORK_DAY) return { group: "needs", status: "Failed", request: null, at, ...timing };
   return { group: "done", status: ownRun && failed ? "Failed" : outcome, at, ...timing };
@@ -187,8 +205,12 @@ export const isoDuration = (minutes: number) => minutes >= 60 ? `PT${Math.floor(
 /** Whether two instants fall on the same day in the browser's time zone. */
 export const sameLocalDay = (a: string | number, b: string | number) => new Date(a).toDateString() === new Date(b).toDateString();
 
-/** Done rows older than this leave Work; a Bot with nothing newer is idle. */
-export const isRecentWork = (row: WorkState, now: number) => row.group !== "done" || Date.parse(row.at) >= now - WORK_DAY;
+/**
+ * Requests and running work always count. A finished run, or a failure the user hasn't opened, counts
+ * for a day: rows are built at one moment, so Work checks their age again against its own ticking clock.
+ */
+export const isRecentWork = (row: WorkState, now: number) =>
+  row.group === "working" || !!(row.group === "needs" && row.request) || Date.parse(row.at) >= now - WORK_DAY;
 
 export type IdleBot = {
   bot: Bot;
@@ -202,18 +224,31 @@ export type IdleBot = {
  * The Bots Work has nothing current for: no request, failure or run going, and nothing finished in the
  * last day. Hidden Bots stay out. Most recently active first; never active last, by name.
  */
-export function idleBots(bots: readonly Bot[], rows: readonly WorkRow[], now: number, key: (bot: Bot) => string = (bot) => bot.slug): IdleBot[] {
+export function idleBots(bots: readonly Bot[], rows: readonly WorkRow[], now: number, observable: (bot: Bot) => boolean = () => true, key: (bot: Bot) => string = (bot) => bot.slug): IdleBot[] {
   const busy = new Set<string>();
   const latest = new Map<string, { at: string; status: IdleBot["lastStatus"] }>();
   for (const row of rows) {
     const id = key(row.bot);
     if (isRecentWork(row, now)) busy.add(id);
     const at = row.endedAt ?? row.at;
-    if (row.group === "done" && validTime(at) && (latest.get(id)?.at ?? "") < at) latest.set(id, { at, status: row.status });
+    const status = row.status === "Completed" || row.status === "Failed" || row.status === "Stopped" ? row.status : null;
+    if (status && validTime(at) && (latest.get(id)?.at ?? "") < at) latest.set(id, { at, status });
   }
-  return bots.filter((bot) => !bot.hidden && !busy.has(key(bot)))
+  return bots.filter((bot) => !bot.hidden && !busy.has(key(bot)) && observable(bot))
     .map((bot) => ({ bot, lastActiveAt: latest.get(key(bot))?.at ?? null, lastStatus: latest.get(key(bot))?.status ?? null }))
     .sort((a, b) => (b.lastActiveAt ?? "").localeCompare(a.lastActiveAt ?? "") || a.bot.name.localeCompare(b.bot.name) || a.bot.slug.localeCompare(b.bot.slug));
+}
+
+/**
+ * Whether Work can see a Bot's runs as they happen, so that having no row means it is idle: a Bot on this
+ * machine, or on a directly paired one that is online and whose main thread's live shell is loaded. A Bot
+ * reached only through T3's link (or a machine that is asleep) might be busy without Work knowing.
+ */
+export function observableBot(bot: Bot, threads: Record<string, ThreadShell>, machines: readonly Machine[], environmentKey: (environmentId: string, threadId: string) => string) {
+  const environmentId = remoteEnvironment(bot);
+  const machine = environmentId ? machines.find((candidate) => candidate.environmentId === environmentId) : undefined;
+  if (!environmentId || machine?.local) return true;
+  return machine?.route === "direct" && machine.status === "online" && !!bot.mainThreadId && !!threads[environmentKey(environmentId, bot.mainThreadId)];
 }
 
 export function recentWork(thread: ThreadShell, now: number) {

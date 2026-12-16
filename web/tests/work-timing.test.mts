@@ -64,12 +64,12 @@ beforeEach(() => {
   t3.call = async () => ({ sequence: 1 });
   t3.dispatch = async () => ({ sequence: 1 });
   t3.stream = () => ({ cancel() {}, live: () => true, done: new Promise(() => {}) });
-  useApp.setState({ bots: { lab, quiet, fresh, shy }, threads: {}, threadData: {}, settings: { sections: [] }, selected: null, selectedThreadId: null, page: "work", dialog: null, toast: null, tasks: [], quietRuns: {}, previews: {}, historicalBots: {}, archivedThreads: {} });
+  useApp.setState({ bots: { lab, quiet, fresh, shy }, threads: {}, machines: [], threadData: {}, settings: { sections: [] }, selected: null, selectedThreadId: null, page: "work", dialog: null, toast: null, tasks: [], quietRuns: {}, previews: {}, historicalBots: {}, archivedThreads: {} });
   host = document.createElement("main"); document.body.append(host); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); document.body.replaceChildren(); Date.now = realNow; });
-const render = async (value) => {
-  Date.now = () => NOW;
+afterEach(async () => { await act(async () => root.unmount()); document.body.replaceChildren(); Date.now = realNow; process.env.TZ = "UTC"; });
+const render = async (value, at = NOW) => {
+  Date.now = () => at;
   await act(async () => root.render(h(WorkRows.Provider, { value }, h(WorkPage, {}))));
 };
 const text = (el: Element | null | undefined) => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -153,4 +153,79 @@ test("Idle lists visible Bots with nothing current, with their last activity, be
   await render(rows.slice(0, 3));
   await click(button("Idle 0"));
   assert.match(text(host), /No idle Bots\./);
+});
+
+test("a run without a recorded start or end shows no invented time", async () => {
+  await render([
+    // Ordered by its last message a day ago, but T3 never said when the run started.
+    row("Guessed", { group: "working", status: "Working", at: minutesAgo(24 * 60), startedAt: null, endedAt: null }),
+    // Finished on an older shell: its start is known, its end isn't.
+    row("Unended", { group: "done", status: "Completed", at: minutesAgo(5), startedAt: minutesAgo(40), endedAt: null }),
+  ]);
+  const guessed = item("Guessed");
+  assert.equal(guessed.querySelector("[data-work-timing]"), null);
+  assert.equal([...guessed.querySelectorAll("time")].length, 0, "no elapsed time from the last message");
+  assert.doesNotMatch(text(guessed), /24h/);
+  const unended = item("Unended");
+  assert.equal(text(unended.querySelector("[data-work-timing]")), "Started 11:20 AM");
+  assert.equal([...unended.querySelectorAll("time")].some((el) => /^PT/.test(el.getAttribute("dateTime") ?? "")), false, "no duration without an end");
+  assert.match(text(unended), /5m ago/);
+});
+
+test("an unseen failure past a day leaves Needs you and its Bot shows Idle on the page's clock", async () => {
+  useApp.setState({ bots: { lab, quiet } });
+  const failure = { ...row("Late failure", { group: "needs", status: "Failed", request: null, at: minutesAgo(24 * 60 + 1), startedAt: minutesAgo(24 * 60 + 10), endedAt: minutesAgo(24 * 60 + 1) }), bot: quiet };
+  await render([rows[2], failure]);
+  const pills = [...document.querySelectorAll("[aria-label=Show] button")].map((el) => text(el));
+  assert.deepEqual(pills, ["All 2", "Needs you 0", "Working 1", "Done 0", "Idle 1"]);
+  assert.equal(item("Late failure"), undefined);
+  const quietRow = document.querySelector("[data-idle-bot=quiet]");
+  assert.ok(quietRow, "the Bot is idle once its failure is past the cutoff");
+  assert.match(text(quietRow), /Last run failed/);
+});
+
+test("All with only idle Bots lists them without saying there is nothing to show", async () => {
+  await render([]);
+  assert.equal(text(button("All 3")), "All 3");
+  assert.doesNotMatch(text(host), /No work to show/);
+  assert.equal(document.querySelectorAll("[data-idle-bot]").length, 3);
+  await click(button("Working 0"));
+  assert.match(text(host), /No work to show/);
+});
+
+test("a long range can break after its dash instead of pushing into the status", async () => {
+  await render(rows);
+  const timing = item("Overnight").querySelector("[data-work-timing]");
+  assert.ok(!timing.classList.contains("whitespace-nowrap"), "the range as a whole may wrap");
+  assert.ok(timing.querySelector("wbr"), "a break opportunity after the dash");
+  const [start, end] = [...timing.querySelectorAll("time")];
+  assert.equal(text(start.closest(".whitespace-nowrap")), "Nov 27, 11:50 PM–", "the start and its dash stay together");
+  assert.ok(end.classList.contains("whitespace-nowrap"), "the end stays whole");
+});
+
+test("a range across a daylight saving change names each time zone", async () => {
+  process.env.TZ = "America/New_York";
+  // US clocks fall back at 2:00 AM EDT on Sunday, November 1, 2026.
+  const start = "2026-11-01T05:50:00.000Z"; // 1:50 AM EDT
+  const end = "2026-11-01T06:10:00.000Z"; // 1:10 AM EST
+  await render([row("Fall back", { group: "done", status: "Completed", at: end, startedAt: start, endedAt: end })], Date.parse("2026-11-01T12:00:00.000Z"));
+  const timing = item("Fall back").querySelector("[data-work-timing]");
+  assert.equal(text(timing), "1:50 AM EDT–1:10 AM EST · 20m");
+  const title = timing.querySelector("[title]").getAttribute("title");
+  assert.match(title, /1:50 AM EDT to .*1:10 AM EST$/);
+  // An ordinary range the same day stays short. (The plain clock's formatter is cached from the UTC tests
+  // above, so only its shape is checked here.)
+  await render([row("Plain", { group: "done", status: "Completed", at: "2026-11-01T16:30:00.000Z", startedAt: "2026-11-01T16:00:00.000Z", endedAt: "2026-11-01T16:30:00.000Z" })], Date.parse("2026-11-01T17:00:00.000Z"));
+  assert.match(text(item("Plain").querySelector("[data-work-timing]")), /^\d{1,2}:\d{2} [AP]M–\d{1,2}:\d{2} [AP]M · 30m$/);
+});
+
+test("a Bot on a machine Work can't watch live is never called idle", async () => {
+  const machine = (environmentId: string, extra = {}) => ({ environmentId, label: environmentId, local: false, status: "online", lastSeenAt: null, t3Version: null, threebotVersion: null, laptop: false, route: "direct", paired: true, lastError: null, ...extra });
+  const streamed = bot("streamed", { environmentId: "studio", mainThreadId: "s-main" });
+  const linked = bot("linked", { environmentId: "attic", mainThreadId: "a-main" });
+  const shellOf = (id: string) => ({ id, projectId: "p", title: id, status: "idle", latestRunId: null, activeRunId: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null, rootThreadId: id, relationshipToParent: null }, createdAt: "2026-11-01", updatedAt: "2026-11-01", archivedAt: null });
+  useApp.setState({ bots: { streamed, linked }, machines: [machine("here", { local: true, route: "local" }), machine("studio"), machine("attic", { route: "linked" })],
+    threads: { "environment:studio:s-main": shellOf("s-main"), "environment:attic:a-main": shellOf("a-main") } });
+  await render([]);
+  assert.deepEqual([...document.querySelectorAll("[data-idle-bot]")].map((el) => el.getAttribute("data-idle-bot")), ["streamed"], "the linked-only Bot might be busy without Work knowing");
 });

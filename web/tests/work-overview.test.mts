@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Bot, ScheduledTask, Subagent, ThreadShell } from "../src/lib/types.ts";
-import { compareWork, idleBots, isoDuration, isRecentWork, needsYouCount, recentWork, routineWorkRoots, runMinutes, sameLocalDay, workOwner, workRoots, workState, WORK_DAY, type WorkRow } from "../src/lib/workOverview.ts";
+import type { Bot, Machine, ScheduledTask, Subagent, ThreadShell } from "../src/lib/types.ts";
+import { compareWork, idleBots, isoDuration, isRecentWork, needsYouCount, observableBot, recentWork, routineWorkRoots, runMinutes, sameLocalDay, workOwner, workRoots, workState, WORK_DAY, type WorkRow } from "../src/lib/workOverview.ts";
 
 const at = "2026-11-28T12:00:00.000Z";
 const model = { instanceId: "fixture", model: "fixture" };
@@ -190,4 +190,66 @@ test("idle Bots are the visible ones with nothing needing them, running or finis
   ], "most recent first, the latest run's outcome kept; working, recent and hidden Bots stay out");
   // A request makes a Bot busy no matter how old.
   assert.deepEqual(idleBots([gamma], [row("q", gamma, { group: "needs", status: "Needs you", request: { kind: "inline", id: "q" }, at: older, endedAt: null })], now), []);
+});
+
+test("a Bot working on a directly paired machine owns its main thread's machine-scoped shell", () => {
+  const key = (environmentId: string, threadId: string) => environmentId === "local" ? threadId : `${environmentId}:${threadId}`;
+  const roaming = bot("roam", { mainThreadId: "remote-main", activeEnvironmentId: "studio", environmentId: "local" });
+  const home = bot("home");
+  const scoped = key("studio", "remote-main");
+  const threads = { [scoped]: shell(scoped, { environmentId: "studio", status: "running", activeRunId: "r" }) };
+  const ancestry = { threads, environmentKey: key, delegates: new Map<string, string>() };
+  const { roots } = workRoots([roaming, home], [], {}, key);
+  assert.equal(roots.get(scoped), roaming);
+  assert.equal(roots.get("home-main"), home, "a Bot on this machine keeps its plain key");
+  assert.equal(workOwner(scoped, ancestry, roots), roaming, "without Thread groups the running remote shell is still the Bot's");
+  assert.equal(workOwner(scoped, ancestry, workRoots([roaming], [], {}).roots), undefined, "the plain key alone misses it");
+});
+
+test("only Bots whose runs Work can see as they happen may be listed idle", () => {
+  const key = (environmentId: string, threadId: string) => `${environmentId}:${threadId}`;
+  const machine = (environmentId: string, extra: Partial<Machine> = {}): Machine => ({ environmentId, label: environmentId, local: false, status: "online", lastSeenAt: at, t3Version: null, threebotVersion: null, laptop: false, route: "direct", paired: true, lastError: null, ...extra });
+  const machines = [machine("this", { local: true, route: "local" }), machine("studio"), machine("attic", { route: "linked" }), machine("nas", { status: "asleep" })];
+  const threads = { "studio:s-main": shell("studio:s-main"), "attic:a-main": shell("attic:a-main"), "nas:n-main": shell("nas:n-main") };
+  const seen = (extra: Partial<Bot>) => observableBot(bot("b", extra), threads, machines, key);
+  assert.equal(seen({}), true, "a Bot on this machine");
+  assert.equal(seen({ environmentId: "local" }), true);
+  assert.equal(seen({ environmentId: "this" }), true, "this machine by its own id");
+  assert.equal(seen({ environmentId: "studio", mainThreadId: "s-main" }), true, "a direct, online machine streaming its main thread");
+  assert.equal(seen({ environmentId: "studio", mainThreadId: "missing" }), false, "no live shell yet");
+  assert.equal(seen({ environmentId: "attic", mainThreadId: "a-main" }), false, "reached only through T3's link");
+  assert.equal(seen({ environmentId: "nas", mainThreadId: "n-main" }), false, "an asleep machine");
+  assert.equal(seen({ environmentId: "gone", mainThreadId: "g-main" }), false, "an unknown machine");
+  const roaming = bot("roam", { environmentId: "attic", mainThreadId: "a-main" });
+  assert.deepEqual(idleBots([roaming], [], Date.parse(at), (candidate) => observableBot(candidate, threads, machines, key)), []);
+});
+
+test("an older shell's updatedAt or last message orders a finished row but never ends its run", () => {
+  const updated = "2026-11-28T13:00:00.000Z";
+  const old = workState(shell("old", { status: "completed", latestRunId: "r", latestRunStartedAt: "2026-11-27T12:00:00.000Z", updatedAt: updated, lastVisitedAt: updated }));
+  assert.equal(old?.at, updated, "still sorted by its last change");
+  assert.equal(old?.endedAt, null);
+  assert.equal(old?.startedAt, "2026-11-27T12:00:00.000Z", "a recorded start is kept on its own");
+  assert.equal(runMinutes(old?.startedAt, old?.endedAt), null, "no 25h run invented from updatedAt");
+  const idle = workState(shell("idle", { latestRunId: "r", latestVisibleMessage: { id: "m", role: "assistant", text: "", updatedAt: updated } }));
+  assert.equal(idle?.at, updated);
+  assert.equal(idle?.endedAt, null);
+  const agent: Subagent = { id: "native", title: "Review", status: "completed", childThreadId: "kid", startedAt: at, completedAt: null, updatedAt: updated, result: null };
+  const child = workState(undefined, agent);
+  assert.equal(child?.at, updated);
+  assert.equal(child?.endedAt, null, "a subagent's updatedAt is no completion either");
+});
+
+test("an unseen failure leaves Needs you, and frees its Bot to be idle, on the page's own clock", () => {
+  const owner = bot("owner");
+  const failedAt = at;
+  const failure = workState(shell("f", { status: "failed", latestRunId: "f", latestRunCompletedAt: failedAt }), undefined, Date.parse(failedAt) + 60_000);
+  assert.equal(failure?.group, "needs");
+  const row = { id: "f", title: "f", bot: owner, inApp: true, ...failure! } as WorkRow;
+  const later = Date.parse(failedAt) + WORK_DAY + 15_000;
+  assert.equal(isRecentWork(row, Date.parse(failedAt) + WORK_DAY), true);
+  assert.equal(isRecentWork(row, later), false, "the rows were built before the cutoff; the tick decides");
+  assert.deepEqual(idleBots([owner], [row], later).map((entry) => [entry.bot.slug, entry.lastActiveAt, entry.lastStatus]), [["owner", failedAt, "Failed"]]);
+  const asking = { ...row, status: "Needs you", request: { kind: "inline", id: "q" } } as WorkRow;
+  assert.equal(isRecentWork(asking, later), true, "a request waits however old it is");
 });
