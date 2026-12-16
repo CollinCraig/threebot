@@ -1,5 +1,5 @@
 // Gateway background monitors (botMap, usagePass, watchdog, telemetry) and built-in Bot MCP
-// services (Vault, Projects, Routine Progress, Memory Search, Offline Docs, Executor Proxy).
+// services (Vault, Projects, Routine Progress, Routine Handoffs, Memory Search, Offline Docs, Executor Proxy).
 import path from "node:path";
 import { botThreads } from "./auto-update.mts";
 import type { createBotEnvironments } from "./bot-environments.mts";
@@ -16,7 +16,10 @@ import { createOpenTasksTools, OPEN_TASKS_TOOLS } from "./open-tasks-mcp.mts";
 import type { createProjects } from "./projects.mts";
 import { createProjectTools, PROJECT_TOOLS } from "./projects-mcp.mts";
 import type { RoomsStore } from "./rooms.mts";
+import { createRoutineHandoffTools, ROUTINE_HANDOFF_TOOLS } from "./routine-handoffs-mcp.mts";
+import type { DeliveryOutcome, HandoffStore } from "./routine-handoffs.mts";
 import { createRoutineProgressTools, ROUTINE_PROGRESS_TOOLS } from "./routine-progress-mcp.mts";
+import { hasT3Receipt, isT3Refusal } from "./reviewed-actions.mts";
 import { createExecutorProxyRoutes } from "./routes/executor-proxy.mts";
 import type { SettingsStore } from "./routes/settings.mts";
 import type { T3Client } from "./t3rpc.mts";
@@ -56,6 +59,10 @@ export function selectUniqueBotByThread<T extends { mainThreadId?: string | null
 export function createGatewayMcpServices({
   appDir,
   openTasksDir,
+  routineHandoffs,
+  environmentPool,
+  localEnvironmentId,
+  routineTitle,
   appUrl,
   version,
   t3SecretsDir,
@@ -75,6 +82,11 @@ export function createGatewayMcpServices({
 }: {
   appDir: string;
   openTasksDir: string;
+  routineHandoffs: HandoffStore;
+  environmentPool: Pick<EnvironmentPool, "dispatch">;
+  localEnvironmentId: () => Promise<string | null>;
+  /** A routine's title as T3 knows it on `environmentId`, or null. */
+  routineTitle?: (routineId: string, environmentId: string) => Promise<string | null>;
   appUrl: string;
   version: string;
   t3SecretsDir: string;
@@ -114,6 +126,41 @@ export function createGatewayMcpServices({
     }),
     instructions: "Also your lightweight open-tasks list (open_tasks_list, open_tasks_save): track multi-step work, pause it on topic changes with lastVerified and nextStep, and resume it after detours.",
   };
+  // A Bot's machine: "local" for this one, whatever id T3 gives it, so two Bots here compare equal.
+  const hostOf = async (bot: { environmentId?: string | null; activeEnvironmentId?: string | null }) => {
+    const env = bot.activeEnvironmentId ?? bot.environmentId ?? "local";
+    if (env === "local") return "local";
+    const localId = await localEnvironmentId().catch(() => null);
+    return localId && env === localId ? "local" : env;
+  };
+  const routineHandoffTools: ExtraTools = {
+    tools: ROUTINE_HANDOFF_TOOLS,
+    call: createRoutineHandoffTools({
+      store: routineHandoffs,
+      listBots: botWorkspace.listBots,
+      instanceOf: botWorkspace.openTasksInstanceId,
+      routineTitle: routineTitle ? async (routineId, sender) => routineTitle(routineId, await hostOf(sender)) : undefined,
+      async deliver({ sender, recipient, text, commandId }): Promise<DeliveryOutcome> {
+        const threadId = recipient.mainThreadId!;
+        const [from, to] = await Promise.all([hostOf(sender), hostOf(recipient)]);
+        try {
+          // The recipient's own machine; T3's senderThreadId is local to it, so it's only sent when both Bots share one.
+          const receipt = await environmentPool.dispatch(to, {
+            type: "message.dispatch", commandId, messageId: commandId, threadId,
+            ...(from === to && sender.mainThreadId ? { senderThreadId: sender.mainThreadId } : {}),
+            text, attachments: [], createdBy: "agent", creationSource: "server",
+            dispatchMode: { type: "queue_after_active" },
+          });
+          return hasT3Receipt(receipt) ? { state: "sent" } : { state: "unconfirmed" };
+        } catch (error) {
+          return { state: isT3Refusal(error, threadId) ? "refused" : "unconfirmed", error: error instanceof Error ? error.message : String(error) };
+        }
+      },
+      audit: (entry) => recordAudit(entry),
+      log: (line) => console.log(line),
+    }),
+    instructions: "Also routine handoffs to other Bots (routine_handoff_send, routine_handoff_list, routine_handoff_reply): ask another Bot about an item from a routine without waking it again for unchanged evidence, log record-only updates, and record your answers to handoffs sent to you.",
+  };
   const memorySearchTools: ExtraTools = {
     tools: MEMORY_SEARCH_TOOLS,
     call: createMemorySearchTools({ sharedFile: path.join(appDir, "shared-memory.md"), log: (line) => console.log(line) }),
@@ -142,6 +189,7 @@ export function createGatewayMcpServices({
     extra: async () => combineExtras(
       (await settingsStore.projectsOn()) ? projectTools : null,
       routineProgressTools,
+      routineHandoffTools,
       openTasksTools,
       memorySearchTools,
       docsTools,

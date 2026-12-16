@@ -18,6 +18,8 @@ import { checkRoutineAdvanced, RoutineAdvancedFields, type RoutineAdvanced } fro
 import type { RoutineModelRef } from "../../../../shared/routine-advanced.mts";
 import { saveGatewayRoutineChain } from "../../lib/routineChains";
 import { RoutineFailoverLine } from "../ModelFailoverNotice";
+import { RoutineHandoffBadge, RoutineHandoffsSection } from "../RoutineHandoffs";
+import { useRoutineHandoffs, type RoutineHandoff } from "../../lib/routineHandoffs";
 
 export function DetailsSection({ title, children, action, headingRef, headingTabIndex }: { title: string; children: React.ReactNode; action?: React.ReactNode; headingRef?: React.Ref<HTMLDivElement>; headingTabIndex?: number }) {
   return (
@@ -44,6 +46,8 @@ export function DetailsRoutinesTab({
   onCreate: () => void;
   routinesOnly: boolean;
 }) {
+  // One read for every row's handoff badge; nothing is shown until a routine has handed something off.
+  const handoffs = useRoutineHandoffs(tasks.length ? { bot: bot.slug } : null, tasks.map((task) => task.lastRunAt ?? "").join("|")).data?.handoffs;
   return (
     <div className={routinesOnly ? "" : "routine-section"}>
       <DetailsSection
@@ -65,7 +69,7 @@ export function DetailsRoutinesTab({
           </div>
         ) : (
           <div className="overflow-hidden rounded-2xl bg-card">
-            {tasks.map((t) => <RoutineRow key={t.id} task={t} onOpen={() => onOpenRoutine(t.id)} />)}
+            {tasks.map((t) => <RoutineRow key={t.id} task={t} onOpen={() => onOpenRoutine(t.id)} handoffs={handoffs} botSlug={bot.slug} />)}
           </div>
         )}
       </DetailsSection>
@@ -73,7 +77,7 @@ export function DetailsRoutinesTab({
   );
 }
 
-export function RoutineRow({ task, onOpen }: { task: ScheduledTask; onOpen: () => void }) {
+export function RoutineRow({ task, onOpen, handoffs, botSlug }: { task: ScheduledTask; onOpen: () => void; handoffs?: readonly RoutineHandoff[]; botSlug?: string }) {
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState("");
@@ -126,7 +130,7 @@ export function RoutineRow({ task, onOpen }: { task: ScheduledTask; onOpen: () =
   };
   return <div className="border-b border-line last:border-0">
     <div className="flex items-center gap-3 px-3.5 py-2.5">
-      <button onClick={onOpen} className="min-w-0 flex-1 text-left hover:text-muted"><span className="block truncate text-[13.5px]">{task.title}</span><span className={clsx("block text-[12px]", stateTone)}>{stateText}{scheduleText(task, timezone)}</span></button>
+      <button onClick={onOpen} className="min-w-0 flex-1 text-left hover:text-muted"><span className="block truncate text-[13.5px]">{task.title}</span><span className={clsx("block text-[12px]", stateTone)}>{stateText}{scheduleText(task, timezone)}</span>{handoffs && botSlug && <RoutineHandoffBadge handoffs={handoffs} routineId={task.id} botSlug={botSlug} />}</button>
       <span className={pending ? "opacity-50" : ""}><Switch checked={task.enabled} disabled={pending} busy={pending} onChange={(v) => void toggle(v)} label={`Routine enabled: ${task.title}`} /></span>
     </div>
     {error && <p role="alert" className="px-3.5 pb-2 text-[12px] text-danger">{error}</p>}
@@ -744,6 +748,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
       <p role="status" aria-live="polite" aria-atomic="true" className="sr-only" ref={status} />
     </div></DetailsSection>
     <RoutineProgress bot={bot} task={task} fresh={mode === "fresh_session"} ambiguous={ambiguous} announce={announce} />
+    {!ambiguous && <RoutineHandoffsSection bot={bot} task={task} />}
     {showAdvanced && (
       <DetailsSection
         title="Advanced"

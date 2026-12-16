@@ -72,6 +72,13 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
   const tasks = useMemo(() => allTasks.filter((task) => taskForBot(task, bot, Object.values(allBots), routineRecords)), [allTasks, allBots, bot, routineRecords]);
   const openRoutine = tasks.find((t) => t.id === routine);
   useEffect(() => { setRoutine(null); setShowRoutines(false); }, [bot.slug]);
+  // A handoff link opens this Bot's routine; the routine's handoff section brings the group into view.
+  const routineFocus = useApp((s) => s.routineFocus);
+  useEffect(() => {
+    if (!routineFocus || routineFocus.slug !== bot.slug) return;
+    if (tasks.some((task) => task.id === routineFocus.routineId)) { setShowSkills(false); setRoutine(routineFocus.routineId); }
+    else useApp.setState({ routineFocus: null });
+  }, [routineFocus, bot.slug, tasks]);
   // Adjusting state during render, not in an effect: another Bot closes the page before it can read a
   // folder that belongs to the Bot the user just left.
   const [skillsFor, setSkillsFor] = useState(bot.slug);
