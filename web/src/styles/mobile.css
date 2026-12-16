@@ -35,7 +35,13 @@
 .mobile-home .sidebar-header > * { pointer-events: auto; }
 .mobile-home .mobile-header-actions { margin-inline-start: auto; gap: 10px; }
 .mobile-home .mobile-header-actions > button { width: 44px; height: 44px; }
-.mobile-home .mobile-work { flex: 1 1 auto; min-width: 0; min-height: 44px; }
+/* Work asks for a fixed 10em whatever the count, so a count appearing never moves Search to another
+   row; it grows into the rest of the row. Larger text grows the 10em and wraps the header. Work never
+   overflows its row: its label truncates, and when it is narrow the badge drops "Needs you" for its count. */
+.mobile-home .mobile-work { flex: 1 1 10em; min-width: 0; max-width: 100%; min-height: 44px; overflow: hidden; container: mobile-work / inline-size; }
+@container mobile-work (max-width: 14em) {
+  .mobile-work-badge-label, .mobile-work-badge-dot { display: none; }
+}
 .mobile-home .mobile-account { width: 44px; height: 44px; font-size: 17px; color: var(--fg-muted); border-color: var(--border-strong); }
 /* No Work row in the list: the first Bot starts right under the header. */
 .mobile-home .bot-list { padding: var(--mobile-header-height, 72px) 0 12px; }

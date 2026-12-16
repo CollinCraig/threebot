@@ -157,6 +157,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
     const rows = Array.from(scroller?.querySelectorAll<HTMLElement>('[data-status="waiting"]') ?? []);
     (attention === "above" ? rows.at(-1) : rows[0])?.scrollIntoView({ block: "center", behavior: "smooth" });
   };
+  const attentionButton = attention && <button className="mobile-attention pop-in" data-direction={attention} aria-label={attention === "above" ? t("nav.jumpToAttentionAbove") : t("nav.jumpToAttentionBelow")} onClick={jumpToAttention}>{t("nav.needsAttention")}{attention === "above" ? <ChevronUp size={18} aria-hidden="true" /> : <ChevronDown size={18} aria-hidden="true" />}</button>;
 
   const openSectionMenu = (event: MenuPoint, name: string) => {
     event.preventDefault();
@@ -361,8 +362,9 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       </div>
 
       <ListFrame wide={wide}>
-      {/* "Below" waits at the bottom of the list and "above" under the header, so neither covers the first Bot. */}
-      {wide && attention && <button className="mobile-attention pop-in" data-direction={attention} aria-label={attention === "above" ? t("nav.jumpToAttentionAbove") : t("nav.jumpToAttentionBelow")} onClick={jumpToAttention}>{t("nav.needsAttention")}{attention === "above" ? <ChevronUp size={18} aria-hidden="true" /> : <ChevronDown size={18} aria-hidden="true" />}</button>}
+      {/* "Below" waits at the bottom of the list and "above" under the header, so neither covers the first Bot.
+          Each comes where it sits in focus order: "above" before the list, "below" after it. */}
+      {wide && attention === "above" && attentionButton}
 
       <div ref={list} onScroll={wide ? measureAttention : undefined} className="bot-list scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         {!wide && <WorkRow current={page === "work"} />}
@@ -441,6 +443,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
           </div>
         )}
       </div>
+      {wide && attention === "below" && attentionButton}
       </ListFrame>
 
       <SidebarReminders large={wide} suppressed={quiet} />
@@ -483,13 +486,16 @@ function WorkRow({ header, compact, current }: { header?: boolean; compact?: boo
   const count = needsYouCount(useWorkRows());
   const shortcuts = useGlobalShortcutsActive();
   if (header) return <button type="button" onClick={openWork} aria-keyshortcuts={shortcuts ? "Meta+I Control+I" : undefined} aria-label={t("nav.work")} aria-description={count ? t("nav.workWaitingCount", { count }) : undefined} aria-current={current ? "page" : undefined}
-    className={clsx("mobile-work flex min-h-11 min-w-0 flex-auto items-center gap-1.5 rounded-full pe-1.5 text-left", current && "bg-active")}>
+    className={clsx("mobile-work flex min-h-11 min-w-0 max-w-full items-center gap-1.5 overflow-hidden rounded-full pe-1.5 text-left", current && "bg-active")}>
     <span className="grid size-11 shrink-0 place-items-center text-muted"><BriefcaseBusiness size={20} aria-hidden="true" /></span>
-    <span className="mobile-work-label shrink-0 whitespace-nowrap pe-2 text-[16px] font-medium">{t("nav.work")}</span>
-    {/* A long label truncates; the count never does. */}
-    {count > 0 && <span className="mobile-work-badge ms-auto flex min-w-0 items-baseline gap-1 rounded-full bg-attention/15 px-3 py-1.5 text-[14px] font-medium text-attention">
+    {/* Work gives way only once the badge is down to its count. */}
+    <span className="mobile-work-label min-w-0 shrink-[0.01] truncate pe-2 text-[16px] font-medium">{t("nav.work")}</span>
+    {/* A long label truncates, then hides when Work is narrow (mobile.css); the count never does: the pill
+        is never narrower than its padding and digits. */}
+    {count > 0 && <span className="mobile-work-badge ms-auto flex min-w-0 items-baseline gap-1 overflow-hidden rounded-full bg-attention/15 px-3 py-1.5 text-[14px] font-medium text-attention" style={{ minWidth: `calc(24px + ${String(count).length}ch + 2px)` }}>
       <span className="mobile-work-badge-label min-w-0 truncate">{t("nav.needsYou")}</span>
-      <span className="mobile-work-badge-count shrink-0 whitespace-nowrap tabular-nums">· {count}</span>
+      <span className="mobile-work-badge-dot min-w-0 overflow-hidden" aria-hidden="true">·</span>
+      <span className="mobile-work-badge-count shrink-0 whitespace-nowrap tabular-nums">{count}</span>
     </span>}
   </button>;
   return <button type="button" onClick={openWork} aria-keyshortcuts={shortcuts ? "Meta+I Control+I" : undefined} aria-label={t("nav.work")} aria-description={count ? t("nav.workWaitingCount", { count }) : undefined} title={compact ? t("nav.work") : undefined} aria-current={current ? "page" : undefined}

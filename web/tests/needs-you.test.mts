@@ -95,12 +95,17 @@ test("on a phone, Work and Needs you sit in the header left of Search, and the l
   assert.ok(work, "Work is a header button");
   assert.equal(work.getAttribute("aria-label"), "Work");
   assert.ok(work.getAttribute("aria-description")?.includes("3"));
-  assert.equal(work.querySelector(".mobile-work-badge")?.textContent, "Needs you· 3", "the badge is part of the same button");
+  const badge = work.querySelector<HTMLElement>(".mobile-work-badge");
+  assert.equal(badge?.textContent, "Needs you·3", "the badge is part of the same button");
   assert.equal(work.querySelector(".mobile-work-badge-label")?.textContent, "Needs you");
+  assert.equal(work.querySelector(".mobile-work-badge-dot")?.getAttribute("aria-hidden"), "true");
   const count = work.querySelector(".mobile-work-badge-count");
-  assert.equal(count?.textContent, "· 3", "the count has its own span");
+  assert.equal(count?.textContent, "3", "the count has its own span");
   assert.ok(count.classList.contains("shrink-0") && !count.classList.contains("truncate"), "a long label truncates before the count does");
   assert.ok(work.querySelector(".mobile-work-badge-label").classList.contains("truncate"));
+  assert.equal(badge.style.minWidth, "calc(24px + 1ch + 2px)", "the pill never gets narrower than its padding and digits");
+  assert.ok(work.classList.contains("max-w-full") && work.classList.contains("overflow-hidden"), "Work is bounded to its row");
+  assert.ok(work.querySelector(".mobile-work-label").classList.contains("truncate"), "even Work can truncate once the badge is down to its count");
   const children = [...header.children];
   const actions = header.querySelector(".mobile-header-actions");
   assert.deepEqual(children.map((el) => el.className.split(" ")[0]), ["mobile-work", "mobile-header-actions"], "Work comes first, then the right-hand controls");
@@ -128,7 +133,7 @@ test("on a phone, the badge hides at zero while Search and the avatar keep their
   assert.equal(header.lastElementChild, header.querySelector(".mobile-header-actions"), "the right-hand controls stay last");
 
   await render(Sidebar, { wide: true }, rows);
-  assert.equal(header.querySelector(".mobile-work-badge-count")?.textContent, "· 3");
+  assert.equal(header.querySelector(".mobile-work-badge-count")?.textContent, "3");
   assert.equal(header.lastElementChild, header.querySelector(".mobile-header-actions"), "a count does not push Search or the avatar");
 });
 
@@ -196,6 +201,7 @@ test("on a phone, Needs attention never covers the first Bot: below waits at the
   await measure();
   assert.equal(pill()?.getAttribute("data-direction"), "below", "a waiting Bot further down is offered");
   assert.equal(list.querySelector(".mobile-attention"), null, "the button is not part of the scrolling list");
+  assert.equal(list.nextElementSibling, pill(), "below comes after the list in focus order, before the toolbar");
 
   waiting.getBoundingClientRect = rect(-200, -128);
   await measure();
@@ -203,6 +209,7 @@ test("on a phone, Needs attention never covers the first Bot: below waits at the
   scrollTop = 300;
   await measure();
   assert.equal(pill()?.getAttribute("data-direction"), "above", "once scrolled past it, the button points back up");
+  assert.equal(pill().nextElementSibling, list, "above comes before the list in focus order");
 
   waiting.getBoundingClientRect = rect(200, 272);
   await measure();
@@ -245,7 +252,13 @@ test("phone header CSS: one 72px row that wraps, 44px targets, and no fixed clea
   assert.match(header, /height:\s*auto/);
   assert.match(header, /padding:\s*14px 16px;/, "14 + 44 + 14 = 72px for one row");
   assert.match(rule(mobile, ".mobile-home .mobile-header-actions"), /margin-inline-start:\s*auto/, "Search and the avatar stay on the right");
-  assert.match(rule(mobile, ".mobile-home .mobile-work"), /flex:\s*1 1 auto/, "Work takes the free width, so the badge sits beside Search");
+  const work = rule(mobile, ".mobile-home .mobile-work");
+  assert.match(work, /flex:\s*1 1 10em;/, "Work asks for the same width whatever the count, then takes the free width beside Search");
+  assert.doesNotMatch(work, /flex:\s*1 1 auto/, "a content-sized Work would wrap the header when a count appears");
+  assert.match(work, /max-width:\s*100%/);
+  assert.match(work, /overflow:\s*hidden/, "Work never overflows its row");
+  assert.match(work, /container:\s*mobile-work\s*\/\s*inline-size/);
+  assert.match(mobile, /@container mobile-work \(max-width:\s*14em\)\s*\{\s*\.mobile-work-badge-label,\s*\.mobile-work-badge-dot\s*\{\s*display:\s*none;/, "a narrow Work keeps the count and drops the label");
   for (const [name, css] of [["mobile.css", mobile], ["threebot.css", threebot]]) {
     assert.match(rule(css, ".mobile-home .bot-list"), /padding:\s*var\(--mobile-header-height,\s*72px\)\s+0\s+12px/, `${name}: the list clears the measured header`);
     assert.doesNotMatch(css, /\.mobile-home \.sidebar-header\s*\{[^}]*height:\s*\d+px/, `${name}: no fixed header height`);
