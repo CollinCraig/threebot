@@ -187,3 +187,66 @@ test("aborting signal while AudioContext.resume() is pending closes mic, context
     }
   }
 });
+
+test("socket closing while AudioContext.resume() is pending settles inactive and fires onEnd once", async () => {
+  let socket!: FakeWebSocket;
+  let resolveResume!: () => void;
+  const resumePromise = new Promise<void>((resolve) => { resolveResume = resolve; });
+  let endCalls = 0;
+  const errors: string[] = [];
+
+  class FakeWebSocket {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    readyState = 1;
+    onopen: (() => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: ((event: { code: number }) => void) | null = null;
+    constructor() { socket = this; }
+    send() {}
+    close() { this.readyState = 3; }
+  }
+  class FakeAudioContext {
+    state = "suspended";
+    sampleRate = 24_000;
+    destination = {};
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createScriptProcessor() { return { connect() {}, disconnect() {}, onaudioprocess: null }; }
+    resume() { return resumePromise; }
+    async close() {}
+  }
+
+  const globals = {
+    navigator: { mediaDevices: { async getUserMedia() { return { getTracks: () => [{ stop() {} }] }; } } },
+    window: { AudioContext: FakeAudioContext },
+    location: { protocol: "http:", host: "gateway.invalid" },
+    WebSocket: FakeWebSocket,
+  };
+  const originals = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+
+  try {
+    const pending = startLiveDictation({
+      lang: "en-US",
+      onText() {},
+      onError: (msg: string) => errors.push(msg),
+      onLimit() {},
+      onEnd: () => { endCalls += 1; },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    socket.readyState = 3;
+    socket.onclose?.({ code: 1006 });
+    resolveResume();
+    const session = await pending;
+    assert.equal(session.active, false, "already-closed live session reports inactive");
+    assert.equal(endCalls, 1, "onEnd fires exactly once");
+    assert.equal(errors.length, 1);
+  } finally {
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

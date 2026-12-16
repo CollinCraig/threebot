@@ -127,11 +127,17 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   const startToken = useRef(0);
   const startingToken = useRef<number | null>(null);
   const startAbort = useRef<AbortController | null>(null);
+  const pendingDraftUnsub = useRef<(() => void) | null>(null);
   const inVoiceChatRef = useRef(inVoiceChat);
   inVoiceChatRef.current = inVoiceChat;
   const isSessionCurrent = (token: number) => mounted.current && !inVoiceChatRef.current && startToken.current === token;
   const cancelDictation = useCallback((reason: DictationEndReason) => {
     startToken.current += 1;
+    if (pendingDraftUnsub.current) {
+      const unsub = pendingDraftUnsub.current;
+      pendingDraftUnsub.current = null;
+      unsub();
+    }
     if (startAbort.current) {
       const controller = startAbort.current;
       startAbort.current = null;
@@ -328,9 +334,11 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
         cancelDictation("draft-changed");
       }
     });
+    pendingDraftUnsub.current = unsubscribePending;
     try {
       await startDictation(sessionToken, abortController.signal);
     } finally {
+      if (pendingDraftUnsub.current === unsubscribePending) pendingDraftUnsub.current = null;
       unsubscribePending();
       if (startAbort.current === abortController) startAbort.current = null;
       if (startingToken.current === sessionToken) {
@@ -442,6 +450,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     const baseText = target.getSnapshot().text;
     let written = baseText;
     let hadText = false;
+    let sessionEnded = false;
     let endReason: DictationEndReason = "user-stop";
     const startedAt = Date.now();
     let session: LiveDictation | null = null;
@@ -470,6 +479,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
         },
         onLimit: () => { if (isSessionCurrent(sessionToken)) toast("Dictation stopped after 5 minutes."); },
         onEnd: () => {
+          sessionEnded = true;
           logDictation("end", { engine, lang: currentLang, reason: endReason, durationMs: Math.max(0, Date.now() - startedAt), restartCount: 0, hadText });
           if (activeRec.current === handle) activeRec.current = null;
           if (mounted.current) { setListening(false); setTranscribing(false); }
@@ -482,6 +492,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
       return toast(`Could not start voice input: ${e?.message || e}`);
     }
     if (!isSessionCurrent(sessionToken)) { endReason = "unmount"; session.cancel(); return; }
+    if (sessionEnded || session.active === false) return;
     logDictation("start", { engine, lang: currentLang });
     activeRec.current = handle;
     setListening(true);

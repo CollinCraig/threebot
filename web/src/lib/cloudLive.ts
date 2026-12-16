@@ -51,7 +51,7 @@ export function liveTranscript() {
   };
 }
 
-export type LiveDictation = { stop: () => void; cancel: () => void };
+export type LiveDictation = { stop: () => void; cancel: () => void; readonly active?: boolean };
 
 export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd, signal }: {
   lang: string;
@@ -61,7 +61,7 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
   onEnd: () => void;
   signal?: AbortSignal;
 }): Promise<LiveDictation> {
-  const noop: LiveDictation = { stop() {}, cancel() {} };
+  const noop: LiveDictation = { stop() {}, cancel() {}, active: false };
   if (signal?.aborted) return noop;
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
   if (signal?.aborted) {
@@ -181,7 +181,15 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
     abortStartup();
     return noop;
   }
+  if (ended || socket.readyState === WebSocket.CLOSING || socket.readyState === WebSocket.CLOSED) {
+    end();
+    return noop;
+  }
   cleanupAbort();
 
-  return { stop, cancel };
+  return {
+    stop,
+    cancel,
+    get active() { return !ended && !cancelled; },
+  };
 }
