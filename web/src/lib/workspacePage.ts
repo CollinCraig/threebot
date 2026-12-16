@@ -24,10 +24,13 @@ export function injectBotPageHead(html: string, headPrefix: string): string {
   return `<!doctype html><html><head>${headPrefix}${body}`;
 }
 
-/** Add strict CSP and theme defaults without broadening a Page's sandbox permissions. */
-export function themedWorkspacePage(html: string, dark: boolean) {
+/**
+ * Add strict CSP and theme defaults without broadening a Page's sandbox permissions. `headScripts`
+ * (trusted host markup, such as the link bridge) goes after the CSP, so the policy covers it too.
+ */
+export function themedWorkspacePage(html: string, dark: boolean, headScripts = "") {
   const foreground = dark ? "#f5f5f5" : "#1c1c1c";
   const background = dark ? "#141414" : "#ffffff";
   const style = `<style id="bot-workspace-theme">:root{color-scheme:${dark ? "dark" : "light"};--background:${background};--foreground:${foreground};--primary:${foreground};--primary-foreground:${background};--border:${dark ? "#ffffff22" : "#00000022"}}html,body{background:${background}!important;color:${foreground};font-family:system-ui,sans-serif}body{margin:0 auto;padding:16px;box-sizing:border-box;max-width:760px;font-size:16px;line-height:1.5}button,input,select,textarea{font:inherit}button{border-radius:999px;padding:8px 16px}h1{font-size:28px;margin:0 0 20px}h2{font-size:24px}</style>`;
-  return injectBotPageHead(html, BOT_PAGE_CSP_META + style);
+  return injectBotPageHead(html, BOT_PAGE_CSP_META + style + headScripts);
 }
