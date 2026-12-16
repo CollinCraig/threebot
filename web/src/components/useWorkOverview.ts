@@ -3,7 +3,7 @@ import { api } from "../lib/api";
 import { threadKey, threadTarget } from "../lib/t3";
 import type { Machine, Subagent, ThreadShell } from "../lib/types";
 import { placeOf, threadGroupOf } from "../lib/threadGroups";
-import { botGroups, compareWork, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
+import { botGroups, compareWork, nextFailureExpiry, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
 import { planWorkWatch, type RemoteWork } from "../lib/workWatch";
 import { isWorkflowStep } from "../lib/workflowSteps";
 import { pendingCardFor, withPendingCard } from "../lib/t3Cards";
@@ -229,5 +229,14 @@ export function useWorkOverview(open: boolean): WorkRow[] {
       rows.push({ ...common, group: "needs", status: "Needs you", request: { kind: "linked" }, at: agent.updatedAt, startedAt: state.startedAt, endedAt: null });
     } else rows.push({ ...common, ...state });
   }
+  // An unseen failure leaves Needs you a day after it ended. Rebuild the rows then, so the sidebar's count
+  // and Work agree without a periodic timer.
+  const [, setExpired] = useState(0);
+  const expiry = nextFailureExpiry(rows);
+  useEffect(() => {
+    if (expiry === null) return;
+    const timer = setTimeout(() => setExpired((count) => count + 1), Math.min(Math.max(0, expiry - Date.now()) + 1_000, 2 ** 31 - 1));
+    return () => clearTimeout(timer);
+  }, [expiry]);
   return rows.sort(compareWork);
 }

@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { ArrowLeft, ChevronRight, FolderKanban, Map as MapIcon } from "lucide-react";
 import { botReferenceKey, openBotMap, openProjects, select, selectThread, useApp, useProjectsOn } from "../store";
 import { isSettled } from "../store/botsSlice";
-import { readThreadGroupsSetting } from "../store/threadsSlice";
+import { readThreadGroupsSetting, remoteShellStreaming } from "../store/threadsSlice";
 import { threadKey, threadTarget } from "../lib/t3";
 import type { Machine } from "../lib/types";
 import { groupedList, placeDifferences, placeOf } from "../lib/threadGroups";
@@ -86,19 +86,18 @@ function runTiming(row: WorkRow, now: number, t: TranslateFn, format: Formatters
   if (startedAt && endedAt) {
     const minutes = runMinutes(startedAt, endedAt);
     const zone = offsetChanged(startedAt, endedAt);
-    // Each time stays whole, with a break allowed after the dash and before the duration, so a long range
-    // wraps on a narrow screen (or in an indented group) instead of pushing into the status.
-    return <span data-work-timing className="min-w-0 tabular-nums">
+    // The range wraps like text, inside a date or time too, so even a two-date range in an indented group
+    // on a 320px screen stays out of the status column. Only the short duration keeps together.
+    return <span data-work-timing className="min-w-0 break-words tabular-nums">
       <span title={t("work.timing.rangeTitle", { start: fullTime(startedAt, format, zone), end: fullTime(endedAt, format, zone) })}>
-        <span className="whitespace-nowrap"><time dateTime={startedAt}>{clock(startedAt, format, now, zone)}</time>–</span><wbr />
-        <time dateTime={endedAt} className="whitespace-nowrap">{clock(endedAt, format, startedAt, zone)}</time>
+        <time dateTime={startedAt}>{clock(startedAt, format, now, zone)}</time>–<wbr /><time dateTime={endedAt}>{clock(endedAt, format, startedAt, zone)}</time>
       </span>
       {minutes !== null && <> <span className="whitespace-nowrap"><span aria-hidden="true">·</span> <time dateTime={isoDuration(minutes)} title={t("work.timing.ranFor", { duration: duration(minutes, t) })}>{duration(minutes, t)}</time></span></>}
     </span>;
   }
-  if (endedAt) return <time data-work-timing dateTime={endedAt} title={fullTime(endedAt, format)} className="whitespace-nowrap tabular-nums">{t("work.timing.ended", { time: clock(endedAt, format, now) })}</time>;
+  if (endedAt) return <time data-work-timing dateTime={endedAt} title={fullTime(endedAt, format)} className="min-w-0 break-words tabular-nums">{t("work.timing.ended", { time: clock(endedAt, format, now) })}</time>;
   if (!startedAt) return null;
-  return <time data-work-timing dateTime={startedAt} title={fullTime(startedAt, format)} className="whitespace-nowrap tabular-nums">{t("work.timing.started", { time: clock(startedAt, format, now) })}</time>;
+  return <time data-work-timing dateTime={startedAt} title={fullTime(startedAt, format)} className="min-w-0 break-words tabular-nums">{t("work.timing.started", { time: clock(startedAt, format, now) })}</time>;
 }
 
 /** What the row's right edge says under its status: how long a run has gone on, or when it ended. */
@@ -180,7 +179,7 @@ function IdleItem({ entry, now }: { entry: IdleBot; now: number }) {
   const format = useFormat();
   const { bot, lastActiveAt, lastStatus } = entry;
   const timing = lastActiveAt
-    ? <time data-work-timing dateTime={lastActiveAt} title={fullTime(lastActiveAt, format)} className="whitespace-nowrap tabular-nums">{t("work.idle.lastActive", { time: clock(lastActiveAt, format, now) })}</time>
+    ? <time data-work-timing dateTime={lastActiveAt} title={fullTime(lastActiveAt, format)} className="min-w-0 break-words tabular-nums">{t("work.idle.lastActive", { time: clock(lastActiveAt, format, now) })}</time>
     : <span data-work-timing>{t("work.idle.noActivity")}</span>;
   return <li className="min-w-0 border-b border-line last:border-b-0">
     <a href={`?${new URLSearchParams({ bot: botReferenceKey(bot) })}`} data-work-row data-idle-bot={bot.slug} className="flex min-h-14 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent" onClick={(event) => {
@@ -257,7 +256,8 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
   const idle = useMemo(() => {
     const local = machines.find((machine) => machine.local)?.environmentId;
     const environmentKey = (environmentId: string, threadId: string) => environmentId === local ? threadId : threadKey({ environmentId, threadId });
-    return idleBots(Object.values(bots), rows, now, (bot) => observableBot(bot, threads, machines, environmentKey));
+    // Stream liveness isn't store state: it is read again on each tick.
+    return idleBots(Object.values(bots), rows, now, (bot) => observableBot(bot, threads, machines, environmentKey, remoteShellStreaming));
   }, [bots, rows, now, threads, machines]);
   const count = (id: Filter) => id === "all" ? visible.length + idle.length : id === "idle" ? idle.length : visible.filter((row) => row.group === id).length;
   const shown = groups.filter(({ id }) => filter === "all" || filter === id);

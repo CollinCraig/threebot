@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Bot, Machine, ScheduledTask, Subagent, ThreadShell } from "../src/lib/types.ts";
-import { compareWork, idleBots, isoDuration, isRecentWork, needsYouCount, observableBot, recentWork, routineWorkRoots, runMinutes, sameLocalDay, workOwner, workRoots, workState, WORK_DAY, type WorkRow } from "../src/lib/workOverview.ts";
+import { compareWork, idleBots, isoDuration, isRecentWork, needsYouCount, nextFailureExpiry, observableBot, recentWork, routineWorkRoots, runMinutes, sameLocalDay, workOwner, workRoots, workState, WORK_DAY, type WorkRow } from "../src/lib/workOverview.ts";
 
 const at = "2026-11-28T12:00:00.000Z";
 const model = { instanceId: "fixture", model: "fixture" };
@@ -112,7 +112,10 @@ test("an active run carries when it started, from the activity run first, and no
   const base = { status: "running" as const, activeRunId: "r", latestRunRequestedAt: requested };
   assert.deepEqual(workState(shell("a", { ...base, latestRunStartedAt: started, activityRunStartedAt: activity })), { group: "working", status: "Working", at: activity, startedAt: activity, endedAt: null });
   assert.deepEqual(workState(shell("b", { ...base, latestRunStartedAt: started })), { group: "working", status: "Working", at: started, startedAt: started, endedAt: null });
-  assert.equal(workState(shell("c", base))?.startedAt, requested, "a queued run counts from its request");
+  // A request time includes the queue: it orders the row but is never the run's start.
+  const queued = workState(shell("c", base));
+  assert.equal(queued?.at, requested);
+  assert.equal(queued?.startedAt, null);
   // Sorting may fall back to the last message, but the shown start never guesses.
   const guessed = workState(shell("d", { status: "running", activeRunId: "r", latestUserMessageAt: at }));
   assert.equal(guessed?.at, at);
@@ -140,8 +143,11 @@ test("a finished run carries its start and end, across midnight, and degrades wi
   assert.equal(runMinutes(done?.startedAt, done?.endedAt), 30);
   assert.equal(sameLocalDay(started, started), true);
   assert.equal(sameLocalDay("2026-11-27T12:00:00.000Z", "2026-11-29T12:00:00.000Z"), false, "a range two days apart always shows both dates");
-  // Only a request time on an older shell: the run is counted from it.
-  assert.equal(workState(shell("requested", { status: "completed", latestRunId: "r", latestRunRequestedAt: started, latestRunCompletedAt: ended }))?.startedAt, started);
+  // Only a request time on an older shell: the wait in the queue is no part of the run.
+  const requested = workState(shell("requested", { status: "completed", latestRunId: "r", latestRunRequestedAt: "2026-11-28T09:00:00.000Z", latestRunCompletedAt: "2026-11-28T10:01:00.000Z" }));
+  assert.equal(requested?.startedAt, null);
+  assert.equal(runMinutes(requested?.startedAt, requested?.endedAt), null, "no 1h 1m from a 9:00 request");
+  assert.equal(workState(shell("asking-queued", { status: "running", activeRunId: "r", latestRunRequestedAt: started, pendingRuntimeRequest: { id: "q", kind: "user_input", blocking: true } }))?.startedAt, null);
   // Older shells say nothing of the start: the end alone is kept.
   const old = workState(shell("old", { status: "completed", latestRunId: "r", latestRunCompletedAt: ended }));
   assert.equal(old?.startedAt, null);
@@ -220,6 +226,11 @@ test("only Bots whose runs Work can see as they happen may be listed idle", () =
   assert.equal(seen({ environmentId: "attic", mainThreadId: "a-main" }), false, "reached only through T3's link");
   assert.equal(seen({ environmentId: "nas", mainThreadId: "n-main" }), false, "an asleep machine");
   assert.equal(seen({ environmentId: "gone", mainThreadId: "g-main" }), false, "an unknown machine");
+  // The machine still reads online, but its shell stream dropped: the stored shell is stale.
+  const studioBot = bot("b", { environmentId: "studio", mainThreadId: "s-main" });
+  assert.equal(observableBot(studioBot, threads, machines, key, (environmentId) => environmentId !== "studio"), false);
+  assert.equal(observableBot(studioBot, threads, machines, key, () => true), true);
+  assert.equal(observableBot(bot("here"), threads, machines, key, () => false), true, "this machine's Bots don't depend on a remote stream");
   const roaming = bot("roam", { environmentId: "attic", mainThreadId: "a-main" });
   assert.deepEqual(idleBots([roaming], [], Date.parse(at), (candidate) => observableBot(candidate, threads, machines, key)), []);
 });
@@ -252,4 +263,21 @@ test("an unseen failure leaves Needs you, and frees its Bot to be idle, on the p
   assert.deepEqual(idleBots([owner], [row], later).map((entry) => [entry.bot.slug, entry.lastActiveAt, entry.lastStatus]), [["owner", failedAt, "Failed"]]);
   const asking = { ...row, status: "Needs you", request: { kind: "inline", id: "q" } } as WorkRow;
   assert.equal(isRecentWork(asking, later), true, "a request waits however old it is");
+});
+
+test("the next unseen failure to leave Needs you is a day after the earliest one ended", () => {
+  const owner = bot("owner");
+  const row = (id: string, state: Partial<WorkRow>) => ({ id, title: id, bot: owner, inApp: true, startedAt: null, endedAt: null, ...state } as WorkRow);
+  const early = "2026-11-28T08:00:00.000Z";
+  const late = "2026-11-28T10:00:00.000Z";
+  assert.equal(nextFailureExpiry([]), null);
+  assert.equal(nextFailureExpiry([
+    row("ask", { group: "needs", status: "Needs you", request: { kind: "inline", id: "q" }, at: "2026-11-20T00:00:00.000Z" }),
+    row("busy", { group: "working", status: "Working", at: early }),
+    row("old", { group: "done", status: "Failed", at: "2026-11-20T00:00:00.000Z" }),
+  ]), null, "requests, running and finished rows never expire out of Needs you");
+  assert.equal(nextFailureExpiry([
+    row("late", { group: "needs", status: "Failed", request: null, at: late }),
+    row("early", { group: "needs", status: "Failed", request: null, at: early }),
+  ]), Date.parse(early) + WORK_DAY);
 });

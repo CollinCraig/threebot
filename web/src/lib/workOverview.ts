@@ -146,7 +146,7 @@ export function workState(thread: ThreadShell | undefined, agent?: Subagent, now
   const shellStatus = thread?.activityRunStatus ?? thread?.status;
   if (request && !thread.archivedAt) {
     // A request usually waits inside a run that is still going: its start says how long it has been at it.
-    const startedAt = shellStatus && active.has(shellStatus) ? runStart(thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? thread.latestRunRequestedAt) : null;
+    const startedAt = shellStatus && active.has(shellStatus) ? runStart(thread.activityRunStartedAt ?? thread.latestRunStartedAt) : null;
     return { group: "needs", status: "Needs you", request: { kind: "inline", id: request.id }, at: thread.updatedAt, startedAt, endedAt: null };
   }
 
@@ -157,9 +157,10 @@ export function workState(thread: ThreadShell | undefined, agent?: Subagent, now
   const status = ownRun ? shellStatus : agent?.status;
   if (!status || (!ownRun && agent?.remoteChild?.stoppedThere && active.has(status))) return;
   if (!thread?.archivedAt && (active.has(status) || (ownRun && thread.activeRunId))) {
-    const started = ownRun ? thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? thread.latestRunRequestedAt : agent?.startedAt;
-    // Sorting falls back to the last message; the shown start never guesses.
-    const at = ownRun ? started ?? thread.latestUserMessageAt : started;
+    // A request time includes the wait in the queue, so it orders the row (as the last message does) but
+    // is never shown as the start or counted in the run's time.
+    const started = ownRun ? thread.activityRunStartedAt ?? thread.latestRunStartedAt : agent?.startedAt;
+    const at = ownRun ? started ?? thread.latestRunRequestedAt ?? thread.latestUserMessageAt : started;
     return { group: "working", status: "Working", at: at ?? null, startedAt: runStart(started), endedAt: null };
   }
 
@@ -175,7 +176,7 @@ export function workState(thread: ThreadShell | undefined, agent?: Subagent, now
   // Only a recorded completion ends a run's range: an older shell's updatedAt or last message moves for
   // other reasons, so it orders the row but never measures the run.
   const endedAt = (ownRun ? thread.latestRunCompletedAt : agent?.completedAt) ?? null;
-  const timing = { startedAt: runStart(ownRun ? thread.latestRunStartedAt ?? thread.latestRunRequestedAt : agent?.startedAt, endedAt ?? at), endedAt: validTime(endedAt) ? endedAt : null };
+  const timing = { startedAt: runStart(ownRun ? thread.latestRunStartedAt : agent?.startedAt, endedAt ?? at), endedAt: validTime(endedAt) ? endedAt : null };
   const unseen = !thread?.lastVisitedAt || Date.parse(at) > Date.parse(thread.lastVisitedAt);
   if (ownRun && failed && unseen && !thread.archivedAt && Date.parse(at) >= now - WORK_DAY) return { group: "needs", status: "Failed", request: null, at, ...timing };
   return { group: "done", status: ownRun && failed ? "Failed" : outcome, at, ...timing };
@@ -186,6 +187,20 @@ const rank = (row: WorkState) => row.group === "needs" ? row.request ? 0 : 1 : r
 /** Requests first, then failures, then working and done; newest first within each. */
 export function compareWork(a: WorkState & { id: string }, b: WorkState & { id: string }) {
   return rank(a) - rank(b) || (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id);
+}
+
+/**
+ * When the earliest unseen failure in Needs you turns a day old and leaves it, or null when there is none.
+ * Work's rows are built at one moment; the overview rebuilds them then, so every count moves together.
+ */
+export function nextFailureExpiry(rows: readonly WorkState[]) {
+  let next: number | null = null;
+  for (const row of rows) {
+    if (row.group !== "needs" || row.request) continue;
+    const expiry = Date.parse(row.at) + WORK_DAY;
+    if (Number.isFinite(expiry) && (next === null || expiry < next)) next = expiry;
+  }
+  return next;
 }
 
 export function needsYouCount(rows: readonly WorkState[]) {
@@ -241,14 +256,15 @@ export function idleBots(bots: readonly Bot[], rows: readonly WorkRow[], now: nu
 
 /**
  * Whether Work can see a Bot's runs as they happen, so that having no row means it is idle: a Bot on this
- * machine, or on a directly paired one that is online and whose main thread's live shell is loaded. A Bot
+ * machine, or on a directly paired one that is online, streaming its shells, with the main thread's shell loaded. A Bot
  * reached only through T3's link (or a machine that is asleep) might be busy without Work knowing.
  */
-export function observableBot(bot: Bot, threads: Record<string, ThreadShell>, machines: readonly Machine[], environmentKey: (environmentId: string, threadId: string) => string) {
+export function observableBot(bot: Bot, threads: Record<string, ThreadShell>, machines: readonly Machine[], environmentKey: (environmentId: string, threadId: string) => string, streaming: (environmentId: string) => boolean = () => true) {
   const environmentId = remoteEnvironment(bot);
   const machine = environmentId ? machines.find((candidate) => candidate.environmentId === environmentId) : undefined;
   if (!environmentId || machine?.local) return true;
-  return machine?.route === "direct" && machine.status === "online" && !!bot.mainThreadId && !!threads[environmentKey(environmentId, bot.mainThreadId)];
+  // A machine can still read online while its shell stream is down: its stored shells are then stale.
+  return machine?.route === "direct" && machine.status === "online" && streaming(environmentId) && !!bot.mainThreadId && !!threads[environmentKey(environmentId, bot.mainThreadId)];
 }
 
 export function recentWork(thread: ThreadShell, now: number) {

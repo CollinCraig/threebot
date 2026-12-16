@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { after, afterEach, beforeEach, test } from "node:test";
+import { after, afterEach, beforeEach, mock, test } from "node:test";
 import { MessageChannel } from "node:worker_threads";
 import { Window } from "happy-dom";
 import { buildOnce, domWindow, entryChunk } from "./support.mts";
@@ -26,15 +26,17 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { WorkPage } from ${JSON.stringify(`${src}components/Work.tsx`)};
-      export { WorkRows } from ${JSON.stringify(`${src}components/useWorkOverview.ts`)};
+      export { WorkRows, useWorkOverview } from ${JSON.stringify(`${src}components/useWorkOverview.ts`)};
+      export { needsYouCount, WORK_DAY } from ${JSON.stringify(`${src}lib/workOverview.ts`)};
+      export { syncRemoteShells } from ${JSON.stringify(`${src}store/threadsSlice.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
-      export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined }],
+      export { t3, environmentT3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined }],
   ssr: { noExternal: true }, build: { ssr: "virtual:work-timing", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const dir = await mkdtemp(join(tmpdir(), "bot-work-timing-"));
 const file = join(dir, "entry.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, WorkPage, WorkRows, useApp, t3 } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, WorkPage, WorkRows, useWorkOverview, needsYouCount, WORK_DAY, syncRemoteShells, useApp, t3, environmentT3 } = await import(pathToFileURL(file).href);
 after(async () => { for (const c of channels) { c.port1.close(); c.port2.close(); } await window.happyDOM.close(); await rm(dir, { recursive: true, force: true }); });
 
 const NOW = Date.parse("2026-11-28T12:00:00.000Z");
@@ -196,11 +198,13 @@ test("All with only idle Bots lists them without saying there is nothing to show
 test("a long range can break after its dash instead of pushing into the status", async () => {
   await render(rows);
   const timing = item("Overnight").querySelector("[data-work-timing]");
-  assert.ok(!timing.classList.contains("whitespace-nowrap"), "the range as a whole may wrap");
-  assert.ok(timing.querySelector("wbr"), "a break opportunity after the dash");
+  assert.ok(timing.classList.contains("min-w-0") && timing.classList.contains("break-words"), "the range wraps like text inside its row");
+  assert.ok(timing.querySelector("wbr"), "a break opportunity right after the dash");
   const [start, end] = [...timing.querySelectorAll("time")];
-  assert.equal(text(start.closest(".whitespace-nowrap")), "Nov 27, 11:50 PM–", "the start and its dash stay together");
-  assert.ok(end.classList.contains("whitespace-nowrap"), "the end stays whole");
+  // Even "Nov 27, 11:50 PM" may wrap inside itself on a 320px screen in an indented group.
+  for (const time of [start, end]) assert.equal(time.closest(".whitespace-nowrap"), null, `${text(time)} is free to wrap`);
+  assert.equal(timing.querySelectorAll(".whitespace-nowrap").length, 1, "only the short duration keeps together");
+  for (const title of ["Halted", "Busy"]) assert.ok(!item(title).querySelector("[data-work-timing]").classList.contains("whitespace-nowrap"), `${title}'s single time wraps too`);
 });
 
 test("a range across a daylight saving change names each time zone", async () => {
@@ -220,12 +224,49 @@ test("a range across a daylight saving change names each time zone", async () =>
 });
 
 test("a Bot on a machine Work can't watch live is never called idle", async () => {
+  // The studio's shell stream is held as syncRemoteShells holds it; its liveness is switched by hand.
+  let streaming = true;
+  const studio = environmentT3("studio");
+  studio.call = async () => ({});
+  studio.stream = () => ({ cancel() {}, done: new Promise(() => {}), live: () => streaming });
   const machine = (environmentId: string, extra = {}) => ({ environmentId, label: environmentId, local: false, status: "online", lastSeenAt: null, t3Version: null, threebotVersion: null, laptop: false, route: "direct", paired: true, lastError: null, ...extra });
   const streamed = bot("streamed", { environmentId: "studio", mainThreadId: "s-main" });
   const linked = bot("linked", { environmentId: "attic", mainThreadId: "a-main" });
   const shellOf = (id: string) => ({ id, projectId: "p", title: id, status: "idle", latestRunId: null, activeRunId: null, pendingRuntimeRequest: null, lineage: { parentThreadId: null, rootThreadId: id, relationshipToParent: null }, createdAt: "2026-11-01", updatedAt: "2026-11-01", archivedAt: null });
   useApp.setState({ bots: { streamed, linked }, machines: [machine("here", { local: true, route: "local" }), machine("studio"), machine("attic", { route: "linked" })],
     threads: { "environment:studio:s-main": shellOf("s-main"), "environment:attic:a-main": shellOf("a-main") } });
-  await render([]);
-  assert.deepEqual([...document.querySelectorAll("[data-idle-bot]")].map((el) => el.getAttribute("data-idle-bot")), ["streamed"], "the linked-only Bot might be busy without Work knowing");
+  syncRemoteShells(useApp.getState().machines);
+  try {
+    await render([]);
+    assert.deepEqual([...document.querySelectorAll("[data-idle-bot]")].map((el) => el.getAttribute("data-idle-bot")), ["streamed"], "the linked-only Bot might be busy without Work knowing");
+    // The machine still reads online, but its stream dropped: its stored shell may be stale.
+    streaming = false;
+    await render([], NOW + 15_000);
+    assert.equal(document.querySelectorAll("[data-idle-bot]").length, 0);
+    streaming = true;
+    await render([], NOW + 30_000);
+    assert.deepEqual([...document.querySelectorAll("[data-idle-bot]")].map((el) => el.getAttribute("data-idle-bot")), ["streamed"], "back once it reconnects");
+  } finally {
+    syncRemoteShells([]);
+  }
+});
+
+test("the overview rebuilds its rows when an unseen failure turns a day old, so the sidebar count follows", async () => {
+  const failedAt = Date.parse("2026-11-28T12:00:00.000Z");
+  const failed = { id: "lab-main", projectId: "lab", title: "Main", status: "failed", latestRunId: "r", activeRunId: null, latestRunStartedAt: new Date(failedAt - 60_000).toISOString(), latestRunCompletedAt: new Date(failedAt).toISOString(),
+    pendingRuntimeRequest: null, latestVisibleMessage: null, latestUserMessageAt: null, lastVisitedAt: null, modelSelection: { instanceId: "x", model: "x" }, runtimeMode: "auto",
+    lineage: { parentThreadId: null, rootThreadId: "lab-main", relationshipToParent: null }, createdAt: "2026-11-01", updatedAt: new Date(failedAt).toISOString(), archivedAt: null };
+  useApp.setState({ bots: { lab }, connection: "closed", threads: { "lab-main": failed } });
+  const Probe = () => h("output", null, String(needsYouCount(useWorkOverview(false))));
+  mock.timers.enable({ apis: ["setTimeout", "Date"], now: failedAt + WORK_DAY - 60_000 });
+  try {
+    await act(async () => root.render(h(Probe)));
+    assert.equal(text(host), "1", "a minute before the cutoff the failure still waits on the user");
+    await act(async () => { mock.timers.tick(30_000); });
+    assert.equal(text(host), "1");
+    await act(async () => { mock.timers.tick(31_000); });
+    assert.equal(text(host), "0", "one timer at the cutoff rebuilds the rows, without the user opening Work");
+  } finally {
+    mock.timers.reset();
+  }
 });
