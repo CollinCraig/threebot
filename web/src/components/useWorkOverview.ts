@@ -226,7 +226,7 @@ export function useWorkOverview(open: boolean): WorkRow[] {
     const inApp = !child || !!shell || route === "linked" || route === "direct";
     const common = { id, bot, title: shell?.title || agent?.title || thread?.title || "Untitled thread", inApp, threadGroup: threadGroupOf(shell, groupMachines), place: placeOf(shell) };
     if (route === "linked" && state.group === "working" && linkedRequests[id] && agent) {
-      rows.push({ ...common, group: "needs", status: "Needs you", request: { kind: "linked" }, at: agent.updatedAt });
+      rows.push({ ...common, group: "needs", status: "Needs you", request: { kind: "linked" }, at: agent.updatedAt, startedAt: state.startedAt, endedAt: null });
     } else rows.push({ ...common, ...state });
   }
   return rows.sort(compareWork);

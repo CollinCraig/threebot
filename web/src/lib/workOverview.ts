@@ -5,8 +5,9 @@ import type { Bot, ScheduledTask, Subagent, ThreadGroup, ThreadShell } from "./t
 export const WORK_DAY = 24 * 60 * 60 * 1_000;
 
 const active = new Set(["pending", "preparing", "queued", "starting", "running", "waiting"]);
-const terminal: Record<string, "Completed" | "Failed" | "Cancelled" | undefined> = {
-  completed: "Completed", failed: "Failed", cancelled: "Cancelled", interrupted: "Cancelled", rolled_back: "Cancelled",
+/** A run that was interrupted, cancelled or rolled back stopped before it finished: neither Completed nor Failed. */
+const terminal: Record<string, "Completed" | "Failed" | "Stopped" | undefined> = {
+  completed: "Completed", failed: "Failed", cancelled: "Stopped", interrupted: "Stopped", rolled_back: "Stopped",
 };
 
 export type RoutineOrigin = { taskId: string; runId: string };
@@ -93,12 +94,29 @@ export function workOwner(id: string, ancestry: WorkAncestry, roots: Map<string,
   });
 }
 
-export type WorkState =
+/**
+ * When the row's run started and, once it is over, when it ended. Either is null when T3 didn't say
+ * (older shells omit a run's start). `endedAt` is null while the run is still going.
+ */
+export type WorkTiming = { startedAt: string | null; endedAt: string | null };
+
+export type WorkState = (
   | { group: "needs"; status: "Needs you"; request: { kind: "inline"; id: string } | { kind: "linked" }; at: string }
   /** A run that failed or hit an error since the user last opened the thread, within the last day. */
   | { group: "needs"; status: "Failed"; request: null; at: string }
   | { group: "working"; status: "Working"; at: string | null }
-  | { group: "done"; status: "Completed" | "Failed" | "Cancelled"; at: string };
+  /** Stopped: the run was interrupted, cancelled or rolled back before it finished. */
+  | { group: "done"; status: "Completed" | "Failed" | "Stopped"; at: string }
+) & WorkTiming;
+
+/** Every status a Work row or an idle Bot can show. */
+export type WorkStatus = WorkState["status"] | "Idle";
+
+const validTime = (value: string | null | undefined): value is string => !!value && Number.isFinite(Date.parse(value));
+
+/** A start is only kept when it is a real time no later than the end, so a range never runs backwards. */
+const runStart = (startedAt: string | null | undefined, endedAt?: string | null) =>
+  validTime(startedAt) && (!validTime(endedAt) || Date.parse(startedAt) <= Date.parse(endedAt)) ? startedAt : null;
 
 export type WorkRow = {
   id: string; title: string; bot: Bot; inApp: boolean;
@@ -109,10 +127,14 @@ export type WorkRow = {
 
 export function workState(thread: ThreadShell | undefined, agent?: Subagent, now = Date.now()): WorkState | undefined {
   const request = thread?.pendingRuntimeRequest;
-  if (request && !thread.archivedAt) return { group: "needs", status: "Needs you", request: { kind: "inline", id: request.id }, at: thread.updatedAt };
-
   // Native subagents can have a chat shell without a run. Their parent records the outcome.
   const shellStatus = thread?.activityRunStatus ?? thread?.status;
+  if (request && !thread.archivedAt) {
+    // A request usually waits inside a run that is still going: its start says how long it has been at it.
+    const startedAt = shellStatus && active.has(shellStatus) ? runStart(thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? thread.latestRunRequestedAt) : null;
+    return { group: "needs", status: "Needs you", request: { kind: "inline", id: request.id }, at: thread.updatedAt, startedAt, endedAt: null };
+  }
+
   const shellAt = shellStatus && active.has(shellStatus) ? thread?.activityRunStartedAt ?? thread?.latestRunStartedAt ?? thread?.latestRunRequestedAt
     : thread?.latestRunCompletedAt ?? thread?.latestRunStartedAt ?? thread?.latestRunRequestedAt;
   const newerAgent = agent && !agent.remoteChild && thread && agent.updatedAt > (shellAt ?? thread.updatedAt);
@@ -120,10 +142,10 @@ export function workState(thread: ThreadShell | undefined, agent?: Subagent, now
   const status = ownRun ? shellStatus : agent?.status;
   if (!status || (!ownRun && agent?.remoteChild?.stoppedThere && active.has(status))) return;
   if (!thread?.archivedAt && (active.has(status) || (ownRun && thread.activeRunId))) {
-    const at = ownRun
-      ? thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? thread.latestRunRequestedAt ?? thread.latestUserMessageAt
-      : agent?.startedAt;
-    return { group: "working", status: "Working", at: at ?? null };
+    const started = ownRun ? thread.activityRunStartedAt ?? thread.latestRunStartedAt ?? thread.latestRunRequestedAt : agent?.startedAt;
+    // Sorting falls back to the last message; the shown start never guesses.
+    const at = ownRun ? started ?? thread.latestUserMessageAt : started;
+    return { group: "working", status: "Working", at: at ?? null, startedAt: runStart(started), endedAt: null };
   }
 
   const at = ownRun
@@ -135,9 +157,10 @@ export function workState(thread: ThreadShell | undefined, agent?: Subagent, now
   if (!outcome || !at || !Number.isFinite(Date.parse(at))) return;
   // Same rule as the coral dot: a failure waits on the user until they open the thread.
   const failed = outcome === "Failed" || !!thread?.lastErrorClass;
+  const timing = { startedAt: runStart(ownRun ? thread.latestRunStartedAt ?? thread.latestRunRequestedAt : agent?.startedAt, at), endedAt: at };
   const unseen = !thread?.lastVisitedAt || Date.parse(at) > Date.parse(thread.lastVisitedAt);
-  if (ownRun && failed && unseen && !thread.archivedAt && Date.parse(at) >= now - WORK_DAY) return { group: "needs", status: "Failed", request: null, at };
-  return { group: "done", status: ownRun && failed ? "Failed" : outcome, at };
+  if (ownRun && failed && unseen && !thread.archivedAt && Date.parse(at) >= now - WORK_DAY) return { group: "needs", status: "Failed", request: null, at, ...timing };
+  return { group: "done", status: ownRun && failed ? "Failed" : outcome, at, ...timing };
 }
 
 const rank = (row: WorkState) => row.group === "needs" ? row.request ? 0 : 1 : row.group === "working" ? 2 : 3;
@@ -151,9 +174,51 @@ export function needsYouCount(rows: readonly WorkState[]) {
   return rows.reduce((count, row) => count + (row.group === "needs" ? 1 : 0), 0);
 }
 
+/** Whole minutes a run took (or has taken by `end`), or null when either time is missing or unreadable. */
+export function runMinutes(startedAt: string | null | undefined, end: string | number | null | undefined): number | null {
+  if (!validTime(startedAt) || end === null || end === undefined) return null;
+  const stop = typeof end === "number" ? end : Date.parse(end);
+  return Number.isFinite(stop) ? Math.max(0, Math.floor((stop - Date.parse(startedAt)) / 60_000)) : null;
+}
+
+/** A duration in minutes as an HTML `<time>` value. */
+export const isoDuration = (minutes: number) => minutes >= 60 ? `PT${Math.floor(minutes / 60)}H${minutes % 60}M` : `PT${minutes}M`;
+
+/** Whether two instants fall on the same day in the browser's time zone. */
+export const sameLocalDay = (a: string | number, b: string | number) => new Date(a).toDateString() === new Date(b).toDateString();
+
+/** Done rows older than this leave Work; a Bot with nothing newer is idle. */
+export const isRecentWork = (row: WorkState, now: number) => row.group !== "done" || Date.parse(row.at) >= now - WORK_DAY;
+
+export type IdleBot = {
+  bot: Bot;
+  /** When its latest run, of any age, ended (or started, if T3 gave no end); null when Work knows of none. */
+  lastActiveAt: string | null;
+  /** How that latest run ended, when there was one. */
+  lastStatus: "Completed" | "Failed" | "Stopped" | null;
+};
+
+/**
+ * The Bots Work has nothing current for: no request, failure or run going, and nothing finished in the
+ * last day. Hidden Bots stay out. Most recently active first; never active last, by name.
+ */
+export function idleBots(bots: readonly Bot[], rows: readonly WorkRow[], now: number, key: (bot: Bot) => string = (bot) => bot.slug): IdleBot[] {
+  const busy = new Set<string>();
+  const latest = new Map<string, { at: string; status: IdleBot["lastStatus"] }>();
+  for (const row of rows) {
+    const id = key(row.bot);
+    if (isRecentWork(row, now)) busy.add(id);
+    const at = row.endedAt ?? row.at;
+    if (row.group === "done" && validTime(at) && (latest.get(id)?.at ?? "") < at) latest.set(id, { at, status: row.status });
+  }
+  return bots.filter((bot) => !bot.hidden && !busy.has(key(bot)))
+    .map((bot) => ({ bot, lastActiveAt: latest.get(key(bot))?.at ?? null, lastStatus: latest.get(key(bot))?.status ?? null }))
+    .sort((a, b) => (b.lastActiveAt ?? "").localeCompare(a.lastActiveAt ?? "") || a.bot.name.localeCompare(b.bot.name) || a.bot.slug.localeCompare(b.bot.slug));
+}
+
 export function recentWork(thread: ThreadShell, now: number) {
   const state = workState(thread, undefined, now);
-  return state && (state.group !== "done" || Date.parse(state.at) >= now - WORK_DAY) ? state : undefined;
+  return state && isRecentWork(state, now) ? state : undefined;
 }
 
 /** A routine may have finished before its children, including delegates on another machine. */

@@ -2359,6 +2359,16 @@ export const en = {
   "botThreads.openTitle": "Open {title} in T3 Code. Long-press or right-click to open it here.",
   "work.groupAria": "Group {name}",
   "work.filterAria": "Show",
+  "work.timing.started": "Started {time}",
+  "work.timing.ended": "Ended {time}",
+  "work.timing.runningFor": "Running for {duration}",
+  "work.timing.ranFor": "Ran for {duration}",
+  "work.timing.rangeTitle": "{start} to {end}",
+  "work.idle.lastActive": "Last active {time}",
+  "work.idle.noActivity": "No recent activity",
+  "work.idle.lastFailed": "Last run failed",
+  "work.idle.lastStopped": "Last run stopped",
+  "work.idle.empty": "No idle Bots.",
 
   // ── push ────────────────────────────────────────────────────────────────────
   "push.bot.finished": "Finished",

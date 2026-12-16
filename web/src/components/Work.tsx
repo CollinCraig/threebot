@@ -1,43 +1,110 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { ArrowLeft, ChevronRight, FolderKanban, Map as MapIcon } from "lucide-react";
-import { botReferenceKey, openBotMap, openProjects, selectThread, useApp, useProjectsOn } from "../store";
+import { botReferenceKey, openBotMap, openProjects, select, selectThread, useApp, useProjectsOn } from "../store";
 import { isSettled } from "../store/botsSlice";
 import { readThreadGroupsSetting } from "../store/threadsSlice";
 import { threadTarget } from "../lib/t3";
 import { groupedList, placeDifferences, placeOf } from "../lib/threadGroups";
 import type { ThreadGroup } from "../lib/types";
-import { WORK_DAY, type WorkRow, type WorkState } from "../lib/workOverview";
+import { idleBots, isoDuration, isRecentWork, runMinutes, sameLocalDay, type IdleBot, type WorkRow, type WorkStatus } from "../lib/workOverview";
 import { Avatar } from "./Avatar";
 import { useWorkRows } from "./useWorkOverview";
 import { PendingThreadCards } from "./RunControls";
 import { ThreadGroupHeading, ThreadPlaceDetail } from "./ThreadGroupHeading";
 import { followBoard, isOpenTask, timeAgo, useBoard } from "../lib/projects";
-import { useFormat, useT, type MessageKey, type TranslateFn } from "../i18n";
+import { useFormat, useT, type Formatters, type MessageKey, type TranslateFn } from "../i18n";
 
 const groups = [
   { id: "needs", labelKey: "nav.needsYou" },
   { id: "working", labelKey: "common.working" },
   { id: "done", labelKey: "common.done" },
 ] as const satisfies ReadonlyArray<{ id: "needs" | "working" | "done"; labelKey: MessageKey }>;
-type Filter = "all" | (typeof groups)[number]["id"];
-const filters: { id: Filter; labelKey: MessageKey }[] = [{ id: "all", labelKey: "common.all" }, ...groups];
+type Filter = "all" | (typeof groups)[number]["id"] | "idle";
+const filters: { id: Filter; labelKey: MessageKey }[] = [{ id: "all", labelKey: "common.all" }, ...groups, { id: "idle", labelKey: "common.idle" }];
 const step = (key: string) => key === "j" || key === "ArrowDown" ? 1 : key === "k" || key === "ArrowUp" ? -1 : 0;
 
-const STATUS_KEY: Record<WorkState["status"], MessageKey> = {
+const STATUS_KEY: Record<WorkStatus, MessageKey> = {
   "Needs you": "nav.needsYou",
   Failed: "common.failed",
   Working: "common.working",
   Completed: "common.completed",
-  Cancelled: "common.cancelled",
+  Stopped: "common.stopped",
+  Idle: "common.idle",
+};
+const STATUS_TONE: Record<WorkStatus, string> = {
+  "Needs you": "text-attention",
+  Failed: "text-danger",
+  Working: "text-accent",
+  Completed: "text-success",
+  Stopped: "text-muted",
+  Idle: "text-muted",
 };
 
-function elapsed(at: string, now: number, t: TranslateFn) {
-  const minutes = Math.max(0, Math.floor((now - Date.parse(at)) / 60_000));
-  if (!Number.isFinite(minutes)) return null;
+function duration(minutes: number, t: TranslateFn) {
   if (minutes === 0) return t("work.elapsed.underMinute");
   const hours = Math.floor(minutes / 60);
   return hours ? t("work.elapsed.hoursMinutes", { hours, minutes: minutes % 60 }) : t("work.elapsed.minutes", { minutes });
+}
+
+/** The time of day, with the short date when it isn't on `day` (today, or the run's start). */
+const clock = (at: string, format: Formatters, day: string | number) => sameLocalDay(at, day)
+  ? format.formatTime(at, { hour: "numeric", minute: "2-digit" })
+  : format.formatDate(at, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const fullTime = (at: string, format: Formatters) => format.formatDate(at, { dateStyle: "full", timeStyle: "short" });
+
+/** The status word with its colour, and a dot that pulses while the run is going. */
+function StatusBadge({ status }: { status: WorkStatus }) {
+  const t = useT();
+  return <span data-work-status={status} className={clsx("inline-flex items-center gap-1.5 whitespace-nowrap", STATUS_TONE[status])}>
+    <span aria-hidden="true" className={clsx("size-1.5 shrink-0 rounded-full bg-current", status === "Working" && "motion-safe:animate-pulse")} />
+    {t(STATUS_KEY[status])}
+  </span>;
+}
+
+/**
+ * When the run started and, once over, when it stopped and how long it took: "Started 2:14 PM" while it
+ * runs, "2:14 PM–2:40 PM · 26m" after. Older shells without a start show only when it ended.
+ */
+function runTiming(row: WorkRow, now: number, t: TranslateFn, format: Formatters): ReactNode {
+  const startedAt = row.startedAt ?? null;
+  const endedAt = row.endedAt ?? null;
+  if (endedAt && row.status !== "Needs you" && row.status !== "Working") {
+    if (!startedAt) return <time data-work-timing dateTime={endedAt} title={fullTime(endedAt, format)} className="whitespace-nowrap tabular-nums">{t("work.timing.ended", { time: clock(endedAt, format, now) })}</time>;
+    const minutes = runMinutes(startedAt, endedAt);
+    // The range and its duration each stay whole; on a narrow screen the duration wraps below.
+    return <span data-work-timing className="min-w-0 tabular-nums">
+      <span className="whitespace-nowrap" title={t("work.timing.rangeTitle", { start: fullTime(startedAt, format), end: fullTime(endedAt, format) })}>
+        <time dateTime={startedAt}>{clock(startedAt, format, now)}</time>–<time dateTime={endedAt}>{clock(endedAt, format, startedAt)}</time>
+      </span>
+      {minutes !== null && <> <span className="whitespace-nowrap"><span aria-hidden="true">·</span> <time dateTime={isoDuration(minutes)} title={t("work.timing.ranFor", { duration: duration(minutes, t) })}>{duration(minutes, t)}</time></span></>}
+    </span>;
+  }
+  if (!startedAt || endedAt) return null;
+  return <time data-work-timing dateTime={startedAt} title={fullTime(startedAt, format)} className="whitespace-nowrap tabular-nums">{t("work.timing.started", { time: clock(startedAt, format, now) })}</time>;
+}
+
+/** What the row's right edge says under its status: how long a run has gone on, or when it ended. */
+function RunAge({ row, now }: { row: WorkRow; now: number }) {
+  const t = useT();
+  const format = useFormat();
+  if (row.group === "working") {
+    const minutes = runMinutes(row.startedAt ?? row.at, now);
+    if (minutes === null) return null;
+    const label = duration(minutes, t);
+    return <time dateTime={isoDuration(minutes)} title={t("work.timing.runningFor", { duration: label })} className="tabular-nums text-muted">{label}</time>;
+  }
+  if (row.group !== "done" && row.status !== "Failed") return null;
+  return <time dateTime={row.at} title={fullTime(row.at, format)} className="tabular-nums text-muted">{timeAgo(row.at, now, t, format)}</time>;
+}
+
+/** The muted line under a row's title: its Bot, where it runs, and its timing. Wraps on narrow screens. */
+function RowDetail({ name, place, timing }: { name: string; place?: ReactNode; timing?: ReactNode }) {
+  return <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] leading-[18px] text-muted">
+    <span className="max-w-full truncate">{name}</span>
+    {place}
+    {timing && <><span aria-hidden="true">·</span>{timing}</>}
+  </span>;
 }
 
 /** A T3 thread group's rows in one section. Each row shows only what differs from its siblings. */
@@ -58,13 +125,12 @@ function WorkGroup({ group, rows, now }: { group: ThreadGroup; rows: WorkRow[]; 
 function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: ReactNode }) {
   const t = useT();
   const format = useFormat();
-  const { bot, id, title, status, at } = row;
+  const { bot, id, title, status } = row;
   const target = threadTarget(id);
   const route = new URLSearchParams({ bot: botReferenceKey(bot), thread: target.threadId });
   if (target.environmentId) route.set("environment", target.environmentId);
   const threadLink = `/api/thread-link?environmentId=${encodeURIComponent(target.environmentId ?? "")}&threadId=${encodeURIComponent(target.threadId)}`;
   const href = row.inApp ? `?${route}` : threadLink;
-  const detail = row.group === "working" && at ? elapsed(at, now, t) : row.group === "done" || row.status === "Failed" ? timeAgo(row.at, now, t, format) : null;
   return <li className="min-w-0 border-b border-line last:border-b-0">
     <a href={href} target={row.inApp ? undefined : "_blank"} rel={row.inApp ? undefined : "noreferrer"} data-work-row className="flex min-h-14 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent" onClick={(event) => {
       if (row.inApp && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
@@ -75,13 +141,11 @@ function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: Reac
       <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={32} />
       <span className="min-w-0 flex-1">
         <span className="block break-words text-[14px] leading-5">{title}</span>
-        {place
-          ? <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] leading-[18px] text-muted"><span className="max-w-full truncate">{bot.name}</span>{place}</span>
-          : <span className="block truncate text-[12.5px] leading-[18px] text-muted">{bot.name}</span>}
+        <RowDetail name={bot.name} place={place} timing={runTiming(row, now, t, format)} />
       </span>
       <span className="flex shrink-0 flex-col items-end text-[12px]">
-        <span className={clsx(status === "Needs you" ? "text-attention" : status === "Failed" ? "text-danger" : status === "Completed" ? "text-success" : "text-muted")}>{t(STATUS_KEY[status])}</span>
-        {detail && <time dateTime={at ?? undefined} className="tabular-nums text-muted">{detail}</time>}
+        <StatusBadge status={status} />
+        <RunAge row={row} now={now} />
       </span>
       <ChevronRight size={15} aria-hidden="true" className="shrink-0 text-muted" />
     </a>
@@ -89,6 +153,38 @@ function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: Reac
       ? <PendingThreadCards bot={bot} threadId={id} requestId={row.request.id} />
       : <a className="mx-3 mb-2 inline-flex min-h-10 items-center text-[13px] text-accent underline" target="_blank" rel="noreferrer"
           href={`${threadLink}&handoff=t3`}>{t("nav.workRespondInT3")}</a>)}
+  </li>;
+}
+
+/** A Bot with nothing current: when it was last at work, if Work knows, and how that run ended. */
+function IdleItem({ entry, now }: { entry: IdleBot; now: number }) {
+  const t = useT();
+  const format = useFormat();
+  const { bot, lastActiveAt, lastStatus } = entry;
+  const timing = lastActiveAt
+    ? <time data-work-timing dateTime={lastActiveAt} title={fullTime(lastActiveAt, format)} className="whitespace-nowrap tabular-nums">{t("work.idle.lastActive", { time: clock(lastActiveAt, format, now) })}</time>
+    : <span data-work-timing>{t("work.idle.noActivity")}</span>;
+  return <li className="min-w-0 border-b border-line last:border-b-0">
+    <a href={`?${new URLSearchParams({ bot: botReferenceKey(bot) })}`} data-work-row data-idle-bot={bot.slug} className="flex min-h-14 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent" onClick={(event) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      if (bot.mainThreadId) selectThread(bot, bot.mainThreadId);
+      else select(bot.slug);
+    }}>
+      <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={32} />
+      <span className="min-w-0 flex-1">
+        <span className="block break-words text-[14px] leading-5">{bot.name}</span>
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] leading-[18px] text-muted">
+          {timing}
+          {lastStatus === "Failed" || lastStatus === "Stopped" ? <><span aria-hidden="true">·</span><span className={STATUS_TONE[lastStatus]}>{t(lastStatus === "Failed" ? "work.idle.lastFailed" : "work.idle.lastStopped")}</span></> : null}
+        </span>
+      </span>
+      <span className="flex shrink-0 flex-col items-end text-[12px]">
+        <StatusBadge status="Idle" />
+        {lastActiveAt && <time dateTime={lastActiveAt} title={fullTime(lastActiveAt, format)} className="tabular-nums text-muted">{timeAgo(lastActiveAt, now, t, format)}</time>}
+      </span>
+      <ChevronRight size={15} aria-hidden="true" className="shrink-0 text-muted" />
+    </a>
   </li>;
 }
 
@@ -106,7 +202,8 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
   const t = useT();
   const rows = useWorkRows();
   const projectsOn = useProjectsOn();
-  const botCount = useApp(s => Object.values(s.bots).filter(bot => !bot.hidden).length);
+  const bots = useApp(s => s.bots);
+  const botCount = useMemo(() => Object.values(bots).filter(bot => !bot.hidden).length, [bots]);
   const [now, setNow] = useState(Date.now);
   const [filter, setFilter] = useState<Filter>("all");
   const list = useRef<HTMLDivElement>(null);
@@ -136,9 +233,11 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  const visible = rows.filter((row) => row.group !== "done" || Date.parse(row.at) >= now - WORK_DAY);
-  const count = (id: Filter) => id === "all" ? visible.length : visible.filter((row) => row.group === id).length;
+  const visible = rows.filter((row) => isRecentWork(row, now));
+  const idle = useMemo(() => idleBots(Object.values(bots), rows, now), [bots, rows, now]);
+  const count = (id: Filter) => id === "all" ? visible.length + idle.length : id === "idle" ? idle.length : visible.filter((row) => row.group === id).length;
   const shown = groups.filter(({ id }) => filter === "all" || filter === id);
+  const showIdle = (filter === "all" || filter === "idle") && idle.length > 0;
   return <div className="flex min-w-0 flex-1 flex-col">
     <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 sm:px-6">
       {onBack && <button className="grid size-10 place-items-center rounded-full hover:bg-hover" aria-label={t("common.back")} onClick={onBack}><ArrowLeft size={20} aria-hidden="true" /></button>}
@@ -158,7 +257,9 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
             {t(labelKey)} <span className="tabular-nums opacity-70">{count(id)}</span>
           </button>)}
         </div>
-        {!shown.some(({ id }) => count(id)) && <p className="px-1 text-[13.5px] text-muted">{filter === "needs" ? t("nav.needsYouSummary", { count: 0 }) : t("nav.workEmpty")}</p>}
+        {filter === "idle"
+          ? !idle.length && <p className="px-1 text-[13.5px] text-muted">{t("work.idle.empty")}</p>
+          : !shown.some(({ id }) => count(id)) && <p className="px-1 text-[13.5px] text-muted">{filter === "needs" ? t("nav.needsYouSummary", { count: 0 }) : t("nav.workEmpty")}</p>}
         {shown.map(({ id, labelKey }) => {
           const items = visible.filter((row) => row.group === id);
           if (!items.length) return null;
@@ -171,6 +272,12 @@ export function WorkPage({ onBack }: { onBack?: () => void }) {
             </ul>
           </section>;
         })}
+        {showIdle && <section aria-labelledby="work-idle" data-work-idle>
+          <h2 id="work-idle" className={clsx("mb-2 px-1 text-[13.5px] font-medium", filter !== "all" && "sr-only")}>{t("common.idle")}</h2>
+          <ul className="rounded-2xl border border-line bg-card p-1">
+            {idle.map((entry) => <IdleItem key={entry.bot.slug} entry={entry} now={now} />)}
+          </ul>
+        </section>}
       </div>
     </div>
   </div>;
