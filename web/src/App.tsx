@@ -263,7 +263,8 @@ function Shell() {
   const [importing, setImporting] = useState(false);
   const projectsOn = useProjectsOn();
   // Settings → Labs → Projects board off: the page (and links to it) lead home instead.
-  const page = useApp((s) => (s.page === "projects" && !projectsOn ? null : s.page));
+  const routedPage = useApp((s) => s.page);
+  const page = routedPage === "projects" && !projectsOn ? null : routedPage;
   const selectedRoom = useApp((s) => s.selectedRoom);
   const bot = selected ? bots[selected] ?? historicalBots[selected] : undefined;
   const activeThreadId = selectedThreadId ?? (bot ? botMainThreadKey(bot) : null);
@@ -273,9 +274,10 @@ function Shell() {
   useNavigationHistory(narrow);
   const shell = useEdgeNavigation(narrow);
 
+  // Also when Back returns to a Projects entry in the history after the board was switched off.
   useEffect(() => {
-    if (settings && !projectsOn && useApp.getState().page === "projects") useApp.setState({ page: null, projectItemId: null });
-  }, [settings, projectsOn]);
+    if (settings && !projectsOn && routedPage === "projects") useApp.setState({ page: null, projectItemId: null });
+  }, [settings, projectsOn, routedPage]);
 
   useEffect(() => {
     if (!narrow && !bot && !page && Object.keys(bots).length) {

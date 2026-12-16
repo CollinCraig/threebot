@@ -77,7 +77,7 @@ async function initialize() {
     if (!session.authenticated) return signedOut(session);
     const [config, settings, bots, historical] = await initialData();
     const needsT3Setup = config.needsT3Setup === true;
-    set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup, settings, bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
+    set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup, settings, settingsConfirmed: true, bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
     keepBoot({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, settings, bots, historical });
     openRoute(bots, historical);
     void loadRooms().catch(() => {});
@@ -105,7 +105,7 @@ async function confirmLaunch() {
     const revision = storeShared.botsRevision;
     const [config, settings, bots, historical] = await initialData();
     if (get().auth !== "ready") return;
-    set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup: config.needsT3Setup === true, settings });
+    set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup: config.needsT3Setup === true, settings, settingsConfirmed: true });
     if (revision === storeShared.botsRevision && !storeShared.pendingBotMutations) {
       set({ bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
       keepBoot({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, settings, bots, historical });
@@ -120,6 +120,17 @@ async function confirmLaunch() {
   } catch {
     // The gateway answered the session but not the rest: the copy stays, the socket keeps trying.
   }
+}
+
+let confirming: Promise<void> | null = null;
+/** A launch from the saved copy that couldn't reach the gateway reads the settings once it can. */
+function confirmSettings() {
+  if (get().settingsConfirmed || get().auth !== "ready") return Promise.resolve();
+  return confirming ??= api.settings().then((settings) => {
+    if (get().settingsConfirmed) return;
+    set({ settings, settingsConfirmed: true });
+    keepBoot({ botsRoot: get().botsRoot, executorUrl: get().executorUrl, settings, bots: Object.values(get().bots), historical: Object.values(get().historicalBots) });
+  }, () => {}).finally(() => { confirming = null; });
 }
 
 /**
@@ -211,7 +222,7 @@ function openShareRoute() {
 
 function openFromCopy(cachedBoot: CachedBoot) {
   storeShared.copied = true;
-  set({ botsRoot: cachedBoot.botsRoot, executorUrl: cachedBoot.executorUrl, settings: cachedBoot.settings, bots: Object.fromEntries(cachedBoot.bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(cachedBoot.historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
+  set({ botsRoot: cachedBoot.botsRoot, executorUrl: cachedBoot.executorUrl, settings: cachedBoot.settings, settingsConfirmed: false, bots: Object.fromEntries(cachedBoot.bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(cachedBoot.historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
   // The share waits for confirmLaunch: an expired session must keep it through sign-in.
   launchSearch = openRoute(cachedBoot.bots, cachedBoot.historical, { share: false }) ? null : location.search;
   void hydrateRooms();
@@ -292,6 +303,8 @@ function startRuntime() {
       live = true;
       failures = 0;
       set({ connection, offline: false });
+      // Back from offline: a launch from the saved copy hasn't heard from the gateway yet.
+      if (was) void confirmSettings();
       if (storeShared.copied && was) announce("Connected");
       return;
     }
@@ -327,6 +340,7 @@ function startRuntime() {
       announce("Connected");
     }
     wake();
+    void confirmSettings();
     void refreshBots();
     resyncRooms();
     void loadMachines();

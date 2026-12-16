@@ -169,10 +169,16 @@ async function reload() {
 }
 
 let source: EventSource | null = null;
+/** `EventSource.CLOSED`, spelled out so a missing EventSource (an old browser, a test) doesn't matter. */
+const CLOSED = 2;
 let users = 0;
 /** Follow the board while a page that shows it is open. Returns a function to stop following. */
 export function followBoard() {
   users += 1;
+  // A stream the browser gave up on (the gateway refused it, or it was offline too long) never reopens
+  // by itself, and a sidebar that keeps following would hold it forever: start a new one and catch up.
+  const dead = source?.readyState === CLOSED;
+  if (dead) { source!.close(); source = null; }
   if (!source && typeof EventSource !== "undefined") {
     source = new EventSource("/api/projects/events");
     source.addEventListener("open", () => set({ live: true }));
@@ -186,7 +192,7 @@ export function followBoard() {
       try { applyChange(JSON.parse((event as MessageEvent).data)); } catch { void reload(); }
     });
   }
-  if (get().status === "idle" || get().status === "error") void reload();
+  if (dead || get().status === "idle" || get().status === "error") void reload();
   return () => {
     users -= 1;
     if (users <= 0 && source) { source.close(); source = null; users = 0; set({ live: false }); }

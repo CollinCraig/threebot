@@ -53,9 +53,12 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   useApp((s) => s.quietRuns);
   // A T3 card waiting in a loaded main thread lights its Bot's dot too (one string, so streaming doesn't re-render).
   useApp((s) => Object.values(s.bots).map((bot) => mainThread(bot, s)?.pendingRuntimeRequest?.id ?? "").join("\n"));
-  const selected = useApp((s) => s.page === "work" || s.page === "projects" ? null : s.selected);
-  // Settings → Labs → Projects: its entry sits right under Work while switched on.
-  const projectsOn = useProjectsOn();
+  // Settings → Labs → Projects: its entry sits right under Work once the gateway has confirmed it is on
+  // (a saved copy of the settings may be out of date, and following the board fetches it).
+  const projectsEnabled = useProjectsOn();
+  const projectsOn = useApp((s) => projectsEnabled && s.settingsConfirmed);
+  // The Projects page stands in for the chat only while it is switched on (App shows the chat otherwise).
+  const selected = useApp((s) => s.page === "work" || (projectsEnabled && s.page === "projects") ? null : s.selected);
   const settings = useApp((s) => s.settings);
   const compact = useApp((s) => s.sidebarCompact);
   const restoreToggleFocus = useRef(false);
@@ -413,16 +416,18 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       </div>
 
       <SidebarReminders large={wide} suppressed={quiet} />
-      {wide ? <div className="mobile-home-toolbar flex shrink-0 items-center gap-3 px-4 py-3">
+      {/* With Projects too, a narrow phone wraps the toolbar onto a second line instead of squeezing any button below 44px. */}
+      {wide ? <div className={clsx("mobile-home-toolbar flex shrink-0 items-center gap-3 px-4 py-3", projectsOn && "flex-wrap gap-y-2")}>
         {projectsOn
           // Kept together so the update notice and Create still sit where they did.
-          ? <div className="flex min-w-0 items-center gap-3">
-              <RoundButton className="size-11 shrink-0" onClick={openApps} aria-label={t("nav.apps")}><LayoutGrid size={21} /></RoundButton>
+          ? <div className="flex min-w-0 max-w-full items-center gap-3">
+              {/* min-* rather than size-11, which RoundButton's own 30px size outranks in the stylesheet. */}
+              <RoundButton className="min-h-11 min-w-11 shrink-0" onClick={openApps} aria-label={t("nav.apps")}><LayoutGrid size={21} /></RoundButton>
               <ProjectsRow toolbar current={page === "projects"} />
             </div>
           : <RoundButton className="size-11" onClick={openApps} aria-label={t("nav.apps")}><LayoutGrid size={21} /></RoundButton>}
         <UpdateButton large className="me-auto" />
-        <button className="mobile-new-bot" onClick={openCreate} aria-label={t("common.create")} aria-haspopup="menu"><Plus size={20} aria-hidden="true" /> {t("common.create")}</button>
+        <button className={clsx("mobile-new-bot", projectsOn && "ms-auto")} onClick={openCreate} aria-label={t("common.create")} aria-haspopup="menu"><Plus size={20} aria-hidden="true" /> {t("common.create")}</button>
       </div> : <AccountRow />}
       {dragged && <div ref={dragCard} aria-hidden="true" className="fixed top-0 -left-[200px] flex w-24 flex-col items-center gap-2 rounded-2xl border border-line bg-elevated px-2 py-3">
         <Avatar shape={dragged.shape} color={dragged.color} material={dragged.material} picture={dragged.avatarImage} petdex={dragged.avatarPetdex} animation={dragged.avatarAnimation} size={56} still />
@@ -462,9 +467,9 @@ function ProjectsRow({ compact, toolbar, current }: { compact?: boolean; toolbar
     "aria-description": count === null ? t("nav.projectsDesc") : t("projects.openTodosCount", { count }),
   } as const;
   const badge = count !== null && count > 0 ? count : null;
-  if (toolbar) return <button {...props} className={clsx("mobile-projects inline-flex min-h-11 min-w-0 items-center gap-2 rounded-full border border-line px-3.5 text-[15px] font-medium transition-colors", current ? "bg-active" : "bg-elevated/40 hover:bg-hover")}>
-    <FolderKanban className="shrink-0" size={19} aria-hidden="true" />
-    <span className="truncate">{t("nav.projects")}</span>
+  if (toolbar) return <button {...props} className={clsx("mobile-projects inline-flex min-h-11 min-w-11 items-center gap-1.5 rounded-full border border-line px-3 text-[15px] font-medium whitespace-nowrap transition-colors", current ? "bg-active" : "bg-elevated/40 hover:bg-hover")}>
+    <FolderKanban className="shrink-0" size={18} aria-hidden="true" />
+    <span className="min-w-0 truncate">{t("nav.projects")}</span>
     {badge !== null && <span className="shrink-0 rounded-full bg-hover px-2 py-0.5 text-[12.5px] tabular-nums text-muted" aria-hidden="true">{badge}</span>}
   </button>;
   return <button {...props} title={compact ? t("nav.projects") : undefined}

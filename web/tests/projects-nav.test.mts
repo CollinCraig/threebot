@@ -13,17 +13,18 @@ globalThis.MessageChannel = class extends MessageChannel {
   constructor() { super(); channels.push(this); }
 };
 const window = domWindow(new Window({ url: "http://projects-nav.test" }));
-for (const key of ["window", "document", "navigator", "localStorage", "HTMLElement", "Event", "ResizeObserver"]) {
+for (const key of ["window", "document", "navigator", "localStorage", "HTMLElement", "Element", "Node", "Event", "ResizeObserver", "requestAnimationFrame", "cancelAnimationFrame"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+globalThis.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof IntersectionObserver;
 
 // A stand-in EventSource, to see whether the sidebar follows the board.
 class FakeEventSource {
-  url: string; closed = false;
+  url: string; closed = false; readyState = 0;
   constructor(url: string) { this.url = url; sources.push(this); }
   addEventListener() {}
-  close() { this.closed = true; }
+  close() { this.closed = true; this.readyState = 2; }
 }
 const sources: FakeEventSource[] = [];
 globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
@@ -38,9 +39,13 @@ const board = [
   item({ id: "task0004", kind: "task", title: "Shelved", status: "todo", archived: true }),
 ];
 const fetched: string[] = [];
+// A source checkout with an update waiting, so the toolbar has its update notice too.
+let updateAvailable = false;
+const system = () => ({ version: "0.1.57", platform: "linux", installed: false, service: false, installKind: "source", canUpdate: false, canAutoUpdate: false, updateAvailable, latest: { version: "0.1.58", url: "https://github.com/swk-tools/threebot/releases/tag/v0.1.58", notes: "", publishedAt: null }, current: null, error: null, checkedAt: null, auto: false, channel: "stable" });
 globalThis.fetch = (async (url: RequestInfo | URL) => {
   fetched.push(String(url));
   if (String(url) === "/api/projects") return new Response(JSON.stringify({ version: 1, items: board, activity: [] }), { status: 200 });
+  if (String(url).startsWith("/api/system")) return new Response(JSON.stringify(system()), { status: 200 });
   return new Response("{}", { status: 404 });
 }) as typeof fetch;
 
@@ -54,7 +59,7 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { t3 } from ${JSON.stringify(join(src, "lib/t3.ts"))};
-      export { useBoard } from ${JSON.stringify(join(src, "lib/projects.ts"))};
+      export { followBoard, useBoard } from ${JSON.stringify(join(src, "lib/projects.ts"))};
       export { Sidebar } from ${JSON.stringify(join(src, "components/Sidebar.tsx"))};
       export { useApp } from ${JSON.stringify(join(src, "store.ts"))};` : undefined,
   }],
@@ -63,7 +68,7 @@ const bundle = await buildOnce({
 const directory = await mkdtemp(join(tmpdir(), "projects-nav-test-"));
 const file = join(directory, "sidebar.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, Sidebar, t3, useApp, useBoard } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, Sidebar, followBoard, t3, useApp, useBoard } = await import(pathToFileURL(file).href);
 after(async () => {
   for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
   await window.happyDOM.close();
@@ -86,9 +91,9 @@ afterEach(async () => {
 });
 
 const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
-async function show(layout: Layout, projects: boolean, page: string | null = null) {
+async function show(layout: Layout, projects: boolean, page: string | null = null, { confirmed = true } = {}) {
   await act(async () => {
-    useApp.setState({ settings: { sections: [], beta: { projects } }, page, sidebarCompact: layout === "compact" });
+    useApp.setState({ settings: { sections: [], beta: { projects } }, settingsConfirmed: confirmed, page, sidebarCompact: layout === "compact" });
     root.render(h(Sidebar, { wide: layout === "mobile" }));
   });
   await settle();
@@ -144,7 +149,8 @@ test("the Projects entry follows the board only while it is on screen", async ()
 
 test("before the board loads, the entry describes Projects without a count", async () => {
   const served = globalThis.fetch;
-  globalThis.fetch = (async () => new Promise<Response>(() => {})) as typeof fetch;
+  const held: (() => void)[] = [];
+  globalThis.fetch = ((url: RequestInfo | URL) => new Promise<Response>((resolve) => { held.push(() => resolve(served(url))); })) as typeof fetch;
   try {
     await show("full", true, "projects");
     const [entry] = entries();
@@ -153,5 +159,84 @@ test("before the board loads, the entry describes Projects without a count", asy
     assert.equal(entry.textContent, "Projects");
   } finally {
     globalThis.fetch = served;
+    // Let the held read finish, so the next test's board loads afresh.
+    for (const answer of held) answer();
+    await settle();
+  }
+});
+
+test("a saved copy of the settings doesn't show Projects or follow the board until the gateway confirms it", async () => {
+  for (const layout of layouts) {
+    await show(layout, true, null, { confirmed: false });
+    assert.equal(entries().length, 0, `${layout}: no Projects entry from the saved copy alone`);
+  }
+  assert.equal(sources.length, 0, "no /api/projects/events stream");
+  assert.ok(!fetched.includes("/api/projects"), "the board is not loaded");
+  // The gateway says Projects is on after all.
+  await act(async () => useApp.setState({ settingsConfirmed: true }));
+  await settle();
+  assert.equal(entries().length, 1);
+  assert.equal(sources.length, 1);
+});
+
+test("with Projects off, a leftover Projects page doesn't take the highlight from the open Bot", async () => {
+  const bot = { slug: "lab", name: "Lab Bot", shape: "sphere", color: "teal", primary: false, hidden: false, mainThreadId: "thread-lab", projectId: null, workspaceRoot: "/tmp/lab", createdAt: stamp };
+  useApp.setState({ bots: { lab: bot }, selected: "lab" });
+  try {
+    await show("full", false, "projects");
+    const highlighted = [...document.querySelectorAll(".bot-sidebar .bg-active")].map((el) => el.getAttribute("aria-label") ?? "");
+    assert.equal(highlighted.length, 1);
+    assert.match(highlighted[0], /Lab Bot/);
+    await show("full", true, "projects");
+    assert.deepEqual([...document.querySelectorAll(".bot-sidebar .bg-active")].map((el) => el.getAttribute("aria-label")), ["Projects"]);
+  } finally {
+    useApp.setState({ bots: {}, selected: null });
+  }
+});
+
+test("a board stream the browser gave up on is replaced, and the board read again, when someone else follows it", async () => {
+  await show("full", true);
+  assert.equal(sources.length, 1);
+  const reads = fetched.filter((url) => url === "/api/projects").length;
+  // The gateway refused the stream for good: EventSource stops retrying (readyState CLOSED).
+  sources[0].readyState = 2;
+  let stop = () => {};
+  await act(async () => { stop = followBoard(); });
+  await settle();
+  assert.equal(sources.length, 2, "a new stream replaces the dead one");
+  assert.equal(sources[0].closed, true);
+  assert.equal(sources[1].closed, false);
+  assert.equal(fetched.filter((url) => url === "/api/projects").length, reads + 1, "and the board is read again to catch up");
+  // A stream that is only reconnecting is left alone.
+  const again = followBoard();
+  assert.equal(sources.length, 2);
+  again();
+  stop();
+  assert.equal(sources[1].closed, false, "the sidebar still follows it");
+});
+
+test("on a narrow phone with an update notice, the toolbar wraps instead of squeezing Projects", async () => {
+  updateAvailable = true;
+  try {
+    await show("mobile", false);
+    await settle();
+    const toolbar = () => document.querySelector<HTMLElement>(".mobile-home-toolbar")!;
+    assert.ok(toolbar().querySelector(".update-button"), "the update notice is in the toolbar");
+    // Projects off: the toolbar is as it was.
+    assert.ok(!toolbar().classList.contains("flex-wrap"));
+    assert.ok(!toolbar().querySelector(".mobile-new-bot")!.classList.contains("ms-auto"));
+
+    await show("mobile", true);
+    await settle();
+    assert.ok(toolbar().classList.contains("flex-wrap"), "Projects on: the toolbar may take a second line");
+    const apps = toolbar().querySelector<HTMLElement>('[aria-label="Apps"]')!;
+    for (const name of ["min-h-11", "min-w-11"]) assert.ok(apps.classList.contains(name), `Apps keeps ${name}`);
+    const [projects] = entries();
+    for (const name of ["min-h-11", "min-w-11", "whitespace-nowrap"]) assert.ok(projects.classList.contains(name), `Projects keeps ${name}`);
+    assert.ok(!projects.classList.contains("min-w-0"), "Projects can't collapse to nothing");
+    assert.ok(toolbar().querySelector(".mobile-new-bot")!.classList.contains("ms-auto"), "Create stays at the end even alone on its line");
+    assert.deepEqual([...toolbar().querySelectorAll("button")].map((el) => el.getAttribute("aria-label")), ["Apps", "Projects", "Update available: v0.1.58", "Create"].map((label) => label.startsWith("Update") ? toolbar().querySelector(".update-button")!.getAttribute("aria-label") : label));
+  } finally {
+    updateAvailable = false;
   }
 });
