@@ -321,7 +321,18 @@ export function SearchDialog() {
     if (result.kind === "model") {
       openDialog(null);
       if (!bot || result.current) return;
-      setBotModel(bot.slug, result.selection).then(() => toast(t("nav.commandPalette.botNowUsesModel", { bot: bot.name, model: result.title })), (error: unknown) => toast(error instanceof Error ? error.message : t("bots.details.changeModelError")));
+      const model = result.title;
+      void setBotModel(bot.slug, result.selection).then((write) => {
+        if (write.status === "saved") {
+          toast(write.mainThread === "not-attempted"
+            ? t("nav.commandPalette.botDefaultModelSet", { bot: bot.name, model })
+            : t("nav.commandPalette.botNowUsesModel", { bot: bot.name, model }));
+        } else if (write.status === "partial") {
+          toast(t("nav.commandPalette.botModelPartial", { bot: bot.name, model }));
+        } else {
+          toast(write.error || t("bots.details.changeModelError"));
+        }
+      }, (error: unknown) => toast(error instanceof Error ? error.message : t("bots.details.changeModelError")));
       return;
     }
     if (result.kind === "work") { selectThread(result.bot, result.threadId, true); return; }

@@ -7,7 +7,7 @@ import { ArrowLeftRight, X } from "lucide-react";
 import { useT } from "../i18n";
 import { failoverEvents, failoverModelLabel, type FailoverEvent } from "../lib/modelFailover";
 import { threadClient, threadTarget } from "../lib/t3";
-import { setBotModel, toast, useApp } from "../store";
+import { botMainThreadKey, setBotModel, toast, useApp } from "../store";
 import { watchFailover } from "../store/events";
 import type { Bot, Provider } from "../lib/types";
 
@@ -100,8 +100,19 @@ export function ModelFailoverNotice({ bot, threadId }: { bot: Bot; threadId: str
     if (busy) return;
     setBusy(true);
     try {
-      if (threadId === bot.mainThreadId) await setBotModel(bot.slug, event.from);
-      else await threadClient(threadId).dispatch({ type: "thread.model-selection.set", threadId: threadTarget(threadId).threadId, modelSelection: event.from });
+      if (threadId === botMainThreadKey(bot) || threadId === bot.mainThreadId) {
+        const write = await setBotModel(bot.slug, event.from);
+        if (write.status === "saved") {
+          toast(t("failover.switchedBack", { model: from }));
+          close();
+        } else if (write.status === "partial") {
+          toast(t("failover.switchedBackPartial", { model: from }));
+        } else {
+          toast(write.error || t("bots.details.changeModelError"));
+        }
+        return;
+      }
+      await threadClient(threadId).dispatch({ type: "thread.model-selection.set", threadId: threadTarget(threadId).threadId, modelSelection: event.from });
       toast(t("failover.switchedBack", { model: from }));
       close();
     } catch (error) {
