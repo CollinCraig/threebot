@@ -23,7 +23,12 @@ globalThis.ResizeObserver = class {
   disconnect() { for (const [el, callback] of resizes) if (callback === this.callback) resizes.delete(el); }
 } as unknown as typeof ResizeObserver;
 let narrow = false;
-globalThis.matchMedia = (() => ({ get matches() { return narrow; }, addEventListener() {}, removeEventListener() {} })) as unknown as typeof matchMedia;
+const dprListeners = new Set<() => void>();
+globalThis.matchMedia = ((query: string) => ({
+  get matches() { return narrow; },
+  addEventListener(_type: string, listener: () => void) { if (query.includes('resolution:')) dprListeners.add(listener); },
+  removeEventListener(_type: string, listener: () => void) { dprListeners.delete(listener); },
+})) as unknown as typeof matchMedia;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const sockets = [];
 class Socket {
@@ -115,7 +120,8 @@ test('follow, pin, sizes and frame caps are plain decisions', () => {
   assert.equal(api.dockMaxWidth(1000), 620); assert.equal(api.dockMaxWidth(500), 360);
   assert.deepEqual(api.frameCapFor({ width: 500, height: 300 }, { width: 1280, height: 800 }, 'fit', 2), { maxWidth: 1000, maxHeight: 600 });
   assert.deepEqual(api.frameCapFor({ width: 500, height: 300 }, { width: 1280, height: 800 }, 'actual', 2), { maxWidth: 2560, maxHeight: 1600 });
-  assert.deepEqual(api.frameCapFor({ width: 4000, height: 3000 }, { width: 1280, height: 800 }, 'fit', 9), { maxWidth: 3840, maxHeight: 2160 });
+  assert.deepEqual(api.frameCapFor({ width: 2560, height: 1440 }, { width: 1280, height: 800 }, 'fit', 2), { maxWidth: 5120, maxHeight: 2880 });
+  assert.deepEqual(api.frameCapFor({ width: 4000, height: 3000 }, { width: 1280, height: 800 }, 'fit', 9), { maxWidth: 7680, maxHeight: 4320 });
 });
 
 test('opening docks beside chat, keeps the draft and focus in the composer, and only watches', async () => {
@@ -360,4 +366,57 @@ test('control pauses frames while hidden instead of dropping control, and frame 
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 650)); await flush(); });
     assert.equal(sockets.length, count);
   } finally { await settle(() => screenRoot.unmount()); Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' }); }
+});
+
+test('high-DPI initial maxWidth/maxHeight opens sharp on mount and updates frameCap on resize, zoom, and DPR change', async () => {
+  const screen = document.createElement('div'); document.body.append(screen); const screenRoot = createRoot(screen);
+  const originalDpr = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
+  const originalRect = window.HTMLElement.prototype.getBoundingClientRect;
+  let boxSize = { width: 900, height: 600 };
+  let dpr = 2;
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, get: () => dpr });
+  window.HTMLElement.prototype.getBoundingClientRect = function () {
+    if (this.querySelector?.(':scope > img')) return { ...boxSize, left: 0, top: 0, right: boxSize.width, bottom: boxSize.height, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    return originalRect.call(this);
+  };
+  try {
+    await settle(() => screenRoot.render(h(ComputerScreen, { threadId: 'thread', tabId: 'a', interactive: true, zoom: 'fit' })));
+    const socket = sockets.at(-1);
+    const url = new URL(socket.url);
+    assert.equal(url.searchParams.get('maxWidth'), '1800');
+    assert.equal(url.searchParams.get('maxHeight'), '1200');
+    assert.equal(url.searchParams.get('quality'), null);
+
+    // Matching initial cap does not trigger a redundant frameCap restart when frameCapSupported arrives.
+    await settle(() => socket.receive({ type: 'frameCapSupported' }));
+    assert.equal(socket.messages.filter(m => m.type === 'frameCap').length, 0);
+
+    // Enlarging the panel immediately bumps frameCap in device pixels.
+    const box = screen.querySelector('img').parentElement;
+    boxSize = { width: 1200, height: 750 };
+    await settle(async () => { resizes.get(box)?.(); await new Promise(resolve => setTimeout(resolve, 180)); });
+    assert.deepEqual(socket.messages.at(-1), { type: 'frameCap', maxWidth: 2400, maxHeight: 1500 });
+
+    // Switching to Actual zoom uses the remote viewport × DPR.
+    await settle(() => socket.receive({ type: 'viewport', width: 1440, height: 900 }));
+    await settle(() => screenRoot.render(h(ComputerScreen, { threadId: 'thread', tabId: 'a', interactive: true, zoom: 'actual' })));
+    assert.deepEqual(socket.messages.at(-1), { type: 'frameCap', maxWidth: 2880, maxHeight: 1800 });
+
+    // Moving from a 2x Retina display to a 1.5x display updates frameCap via the DPR media query.
+    dpr = 1.5;
+    await settle(() => { for (const listener of [...dprListeners]) listener(); });
+    assert.deepEqual(socket.messages.at(-1), { type: 'frameCap', maxWidth: 2160, maxHeight: 1350 });
+    assert.equal(dprListeners.size, 1, 'DPR listener re-armed without leaking');
+
+    // Moving to a 1x monitor drops frameCap further.
+    dpr = 1;
+    await settle(() => { for (const listener of [...dprListeners]) listener(); });
+    assert.deepEqual(socket.messages.at(-1), { type: 'frameCap', maxWidth: 1440, maxHeight: 900 });
+  } finally {
+    await settle(() => screenRoot.unmount());
+    assert.equal(dprListeners.size, 0, 'DPR listener cleaned up on unmount');
+    window.HTMLElement.prototype.getBoundingClientRect = originalRect;
+    if (originalDpr) Object.defineProperty(window, 'devicePixelRatio', originalDpr);
+    else Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 1 });
+  }
 });

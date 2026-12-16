@@ -20,6 +20,7 @@ const subscribeVisibility = (listener: () => void) => { document.addEventListene
 export const usePageVisible = () => useSyncExternalStore(subscribeVisibility, () => document.visibilityState !== "hidden", () => true);
 const RETRY_MAX_MS = 10_000;
 const CAP_SHRINK = 0.75; // Ask for smaller frames only once the screen is clearly smaller, so a drag doesn't thrash.
+const ACK_MESSAGE = JSON.stringify({ type: "ack" });
 
 export function useBrowser(threadId: string | null | undefined) {
   const [result, setResult] = useState<{ target: string; state: BrowserState } | null>(null);
@@ -61,6 +62,10 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
   const lastMove = useRef(0);
   const retries = useRef(0);
   const frameCap = useRef<{ supported: boolean; sent: { maxWidth: number; maxHeight: number } | null }>({ supported: false, sent: null });
+  const pendingWheel = useRef<{ x: number; y: number; deltaX: number; deltaY: number; modifiers: number } | null>(null);
+  const wheelFrame = useRef<number | null>(null);
+  const interactiveRef = useRef(interactive);
+  interactiveRef.current = interactive;
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   const controlCallback = useRef(onControl);
@@ -80,22 +85,67 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
   const [failure, setFailure] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const canInput = interactive && control?.canOperate === true && control.controller === "you";
+  const hasControl = () => interactiveRef.current && ownership.current?.canOperate === true && ownership.current.controller === "you";
   useEffect(() => { setAddress(url); setAddressError(null); }, [threadId, tabId, url]);
   const stream = (message: Record<string, unknown>) => {
     if (ws.current?.readyState !== WebSocket.OPEN) return false;
     try { ws.current.send(JSON.stringify(message)); return true; } catch { return false; }
   };
   const send = (message: Record<string, unknown>) => {
-    if (!interactive || !ownership.current?.canOperate || ownership.current.controller !== "you") return false;
+    if (!hasControl()) return false;
     return stream(message);
+  };
+  const cancelWheel = () => {
+    if (wheelFrame.current !== null) {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(wheelFrame.current);
+      wheelFrame.current = null;
+    }
+    pendingWheel.current = null;
+  };
+  const flushWheel = () => {
+    if (wheelFrame.current !== null) {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(wheelFrame.current);
+      wheelFrame.current = null;
+    }
+    const next = pendingWheel.current;
+    pendingWheel.current = null;
+    if (next) send({ type: "wheel", ...next });
+  };
+  const queueWheel = (at: Point, deltaX: number, deltaY: number, modifiers: number) => {
+    if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY) || (!deltaX && !deltaY)) return;
+    const pending = pendingWheel.current;
+    const sameGesture =
+      pending !== null &&
+      pending.modifiers === modifiers &&
+      (pending.deltaX === 0 || deltaX === 0 || Math.sign(pending.deltaX) === Math.sign(deltaX)) &&
+      (pending.deltaY === 0 || deltaY === 0 || Math.sign(pending.deltaY) === Math.sign(deltaY));
+    if (pending && !sameGesture) flushWheel();
+    const current = pendingWheel.current;
+    pendingWheel.current = {
+      x: at.x,
+      y: at.y,
+      deltaX: (current?.deltaX ?? 0) + deltaX,
+      deltaY: (current?.deltaY ?? 0) + deltaY,
+      modifiers,
+    };
+    if (typeof requestAnimationFrame === "function") {
+      if (wheelFrame.current === null) wheelFrame.current = requestAnimationFrame(flushWheel);
+    } else {
+      flushWheel();
+    }
+  };
+  const measureFrameCap = () => {
+    const el = box.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return null;
+    return frameCapFor(rect, viewport.current, zoomRef.current, window.devicePixelRatio || 1);
   };
   // Sharp at any panel size: ask for frames as large as the screen shows them, in device pixels.
   const updateFrameCap = () => {
-    const el = box.current;
-    if (!frameCap.current.supported || !el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 1 || rect.height < 1) return;
-    const next = frameCapFor(rect, viewport.current, zoomRef.current, window.devicePixelRatio || 1);
+    if (!frameCap.current.supported) return;
+    const next = measureFrameCap();
+    if (!next) return;
     const sent = frameCap.current.sent;
     const grow = !sent || next.maxWidth > sent.maxWidth || next.maxHeight > sent.maxHeight;
     const shrink = sent && (next.maxWidth <= sent.maxWidth * CAP_SHRINK || next.maxHeight <= sent.maxHeight * CAP_SHRINK);
@@ -118,6 +168,7 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
     const held = press.current;
     press.current = null;
     if (!held) return;
+    flushWheel();
     if (resetClicks) lastClick.current = null;
     for (const [bit, button] of [[1, "left"], [2, "right"], [4, "middle"]] as const) {
       if (!(held.buttons & bit)) continue;
@@ -132,24 +183,59 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
 
   const shown = useRef<string | null>(null);
   const target = useRef("");
-  useEffect(() => () => { if (shown.current) URL.revokeObjectURL(shown.current); shown.current = null; }, []);
+  useEffect(() => () => { cancelWheel(); if (shown.current) URL.revokeObjectURL(shown.current); shown.current = null; }, []);
   useEffect(() => {
-    setControl(null); ownership.current = null; lastClick.current = null;
+    setControl(null); ownership.current = null; lastClick.current = null; cancelWheel();
     controlCallback.current?.(null);
     // A reconnect keeps the last frame on screen, dimmed; another tab or mode starts blank.
     const streamTarget = `${threadId}\n${tabId}\n${interactive}`;
     if (target.current !== streamTarget) { target.current = streamTarget; retries.current = 0; setHasFrame(false); }
     if (suspended) return;
     setState(current => current === "reconnecting" ? current : "connecting");
-    frameCap.current = { supported: false, sent: null };
-    const socket = new WebSocket(browserStreamUrl(threadId, tabId, interactive));
+    const initialCap = measureFrameCap();
+    frameCap.current = { supported: false, sent: initialCap };
+    const socket = new WebSocket(browserStreamUrl(threadId, tabId, interactive, initialCap));
     socket.binaryType = "blob";
     ws.current = socket;
     let stopped = false, opened = false, requested = false;
     let pendingUrl: string | null = null;
+    let queuedBlob: Blob | null = null;
     let unavailable: string | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
     const online = () => setAttempt(value => value + 1);
+    const paint = (blob: Blob) => {
+      const el = img.current;
+      if (stopped || !el) return;
+      // Decode one frame at a time and keep only the newest waiting frame so fast streams
+      // cannot starve img.onload on busy main threads or large HD frames.
+      if (pendingUrl) { queuedBlob = blob; return; }
+      const url = URL.createObjectURL(blob);
+      pendingUrl = url;
+      const drain = () => {
+        const next = queuedBlob;
+        queuedBlob = null;
+        if (next && !stopped) paint(next);
+      };
+      el.onload = () => {
+        if (stopped || pendingUrl !== url) return;
+        el.onload = null;
+        el.onerror = null;
+        if (shown.current) URL.revokeObjectURL(shown.current);
+        shown.current = url; pendingUrl = null; retries.current = 0;
+        setState("live"); setHasFrame(true);
+        drain();
+      };
+      el.onerror = () => {
+        if (stopped || pendingUrl !== url) return;
+        el.onload = null;
+        el.onerror = null;
+        URL.revokeObjectURL(url);
+        pendingUrl = null;
+        if (queuedBlob) drain();
+        else if (shown.current) el.src = shown.current;
+      };
+      el.src = url;
+    };
     socket.onopen = () => { opened = true; };
     socket.onmessage = (ev) => {
       if (stopped) return;
@@ -157,7 +243,7 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
         try {
           const message: unknown = JSON.parse(ev.data);
           if (!message || typeof message !== "object" || !("type" in message)) return;
-          if (message.type === "frameCapSupported") { frameCap.current = { supported: true, sent: null }; updateFrameCap(); }
+          if (message.type === "frameCapSupported") { frameCap.current.supported = true; updateFrameCap(); }
           if (message.type === "unavailable" && "message" in message && typeof message.message === "string") unavailable = message.message;
           if (message.type === "viewport" && "width" in message && "height" in message && typeof message.width === "number" && typeof message.height === "number" && Number.isFinite(message.width) && Number.isFinite(message.height) && message.width > 0 && message.height > 0) {
             const next = { width: message.width, height: message.height };
@@ -168,7 +254,7 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
           if (message.type === "control" && "canOperate" in message && typeof message.canOperate === "boolean" && "controller" in message && (message.controller === "you" || message.controller === "agent" || message.controller === "another-viewer" || message.controller === "unclaimed")) {
             const next: ComputerControl = { canOperate: message.canOperate, controller: message.controller };
             ownership.current = next; setControl(next); controlCallback.current?.(next);
-            if (next.controller !== "you" || !next.canOperate) { press.current = null; keys.current.clear(); lastClick.current = null; }
+            if (next.controller !== "you" || !next.canOperate) { cancelWheel(); press.current = null; keys.current.clear(); lastClick.current = null; }
             // T3 may grant control in its first frame. That satisfies the request too.
             if (interactive && next.canOperate && !requested) {
               requested = true;
@@ -178,22 +264,19 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
         } catch { /* Ignore unknown stream metadata. */ }
         return;
       }
-      const el = img.current;
-      if (!el || !(ev.data instanceof Blob)) return;
-      const url = URL.createObjectURL(ev.data);
-      if (pendingUrl) URL.revokeObjectURL(pendingUrl);
-      pendingUrl = url;
-      el.onload = () => {
-        if (stopped || pendingUrl !== url) return;
-        if (shown.current) URL.revokeObjectURL(shown.current);
-        shown.current = url; pendingUrl = null; retries.current = 0;
-        setState("live"); setHasFrame(true);
-        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "ack" }));
-      };
-      el.src = url;
+      if (!(ev.data instanceof Blob) && !(ev.data instanceof ArrayBuffer)) return;
+      // T3's PreviewFrameWindow expects an immediate ack for every binary message, including
+      // 0-byte latency probes. Waiting for img.onload (or skipping probes/decode errors) stalls it.
+      if (socket.readyState === WebSocket.OPEN) {
+        try { socket.send(ACK_MESSAGE); } catch { /* Socket closed before ack went out. */ }
+      }
+      const size = ev.data instanceof Blob ? ev.data.size : ev.data.byteLength;
+      if (size === 0) return;
+      paint(ev.data instanceof Blob ? ev.data : new Blob([ev.data], { type: "image/jpeg" }));
     };
     socket.onclose = (ev) => {
       if (stopped) return;
+      cancelWheel();
       ownership.current = null; setControl(null); controlCallback.current?.(null);
       press.current = null; keys.current.clear(); lastClick.current = null;
       const denied = ev.code === 4403 || ev.code === 4401 || ev.code === 1008;
@@ -210,7 +293,7 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
       setState("error");
     };
     return () => {
-      releasePress(true); releaseKeys(); lastClick.current = null;
+      cancelWheel(); releasePress(true); releaseKeys(); lastClick.current = null;
       if (interactive && ownership.current?.controller === "you" && socket.readyState === WebSocket.OPEN) {
         try { socket.send(JSON.stringify({ type: "releaseControl" })); } catch { /* Disconnect also releases viewer ownership on T3. */ }
       }
@@ -219,7 +302,17 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
       window.removeEventListener("online", online);
       socket.close();
       if (ws.current === socket) ws.current = null;
-      if (pendingUrl) URL.revokeObjectURL(pendingUrl);
+      queuedBlob = null;
+      if (pendingUrl) {
+        const el = img.current;
+        if (el) {
+          el.onload = null;
+          el.onerror = null;
+          if (shown.current) el.src = shown.current;
+        }
+        URL.revokeObjectURL(pendingUrl);
+        pendingUrl = null;
+      }
     };
   }, [threadId, tabId, interactive, attempt, suspended]);
   // Control keeps its connection while the page is hidden; T3 just stops sending frames.
@@ -232,16 +325,36 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
   useEffect(() => {
     updateFrameCap();
     const el = box.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const observer = new ResizeObserver(() => { if (timer) clearTimeout(timer); timer = setTimeout(updateFrameCap, 120); });
-    observer.observe(el);
-    return () => { observer.disconnect(); if (timer) clearTimeout(timer); };
+    const schedule = () => { if (timer) clearTimeout(timer); timer = setTimeout(updateFrameCap, 120); };
+    let observer: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(schedule);
+      observer.observe(el);
+    }
+    let dprQuery: MediaQueryList | null = null;
+    const watchDpr = () => {
+      dprQuery?.removeEventListener?.("change", onDprChange);
+      if (typeof matchMedia !== "function") { dprQuery = null; return; }
+      dprQuery = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      dprQuery?.addEventListener?.("change", onDprChange);
+    };
+    const onDprChange = () => {
+      updateFrameCap();
+      watchDpr();
+    };
+    watchDpr();
+    return () => {
+      observer?.disconnect();
+      dprQuery?.removeEventListener?.("change", onDprChange);
+      if (timer) clearTimeout(timer);
+    };
   }, [zoom]);
 
   // The image element fills the viewer; object-contain centers the actual JPEG inside it.
   // JPEG dimensions may differ from the page's CSS viewport, so use each independently.
-  const point = (clientX: number, clientY: number): Point | null => {
+  const point = (clientX: number, clientY: number, clamp = false): Point | null => {
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
     const el = img.current;
     if (!el || !el.naturalWidth || !el.naturalHeight) return null;
     const rect = el.getBoundingClientRect();
@@ -250,15 +363,19 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
     if (width <= 0 || height <= 0) return null;
     const x = clientX - rect.left - (rect.width - width) / 2;
     const y = clientY - rect.top - (rect.height - height) / 2;
-    if (x < 0 || y < 0 || x >= width || y >= height) return null;
-    return { x: Math.min(viewport.current.width - 1, Math.round(x / width * viewport.current.width)), y: Math.min(viewport.current.height - 1, Math.round(y / height * viewport.current.height)), scaleX: viewport.current.width / width, scaleY: viewport.current.height / height };
+    const inside = x >= 0 && y >= 0 && x <= width && y <= height;
+    if (!inside && !clamp) return null;
+    const cx = Math.min(Math.max(x, 0), width);
+    const cy = Math.min(Math.max(y, 0), height);
+    return { x: Math.max(0, Math.min(viewport.current.width - 1, Math.round(cx / width * viewport.current.width))), y: Math.max(0, Math.min(viewport.current.height - 1, Math.round(cy / height * viewport.current.height))), scaleX: viewport.current.width / width, scaleY: viewport.current.height / height };
   };
   const mouse = (action: "down" | "up" | "move", at: Point, button: string, buttons: number, modifiers: number, clickCount = 1) => send({ type: "mouse", action, x: at.x, y: at.y, button, buttons, clickCount, modifiers });
   const pointerDown = (event: React.PointerEvent<HTMLImageElement>) => {
-    if (!canInput || !event.isPrimary || press.current) return;
+    if (!hasControl() || !event.isPrimary || press.current) return;
     const at = point(event.clientX, event.clientY);
     if (!at) return;
     event.preventDefault();
+    flushWheel();
     event.currentTarget.setPointerCapture?.(event.pointerId);
     const touch = event.pointerType === "touch";
     const button = BUTTONS[event.button] ?? "left";
@@ -271,10 +388,10 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
     }
   };
   const pointerMove = (event: React.PointerEvent<HTMLImageElement>) => {
-    if (!canInput || !event.isPrimary) return;
+    if (!hasControl() || !event.isPrimary) return;
     const held = press.current;
     if (held && held.id !== event.pointerId) return;
-    const at = point(event.clientX, event.clientY);
+    const at = point(event.clientX, event.clientY, Boolean(held?.touch));
     if (held && Math.hypot(event.clientX - held.startX, event.clientY - held.startY) >= MULTI_CLICK_SLOP_PX) {
       lastClick.current = null;
       if (!held.touch) held.panning = true;
@@ -283,7 +400,7 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
       event.preventDefault();
       if (!held.panning && Math.hypot(event.clientX - held.startX, event.clientY - held.startY) < 6) return;
       held.panning = true;
-      if (at) send({ type: "wheel", x: at.x, y: at.y, deltaX: (held.lastX - event.clientX) * at.scaleX, deltaY: (held.lastY - event.clientY) * at.scaleY, modifiers: 0 });
+      if (at) queueWheel(at, (held.lastX - event.clientX) * at.scaleX, (held.lastY - event.clientY) * at.scaleY, 0);
       held.lastX = event.clientX; held.lastY = event.clientY;
       return;
     }
@@ -309,6 +426,7 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
     const at = point(event.clientX, event.clientY);
     if (!held.touch) { if (at) held.point = at; releasePress(event.type !== "pointerup" || !at || held.panning); }
     else {
+      flushWheel();
       press.current = null;
       if (event.type !== "pointerup" || held.panning || !at) { lastClick.current = null; return; }
       const clickCount = countClick(event, "left");
@@ -316,28 +434,31 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
     }
   };
   const key = (action: "down" | "up") => (event: React.KeyboardEvent) => {
-    if (!canInput) return;
+    if (!hasControl()) return;
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") return;
     event.preventDefault();
+    flushWheel();
+    const keyId = event.code || event.key;
     const held = { key: event.key, code: event.code, keyCode: event.keyCode };
-    if (action === "down") keys.current.set(event.code, held); else keys.current.delete(event.code);
-    const printable = event.key.length === 1 && !event.ctrlKey && !event.metaKey;
-    send({ type: "key", action, ...held, ...(printable && action === "down" ? { text: event.key } : {}), modifiers: MODIFIERS(event) });
+    if (action === "down") keys.current.set(keyId, held); else keys.current.delete(keyId);
+    const shortcut = event.ctrlKey || event.metaKey;
+    const text = shortcut ? undefined : [...event.key].length === 1 ? event.key : event.key === "Enter" ? "\r" : undefined;
+    send({ type: "key", action, ...held, ...(action === "down" && text !== undefined ? { text } : {}), modifiers: MODIFIERS(event) });
   };
   useEffect(() => {
     const el = img.current;
     if (!el) return;
     const wheel = (event: WheelEvent) => {
-      if (!canInput) return;
+      if (!hasControl()) return;
       const at = point(event.clientX, event.clientY);
       if (!at) return;
       event.preventDefault();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.current.height : 1;
-      send({ type: "wheel", x: at.x, y: at.y, deltaX: event.deltaX * unit, deltaY: event.deltaY * unit, modifiers: MODIFIERS(event) });
+      queueWheel(at, event.deltaX * unit, event.deltaY * unit, MODIFIERS(event));
     };
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
-  });
+  }, []);
 
   const actual = zoom === "actual";
   const count = { count: text.length.toLocaleString(), limit: TEXT_LIMIT.toLocaleString() };
@@ -376,7 +497,7 @@ export function ComputerScreen({ threadId, tabId, interactive, url = "", classNa
           <button type="submit" disabled={!canInput || !text || text.length > TEXT_LIMIT} className="rounded-lg bg-white px-3 py-2 text-black disabled:opacity-40">{t("computer.send")}</button>
         </form>
         <p id={textHintId} role={text.length > TEXT_LIMIT || textError ? "alert" : undefined} className="text-white/70">{text.length > TEXT_LIMIT ? t("computer.textTooLong", count) : textError ?? (!canInput ? t("computer.textNeedsControl") : t("computer.textCount", count))}</p>
-        <div className="flex gap-2 overflow-x-auto">{CONTROL_KEYS.map(command => <button key={command.key} type="button" disabled={!canInput} className="min-h-9 rounded-lg bg-white/10 px-3 disabled:opacity-40" onClick={() => { send({ type: "key", action: "down", ...command, modifiers: 0 }); send({ type: "key", action: "up", ...command, modifiers: 0 }); }}>{command.key}</button>)}</div>
+        <div className="flex gap-2 overflow-x-auto">{CONTROL_KEYS.map(command => <button key={command.key} type="button" disabled={!canInput} className="min-h-9 rounded-lg bg-white/10 px-3 disabled:opacity-40" onClick={() => { flushWheel(); send({ type: "key", action: "down", ...command, ...(command.key === "Enter" ? { text: "\r" } : {}), modifiers: 0 }); send({ type: "key", action: "up", ...command, modifiers: 0 }); }}>{command.key}</button>)}</div>
       </div>}
     </div>
   );

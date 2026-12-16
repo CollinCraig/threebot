@@ -17,7 +17,7 @@ const sockets = [];
 class Socket {
   static OPEN = 1; readyState = 1; messages = [];
   url: string;
-  onmessage?: (event: { data: string }) => void;
+  onmessage?: (event: { data: string | Blob | ArrayBuffer }) => void;
   constructor(url: string) { this.url = url; sockets.push(this); }
   send(value) { this.messages.push(JSON.parse(value)); }
   close() { this.readyState = 3; }
@@ -36,8 +36,8 @@ let root, host, image, socket;
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const settle = async fn => act(async () => { fn(); await flush(); });
 const inputs = () => socket.messages.filter(message => !['ack', 'takeControl', 'releaseControl'].includes(message.type));
-async function render(interactive = true) {
-  await settle(() => root.render(h(ComputerScreen, { threadId: 'thread', tabId: 'tab', interactive })));
+async function render(interactive = true, extra: Record<string, unknown> = {}) {
+  await settle(() => root.render(h(ComputerScreen, { threadId: 'thread', tabId: 'tab', interactive, ...extra })));
   socket = sockets.at(-1); image = host.querySelector('img');
   image.getBoundingClientRect = () => ({ left: 10, top: 20, width: 400, height: 400 });
   Object.defineProperty(image, 'naturalWidth', { configurable: true, value: 1600 });
@@ -50,6 +50,23 @@ async function pointer(type, x, y, options: PointerEventInit & { timeStamp?: num
   const event = new window.PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, isPrimary: true, pointerType: 'mouse', button: 0, buttons: type === 'pointerdown' ? 1 : 0, ...init });
   if (timeStamp !== undefined) Object.defineProperty(event, 'timeStamp', { value: timeStamp });
   await settle(() => image.dispatchEvent(event));
+}
+function makeWheel(x: number, y: number, init: WheelEventInit = {}) {
+  const event = new window.WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: init.deltaX ?? 0, deltaY: init.deltaY ?? 0, deltaMode: init.deltaMode ?? 0 });
+  Object.defineProperties(event, {
+    clientX: { configurable: true, value: x },
+    clientY: { configurable: true, value: y },
+    altKey: { configurable: true, value: Boolean(init.altKey) },
+    ctrlKey: { configurable: true, value: Boolean(init.ctrlKey) },
+    metaKey: { configurable: true, value: Boolean(init.metaKey) },
+    shiftKey: { configurable: true, value: Boolean(init.shiftKey) },
+  });
+  return event;
+}
+async function wheel(x: number, y: number, init: WheelEventInit = {}) {
+  const event = makeWheel(x, y, init);
+  await settle(() => image.dispatchEvent(event));
+  return event;
 }
 beforeEach(() => { sockets.length = 0; host = document.createElement('main'); document.body.append(host); root = createRoot(host); });
 afterEach(async () => { await settle(() => root.unmount()); document.body.replaceChildren(); });
@@ -113,8 +130,8 @@ test('portrait frames, wheel units, held keys, and disconnect preserve correct i
   await pointer('pointerdown', 160, 120); await pointer('pointerup', 160, 120);
   assert.deepEqual(inputs().map(({ x, y }) => ({ x, y })), [{ x: 320, y: 200 }, { x: 320, y: 200 }]);
   await pointer('pointerdown', 40, 120); assert.equal(inputs().length, 2);
-  await settle(() => image.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 160, clientY: 120, deltaY: 3, deltaMode: 1 })));
-  assert.equal(inputs().at(-1).deltaY, 48);
+  await wheel(160, 120, { deltaY: 3, deltaMode: 1 });
+  assert.deepEqual(inputs().at(-1), { type: 'wheel', x: 320, y: 200, deltaX: 0, deltaY: 48, modifiers: 0 });
   await settle(() => image.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, key: 'Shift', code: 'ShiftLeft', shiftKey: true, keyCode: 16 })));
   await pointer('pointerdown', 160, 120);
   await settle(() => image.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true })));
@@ -124,7 +141,7 @@ test('portrait frames, wheel units, held keys, and disconnect preserve correct i
   assert.equal(socket.readyState, 3);
 });
 
-test('read-only capability never claims control; frame load acknowledges only the current socket', async () => {
+test('read-only capability never claims control; binary frames acknowledge immediately and never after unmount', async () => {
   await render(); await control('unclaimed', false);
   assert.equal(socket.messages.length, 0);
   assert.equal(host.querySelector('input'), null);
@@ -132,14 +149,225 @@ test('read-only capability never claims control; frame load acknowledges only th
   URL.createObjectURL = () => 'blob:test-frame'; URL.revokeObjectURL = url => revoked.push(url);
   try {
     await settle(() => socket.onmessage({ data: new Blob(['frame'], { type: 'image/jpeg' }) }));
-    assert.equal(socket.messages.length, 0);
+    assert.deepEqual(socket.messages, [{ type: 'ack' }]);
     await settle(() => image.onload());
     assert.deepEqual(socket.messages, [{ type: 'ack' }]);
     await settle(() => root.unmount());
-    await settle(() => image.onload());
+    await settle(() => socket.onmessage({ data: new Blob(['late'], { type: 'image/jpeg' }) }));
+    await settle(() => image.onload?.());
     assert.deepEqual(socket.messages, [{ type: 'ack' }]);
     assert.deepEqual(revoked, ['blob:test-frame']);
   } finally { URL.createObjectURL = create; URL.revokeObjectURL = revoke; }
+});
+
+test('0-byte LATENCY_PROBE frames ack immediately without setting img.src or leaking URLs, and subsequent JPEGs render and ack', async () => {
+  await render(); await control('unclaimed', false);
+  const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+  const created: string[] = [], revoked: string[] = [];
+  let seq = 0;
+  URL.createObjectURL = () => { const url = `blob:frame-${++seq}`; created.push(url); return url; };
+  URL.revokeObjectURL = url => revoked.push(url);
+  try {
+    // T3 sends [0-byte LATENCY_PROBE, JPEG] when PreviewFrameWindow is idle.
+    await settle(() => socket.onmessage({ data: new Blob([]) }));
+    assert.deepEqual(socket.messages, [{ type: 'ack' }]);
+    assert.equal(created.length, 0);
+    assert.equal(image.getAttribute('src'), null);
+
+    // Also handle 0-byte ArrayBuffer probes.
+    await settle(() => socket.onmessage({ data: new ArrayBuffer(0) }));
+    assert.equal(socket.messages.length, 2);
+    assert.equal(created.length, 0);
+    assert.equal(image.getAttribute('src'), null);
+
+    // Subsequent JPEG frame is immediately acked and renders cleanly.
+    await settle(() => socket.onmessage({ data: new Blob(['jpeg-1'], { type: 'image/jpeg' }) }));
+    assert.deepEqual(socket.messages, [{ type: 'ack' }, { type: 'ack' }, { type: 'ack' }]);
+    assert.deepEqual(created, ['blob:frame-1']);
+    assert.equal(image.src, 'blob:frame-1');
+    await settle(() => image.onload());
+    assert.equal(socket.messages.length, 3);
+
+    // Second [probe, JPEG] pair works without disturbing the displayed frame during the probe.
+    await settle(() => socket.onmessage({ data: new Blob([]) }));
+    assert.equal(socket.messages.length, 4);
+    assert.equal(image.src, 'blob:frame-1');
+    await settle(() => socket.onmessage({ data: new Blob(['jpeg-2'], { type: 'image/jpeg' }) }));
+    assert.equal(socket.messages.length, 5);
+    assert.equal(image.src, 'blob:frame-2');
+    await settle(() => image.onload());
+    assert.deepEqual(revoked, ['blob:frame-1']);
+
+    await settle(() => root.unmount());
+    assert.deepEqual(revoked, ['blob:frame-1', 'blob:frame-2']);
+  } finally { URL.createObjectURL = create; URL.revokeObjectURL = revoke; }
+});
+
+test('rapid frame bursts and decode errors ack every binary message once, avoid decode starvation, and revoke every object URL cleanly', async () => {
+  await render(); await control('unclaimed', false);
+  const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
+  const created: string[] = [], revoked: string[] = [];
+  let seq = 0;
+  URL.createObjectURL = () => { const url = `blob:burst-${++seq}`; created.push(url); return url; };
+  URL.revokeObjectURL = url => revoked.push(url);
+  try {
+    // 4 frames arrive faster than img.onload can decode: every binary message is acked immediately,
+    // frame 1 stays decoding (no starvation) while only the newest waiting frame (frame 4) is kept.
+    for (let i = 1; i <= 4; i++) {
+      await settle(() => socket.onmessage({ data: new Blob([`frame-${i}`], { type: 'image/jpeg' }) }));
+    }
+    assert.equal(socket.messages.filter(m => m.type === 'ack').length, 4);
+    assert.deepEqual(created, ['blob:burst-1']);
+    assert.equal(image.src, 'blob:burst-1');
+
+    // Frame 1 finishes decoding and immediately drains the queued newest frame (frame 4).
+    await settle(() => image.onload());
+    assert.equal(socket.messages.filter(m => m.type === 'ack').length, 4);
+    assert.deepEqual(created, ['blob:burst-1', 'blob:burst-2']);
+    assert.equal(image.src, 'blob:burst-2');
+
+    // Frame 4 finishes decoding and revokes frame 1.
+    await settle(() => image.onload());
+    assert.deepEqual(revoked, ['blob:burst-1']);
+
+    // Corrupt frame 5 arrives: acked immediately, onerror revokes its URL and restores the last good frame.
+    await settle(() => socket.onmessage({ data: new Blob(['corrupt'], { type: 'image/jpeg' }) }));
+    assert.equal(socket.messages.filter(m => m.type === 'ack').length, 5);
+    assert.equal(image.src, 'blob:burst-3');
+    await settle(() => image.onerror());
+    assert.deepEqual(revoked, ['blob:burst-1', 'blob:burst-3']);
+    assert.equal(image.src, 'blob:burst-2');
+
+    // Frame 6 arrives while frame 5 was already cleared; if a reconnect/tab switch cancels an in-flight decode,
+    // cleanup revokes the pending URL and keeps the last good frame intact.
+    await settle(() => socket.onmessage({ data: new Blob(['in-flight'], { type: 'image/jpeg' }) }));
+    assert.equal(socket.messages.filter(m => m.type === 'ack').length, 6);
+    assert.equal(image.src, 'blob:burst-4');
+    await settle(() => root.render(h(ComputerScreen, { threadId: 'thread', tabId: 'tab-2', interactive: true })));
+    assert.equal(image.src, 'blob:burst-2');
+    assert.deepEqual(revoked, ['blob:burst-1', 'blob:burst-3', 'blob:burst-4']);
+
+    await settle(() => root.unmount());
+    assert.deepEqual(revoked.toSorted(), created.toSorted());
+  } finally { URL.createObjectURL = create; URL.revokeObjectURL = revoke; }
+});
+
+test('vertical and horizontal wheel scrolling handles pixel/line/page modes, trackpad rAF coalescing, and Fit vs Actual zoom', async () => {
+  await render(); await control();
+  // Pixel, line, and page modes (without rAF: immediate dispatch).
+  const pixelEvent = await wheel(110, 145, { deltaX: -12, deltaY: 64, deltaMode: 0, shiftKey: true });
+  assert.equal(pixelEvent.defaultPrevented, true);
+  assert.deepEqual(inputs().at(-1), { type: 'wheel', x: 320, y: 160, deltaX: -12, deltaY: 64, modifiers: 8 });
+
+  await wheel(110, 145, { deltaX: 2, deltaY: -3, deltaMode: 1 });
+  assert.deepEqual(inputs().at(-1), { type: 'wheel', x: 320, y: 160, deltaX: 32, deltaY: -48, modifiers: 0 });
+
+  await wheel(110, 145, { deltaY: 1, deltaMode: 2 });
+  assert.deepEqual(inputs().at(-1), { type: 'wheel', x: 320, y: 160, deltaX: 0, deltaY: 800, modifiers: 0 });
+
+  // Letterboxing rejects wheel and does not preventDefault.
+  socket.messages.length = 0;
+  const letterboxEvent = await wheel(110, 40, { deltaY: 100 });
+  assert.equal(letterboxEvent.defaultPrevented, false);
+  assert.equal(inputs().length, 0);
+
+  // Trackpad high-frequency wheel burst coalesces per animation frame, flushes on reversal and before clicks.
+  const origRaf = globalThis.requestAnimationFrame, origCaf = globalThis.cancelAnimationFrame;
+  const rafQueue = new Map<number, FrameRequestCallback>();
+  let nextRaf = 1;
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { const id = nextRaf++; rafQueue.set(id, cb); return id; }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = ((id: number) => { rafQueue.delete(id); }) as typeof cancelAnimationFrame;
+  const flushRaf = () => settle(() => { const pending = [...rafQueue.values()]; rafQueue.clear(); for (const cb of pending) cb(16); });
+  try {
+    await wheel(110, 145, { deltaY: 4 });
+    await wheel(110, 145, { deltaY: 6 });
+    await wheel(110, 145, { deltaX: 3, deltaY: 10 });
+    assert.equal(inputs().length, 0, 'burst is coalesced until the animation frame');
+    await flushRaf();
+    assert.deepEqual(inputs(), [{ type: 'wheel', x: 320, y: 160, deltaX: 3, deltaY: 20, modifiers: 0 }]);
+
+    // Direction reversal flushes the previous direction immediately before queueing the opposite scroll.
+    socket.messages.length = 0;
+    await wheel(110, 145, { deltaY: 15 });
+    await wheel(110, 145, { deltaY: -8 });
+    assert.deepEqual(inputs(), [{ type: 'wheel', x: 320, y: 160, deltaX: 0, deltaY: 15, modifiers: 0 }]);
+    await flushRaf();
+    assert.deepEqual(inputs(), [
+      { type: 'wheel', x: 320, y: 160, deltaX: 0, deltaY: 15, modifiers: 0 },
+      { type: 'wheel', x: 320, y: 160, deltaX: 0, deltaY: -8, modifiers: 0 },
+    ]);
+
+    // Click flushes any pending wheel delta ahead of pointerdown to preserve ordering.
+    socket.messages.length = 0;
+    await wheel(110, 145, { deltaY: 12 });
+    await pointer('pointerdown', 110, 145);
+    await pointer('pointerup', 110, 145);
+    assert.deepEqual(inputs().map(m => m.type), ['wheel', 'mouse', 'mouse']);
+    assert.equal(inputs()[0].deltaY, 12);
+
+    // Losing control cancels any pending queued wheel without sending it.
+    socket.messages.length = 0;
+    await wheel(110, 145, { deltaY: 25 });
+    await control('agent');
+    await flushRaf();
+    assert.equal(inputs().length, 0);
+
+    // Touch pan coalesces during pointermove (including clamped past the frame edge) and flushes on pointerup.
+    await control('you');
+    socket.messages.length = 0;
+    await pointer('pointerdown', 110, 245, { pointerType: 'touch' });
+    await pointer('pointermove', 110, 220, { pointerType: 'touch' });
+    await pointer('pointermove', 110, 10, { pointerType: 'touch' }); // past top letterbox edge -> clamped
+    assert.equal(inputs().length, 0, 'touch pan coalesces until rAF or pointerup');
+    await pointer('pointerup', 110, 10, { pointerType: 'touch' });
+    assert.equal(inputs().length, 1);
+    assert.equal(inputs()[0].type, 'wheel');
+    assert.equal(inputs()[0].y, 0);
+    assert.ok(inputs()[0].deltaY > 80);
+
+    // Unmount cancels any pending queued wheel without sending it.
+    socket.messages.length = 0;
+    await wheel(110, 145, { deltaY: 30 });
+    await settle(() => root.unmount());
+    await flushRaf();
+    assert.equal(inputs().filter(m => m.type === 'wheel').length, 0);
+    root = createRoot(host);
+  } finally {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCaf;
+  }
+
+  // Actual zoom mode still forwards wheel scrolling over the remote page and cancels container scroll.
+  await render(true, { zoom: 'actual' }); await control();
+  image.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 800 });
+  const actualEvent = await wheel(640, 400, { deltaY: 120 });
+  assert.equal(actualEvent.defaultPrevented, true);
+  assert.deepEqual(inputs().at(-1), { type: 'wheel', x: 640, y: 400, deltaX: 0, deltaY: 120, modifiers: 0 });
+
+  // Non-finite wheel coordinates and deltas are ignored safely.
+  socket.messages.length = 0;
+  await wheel(Number.NaN, 400, { deltaY: 50 });
+  await wheel(640, 400, { deltaY: Number.NaN });
+  assert.equal(inputs().length, 0);
+});
+
+test('keyboard scrolling keys and Enter text forward cleanly while controlling', async () => {
+  await render(); await control();
+  for (const [key, code, keyCode] of [['ArrowDown', 'ArrowDown', 40], ['PageDown', 'PageDown', 34], [' ', 'Space', 32], ['Enter', 'Enter', 13]] as const) {
+    await settle(() => image.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, code, keyCode })));
+    await settle(() => image.dispatchEvent(new window.KeyboardEvent('keyup', { bubbles: true, cancelable: true, key, code, keyCode })));
+  }
+  await settle(() => image.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'a', code: 'KeyA', keyCode: 65, ctrlKey: true })));
+  const downs = inputs().filter(m => m.type === 'key' && m.action === 'down');
+  const ups = inputs().filter(m => m.type === 'key' && m.action === 'up');
+  assert.deepEqual(downs.map(({ key, code, keyCode, text }) => ({ key, code, keyCode, text })), [
+    { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, text: undefined },
+    { key: 'PageDown', code: 'PageDown', keyCode: 34, text: undefined },
+    { key: ' ', code: 'Space', keyCode: 32, text: ' ' },
+    { key: 'Enter', code: 'Enter', keyCode: 13, text: '\r' },
+    { key: 'a', code: 'KeyA', keyCode: 65, text: undefined },
+  ]);
+  assert.ok(ups.every(m => m.text === undefined), 'keyup never carries text');
 });
 
 const editor = () => host.querySelector('[aria-label="Type on computer"]');

@@ -141,6 +141,11 @@ test('unknown/native runtimes remain unautomatable and scoped URLs preserve the 
   const url = new URL(api.browserStreamUrl('environment:other-machine:remote-thread', 'tab/with space', false));
   assert.equal(url.pathname, '/t3/environments/other-machine/api/preview-stream/ws');
   assert.equal(url.searchParams.get('threadId'), 'remote-thread'); assert.equal(url.searchParams.get('tabId'), 'tab/with space'); assert.equal(url.searchParams.get('interactive'), 'false');
+  assert.equal(url.searchParams.get('maxWidth'), '1600'); assert.equal(url.searchParams.get('maxHeight'), '1000');
+  assert.equal(url.searchParams.get('quality'), null, 'quality is omitted so T3 chooses its server default');
+  const hd = new URL(api.browserStreamUrl('thread', 'tab', true, { maxWidth: 2560, maxHeight: 1600 }));
+  assert.equal(hd.searchParams.get('maxWidth'), '2560'); assert.equal(hd.searchParams.get('maxHeight'), '1600');
+  assert.equal(hd.searchParams.get('quality'), null);
 });
 
 const deviceState = () => ({ revision: 2, hostStatus: 'ready', hosts: [{ id: 'local', label: 'This machine', kind: 'local' }], simlockHosts: [{ id: 'cloud', label: 'Cloud device', kind: 'simlock' }], devices: [{ hostId: 'cloud', id: 'phone/a', name: 'Lab phone' }, { hostId: 'local', id: 'private', name: 'Other phone' }], sessions: [{ threadId: 'remote-thread', hostId: 'cloud', deviceId: 'phone/a', platform: 'android' }, { threadId: 'another-bot', hostId: 'local', deviceId: 'private', platform: 'ios' }] });
