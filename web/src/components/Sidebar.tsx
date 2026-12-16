@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { Archive, ArrowLeftRight, Bot as BotIcon, BriefcaseBusiness, Clock, CircleCheck, ArrowUp, ArrowDown, RotateCcw, Check, ChevronDown, ChevronRight, ChevronUp, CloudDownload, Copy, Ellipsis, EyeOff, Eye, Folder, FolderInput, FolderPlus, Gauge, LayoutGrid, ListChecks, LogOut, MailOpen, PanelLeftClose, PanelLeftOpen, Paperclip, Pencil, Pin, PinOff, Plus, Search, Send, Settings as SettingsIcon, Smartphone, Sparkles, Star, Trash2, Users, WandSparkles } from "lucide-react";
@@ -102,7 +102,21 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   const [dropZone, setDropZone] = useState<string | null>(null);
   const dragCard = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLDivElement>(null);
   const [attention, setAttention] = useState<"above" | "below" | null>(null);
+  // The phone header floats over the list and wraps to a second row when larger text, a longer
+  // translation or the profile switcher needs the room: the list and the attention button follow its height.
+  const [headerHeight, setHeaderHeight] = useState(0);
+  useEffect(() => {
+    const element = header.current;
+    if (!wide || !element) return;
+    const update = () => setHeaderHeight(Math.ceil(element.getBoundingClientRect().height));
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [wide]);
 
   const { pinned, groups, hidden } = useMemo(() => {
     const all = Object.values(bots).sort((a, b) => lastActivity(b).localeCompare(lastActivity(a)));
@@ -125,9 +139,11 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
     const scroller = list.current;
     if (!wide || !scroller) return setAttention(null);
     const view = scroller.getBoundingClientRect();
+    // Rows under the floating header are out of view.
+    const covered = view.top + (header.current?.getBoundingClientRect().height || MOBILE_HEADER_HEIGHT);
     const rows = Array.from(scroller.querySelectorAll<HTMLElement>('[data-status="waiting"]')).map((row) => row.getBoundingClientRect());
-    if (rows.some((row) => row.bottom > view.top + 76 && row.top < view.bottom)) return setAttention(null);
-    setAttention(rows.some((row) => row.top <= view.top + 76) ? "above" : rows.length ? "below" : null);
+    if (rows.some((row) => row.bottom > covered && row.top < view.bottom)) return setAttention(null);
+    setAttention(rows.some((row) => row.top <= covered) ? "above" : rows.length ? "below" : null);
   };
   useEffect(measureAttention);
   const jumpToAttention = () => {
@@ -313,15 +329,25 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   </aside>;
 
   return (
-    <aside aria-description={shortcutsActive ? t("nav.toggleCompactDescription") : undefined} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined} className={clsx("bot-sidebar flex h-full shrink-0 flex-col bg-sidebar", wide ? "mobile-home w-full" : "")} style={wide ? undefined : { width }}>
-      <div className="sidebar-header flex h-[52px] shrink-0 items-center justify-end gap-2 px-3">
-        <ProfileSwitcher />
-        <RoundButton onClick={() => openDialog("search")} title={shortcutsActive ? t("nav.searchShortcut", { shortcut: "⌘K" }) : t("common.search")} aria-label={t("common.search")}>
-          <Search size={wide ? 19 : 15} />
-        </RoundButton>
+    <aside aria-description={shortcutsActive ? t("nav.toggleCompactDescription") : undefined} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined} className={clsx("bot-sidebar flex h-full shrink-0 flex-col bg-sidebar", wide ? "mobile-home w-full" : "")} style={wide ? (headerHeight > 0 ? { "--mobile-header-height": `${headerHeight}px` } as CSSProperties : undefined) : { width }}>
+      <div ref={header} className="sidebar-header flex h-[52px] shrink-0 items-center justify-end gap-2 px-3">
         {wide
-          ? <button className="mobile-account grid size-11 place-items-center rounded-full border border-line bg-elevated text-[18px] font-semibold" aria-label={t("nav.settings")} onClick={() => { useApp.setState({ settingsPane: "overview" }); openDialog("settings"); }}>{(settings?.userName || t("common.you"))[0].toUpperCase()}</button>
+          ? <>
+              {/* Work fills the corner left of Search, so Search and the avatar stay put whether or not anything waits. */}
+              <WorkRow header current={page === "work"} />
+              <div className="mobile-header-actions flex shrink-0 items-center gap-2.5">
+                <ProfileSwitcher />
+                <RoundButton onClick={() => openDialog("search")} title={shortcutsActive ? t("nav.searchShortcut", { shortcut: "⌘K" }) : t("common.search")} aria-label={t("common.search")}>
+                  <Search size={19} />
+                </RoundButton>
+                <button className="mobile-account grid size-11 place-items-center rounded-full border border-line bg-elevated text-[18px] font-semibold" aria-label={t("nav.settings")} onClick={() => { useApp.setState({ settingsPane: "overview" }); openDialog("settings"); }}>{(settings?.userName || t("common.you"))[0].toUpperCase()}</button>
+              </div>
+            </>
           : <>
+              <ProfileSwitcher />
+              <RoundButton onClick={() => openDialog("search")} title={shortcutsActive ? t("nav.searchShortcut", { shortcut: "⌘K" }) : t("common.search")} aria-label={t("common.search")}>
+                <Search size={15} />
+              </RoundButton>
               <button type="button" className="new-bot-button inline-flex h-8 min-w-0 items-center gap-1 rounded-full bg-pill px-3 text-[13px] font-medium text-pill-fg hover:opacity-90" onClick={openCreate} aria-haspopup="menu"><Plus className="shrink-0" size={15} /><span className="truncate">{t("common.create")}</span></button>
               <RoundButton ref={sidebarToggleRef} className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" onClick={() => setSidebarCompact(true)} title={shortcutsActive ? t("nav.collapseSidebarShortcut", { shortcut: "⌘B" }) : t("nav.collapseSidebar")} aria-label={t("nav.collapseSidebar")} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined}><PanelLeftClose size={16} /></RoundButton>
             </>}
@@ -330,7 +356,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       {wide && attention && <button className="mobile-attention pop-in" aria-label={attention === "above" ? t("nav.jumpToAttentionAbove") : t("nav.jumpToAttentionBelow")} onClick={jumpToAttention}>{t("nav.needsAttention")}{attention === "above" ? <ChevronUp size={18} aria-hidden="true" /> : <ChevronDown size={18} aria-hidden="true" />}</button>}
 
       <div ref={list} onScroll={wide ? measureAttention : undefined} className="bot-list scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        <WorkRow large={wide} current={page === "work"} />
+        {!wide && <WorkRow current={page === "work"} />}
         {pinned.length > 0 && (
           <div {...dropProps("pinned", { pinned: true })} className={clsx("pinned-bots flex flex-wrap gap-1 rounded-[10px] px-1 pt-1 pb-3", dropZone === "pinned" && "bg-hover")}>
             {pinned.map((b) => {
@@ -426,14 +452,27 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   );
 }
 
-/** The way to the Projects page, with the count of open to-dos once the board has loaded. */
-function WorkRow({ large, compact, current }: { large?: boolean; compact?: boolean; current: boolean }) {
+/** Clearance under the phone header when it is one row: 14px padding, a 44px control, 14px padding. */
+const MOBILE_HEADER_HEIGHT = 72;
+
+/**
+ * The way to the Projects page, with the count of open to-dos once the board has loaded. On a phone
+ * (`header`) it is one button in the header's top-left corner: the briefcase, Work, a flexible gap,
+ * then "Needs you · N" right beside Search, hidden at zero.
+ */
+function WorkRow({ header, compact, current }: { header?: boolean; compact?: boolean; current: boolean }) {
   const t = useT();
   const count = needsYouCount(useWorkRows());
   const shortcuts = useGlobalShortcutsActive();
+  if (header) return <button type="button" onClick={openWork} aria-keyshortcuts={shortcuts ? "Meta+I Control+I" : undefined} aria-label={t("nav.work")} aria-description={count ? t("nav.workWaitingCount", { count }) : undefined} aria-current={current ? "page" : undefined}
+    className={clsx("mobile-work flex min-h-11 min-w-0 flex-auto items-center gap-1.5 rounded-full pe-1.5 text-left", current && "bg-active")}>
+    <span className="grid size-11 shrink-0 place-items-center text-muted"><BriefcaseBusiness size={20} aria-hidden="true" /></span>
+    <span className="mobile-work-label shrink-0 whitespace-nowrap pe-2 text-[16px] font-medium">{t("nav.work")}</span>
+    {count > 0 && <span className="mobile-work-badge ms-auto min-w-0 truncate rounded-full bg-attention/15 px-3 py-1.5 text-[14px] font-medium text-attention">{t("nav.needsYou")} · {count}</span>}
+  </button>;
   return <button type="button" onClick={openWork} aria-keyshortcuts={shortcuts ? "Meta+I Control+I" : undefined} aria-label={t("nav.work")} aria-description={count ? t("nav.workWaitingCount", { count }) : undefined} title={compact ? t("nav.work") : undefined} aria-current={current ? "page" : undefined}
-    className={clsx("relative flex min-w-0 items-center rounded-[10px] text-left transition-colors", compact ? "mt-2 size-[54px] justify-center" : "mb-1 w-full gap-3 px-2", !compact && (large ? "py-[9px]" : "py-[7px]"), current ? "bg-active" : "hover:bg-hover")}>
-    <span className={clsx("grid shrink-0 place-items-center rounded-[12px] text-muted", large ? "size-11" : "size-9")}><BriefcaseBusiness size={large ? 20 : 17} aria-hidden="true" /></span>
+    className={clsx("relative flex min-w-0 items-center rounded-[10px] text-left transition-colors", compact ? "mt-2 size-[54px] justify-center" : "mb-1 w-full gap-3 px-2 py-[7px]", current ? "bg-active" : "hover:bg-hover")}>
+    <span className="grid size-9 shrink-0 place-items-center rounded-[12px] text-muted"><BriefcaseBusiness size={17} aria-hidden="true" /></span>
     {!compact && <span className="min-w-0 flex-1 text-[13.5px]">{t("nav.work")}</span>}
     {!compact && count > 0 && <span className="truncate rounded-full bg-attention/15 px-2.5 py-1 text-[12px] font-medium text-attention">{t("nav.needsYou")} · {count}</span>}
     {compact && count > 0 && <span className="absolute top-0 right-0 min-w-5 rounded-full bg-attention px-1 py-0.5 text-center text-[11px] font-semibold leading-4 text-app" aria-hidden="true">{count}</span>}

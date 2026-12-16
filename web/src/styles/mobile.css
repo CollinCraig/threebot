@@ -22,14 +22,22 @@
 }
 
 .mobile-home { position: relative; background: var(--bg-chat); }
-/* Controls float over the list, which fades out beneath them. */
+/* Controls float over the list, which fades out beneath them. Work and its Needs you badge fill the
+   top-left corner; Search and the avatar stay on the right. One 72px row (14 + 44 + 14) on a phone;
+   when larger text, a longer translation or the profile switcher needs the room, the header wraps
+   and Work moves to a second row under them. Sidebar.tsx measures the header into
+   --mobile-header-height, so the list and the attention button clear either height. */
 .mobile-home .sidebar-header {
-  position: absolute; z-index: 5; inset: 0 0 auto; height: 92px; padding: 14px 16px 34px; justify-content: space-between;
-  background: linear-gradient(var(--bg-chat) 45%, transparent); pointer-events: none;
+  position: absolute; z-index: 5; inset: 0 0 auto; height: auto; padding: 14px 16px; flex-wrap: wrap-reverse; align-items: center; justify-content: flex-end; gap: 10px;
+  background: linear-gradient(var(--bg-chat) 72%, transparent); pointer-events: none;
 }
 .mobile-home .sidebar-header > * { pointer-events: auto; }
+.mobile-home .mobile-header-actions { margin-inline-start: auto; gap: 10px; }
+.mobile-home .mobile-header-actions > button { width: 44px; height: 44px; }
+.mobile-home .mobile-work { flex: 1 1 auto; min-width: 0; min-height: 44px; }
 .mobile-home .mobile-account { width: 44px; height: 44px; font-size: 17px; color: var(--fg-muted); border-color: var(--border-strong); }
-.mobile-home .bot-list { padding: 66px 0 12px; }
+/* No Work row in the list: the first Bot starts right under the header. */
+.mobile-home .bot-list { padding: var(--mobile-header-height, 72px) 0 12px; }
 .mobile-home .pinned-bots { justify-content: center; gap: 44px; padding: 22px 16px 26px; }
 .mobile-home .pinned-bot { width: 100px; padding: 0; gap: 10px; background: transparent; }
 .mobile-home .pinned-bot > span:last-child { font-size: 15px; line-height: 20px; color: var(--fg); }
@@ -46,7 +54,7 @@
 .mobile-home [data-status="unread"] .bot-row-name { font-weight: 500; }
 .mobile-home .bot-row > span.size-2 { align-self: flex-end; margin-bottom: 9px; width: 10px; height: 10px; }
 .mobile-attention {
-  position: absolute; z-index: 6; top: 92px; left: 50%; display: flex; height: 40px; align-items: center; gap: 6px; padding: 0 12px 0 16px; transform: translateX(-50%);
+  position: absolute; z-index: 6; top: calc(var(--mobile-header-height, 72px) + 16px); left: 50%; display: flex; height: 40px; align-items: center; gap: 6px; padding: 0 12px 0 16px; transform: translateX(-50%);
   border-radius: 999px; font-size: 16px; white-space: nowrap; color: #fff; background: color-mix(in srgb, var(--attention) 62%, #000);
 }
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
