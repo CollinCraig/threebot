@@ -143,9 +143,20 @@ export function watchBrowser(threadKey: string, emit: (state: BrowserState) => v
   return { refresh: async () => { if (streamFailure) start(); else await refresh(); }, dispose: () => { stopped = true; generation++; stream?.cancel(); reconnect(); connection(); } };
 }
 
-export function browserStreamUrl(threadKey: string, tabId: string, interactive: boolean) {
+export function browserStreamUrl(
+  threadKey: string,
+  tabId: string,
+  interactive: boolean,
+  cap?: { maxWidth: number; maxHeight: number } | null,
+) {
   const target = threadTarget(threadKey);
-  const query = new URLSearchParams({ threadId: target.threadId, tabId, maxWidth: "1600", maxHeight: "1000", quality: "70", interactive: String(interactive) });
+  const query = new URLSearchParams({
+    threadId: target.threadId,
+    tabId,
+    maxWidth: String(cap ? Math.max(1, Math.round(cap.maxWidth)) : 1600),
+    maxHeight: String(cap ? Math.max(1, Math.round(cap.maxHeight)) : 1000),
+    interactive: String(interactive),
+  });
   return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${environmentPrefix(target.environmentId)}/api/preview-stream/ws?${query}`;
 }
 export async function openBrowser(threadKey: string, profileId?: string) {
