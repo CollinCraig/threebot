@@ -1230,6 +1230,12 @@ const EDGE_LINKS_BODY = `<a id="ext" href="https://example.com/docs">Docs</a>
 <a id="rel-file" href="page2.html">File</a>
 <a id="rel-query" href="?tab=2">Query</a>
 <a id="rel-dot" href="./x/../y">Dots</a>
+<a id="same-scheme-1" href="https:/settings">Same scheme, one slash</a>
+<a id="same-scheme-2" href="https:settings">Same scheme, no slash</a>
+<a id="same-scheme-3" href="https:../settings">Same scheme, dots</a>
+<a id="same-scheme-4" href="https:\\settings">Same scheme, backslash</a>
+<a id="same-scheme-5" href="HTTPS:/settings">Same scheme, upper case</a>
+<a id="other-scheme" href="http:/other-host/x">Other scheme, one slash</a>
 <a id="empty" href="">Empty</a>
 <a id="spaces" href="   ">Spaces</a>
 <a id="top" href="#">Top</a>
@@ -1281,9 +1287,14 @@ test("link bridge: SVG (href and xlink:href), area, shadow DOM, and never Threeb
     assert.equal(sent, 5);
 
     // Relative URLs only ever point into Threebot (a srcdoc frame's base URL is the host page): blocked,
-    // neither sent to the host nor left to navigate the frame. An absolute Threebot URL is sent, and the
-    // host refuses it (see openHtmlRenderLink).
-    for (const selector of ["#rel-root", "#rel-file", "#rel-query", "#rel-dot", "#empty", "#spaces", "#svg-rel-rect", "#area-rel"]) {
+    // neither sent to the host nor left to navigate the frame. That includes `https:/x` and `https:x`,
+    // which the URL standard resolves against a base of the same scheme, as the browser would.
+    const sameScheme = ["#same-scheme-1", "#same-scheme-2", "#same-scheme-3", "#same-scheme-4", "#same-scheme-5"];
+    for (const id of sameScheme) {
+      const href = page.page.document.querySelector(id)?.getAttribute("href") ?? "";
+      assert.equal(new URL(href, "https://html-render-parity.test/chat/1").origin, "https://html-render-parity.test", `${id} is relative`);
+    }
+    for (const selector of ["#rel-root", "#rel-file", "#rel-query", "#rel-dot", "#empty", "#spaces", "#svg-rel-rect", "#area-rel", ...sameScheme]) {
       const event = page.click(selector);
       assert.equal(event.defaultPrevented, true, `${selector} stays put`);
     }
@@ -1295,7 +1306,7 @@ test("link bridge: SVG (href and xlink:href), area, shadow DOM, and never Threeb
     // anchor, relative and Threebot links against Threebot's URL and open the app: those are blocked.
     const modified = [{ metaKey: true }, { ctrlKey: true }, { shiftKey: true }, { altKey: true }] as const;
     const hashBefore = page.page.location.hash;
-    for (const selector of ["#rel-root", "#rel-file", "#empty", "#hash", "#top", "#self", "#svg-rel-rect", "#area-rel"]) {
+    for (const selector of ["#rel-root", "#rel-file", "#empty", "#hash", "#top", "#self", "#svg-rel-rect", "#area-rel", ...sameScheme]) {
       for (const init of modified) assert.equal(page.click(selector, init).defaultPrevented, true, `${selector} ${JSON.stringify(init)}`);
       assert.equal(page.click(selector, { button: 1 }, { type: "auxclick" }).defaultPrevented, true, `${selector} middle`);
     }
@@ -1307,6 +1318,11 @@ test("link bridge: SVG (href and xlink:href), area, shadow DOM, and never Threeb
     // Right-button auxclick (context menu) is not a link activation.
     assert.equal(page.click("#rel-root", { button: 2 }, { type: "auxclick" }).defaultPrevented, false);
     assert.equal(page.links().length, sent);
+
+    // Another scheme is not relative: `http:/other-host/x` is http://other-host/x, an external link.
+    assert.equal(page.click("#other-scheme").defaultPrevented, true);
+    assert.equal(urlOf(page.links().at(-1)), "http://other-host/x");
+    page.posted.pop();
 
     // Not links, or not http(s): left alone.
     assert.equal(page.click("#nohref-inner").defaultPrevented, false);

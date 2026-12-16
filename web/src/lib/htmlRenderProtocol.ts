@@ -762,14 +762,17 @@ function buildBridgeScript(instanceId: string, forwardCommandPaletteShortcut = t
  * plain click on `<a href="https://…">` otherwise does nothing (`target="_blank"` is blocked) or loads the
  * site inside the card. It asks the host to open the link instead (`openHtmlRenderLink`).
  *
- * A `srcdoc` document's base URL is the host page's URL, so the browser would resolve every relative
- * `href` against Threebot itself. The bridge therefore never uses `document.baseURI`:
+ * A `srcdoc` document's base URL is the host page's URL, so the browser resolves every relative `href`
+ * against Threebot itself. The bridge resolves each `href` exactly as the browser does (against
+ * `document.baseURI`, which also covers forms like `https:/path` and `https:path` that the URL standard
+ * treats as relative to a base of the same scheme) and then refuses anything on Threebot's origin:
  * - `href=""`: nothing (it would reload Threebot inside the card).
  * - `#anchor` / `#`: scrolls within the card, also when the same anchor is clicked again.
- * - Absolute `http(s)` URLs (and scheme-relative `//host/…`): opened by the host in a new tab, unless
- *   they point at Threebot's own origin.
- * - Other relative URLs (`/path`, `page.html`, `?q=1`) and Threebot's own origin: nothing.
- * - Other schemes (`mailto:`, `javascript:` …): left to the browser and the CSP, as before.
+ * - Anything that resolves to Threebot's own origin (`/path`, `page.html`, `?q=1`, `https:/path`, an
+ *   absolute Threebot URL): nothing.
+ * - Other `http(s)` URLs (scheme-relative `//host/…` included): opened by the host in a new tab.
+ * - Other schemes (`mailto:`, `javascript:` …): left to the browser and the CSP, as before; a relative
+ *   `href` that only resolved to one through the base is blocked.
  *
  * Links are HTML `<a href>` / `<area href>` and SVG `<a href>` / `<a xlink:href>` (SVG 1.1, as Mermaid,
  * Graphviz and D3 emit), found through the click's composed path, so shadow DOM links count too.
@@ -788,7 +791,7 @@ function buildLinkBridgeScript(): string {
   const openType = escapeInlineScript(HTML_RENDER_OPEN_LINK_MESSAGE_TYPE);
   const anchorType = escapeInlineScript(HTML_RENDER_ANCHOR_MESSAGE_TYPE);
   const xlinkNs = escapeInlineScript(XLINK_NAMESPACE);
-  return `if(parent!==window){const XL=${xlinkNs};const hrefOf=(n)=>{if(!n||n.nodeType!==1)return null;const t=String(n.localName||"").toLowerCase();if(t!=="a"&&t!=="area")return null;let h=n.getAttribute("href");if(h===null&&typeof n.getAttributeNS==="function")h=n.getAttributeNS(XL,"href");return h;};const toAnchor=(frag)=>{let id=frag;try{id=decodeURIComponent(frag);}catch{}const el=id?document.getElementById(id)||Array.from(document.getElementsByName(id)).find((n)=>n.localName==="a"):null;if(el&&typeof el.scrollIntoView==="function"){el.scrollIntoView();}else if(!id||id.toLowerCase()==="top"){scrollTo(0,0);}};const goHash=(hash)=>{if(hash&&location.hash!==hash){try{location.hash=hash;return;}catch{}}toAnchor(hash.slice(1));};addEventListener("message",(e)=>{const d=e.data;if(e.source===parent&&d&&typeof d==="object"&&d.type===${anchorType}&&typeof d.hash==="string"&&(d.hash===""||d.hash.charAt(0)==="#"))goHash(d.hash);});const onLink=(e)=>{if(!e.isTrusted||e.defaultPrevented)return;const aux=e.type==="auxclick";if(aux?e.button!==1:e.button!==0)return;const path=typeof e.composedPath==="function"?e.composedPath():[e.target];let raw=null;for(const n of path){raw=hrefOf(n);if(raw!==null)break;}if(raw===null)return;raw=String(raw).trim();const plain=!aux&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey;if(!raw){e.preventDefault();return;}if(raw.charAt(0)==="#"){e.preventDefault();if(!plain)return;let hash="";try{hash=new URL(raw,"https://t3.invalid/").hash;}catch{}goHash(hash);return;}let u;try{u=/^[\\\\/]{2}/.test(raw)?new URL(raw,document.baseURI):new URL(raw);}catch{e.preventDefault();return;}if(!/^https?:$/.test(u.protocol))return;let host="";try{host=new URL(document.baseURI).origin;}catch{}if(u.origin===host){e.preventDefault();return;}if(!plain)return;e.preventDefault();parent.postMessage({type:${openType},instanceId:ID,url:u.href,metaKey:false,ctrlKey:false},"*");};addEventListener("click",onLink,false);addEventListener("auxclick",onLink,false);}`;
+  return `if(parent!==window){const XL=${xlinkNs};const hrefOf=(n)=>{if(!n||n.nodeType!==1)return null;const t=String(n.localName||"").toLowerCase();if(t!=="a"&&t!=="area")return null;let h=n.getAttribute("href");if(h===null&&typeof n.getAttributeNS==="function")h=n.getAttributeNS(XL,"href");return h;};const toAnchor=(frag)=>{let id=frag;try{id=decodeURIComponent(frag);}catch{}const el=id?document.getElementById(id)||Array.from(document.getElementsByName(id)).find((n)=>n.localName==="a"):null;if(el&&typeof el.scrollIntoView==="function"){el.scrollIntoView();}else if(!id||id.toLowerCase()==="top"){scrollTo(0,0);}};const goHash=(hash)=>{if(hash&&location.hash!==hash){try{location.hash=hash;return;}catch{}}toAnchor(hash.slice(1));};addEventListener("message",(e)=>{const d=e.data;if(e.source===parent&&d&&typeof d==="object"&&d.type===${anchorType}&&typeof d.hash==="string"&&(d.hash===""||d.hash.charAt(0)==="#"))goHash(d.hash);});const onLink=(e)=>{if(!e.isTrusted||e.defaultPrevented)return;const aux=e.type==="auxclick";if(aux?e.button!==1:e.button!==0)return;const path=typeof e.composedPath==="function"?e.composedPath():[e.target];let raw=null;for(const n of path){raw=hrefOf(n);if(raw!==null)break;}if(raw===null)return;raw=String(raw).trim();const plain=!aux&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey;if(!raw){e.preventDefault();return;}if(raw.charAt(0)==="#"){e.preventDefault();if(!plain)return;let hash="";try{hash=new URL(raw,"https://t3.invalid/").hash;}catch{}goHash(hash);return;}let u;try{u=new URL(raw,document.baseURI);}catch{e.preventDefault();return;}let host="";try{host=new URL(document.baseURI).origin;}catch{}if(host&&host!=="null"&&u.origin===host){e.preventDefault();return;}if(!/^https?:$/.test(u.protocol)){try{new URL(raw);}catch{e.preventDefault();}return;}if(!plain)return;e.preventDefault();parent.postMessage({type:${openType},instanceId:ID,url:u.href,metaKey:false,ctrlKey:false},"*");};addEventListener("click",onLink,false);addEventListener("auxclick",onLink,false);}`;
 }
 
 /**
@@ -915,7 +918,8 @@ function withoutFragment(href: string): string {
  * These are host-side signals, not proof of a click inside the frame: tabbing focus into the frame also
  * makes it the `activeElement` while the host holds activation from that key press, so a card could
  * open one external tab then. The URL checks below bound what it can open (external `http(s)` only,
- * `noopener,noreferrer`), and `open()` consumes the activation. T3 Code's host has the same boundary.
+ * `noopener,noreferrer`), and browsers' popup blockers allow only a limited number of popups per user
+ * activation. T3 Code's host has the same boundary.
  *
  * Never opens Threebot's own origin: a `srcdoc` frame resolves relative links (`/settings`, `page.html`,
  * `#part`) against the host page's URL, and T3 Code's bootstrap reports those as absolute links to the
