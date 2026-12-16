@@ -108,6 +108,7 @@ test('failed bootstrap is caught and retry reaches ready without duplicate setup
  const original = handler; let failing = true; handler = (url, init) => url === '/api/settings' && failing ? Promise.reject(new Error('private settings failure')) : original(url, init);
  await app.act(async () => { await app.boot(); }); await render(); assert.match(document.body.textContent, /Couldn't load Bot/); assert.equal(runtime.connects, 0);
  failing = false; await click('Try again'); assert.equal(app.useApp.getState().auth, 'ready'); assert.match(document.body.textContent, /Meet your first Bot/);
+ assert.equal(app.useApp.getState().settingsConfirmed, true, 'settings read from the gateway count as confirmed');
  await app.boot(); assert.deepEqual(runtime, { states: 1, reconnects: 1, connects: 1 }); assert.equal(sources.filter(s => s.url === '/api/events').length, 1);
 });
 test('overlapping boot and StrictMode mounts share startup', async () => {

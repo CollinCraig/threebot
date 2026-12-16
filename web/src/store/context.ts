@@ -91,6 +91,8 @@ export type State = {
   /** Keeps the guided setup wizard mounted seamlessly right after Step 1 finishes until providers are confirmed. */
   setupFlowActive: boolean;
   settings: Settings | null;
+  /** The settings came from the gateway this session, not only from the saved copy the app opened with. */
+  settingsConfirmed: boolean;
   bots: Record<string, Bot>;
   historicalBots: Record<string, Bot>;
   projects: Record<string, ProjectShell>;
@@ -177,6 +179,7 @@ export const useApp = create<State>(() => ({
   needsT3Setup: false,
   setupFlowActive: false,
   settings: null,
+  settingsConfirmed: false,
   bots: {},
   historicalBots: {},
   projects: {},

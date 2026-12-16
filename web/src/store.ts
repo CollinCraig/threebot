@@ -151,6 +151,7 @@ export {
   setSidebarCompact,
   setColumnWidth,
   useProjectsOn,
+  projectsEnabled,
   useExecutorOn,
   openProjects,
   openBotMap,

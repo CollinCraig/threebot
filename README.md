@@ -84,6 +84,7 @@ If T3 Code isn't on port 3773, set `T3_URL` in `.env`. A checkout updates with `
 
 - **Create** starts a Bot, room or routine. You can also browse templates here. A new routine opens a draft for you to finish and send.
 - **Work** shows how many requests need you. Open it for Bot Map and, when enabled, Projects.
+- **Projects** (Settings → Labs) sits right under Work in the sidebar, or next to Apps at the bottom of the phone home screen, with the count of open to-dos.
 - **Select the conversation title** for Details and Library. Open **More** there for Instructions, Computer and Memory. Sharing and opening the computer directly are in **Conversation actions**.
 - **The microphone** dictates a message. Open **+** with an empty composer to start a voice chat.
 - **Search** with Ctrl+K or Cmd+K to jump to an action. In Settings, search across every category, including closed groups.

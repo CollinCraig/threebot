@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { Brain, BriefcaseBusiness, ChevronLeft, Clock, CornerUpLeft, FileText, FolderKanban, Info, LayoutGrid, Library, Link2, Monitor, Map as MapIcon, MessageCircle, MessageSquareText, Moon, PanelLeft, PanelRight, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Sun, Users, Vault, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { Modal } from "./ui";
-import { botMainThreadKey, botReferenceKey, navigateSearchHit, openApps, openBotMap, openDialog, openProjects, openWork, saveSettings, selectThread, setBotModel, setDetailsOpen, setSidebarCompact, showRoom, startSideChat, toast, useApp, useExecutorOn, useProjectsOn, type SearchFilter } from "../store";
+import { botMainThreadKey, botReferenceKey, navigateSearchHit, openApps, openBotMap, openDialog, openProjects, openWork, projectsEnabled, saveSettings, selectThread, setBotModel, setDetailsOpen, setSidebarCompact, showRoom, startSideChat, toast, useApp, useExecutorOn, useProjectsOn, type SearchFilter } from "../store";
 import { appendPrompt } from "../lib/chatDrafts";
 import { botScopedKey } from "../lib/botThreads";
 import { workspaceClient } from "../lib/workspaceTransport";
@@ -105,7 +105,7 @@ export function SearchDialog() {
   const executorOn = useExecutorOn();
   const filters = executorOn ? FILTERS : FILTERS.filter((name) => name !== "Apps");
   // Work, the Bot Map, Projects and Rooms keep the last Bot selected; its actions belong to its chat only.
-  const chatShown = useApp((s) => s.page === null || (s.page === "projects" && s.settings?.beta?.projects !== true));
+  const chatShown = useApp((s) => s.page === null || (s.page === "projects" && !projectsEnabled(s)));
   const [session] = useState(() => useApp.getState().searchSession);
   const [q, setQ] = useState(session.query);
   const [i, setI] = useState(session.index);

@@ -558,10 +558,10 @@ async function persistSettings(patch: Partial<Settings>) {
   try { next = await api.saveSettings(patch); }
   catch (error) {
     const confirmed = await api.settings().catch(() => null);
-    if (confirmed) set({ settings: confirmed });
+    if (confirmed) set({ settings: confirmed, settingsConfirmed: true });
     throw error;
   }
-  set({ settings: next });
+  set({ settings: next, settingsConfirmed: true });
   // Settings → Labs → Executor decides whether the gateway hands out Executor's address (chat Connect cards, app approval).
   if ((next.beta?.executor === true) !== executorBefore) void api.config().then((config) => set({ executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true }), () => {});
   if ("autoReview" in patch) {
