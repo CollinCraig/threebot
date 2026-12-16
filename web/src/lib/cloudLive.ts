@@ -51,16 +51,23 @@ export function liveTranscript() {
   };
 }
 
-export type LiveDictation = { stop: () => void; cancel: () => void };
+export type LiveDictation = { stop: () => void; cancel: () => void; readonly active?: boolean };
 
-export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd }: {
+export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd, signal }: {
   lang: string;
   onText: (text: string) => void;
   onError: (message: string) => void;
   onLimit: () => void;
   onEnd: () => void;
+  signal?: AbortSignal;
 }): Promise<LiveDictation> {
+  const noop: LiveDictation = { stop() {}, cancel() {}, active: false };
+  if (signal?.aborted) return noop;
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+  if (signal?.aborted) {
+    for (const track of stream.getTracks()) track.stop();
+    return noop;
+  }
   const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const context = new Context();
   const source = context.createMediaStreamSource(stream);
@@ -72,7 +79,10 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
   const early: ArrayBuffer[] = [];
   let ended = false;
   let stopped = false;
+  let cancelled = false;
   let failed = false;
+  let settleStartup!: () => void;
+  const startupSettled = new Promise<void>((resolve) => { settleStartup = resolve; });
 
   const releaseAudio = () => {
     processor.onaudioprocess = null;
@@ -80,24 +90,60 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
     for (const track of stream.getTracks()) track.stop();
     void context.close().catch(() => {});
   };
+  const cleanupAbort = () => {
+    signal?.removeEventListener("abort", abortStartup);
+  };
   const end = () => {
     if (ended) return;
     ended = true;
+    cleanupAbort();
     clearTimeout(limit);
     releaseAudio();
+    settleStartup();
     onEnd();
+  };
+  const cancel = () => {
+    if (cancelled && ended) return;
+    cancelled = true;
+    stopped = true;
+    early.length = 0;
+    cleanupAbort();
+    clearTimeout(limit);
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onclose = null;
+    releaseAudio();
+    try { socket.close(); } catch { /* already closed */ }
+    end();
+  };
+  const abortStartup = () => {
+    if (cancelled) return;
+    cancelled = true;
+    stopped = true;
+    ended = true;
+    early.length = 0;
+    cleanupAbort();
+    clearTimeout(limit);
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onclose = null;
+    releaseAudio();
+    try { socket.close(); } catch { /* already closed */ }
+    settleStartup();
   };
   const stop = () => {
     if (stopped) return;
     stopped = true;
     releaseAudio();
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "stop" }));
-    else if (socket.readyState === WebSocket.CONNECTING) socket.addEventListener("open", () => socket.send(JSON.stringify({ type: "stop" })), { once: true });
+    else if (socket.readyState === WebSocket.CONNECTING) socket.addEventListener("open", () => { if (!cancelled && !signal?.aborted) socket.send(JSON.stringify({ type: "stop" })); }, { once: true });
     else end();
   };
 
+  signal?.addEventListener("abort", abortStartup, { once: true });
+
   processor.onaudioprocess = (event) => {
-    if (stopped) return;
+    if (stopped || cancelled || signal?.aborted) return;
     const pcm = toPcm16(event.inputBuffer.getChannelData(0), context.sampleRate).buffer;
     if (socket.readyState === WebSocket.OPEN) socket.send(pcm);
     else if (socket.readyState === WebSocket.CONNECTING) early.push(pcm);
@@ -106,8 +152,16 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
   // A ScriptProcessor only runs while connected to the output; it writes silence there.
   processor.connect(context.destination);
 
-  socket.onopen = () => { for (const pcm of early.splice(0)) socket.send(pcm); };
+  socket.onopen = () => {
+    if (cancelled || signal?.aborted) {
+      early.length = 0;
+      try { socket.close(); } catch { /* already closed */ }
+      return;
+    }
+    for (const pcm of early.splice(0)) socket.send(pcm);
+  };
   socket.onmessage = (message) => {
+    if (cancelled || signal?.aborted) return;
     let event: { type?: string; item?: string; previous?: string | null; text?: string; message?: string };
     try { event = JSON.parse(String(message.data)); } catch { return; }
     if (event.type === "committed" && event.item) {
@@ -121,11 +175,27 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
     else if (event.type === "error") { failed = true; onError(event.message ?? "Live dictation failed."); }
   };
   socket.onclose = (event) => {
+    if (cancelled || signal?.aborted) return;
     if (!failed && !stopped && event.code !== 1000) onError(event.code === 1006 ? "Couldn't start live dictation. Check Settings › Beta." : `Live dictation stopped (${event.code}).`);
     end();
   };
-  const limit = setTimeout(() => { onLimit(); stop(); }, MAX_LIVE_SECONDS * 1000);
-  if (context.state === "suspended") await context.resume().catch(() => {});
+  const limit = setTimeout(() => { if (cancelled || signal?.aborted) return; onLimit(); stop(); }, MAX_LIVE_SECONDS * 1000);
+  if (context.state === "suspended") {
+    await Promise.race([context.resume().catch(() => {}), startupSettled]);
+  }
+  if (cancelled || signal?.aborted) {
+    abortStartup();
+    return noop;
+  }
+  if (ended || socket.readyState === WebSocket.CLOSING || socket.readyState === WebSocket.CLOSED) {
+    end();
+    return noop;
+  }
+  cleanupAbort();
 
-  return { stop, cancel: () => { stopped = true; releaseAudio(); socket.close(); end(); } };
+  return {
+    stop,
+    cancel,
+    get active() { return !ended && !cancelled; },
+  };
 }
