@@ -2415,11 +2415,13 @@ export const catalog: MessageCatalog = {
   "work.idle.lastFailed": "La última ejecución falló",
   "work.idle.lastStopped": "La última ejecución se detuvo",
   "work.idle.empty": "No hay Bots inactivos.",
+  "work.draftTo": "Mensaje para {to}",
 
   // ── push ────────────────────────────────────────────────────────────────────
   "push.bot.finished": "Finalizó",
   "push.bot.waiting": "Esperando por ti",
   "push.bot.sideChatWaiting": "Un chat aparte está esperando por ti",
+  "push.draft.waiting": "Tienes un mensaje para {to} pendiente de revisión",
   "push.routine.title": "{bot} · {routine}",
   "push.routine.finished": "Finalizó",
   "push.routine.needsAttention": "Requiere atención",

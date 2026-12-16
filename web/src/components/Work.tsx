@@ -6,6 +6,7 @@ import { isSettled } from "../store/botsSlice";
 import { readThreadGroupsSetting, remoteShellStreaming } from "../store/threadsSlice";
 import { threadKey, threadTarget } from "../lib/t3";
 import type { Machine } from "../lib/types";
+import type { PendingDraft } from "../../../shared/reviewed-actions.mts";
 import { groupedList, placeDifferences, placeOf } from "../lib/threadGroups";
 import type { ThreadGroup } from "../lib/types";
 import { idleBots, isoDuration, isRecentWork, observableBot, runMinutes, sameLocalDay, type IdleBot, type WorkRow, type WorkStatus } from "../lib/workOverview";
@@ -41,6 +42,8 @@ const STATUS_TONE: Record<WorkStatus, string> = {
   Stopped: "text-muted",
   Idle: "text-muted",
 };
+
+const DRAFT_KEY = { draft: "draft.review", failed: "draft.failed", sending: "draft.sending" } as const satisfies Record<PendingDraft["state"], MessageKey>;
 
 function duration(minutes: number, t: TranslateFn) {
   if (minutes === 0) return t("work.elapsed.underMinute");
@@ -143,8 +146,9 @@ function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: Reac
   const t = useT();
   const format = useFormat();
   const { bot, id, title, status } = row;
+  const draft = row.group === "needs" && row.request?.kind === "draft" ? row.request : null;
   const target = threadTarget(id);
-  const route = new URLSearchParams({ bot: botReferenceKey(bot), thread: target.threadId });
+  const route = new URLSearchParams({ bot: botReferenceKey(bot), ...(draft ? {} : { thread: target.threadId }) });
   if (target.environmentId) route.set("environment", target.environmentId);
   const threadLink = `/api/thread-link?environmentId=${encodeURIComponent(target.environmentId ?? "")}&threadId=${encodeURIComponent(target.threadId)}`;
   const href = row.inApp ? `?${route}` : threadLink;
@@ -152,13 +156,13 @@ function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: Reac
     <a href={href} target={row.inApp ? undefined : "_blank"} rel={row.inApp ? undefined : "noreferrer"} data-work-row className="flex min-h-14 min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent" onClick={(event) => {
       if (row.inApp && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
         event.preventDefault();
-        selectThread(bot, id);
+        selectThread(bot, draft ? bot.mainThreadId! : id);
       }
     }}>
       <Avatar shape={bot.shape} color={bot.color} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={32} />
       <span className="min-w-0 flex-1">
-        <span className="block break-words text-[14px] leading-5">{title}</span>
-        <RowDetail name={bot.name} place={place} timing={runTiming(row, now, t, format)} />
+        <span className="block break-words text-[14px] leading-5">{draft ? t("work.draftTo", { to: title }) : title}</span>
+        <RowDetail name={bot.name} place={place} timing={draft ? t(DRAFT_KEY[draft.state]) : runTiming(row, now, t, format)} />
       </span>
       <span className="flex shrink-0 flex-col items-end text-[12px]">
         <StatusBadge status={status} />
@@ -166,7 +170,7 @@ function WorkItem({ row, now, place }: { row: WorkRow; now: number; place?: Reac
       </span>
       <ChevronRight size={15} aria-hidden="true" className="shrink-0 text-muted" />
     </a>
-    {row.group === "needs" && row.request && (row.request.kind === "inline"
+    {row.group === "needs" && row.request && !draft && (row.request.kind === "inline"
       ? <PendingThreadCards bot={bot} threadId={id} requestId={row.request.id} />
       : <a className="mx-3 mb-2 inline-flex min-h-10 items-center text-[13px] text-accent underline" target="_blank" rel="noreferrer"
           href={`${threadLink}&handoff=t3`}>{t("nav.workRespondInT3")}</a>)}

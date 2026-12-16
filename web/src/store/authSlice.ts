@@ -8,7 +8,8 @@ import type { Bot, Machine, Provider, Settings } from "../lib/types";
 import { threadGroupsSetting } from "../lib/threadGroups";
 import { vaultApi } from "../lib/vault";
 import { get, keepBoot, set, storeShared } from "./context";
-import { notifyFeedbackChange, resumeGatewayEvents, startGatewayEvents } from "./events";
+import { notifyFeedbackChange, resumeGatewayEvents, startGatewayEvents, watchDrafts } from "./events";
+import { loadPendingDrafts } from "./pendingDrafts";
 import { notifyMcpChange } from "../lib/mcp";
 import { botMainThreadKey, refreshBots, refreshRoutineAlerts, subscribeTasks, syncRemoteTasks } from "./botsSlice";
 import { parseAppRoute } from "../../../shared/deep-link.mts";
@@ -339,6 +340,7 @@ function startRuntime() {
   const wake = () => {
     if (document.visibilityState === "visible") {
       for (const client of allT3Clients()) client.checkAlive();
+      void loadPendingDrafts();
     }
   };
   document.addEventListener("visibilitychange", wake);
@@ -367,6 +369,8 @@ function startRuntime() {
     if (!get().offline) announce(storeShared.copied ? "Offline. Showing saved copies." : "Offline.");
     set({ offline: true });
   });
+  watchDrafts(() => void loadPendingDrafts());
+  void loadPendingDrafts();
   // Event-driven updates via /api/events SSE (replaces 5s bot poll, 2s room poll, and 60s machine poll).
   startGatewayEvents({
     onBots: () => { if (navigator.onLine !== false) void refreshBots(); },

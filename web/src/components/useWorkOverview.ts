@@ -3,7 +3,9 @@ import { api } from "../lib/api";
 import { threadKey, threadTarget } from "../lib/t3";
 import type { Machine, Subagent, ThreadShell } from "../lib/types";
 import { placeOf, threadGroupOf } from "../lib/threadGroups";
-import { botGroups, compareWork, nextFailureExpiry, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
+import { botMainThreadKey } from "../lib/botThreads";
+import { conversation } from "../lib/reviewedActions";
+import { botGroups, compareWork, draftRows, nextFailureExpiry, routineWorkRoots, workOwner, workRoots, workState, WORK_DAY, type RoutineOrigin, type WorkRow } from "../lib/workOverview";
 import { planWorkWatch, type RemoteWork } from "../lib/workWatch";
 import { isWorkflowStep } from "../lib/workflowSteps";
 import { pendingCardFor, withPendingCard } from "../lib/t3Cards";
@@ -80,6 +82,7 @@ export function useWorkOverview(open: boolean): WorkRow[] {
   const previews = useApp((s) => s.previews);
   const tasks = useApp((s) => s.tasks);
   const records = useApp((s) => s.routineAlerts);
+  const drafts = useApp((s) => s.pendingDrafts);
   const connection = useApp((s) => s.connection);
   const machines = useApp((s) => s.machines) ?? NO_MACHINES;
   // Directly paired machines' shells come from the store's one stream per machine (syncRemoteShells).
@@ -229,6 +232,13 @@ export function useWorkOverview(open: boolean): WorkRow[] {
       rows.push({ ...common, group: "needs", status: "Needs you", request: { kind: "linked" }, at: agent.updatedAt, startedAt: state.startedAt, endedAt: null });
     } else rows.push({ ...common, ...state });
   }
+  rows.push(...draftRows(drafts, Object.values(bots), (bot) => {
+    const key = botMainThreadKey(bot);
+    const chat = key ? conversation(key) : null;
+    // A chat Threebot only reaches through T3's link shows no draft cards.
+    const route = chat ? routes.get(chat.environmentId) : undefined;
+    return route === "linked" || route === "none" ? null : chat;
+  }));
   // An unseen failure leaves Needs you a day after it ended. Rebuild the rows then, so the sidebar's count
   // and Work agree without a periodic timer.
   const [, setExpired] = useState(0);

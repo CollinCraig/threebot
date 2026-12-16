@@ -2652,6 +2652,7 @@ Threebot bundles its canonical Markdown documentation (`docs/`) locally so both 
 `web/src/components/MessageReviews.tsx` opens an editable draft from **Send to…** on a chat message. A Bot can use `threebot_propose_message` to propose a draft in its own main conversation. The routes in `server/routes/reviewed-actions.mts` accept plain text validated by `shared/reviewed-actions.mts`.
 
 - The gateway stores drafts in `reviewed_actions` in the profile’s `threebot.db`. The source machine and thread identify the conversation. A draft created from a message also records the original `itemId`. The `drafts` event asks connected devices to refresh that conversation without broadcasting draft text.
+- A draft a Bot proposed (it has no `itemId`) also waits in **Needs you**, whichever app the Bot was called from, until it is sent, declined or prepared for Mail or Messages on any device. `GET /api/reviewed-actions/pending` lists them across Bots with the recipient and without the message. A refused draft stays, since the owner can still edit or decline it. An unconfirmed one leaves, since it can't be declined; its card stays in the chat. A row opens the Bot's chat, so a draft whose Bot was deleted or moved to another machine has none.
 - Each save increments `revision`. Editing, sending and declining require the current revision. The send route rejects replacement text and checks the destination Bot’s name, thread and machine or the configured sender. A conditional SQLite update claims the revision before dispatch. Concurrent approvals can’t claim it twice.
 - `server/reviewed-actions.mts` uses the same ID for the T3 command and message. A valid sequence confirms acceptance. **Try again** reuses the saved ID after an ambiguous result, even after restart. Editing a refused handoff gives it a new ID because T3 remembers rejections. Cross-machine deliveries omit `senderThreadId`.
 - By default the owner opens email or SMS drafts in Mail or Messages. With [gateway delivery](self-hosting.md#optional-gateway-delivery-for-reviewed-drafts), `server/draft-delivery.mts` submits the message to Resend or Twilio. A receipt confirms acceptance by the service. Refused drafts require a new review. Unconfirmed emails and texts cannot be retried.
@@ -2816,7 +2817,9 @@ same rules the open app uses for its own notifications (`notifyIfNeeded` in `web
 Bot's main conversation finishing or asking for the user, a side chat asking for the user, and a
 routine whose per-routine alert is on. A routine is only ever attributed through T3's own evidence:
 the task bound to the conversation, or the `scheduledTaskId` on the newest run's message, joined to
-that run in the same projection. Subagents, snoozed threads and Bots with notifications off stay
+that run in the same projection. A draft a Bot proposes pushes too, naming the Bot and the recipient
+but never the message (the snooze it respects is this machine's), under its own tag (`draft:<id>`) so answering the Bot's other requests leaves it
+up; settling the draft resolves it. Subagents, snoozed threads and Bots with notifications off stay
 quiet. The payload is small and encrypted (a title, a short preview, the Bot or the room it is
 about, and a deep link). The stream reconnects to T3 on its own; this does not duplicate the
 browser's WebSocket proxy and does not add a T3 schema change. With routine records configured, the

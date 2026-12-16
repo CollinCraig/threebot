@@ -17,10 +17,10 @@ for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 window.HTMLElement.prototype.getClientRects = () => [{ width: 32, height: 32 }] as unknown as DOMRectList;
 const src = fileURLToPath(new URL('../src/', import.meta.url));
-const bundle = await buildOnce({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"development"' }, plugins: [{ name: 'palette', resolveId: id => id.endsWith('virtual:palette') ? '\0palette' : undefined, load: id => id === '\0palette' ? `export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client'; export { SearchDialog } from ${JSON.stringify(src + 'components/SearchDialog.tsx')}; export { setKeyboardShortcutsMode } from ${JSON.stringify(src + 'lib/shortcuts.ts')}; export * from ${JSON.stringify(src + 'store.ts')}; export { environmentT3, t3 } from ${JSON.stringify(src + 'lib/t3.ts')};` : undefined }], ssr: { noExternal: true }, build: { ssr: 'virtual:palette', write: false, rollupOptions: { output: { codeSplitting: false } } } });
+const bundle = await buildOnce({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"development"' }, plugins: [{ name: 'palette', resolveId: id => id.endsWith('virtual:palette') ? '\0palette' : undefined, load: id => id === '\0palette' ? `export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client'; export { SearchDialog } from ${JSON.stringify(src + 'components/SearchDialog.tsx')}; export { WorkRows } from ${JSON.stringify(src + 'components/useWorkOverview.ts')}; export { setKeyboardShortcutsMode } from ${JSON.stringify(src + 'lib/shortcuts.ts')}; export * from ${JSON.stringify(src + 'store.ts')}; export { environmentT3, t3 } from ${JSON.stringify(src + 'lib/t3.ts')};` : undefined }], ssr: { noExternal: true }, build: { ssr: 'virtual:palette', write: false, rollupOptions: { output: { codeSplitting: false } } } });
 const directory = await mkdtemp(path.join(tmpdir(), 'bot-palette-test-'));
 await writeFile(path.join(directory, 'entry.mjs'), entryChunk(bundle).code);
-const { createElement: h, act, createRoot, SearchDialog, setKeyboardShortcutsMode, useApp, environmentT3, t3 } = await import(pathToFileURL(path.join(directory, 'entry.mjs')).href);
+const { createElement: h, act, createRoot, SearchDialog, WorkRows, setKeyboardShortcutsMode, useApp, environmentT3, t3 } = await import(pathToFileURL(path.join(directory, 'entry.mjs')).href);
 
 const bot = { slug: 'sample', name: 'Sample', projectId: 'project', mainThreadId: 'main', shape: 'blob', color: 'blue', createdAt: '2026-01-01', workspaceRoot: '/fixture', notifications: true };
 const quiet = { ...bot, slug: 'quiet', name: 'Quiet', projectId: 'quiet-project', mainThreadId: 'quiet-main' };
@@ -87,6 +87,18 @@ test('an empty query offers what needs you, recent Bots and quick actions with s
   await key('Enter');
   assert.equal(useApp.getState().selectedThreadId, 'side-1', 'Enter opens the waiting thread');
   assert.equal(useApp.getState().dialog, null);
+});
+
+test('a proposed draft waits among what needs you, counts, and opens its Bot chat', async () => {
+  const draft = { id: 'draft:one', title: 'Kit', bot: quiet, inApp: true, group: 'needs', status: 'Needs you', request: { kind: 'draft', state: 'draft' }, at: '2026-01-02T12:00:00Z', startedAt: null, endedAt: null };
+  const other = { ...draft, id: 'child', title: 'On another machine', request: { kind: 'inline', id: 'r' } };
+  useApp.setState({ selected: 'sample', selectedThreadId: 'side', threads: { ...useApp.getState().threads, main: { ...shell('main', '2026-01-03T00:00:00Z'), title: 'Approve the deploy', pendingRuntimeRequest: { id: 'r' } } } });
+  await act(async () => root.render(h(WorkRows.Provider, { value: [draft, other] }, h(SearchDialog))));
+  assert.deepEqual(titles().slice(0, 2), ['Approve the deploy', 'Message to Kit'], 'newest first, and only drafts come from Work');
+  assert.equal(options().find((option) => option.textContent.includes('Open Work')).textContent.includes('2 waiting for you'), true);
+  await key('ArrowDown'); await key('Enter');
+  const { selected, selectedThreadId, dialog } = useApp.getState();
+  assert.deepEqual({ selected, selectedThreadId, dialog }, { selected: 'quiet', selectedThreadId: null, dialog: null });
 });
 
 test('> switches to commands only, ranks multi-word matches, and runs the action', async () => {

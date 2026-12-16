@@ -1,3 +1,4 @@
+import { sameConversation, type Conversation, type PendingDraft } from "../../../shared/reviewed-actions.mts";
 import { routineOwner, type RoutineRecord } from "./routineAlerts.ts";
 import { threadGroupOf, type ThreadGroupMachines, type ThreadPlace } from "./threadGroups.ts";
 import type { Bot, Machine, ScheduledTask, Subagent, ThreadGroup, ThreadShell } from "./types.ts";
@@ -116,7 +117,7 @@ export function workOwner(id: string, ancestry: WorkAncestry, roots: Map<string,
 export type WorkTiming = { startedAt: string | null; endedAt: string | null };
 
 export type WorkState = (
-  | { group: "needs"; status: "Needs you"; request: { kind: "inline"; id: string } | { kind: "linked" }; at: string }
+  | { group: "needs"; status: "Needs you"; request: { kind: "inline"; id: string } | { kind: "linked" } | { kind: "draft"; state: PendingDraft["state"] }; at: string }
   /** A run that failed or hit an error since the user last opened the thread, within the last day. */
   | { group: "needs"; status: "Failed"; request: null; at: string }
   | { group: "working"; status: "Working"; at: string | null }
@@ -134,7 +135,10 @@ const runStart = (startedAt: string | null | undefined, endedAt?: string | null)
   validTime(startedAt) && (!validTime(endedAt) || Date.parse(startedAt) <= Date.parse(endedAt)) ? startedAt : null;
 
 export type WorkRow = {
-  id: string; title: string; bot: Bot; inApp: boolean;
+  /** The thread's key, or `draft:<id>` for a draft, which opens its Bot's chat. */
+  id: string;
+  /** The thread's title, or who a draft goes to. */
+  title: string; bot: Bot; inApp: boolean;
   /** Its T3 thread group, while its machine has Thread groups on. */
   threadGroup?: ThreadGroup | null;
   place?: ThreadPlace;
@@ -180,6 +184,22 @@ export function workState(thread: ThreadShell | undefined, agent?: Subagent, now
   const unseen = !thread?.lastVisitedAt || Date.parse(at) > Date.parse(thread.lastVisitedAt);
   if (ownRun && failed && unseen && !thread.archivedAt && Date.parse(at) >= now - WORK_DAY) return { group: "needs", status: "Failed", request: null, at, ...timing };
   return { group: "done", status: ownRun && failed ? "Failed" : outcome, at, ...timing };
+}
+
+/**
+ * The drafts Bots proposed, as Needs you rows. Each opens its Bot's chat, so a draft only gets a row while
+ * that chat is the conversation it belongs to (`chatOf`) and can show its card: one left behind by a deleted
+ * Bot, or by a Bot that moved to another machine, would be a row nobody could clear.
+ */
+export function draftRows(drafts: readonly PendingDraft[], bots: readonly Bot[], chatOf: (bot: Bot) => Conversation | null): WorkRow[] {
+  return drafts.flatMap((draft) => {
+    const bot = bots.find((candidate) => {
+      const chat = chatOf(candidate);
+      return !!chat && sameConversation(chat, draft.source);
+    });
+    return bot ? [{ id: `draft:${draft.id}`, title: draft.to, bot, inApp: true, group: "needs", status: "Needs you",
+      request: { kind: "draft", state: draft.state }, at: draft.createdAt, startedAt: null, endedAt: null }] : [];
+  });
 }
 
 const rank = (row: WorkState) => row.group === "needs" ? row.request ? 0 : 1 : row.group === "working" ? 2 : 3;

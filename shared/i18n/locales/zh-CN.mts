@@ -2415,11 +2415,13 @@ export const catalog: MessageCatalog = {
   "work.idle.lastFailed": "上次运行失败",
   "work.idle.lastStopped": "上次运行已停止",
   "work.idle.empty": "没有空闲的 Bot。",
+  "work.draftTo": "发给 {to} 的消息",
 
   // ── push ────────────────────────────────────────────────────────────────────
   "push.bot.finished": "已完成",
   "push.bot.waiting": "等待你处理",
   "push.bot.sideChatWaiting": "有一条旁聊等待你处理",
+  "push.draft.waiting": "请核对发给 {to} 的消息",
   "push.routine.title": "{bot} · {routine}",
   "push.routine.finished": "已完成",
   "push.routine.needsAttention": "需要关注",

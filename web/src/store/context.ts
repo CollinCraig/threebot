@@ -3,6 +3,7 @@ import { columnWidth, MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import { writeBoot, type CachedBoot } from "../lib/threadCache";
 import type { RoomSummary, RoomView } from "../lib/rooms";
 import type { RoutineRecord, RoutineRunRef } from "../lib/routineAlerts";
+import type { PendingDraft } from "../../../shared/reviewed-actions.mts";
 import type { VaultItem } from "../lib/vault";
 import type {
   Bot, DetailsTab, Machine, ModelSelection, ProjectShell, Provider, ProviderModelPreferences,
@@ -148,6 +149,8 @@ export type State = {
   roomError: string | null;
   /** When this browser last opened each room; drives the sidebar's unread dot. */
   roomSeen: Record<string, string>;
+  /** Drafts the Bots proposed that still wait on the owner, in any Bot's chat. */
+  pendingDrafts: PendingDraft[];
   /** The Vault without passwords (null until loaded). */
   vault: VaultItem[] | null;
   /** Settings → Machines: this machine first, then the ones T3 links or Threebot reaches directly. Null until loaded. */
@@ -192,6 +195,7 @@ export const useApp = create<State>(() => ({
   providerModelPreferences: {},
   tasks: [],
   routineAlerts: {},
+  pendingDrafts: [],
   routineChains: {},
   routineRuns: {},
   routineRunsStale: {},

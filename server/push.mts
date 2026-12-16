@@ -12,6 +12,7 @@ import { botIdentity } from "./bot-icons.mts";
 import { tr } from "./i18n.mts";
 import { effectiveAlerts, routineOwner, routinePlace, routineTag, type RoutineRecord } from "./routine-alerts.mts";
 import { appRouteUrl } from "../shared/deep-link.mts";
+import { draftRecipient, draftTag, type ReviewedAction } from "../shared/reviewed-actions.mts";
 import { createThrottledLog } from "./t3-transient.mts";
 import { singleFlight } from "./single-flight.mts";
 
@@ -356,6 +357,17 @@ type ShellThread = {
 
 /** The newest visible item of a thread, as the app's own preview reports it. */
 export type PushPreview = { role: string; text: string; at: string | null; routine?: { taskId: string; runId: string }; pass?: true; pendingCard?: { id: string; type: string } };
+
+/** What became of a draft that no longer waits, in the words its card uses; null while it still does. */
+function draftOutcome({ state, content }: ReviewedAction) {
+  switch (state) {
+    case "sent": return content.kind === "bot" ? "draft.sent" : "draft.accepted";
+    case "declined": return "draft.declined";
+    case "external": return "draft.external";
+    case "unknown": return "draft.unknown";
+    default: return null;
+  }
+}
 
 /** What the gateway's task subscription says about a routine, as far as alerts read it. */
 type RoutineTask = { id: string; title: string; projectId?: string | null; threadId?: string | null; threadMode?: string | null; lastRunAt?: string | null; lastRunStatus?: string | null; lastRunQueued?: boolean; lastRunInProgress?: boolean };
@@ -722,6 +734,46 @@ export function createPushNotifier({
     log(`push: resolved ${owner.slug}`);
   }
 
+  /** The Bot each open draft was announced for: its notice still closes if that Bot is muted or moves. */
+  const announcedDrafts = new Map<string, Bot>();
+
+  /**
+   * A reviewed draft was saved. One a Bot just proposed waits on the user wherever the Bot was called
+   * from, so it is announced by the same rules as a request; one that no longer waits closes that
+   * notice. An edit, a send under way or a refused one changes nothing.
+   */
+  function draft(action: ReviewedAction) {
+    if (action.itemId !== null) return;
+    const proposed = action.state === "draft" && action.revision === 1;
+    const outcome = draftOutcome(action);
+    if (!proposed && !outcome) return;
+    inOrder(draftTag(action.id), async () => {
+      const { threadId, environmentId } = action.source;
+      const announced = announcedDrafts.get(action.id);
+      const bot = announced ?? (await bots()).find((candidate) => candidate.mainThreadId === threadId);
+      if (!bot) return;
+      // Closing a notice can leave one behind (see quietClose), so a Bot that stayed quiet closes nothing.
+      const snoozedUntil = environmentId === "local" ? previous.get(threadId)?.snoozedUntil : null;
+      if (!announced && (bot.hidden || bot.notifications === false || (snoozedUntil && Date.parse(snoozedUntil) > now().getTime()))) return;
+      if (outcome) announcedDrafts.delete(action.id);
+      else announcedDrafts.set(action.id, bot);
+      const loc = await resolveLocale();
+      const to = draftRecipient(action.content);
+      await send({
+        title: bot.name,
+        // Who it goes to, never what it says: this shows on a lock screen. Masked before it is cut, as a reply is.
+        body: outcome ? tr(loc, outcome) : tr(loc, "push.draft.waiting", { to: clipText(maskText ? maskText(to) : to, 80) }),
+        tag: draftTag(action.id),
+        url: appRouteUrl({ bot: bot.slug }),
+        bot: bot.slug,
+        ...await botIdentity(bot),
+        timestamp: Date.parse(action.updatedAt) || Date.now(),
+        kind: outcome ? "resolved" : "waiting",
+      });
+      log(`push: draft ${outcome ? "resolved" : "waiting"} ${bot.slug}`);
+    });
+  }
+
   function handle(event: ShellEvent) {
     // A project-only enrichment snapshot (no threads) is not the roster: it must not reset it.
     if (isProjectEnrichmentSnapshot(event)) return;
@@ -934,6 +986,7 @@ export function createPushNotifier({
   }
 
   return {
+    draft,
     start() {
       if (!started) started = run();
       return started;

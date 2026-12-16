@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Check, ChevronRight, CircleAlert, FilePenLine } from "lucide-react";
-import { canEditAction, sameConversation, type DraftContent, type ReviewedAction } from "../../../shared/reviewed-actions.mts";
+import { canEditAction, draftRecipient, sameConversation, type ReviewedAction } from "../../../shared/reviewed-actions.mts";
 import { useT } from "../i18n";
 import { conversation, reviewClient, type DraftList } from "../lib/reviewedActions";
 import { threadKey } from "../lib/t3";
@@ -8,6 +8,7 @@ import { HandoffState } from "./HandoffState";
 import { optionalView } from "./optionalView";
 import { toast, useApp } from "../store";
 import { watchDrafts } from "../store/events";
+import { loadPendingDrafts } from "../store/pendingDrafts";
 import type { ReviewEditor } from "./ReviewSheet";
 
 // The draft editor/review modal loads only when the user opens a draft or starts forwarding a message.
@@ -17,10 +18,6 @@ type Editor = ReviewEditor;
 const Launcher = createContext<((itemId: string, text: string) => void) | null>(null);
 const Cards = createContext<{ rows: Map<string | null, ReviewedAction[]>; open: (value: Editor) => void } | null>(null);
 export const useDraftLauncher = () => useContext(Launcher);
-
-function recipient(content: DraftContent) {
-  return content.kind === "bot" ? content.to.name : content.to;
-}
 
 function status(t: ReturnType<typeof useT>, action: ReviewedAction) {
   switch (action.state) {
@@ -83,6 +80,8 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
       readOnly={readOnly || offline} api={api} list={list} open={open} refresh={refresh}
       record={action => {
         ticket.current++;
+        // Needs you follows this decision even while the events channel is down.
+        void loadPendingDrafts();
         setList(current => current && ({ ...current, actions: [...current.actions.filter(a => a.id !== action.id), action] }));
       }}
     />}
@@ -115,7 +114,7 @@ function CardList({ values, open }: { values: ReviewedAction[]; open: (value: Ed
         (pending ? "w-full bg-card px-3 py-2.5" : "px-2 py-1 text-muted")}>
       <Icon aria-hidden="true" size={16} className="shrink-0" />
       <span className="min-w-0 flex-1">
-        <span className="block truncate">{status(t, action)} · <bdi>{recipient(action.content)}</bdi>{handoff(action)}</span>
+        <span className="block truncate">{status(t, action)} · <bdi>{draftRecipient(action.content)}</bdi>{handoff(action)}</span>
         {pending && <span className="block truncate text-muted">{action.content.kind === "email" ? action.content.subject : action.content.text}</span>}
       </span>
       <ChevronRight className="shrink-0" size={14} aria-hidden="true" />

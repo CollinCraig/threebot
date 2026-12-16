@@ -2415,11 +2415,13 @@ export const catalog: MessageCatalog = {
   "work.idle.lastFailed": "前回の実行は失敗しました",
   "work.idle.lastStopped": "前回の実行は停止されました",
   "work.idle.empty": "待機中の Bot はありません。",
+  "work.draftTo": "{to} へのメッセージ",
 
   // ── push ────────────────────────────────────────────────────────────────────
   "push.bot.finished": "完了しました",
   "push.bot.waiting": "確認をお待ちしています",
   "push.bot.sideChatWaiting": "サイドチャットが確認をお待ちしています",
+  "push.draft.waiting": "{to} へのメッセージをご確認ください",
   "push.routine.title": "{bot} · {routine}",
   "push.routine.finished": "完了しました",
   "push.routine.needsAttention": "要確認",

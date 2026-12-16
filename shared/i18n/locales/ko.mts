@@ -2415,11 +2415,13 @@ export const catalog: MessageCatalog = {
   "work.idle.lastFailed": "마지막 실행 실패",
   "work.idle.lastStopped": "마지막 실행 중지됨",
   "work.idle.empty": "대기 중인 Bot이 없습니다.",
+  "work.draftTo": "{to}에게 보낼 메시지",
 
   // ── push ────────────────────────────────────────────────────────────────────
   "push.bot.finished": "완료됨",
   "push.bot.waiting": "응답을 기다리고 있어요",
   "push.bot.sideChatWaiting": "사이드 채팅이 응답을 기다리고 있어요",
+  "push.draft.waiting": "{to}에게 보낼 메시지가 검토를 기다리고 있어요",
   "push.routine.title": "{bot} · {routine}",
   "push.routine.finished": "완료됨",
   "push.routine.needsAttention": "확인 필요",

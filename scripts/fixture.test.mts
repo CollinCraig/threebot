@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ADOPT_REPO, createFixture, gatewayInvocation, smokeFixture } from './fixture.mts';
 import { FIXTURE_PAIRING_CODE, startFakeT3, type FixtureLink } from './fixture-t3.mts';
 import { APPROVAL_OPTIONS, DUMMY_SECRET, LATEST_T3_IDS, THREAD_GROUP, THREAD_GROUPS_OFF, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_ICON_PNG, MCP_ICON_SVG, MCP_SIGN_IN_URL, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
+import { tokenForBot } from '../server/bot-token.mts';
 import { T3Client } from '../server/t3rpc.mts';
 import { EXECUTOR_FIXTURE_IDS, EXECUTOR_FIXTURE_TOKEN } from './fixture-executor.mts';
 
@@ -715,6 +716,50 @@ test('a reviewed Bot handoff reaches the fake T3 once and stays sent across a ga
     assert.equal((await fixture.request(`/api/reviewed-actions/${created.body.id}/send?threadId=${beta.mainThreadId}&environmentId=local`, 'POST', { revision: sent.body.revision })).status, 404, 'another conversation cannot act on it');
     assert.equal((await projection()).length, 1, 'a reload or restart never sends again');
   } finally { rpc?.close(); await fixture.close(); }
+});
+
+test('a draft a Bot proposes over MCP waits in the list of every device until one of them settles it', { timeout: 60000 }, async () => {
+  const fixture = await createFixture();
+  try {
+    const propose = async (slug: string, args: Json) => {
+      const response = await fetch(`${fixture.url}/mcp/bot`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${tokenForBot('fixture-only', slug)}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'threebot_propose_message', arguments: { threadId: `thread-${slug}`, ...args } } }) });
+      const { result } = await response.json() as Json;
+      assert.ok(!result.isError, JSON.stringify(result));
+      return JSON.parse(result.content[0].text).id as string;
+    };
+    const pending = async () => (await fixture.request('/api/reviewed-actions/pending')).body.drafts;
+    assert.deepEqual(await pending(), []);
+    const text = 'Generic proposal text';
+    const logged = async (line: string) => { for (let i = 0; i < 200 && !fixture.logs.includes(line); i += 1) await new Promise((resolve) => setTimeout(resolve, 10)); assert.ok(fixture.logs.includes(line), `${line} in ${fixture.logs}`); };
+    // The fixture's Bots are muted: only Alpha, unmuted here, pushes.
+    assert.equal((await fixture.request('/api/bots/alpha', 'PUT', { notifications: true })).status, 200);
+    const toBeta = await propose('alpha', { kind: 'bot', to: 'beta', text });
+    const toAlpha = await propose('beta', { kind: 'sms', to: '+12025550123', text });
+    await logged('push: draft waiting alpha');
+    const drafts = await pending();
+    const beta = (await fixture.request('/api/bots')).body.bots.find((bot: Json) => bot.slug === 'beta');
+    assert.deepEqual(drafts.map(({ createdAt, ...draft }: Json) => { assert.ok(Date.parse(createdAt)); return draft; }), [
+      { id: toBeta, source: { threadId: 'thread-alpha', environmentId: 'local' }, state: 'draft', to: beta.name },
+      { id: toAlpha, source: { threadId: 'thread-beta', environmentId: 'local' }, state: 'draft', to: '+12025550123' },
+    ], 'who each goes to, never what it says');
+
+    const events = await fetch(`${fixture.url}/api/events`);
+    const reader = events.body!.pipeThrough(new TextDecoderStream()).getReader();
+    let seen = '';
+    const until = async (pattern: RegExp) => { while (!pattern.test(seen)) { const { done, value } = await bounded(reader.read()); assert.ok(!done, `the event stream ended before ${pattern}`); seen += value; } };
+    await until(/event: hello/);
+    const decide = (id: string, slug: string, decision: string) => fixture.request(`/api/reviewed-actions/${id}/${decision}?threadId=thread-${slug}&environmentId=local`, 'POST', { revision: 1 });
+    assert.equal((await decide(toBeta, 'alpha', 'decline')).body.state, 'declined');
+    await until(/event: drafts\ndata: \{"threadId":"thread-alpha","environmentId":"local"\}\n/);
+    assert.ok(!seen.includes(text), 'the event names the conversation only');
+    await reader.cancel();
+    await logged('push: draft resolved alpha');
+    assert.ok(!fixture.logs.includes('waiting beta'));
+    assert.deepEqual((await pending()).map((draft: Json) => draft.id), [toAlpha]);
+    await fixture.restart();
+    assert.deepEqual((await pending()).map((draft: Json) => draft.id), [toAlpha], 'a restart keeps what still waits');
+  } finally { await fixture.close(); }
 });
 
 test('Library fixture supplies real signed resources and rejects missing files and unknown owners', { timeout: 30000 }, async () => {
