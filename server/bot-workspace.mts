@@ -141,6 +141,8 @@ export interface BotWorkspaceDeps {
   botMcpToken: string;
   vaultKeyFile: string;
   openTasksDir?: string;
+  /** Drops the routine handoffs a slug took part in, when that slug's Bot is deleted, released or made anew. */
+  forgetRoutineHandoffs?: (slug: string) => Promise<unknown>;
   db: ThreebotDb;
   events: EventStream;
   executorConfig: ExecutorConfiguration;
@@ -171,6 +173,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     botMcpToken,
     vaultKeyFile,
     openTasksDir,
+    forgetRoutineHandoffs,
     db,
     events,
     executorConfig,
@@ -233,6 +236,12 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       await deleteBotOpenTasks(effectiveOpenTasksDir, slug);
     } catch (error) {
       console.warn(`[open-tasks] Failed to clean up legacy open tasks for ${slug}:`, error instanceof Error ? error.message : error);
+    }
+    // The same lifecycle points end the slug's routine handoffs (the instance check already hides them).
+    try {
+      await forgetRoutineHandoffs?.(slug);
+    } catch (error) {
+      console.warn(`[routine-handoffs] Failed to clean up handoffs for ${slug}:`, error instanceof Error ? error.message : error);
     }
   }
 
@@ -353,6 +362,14 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
   function workspaceToken(slug: string) {
     const generation = db.getMeta(workspaceTokenKey(slug));
     return tokenForBot(botMcpToken, generation === null ? slug : `${slug}:${generation}`);
+  }
+
+  /**
+   * A deleted or released Bot's workspace bearer must never become valid again when its slug is reused:
+   * a fresh generation retires it. A Bot made later with the slug gets a bearer from this generation.
+   */
+  function retireWorkspaceToken(slug: string) {
+    if (typeof db.setMeta === "function") db.setMeta(workspaceTokenKey(slug), randomUUID());
   }
 
   /** Accept a Bot's brokered token, workspace bearer, or the legacy shared bearer. */
@@ -1086,6 +1103,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           await unregisterAdopted(botsRoot, entry.slug);
           const priorInstanceId = readStoredOpenTasksInstanceId(slug);
           rotateOpenTasksInstanceId(slug);
+          retireWorkspaceToken(slug);
           await policyStore.remove(slug).catch(() => {});
           await cleanupBotOpenTasksFiles(slug, priorInstanceId);
         });
@@ -1103,6 +1121,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     const priorInstanceId = readStoredOpenTasksInstanceId(slug);
     const bots = await mainBots.remove(slug);
     rotateOpenTasksInstanceId(slug);
+    retireWorkspaceToken(slug);
     await policyStore.remove(slug).catch(() => {});
     await cleanupBotOpenTasksFiles(slug, priorInstanceId);
     mcpTokenBroker.revokeBot(slug);

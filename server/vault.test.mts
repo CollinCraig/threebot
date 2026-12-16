@@ -6,7 +6,7 @@ import path from "node:path";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { createVault, matchesSite, siteDomain, redact, loadOrCreateKey, encrypt } from "./vault.mts";
-import { createBotTools, handleMcpHttp, TOOLS, type BotToolsDeps, type BrowserTab, type ToolResult } from "./vault-mcp.mts";
+import { createBotTools, handleMcpHttp, MCP_MAX_BATCH, TOOLS, type BotToolsDeps, type BrowserTab, type ToolResult } from "./vault-mcp.mts";
 
 type TempVault = Awaited<ReturnType<typeof tempVault>>;
 
@@ -337,6 +337,46 @@ test("MCP over HTTP needs the bearer, refuses tunnel traffic and GET", async () 
   } finally {
     server.close();
     await t.cleanup();
+  }
+});
+
+test("/mcp/bot caps a JSON-RPC batch and runs its messages one at a time", async () => {
+  let running = 0;
+  let peak = 0;
+  const handled: unknown[] = [];
+  const tools = {
+    async handleRpc(message: { id?: unknown }) {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running--;
+      handled.push(message.id);
+      return { jsonrpc: "2.0", id: message.id, result: {} };
+    },
+  };
+  const readBody = async (req: http.IncomingMessage) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c);
+    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+  };
+  const server = http.createServer((req, res) => handleMcpHttp(req, res, { tools: tools as never, resolveAuth: async () => ({ botSlug: "scout", legacy: false }), readBody }));
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp/bot`;
+  const post = (body: unknown) => fetch(url, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer x" }, body: JSON.stringify(body) });
+  const batchOf = (n: number) => Array.from({ length: n }, (_, i) => ({ jsonrpc: "2.0", id: i, method: "tools/list" }));
+  try {
+    const tooMany = await post(batchOf(MCP_MAX_BATCH + 1));
+    assert.equal(tooMany.status, 400);
+    assert.match((await tooMany.json()).error.message, /at most 16/u);
+    assert.equal(handled.length, 0, "an oversized batch runs nothing");
+    assert.equal((await post([])).status, 400);
+    const ok = await post(batchOf(MCP_MAX_BATCH));
+    assert.equal(ok.status, 200);
+    assert.equal((await ok.json()).length, MCP_MAX_BATCH);
+    assert.deepEqual(handled, batchOf(MCP_MAX_BATCH).map((m) => m.id), "in order");
+    assert.equal(peak, 1, "never more than one tool call at a time");
+  } finally {
+    server.close();
   }
 });
 

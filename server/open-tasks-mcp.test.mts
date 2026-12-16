@@ -430,6 +430,7 @@ test("botWorkspace refuses adopting a folder overlapping openTasksDir and clears
     },
     fileSnapshots: { deleteByWorkspace: async () => {} },
     mcpTokenBroker: {
+      verify: () => null,
       revokeBot: (slug: string) => {
         revokedBots.push(slug);
         return 1;
@@ -462,8 +463,12 @@ test("botWorkspace refuses adopting a folder overlapping openTasksDir and clears
   const firstInstanceId = workspace.openTasksInstanceId("ephemeral");
   await upsertOpenTask(openTasksDir, "ephemeral", { id: "secret-task", title: "Deleted bot task" }, { instanceId: firstInstanceId });
   assert.equal((await readOpenTasks(openTasksDir, "ephemeral", { instanceId: firstInstanceId })).length, 1);
+  // A brand-new Bot's workspace bearer is the slug-derived one, and it authenticates as that Bot.
+  const firstBearer = workspace.workspaceToken("ephemeral");
+  assert.deepEqual(await workspace.resolveMcpAuth(firstBearer), { botSlug: "ephemeral", legacy: false });
 
   await workspace.removeBot("ephemeral");
+  assert.equal(await workspace.resolveMcpAuth(firstBearer), null, "a deleted Bot's workspace bearer stops working");
   await assert.rejects(() => stat(openTasksFile(openTasksDir, "ephemeral", firstInstanceId)));
   const rotatedAfterDelete = workspace.openTasksInstanceId("ephemeral");
   assert.notEqual(rotatedAfterDelete, firstInstanceId, "deleting a Bot must rotate its open-tasks instance id");
@@ -488,6 +493,11 @@ test("botWorkspace refuses adopting a folder overlapping openTasksDir and clears
   const secondInstanceId = workspace.openTasksInstanceId("ephemeral");
   assert.notEqual(secondInstanceId, firstInstanceId);
   assert.deepEqual(await readOpenTasks(openTasksDir, "ephemeral", { instanceId: secondInstanceId }), []);
+  // The deleted Bot's workspace bearer never comes back to life with the reused slug.
+  assert.equal(await workspace.resolveMcpAuth(firstBearer), null, "an old workspace bearer must be rejected after the slug is reused");
+  const secondBearer = workspace.workspaceToken("ephemeral");
+  assert.notEqual(secondBearer, firstBearer);
+  assert.deepEqual(await workspace.resolveMcpAuth(secondBearer), { botSlug: "ephemeral", legacy: false });
 
   // Even if legacy open-tasks cleanup hits an unexpected filesystem error (e.g. directory where legacy file was expected),
   // removeBot MUST NOT abort before revoking MCP tokens!

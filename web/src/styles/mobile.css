@@ -22,14 +22,29 @@
 }
 
 .mobile-home { position: relative; background: var(--bg-chat); }
-/* Controls float over the list, which fades out beneath them. */
+/* Controls float over the list, which fades out beneath them. Work and its Needs you badge fill the
+   top-left corner; Search and the avatar stay on the right. One 72px row (14 + 44 + 14) on a phone;
+   when larger text, a longer translation or the profile switcher needs the room, the header wraps:
+   Work keeps the first row and Search and the avatar move to a second one, still on the right, in
+   the same order keyboard focus takes. Sidebar.tsx measures the header into --mobile-header-height,
+   so the list and the attention button clear either height. */
 .mobile-home .sidebar-header {
-  position: absolute; z-index: 5; inset: 0 0 auto; height: 92px; padding: 14px 16px 34px; justify-content: space-between;
-  background: linear-gradient(var(--bg-chat) 45%, transparent); pointer-events: none;
+  position: absolute; z-index: 5; inset: 0 0 auto; height: auto; padding: 14px 16px; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px;
+  background: linear-gradient(var(--bg-chat) 72%, transparent); pointer-events: none;
 }
 .mobile-home .sidebar-header > * { pointer-events: auto; }
+.mobile-home .mobile-header-actions { margin-inline-start: auto; gap: 10px; }
+.mobile-home .mobile-header-actions > button { width: 44px; height: 44px; }
+/* Work asks for a fixed 10em whatever the count, so a count appearing never moves Search to another
+   row; it grows into the rest of the row. Larger text grows the 10em and wraps the header. Work never
+   overflows its row: its label truncates, and when it is narrow the badge drops "Needs you" for its count. */
+.mobile-home .mobile-work { flex: 1 1 10em; min-width: 0; max-width: 100%; min-height: 44px; overflow: hidden; container: mobile-work / inline-size; }
+@container mobile-work (max-width: 14em) {
+  .mobile-work-badge-label, .mobile-work-badge-dot { display: none; }
+}
 .mobile-home .mobile-account { width: 44px; height: 44px; font-size: 17px; color: var(--fg-muted); border-color: var(--border-strong); }
-.mobile-home .bot-list { padding: 66px 0 12px; }
+/* No Work row in the list: the first Bot starts right under the header. */
+.mobile-home .bot-list { padding: var(--mobile-header-height, 72px) 0 12px; }
 .mobile-home .pinned-bots { justify-content: center; gap: 44px; padding: 22px 16px 26px; }
 .mobile-home .pinned-bot { width: 100px; padding: 0; gap: 10px; background: transparent; }
 .mobile-home .pinned-bot > span:last-child { font-size: 15px; line-height: 20px; color: var(--fg); }
@@ -45,10 +60,13 @@
 .mobile-home .bot-row-preview { margin-top: 2px; font-size: 15.5px; line-height: 22px; }
 .mobile-home [data-status="unread"] .bot-row-name { font-weight: 500; }
 .mobile-home .bot-row > span.size-2 { align-self: flex-end; margin-bottom: 9px; width: 10px; height: 10px; }
+/* Inside the list's frame. "Below" floats at the bottom of the list, clear of the first Bot under the
+   header; "above" only shows once the list has scrolled, just under the header. */
 .mobile-attention {
-  position: absolute; z-index: 6; top: 92px; left: 50%; display: flex; height: 40px; align-items: center; gap: 6px; padding: 0 12px 0 16px; transform: translateX(-50%);
+  position: absolute; z-index: 6; top: calc(var(--mobile-header-height, 72px) + 12px); left: 50%; display: flex; height: 40px; align-items: center; gap: 6px; padding: 0 12px 0 16px; transform: translateX(-50%);
   border-radius: 999px; font-size: 16px; white-space: nowrap; color: #fff; background: color-mix(in srgb, var(--attention) 62%, #000);
 }
+.mobile-attention[data-direction="below"] { top: auto; bottom: 12px; }
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
   .app-menu { min-width: min(248px, calc(100vw - 16px)); padding: 8px; border-radius: 26px; border-color: var(--border-strong); }
   .app-menu-item { height: 48px; gap: 14px; padding-inline: 12px; font-size: 17px; }

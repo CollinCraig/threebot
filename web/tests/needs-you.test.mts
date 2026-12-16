@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -87,10 +87,203 @@ test("the sidebar shows Needs you with the live count only while something waits
   assert.equal(button("Work").textContent.trim(), "3");
 });
 
+test("on a phone, Work and Needs you sit in the header left of Search, and the list starts with the first Bot", async () => {
+  await render(Sidebar, { wide: true }, rows);
+  const header = document.querySelector(".mobile-home > .sidebar-header");
+  assert.ok(header, "the phone header renders");
+  const work = header.querySelector(".mobile-work");
+  assert.ok(work, "Work is a header button");
+  assert.equal(work.getAttribute("aria-label"), "Work");
+  assert.ok(work.getAttribute("aria-description")?.includes("3"));
+  const badge = work.querySelector<HTMLElement>(".mobile-work-badge");
+  assert.equal(badge?.textContent, "Needs you·3", "the badge is part of the same button");
+  assert.equal(work.querySelector(".mobile-work-badge-label")?.textContent, "Needs you");
+  assert.equal(work.querySelector(".mobile-work-badge-dot")?.getAttribute("aria-hidden"), "true");
+  const count = work.querySelector(".mobile-work-badge-count");
+  assert.equal(count?.textContent, "3", "the count has its own span");
+  assert.ok(count.classList.contains("shrink-0") && !count.classList.contains("truncate"), "a long label truncates before the count does");
+  assert.ok(work.querySelector(".mobile-work-badge-label").classList.contains("truncate"));
+  assert.equal(badge.style.minWidth, "calc(24px + 1ch + 2px)", "the pill never gets narrower than its padding and digits");
+  assert.ok(work.classList.contains("max-w-full") && work.classList.contains("overflow-hidden"), "Work is bounded to its row");
+  assert.ok(work.querySelector(".mobile-work-label").classList.contains("truncate"), "even Work can truncate once the badge is down to its count");
+  const children = [...header.children];
+  const actions = header.querySelector(".mobile-header-actions");
+  assert.deepEqual(children.map((el) => el.className.split(" ")[0]), ["mobile-work", "mobile-header-actions"], "Work comes first, then the right-hand controls");
+  assert.deepEqual([...actions.querySelectorAll("button")].map((el) => el.getAttribute("aria-label")), ["Search", "Settings"]);
+
+  const list = document.querySelector(".mobile-home .bot-list");
+  assert.ok(list.querySelector("[data-status]"), "the Bot is listed");
+  assert.equal([...list.querySelectorAll("button")].find((el) => el.getAttribute("aria-label") === "Work"), undefined, "no Work row left in the list");
+  assert.ok(!list.textContent.includes("Needs you"), "no Needs you pill in the list");
+  assert.ok(list.firstElementChild?.querySelector("[data-status]"), "the list opens on its first Bot");
+
+  await click(work);
+  assert.equal(useApp.getState().page, "work", "tapping Work or its badge opens Work");
+  assert.equal(document.querySelector(".mobile-work").getAttribute("aria-current"), "page");
+});
+
+test("on a phone, the badge hides at zero while Search and the avatar keep their place", async () => {
+  await render(Sidebar, { wide: true }, rows.filter((row) => row.group !== "needs"));
+  const header = document.querySelector(".mobile-home > .sidebar-header");
+  const work = header.querySelector(".mobile-work");
+  assert.ok(work, "Work stays in the header with nothing waiting");
+  assert.equal(work.querySelector(".mobile-work-badge"), null);
+  assert.ok(!header.textContent.includes("Needs you"));
+  assert.equal(work.getAttribute("aria-description"), null);
+  assert.equal(header.lastElementChild, header.querySelector(".mobile-header-actions"), "the right-hand controls stay last");
+
+  await render(Sidebar, { wide: true }, rows);
+  assert.equal(header.querySelector(".mobile-work-badge-count")?.textContent, "3");
+  assert.equal(header.lastElementChild, header.querySelector(".mobile-header-actions"), "a count does not push Search or the avatar");
+});
+
+test("on a phone, the list and the attention button clear the header at whatever height it wraps to", async () => {
+  const Observer = globalThis.ResizeObserver;
+  const observers = [];
+  Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: class { callback; element; disconnected = false; constructor(callback) { this.callback = callback; observers.push(this); } observe(element) { this.element = element; } unobserve() {} disconnect() { this.disconnected = true; } } });
+  try {
+    await render(Sidebar, { wide: true }, rows);
+    const aside = document.querySelector<HTMLElement>(".mobile-home");
+    const header = aside.querySelector(".sidebar-header");
+    const observer = observers.find((o) => o.element === header);
+    assert.ok(observer, "the header's size is watched");
+    assert.equal(aside.style.getPropertyValue("--mobile-header-height"), "", "no layout yet: the CSS falls back to one 72px row");
+    header.getBoundingClientRect = () => ({ top: 0, bottom: 72, height: 72, left: 0, right: 440, width: 440, x: 0, y: 0 }) as DOMRect;
+    await act(async () => observer.callback([]));
+    assert.equal(aside.style.getPropertyValue("--mobile-header-height"), "72px");
+    header.getBoundingClientRect = () => ({ top: 0, bottom: 125.2, height: 125.2, left: 0, right: 375, width: 375, x: 0, y: 0 }) as DOMRect;
+    await act(async () => observer.callback([]));
+    assert.equal(aside.style.getPropertyValue("--mobile-header-height"), "126px", "a wrapped header pushes the list down with it");
+    header.getBoundingClientRect = () => ({ top: 0, bottom: 0, height: 0, left: 0, right: 0, width: 0, x: 0, y: 0 }) as DOMRect;
+    await act(async () => observer.callback([]));
+    assert.equal(aside.style.getPropertyValue("--mobile-header-height"), "126px", "a hidden list (the edge-swipe underlay) keeps the last real height");
+    await act(async () => root.unmount());
+    assert.ok(observer.disconnected, "stops watching when the list goes");
+    root = createRoot(host);
+  } finally { Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: Observer }); }
+});
+
+test("on a phone, the profile switcher sits by the avatar so Needs you stays right beside Search", async () => {
+  const fetchBefore = globalThis.fetch;
+  globalThis.fetch = (async (url) => String(url) === "/api/profiles"
+    ? Response.json({ current: "side", entries: [{ id: "personal", name: "Personal", url: "http://127.0.0.1:3780" }, { id: "side", name: "Side", url: "http://side.threebot.localhost:3781" }] })
+    : Response.json({})) as typeof fetch;
+  try {
+    await render(Sidebar, { wide: true }, rows);
+    for (let i = 0; i < 5 && !document.querySelector('.mobile-header-actions [aria-haspopup="menu"]'); i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    const header = document.querySelector(".mobile-home > .sidebar-header");
+    const actions = header.querySelector(".mobile-header-actions");
+    const buttons = [...actions.children].filter((el) => el.tagName === "BUTTON");
+    assert.equal(buttons.length, 3, "the profile switcher renders");
+    assert.equal(buttons[0].getAttribute("aria-label"), "Search", "Search comes right after Work and its badge");
+    assert.equal(buttons[1].getAttribute("aria-haspopup"), "menu", "then the profile switcher");
+    assert.equal(buttons[2].getAttribute("aria-label"), "Settings", "then the avatar");
+    assert.equal(header.querySelector(".mobile-work").nextElementSibling, actions);
+  } finally { globalThis.fetch = fetchBefore; }
+});
+
+test("on a phone, Needs attention never covers the first Bot: below waits at the bottom, above only once scrolled", async () => {
+  await render(Sidebar, { wide: true }, rows);
+  const list = document.querySelector<HTMLElement>(".mobile-home .bot-list");
+  const frame = list.parentElement;
+  assert.ok(frame.classList.contains("bot-list-frame"), "the list sits in a frame the button is placed in");
+  const rect = (top, bottom) => () => ({ top, bottom, height: bottom - top, left: 0, right: 440, width: 440, x: 0, y: top }) as DOMRect;
+  list.getBoundingClientRect = rect(0, 600);
+  const waiting = document.createElement("div");
+  waiting.dataset.status = "waiting";
+  list.append(waiting);
+  let scrollTop = 0;
+  Object.defineProperty(list, "scrollTop", { configurable: true, get: () => scrollTop });
+  const measure = () => act(async () => { list.dispatchEvent(new window.Event("scroll")); });
+  const pill = () => frame.querySelector(":scope > .mobile-attention");
+
+  waiting.getBoundingClientRect = rect(900, 972);
+  await measure();
+  assert.equal(pill()?.getAttribute("data-direction"), "below", "a waiting Bot further down is offered");
+  assert.equal(list.querySelector(".mobile-attention"), null, "the button is not part of the scrolling list");
+  assert.equal(list.nextElementSibling, pill(), "below comes after the list in focus order, before the toolbar");
+
+  waiting.getBoundingClientRect = rect(-200, -128);
+  await measure();
+  assert.equal(pill()?.getAttribute("data-direction"), "below", "at the top of the list nothing is above, so no button under the header");
+  scrollTop = 300;
+  await measure();
+  assert.equal(pill()?.getAttribute("data-direction"), "above", "once scrolled past it, the button points back up");
+  assert.equal(pill().nextElementSibling, list, "above comes before the list in focus order");
+
+  waiting.getBoundingClientRect = rect(200, 272);
+  await measure();
+  assert.equal(pill(), null, "no button while the waiting Bot is on screen");
+  waiting.remove();
+});
+
+test("the desktop sidebar keeps Work as the first row of its list, and compact mode keeps its badge", async () => {
+  await render(Sidebar, { wide: false }, rows);
+  const aside = document.querySelector<HTMLElement>(".bot-sidebar");
+  assert.ok(!aside.classList.contains("mobile-home"));
+  assert.equal(aside.style.getPropertyValue("--mobile-header-height"), "");
+  assert.equal(aside.querySelector(".bot-list-frame"), null, "no phone list frame on the desktop");
+  assert.equal(aside.querySelector(".bot-list").parentElement, aside, "the desktop list stays a direct child of the sidebar");
+  const header = aside.querySelector(".sidebar-header");
+  assert.equal(header.querySelector(".mobile-work, .mobile-header-actions"), null, "desktop header is unchanged");
+  assert.deepEqual([...header.children].filter((el) => el.tagName === "BUTTON").map((el) => el.getAttribute("aria-label") ?? el.textContent.trim()), ["Search", "Create", "Collapse sidebar"]);
+  const work = aside.querySelector(".bot-list")?.firstElementChild;
+  assert.equal(work?.getAttribute("aria-label"), "Work", "Work leads the list");
+  assert.match(work.textContent, /Needs you · 3/);
+
+  await act(async () => useApp.setState({ sidebarCompact: true }));
+  await render(Sidebar, { wide: false }, rows);
+  const compact = document.querySelector(".compact-sidebar");
+  assert.ok(compact, "compact sidebar renders");
+  assert.equal(button("Work").textContent.trim(), "3");
+  assert.equal(compact.querySelector(".mobile-work"), null);
+});
+
+test("phone header CSS: one 72px row that wraps, 44px targets, and no fixed clearance left in the list", async () => {
+  const read = (rel) => readFile(new URL(`../src/${rel}`, import.meta.url), "utf8");
+  const [mobile, threebot, grokbot, layout] = await Promise.all([read("styles/mobile.css"), read("threebot.css"), read("styles/theme-grokbot.css"), read("styles/layout.css")]);
+  const rule = (css, selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    return [...css.matchAll(new RegExp(`(?:^|[},])\\s*${escaped}\\s*(?:,[^{]*)?\\{([^}]*)\\}`, "gm"))].map((m) => m[1]).join(";");
+  };
+  const header = rule(mobile, ".mobile-home .sidebar-header");
+  assert.match(header, /flex-wrap:\s*wrap;/, "the header may take two rows, in DOM and focus order");
+  assert.doesNotMatch(mobile, /wrap-reverse/, "no reversed rows: focus would jump from the lower row back up");
+  assert.match(header, /height:\s*auto/);
+  assert.match(header, /padding:\s*14px 16px;/, "14 + 44 + 14 = 72px for one row");
+  assert.match(rule(mobile, ".mobile-home .mobile-header-actions"), /margin-inline-start:\s*auto/, "Search and the avatar stay on the right");
+  const work = rule(mobile, ".mobile-home .mobile-work");
+  assert.match(work, /flex:\s*1 1 10em;/, "Work asks for the same width whatever the count, then takes the free width beside Search");
+  assert.doesNotMatch(work, /flex:\s*1 1 auto/, "a content-sized Work would wrap the header when a count appears");
+  assert.match(work, /max-width:\s*100%/);
+  assert.match(work, /overflow:\s*hidden/, "Work never overflows its row");
+  assert.match(work, /container:\s*mobile-work\s*\/\s*inline-size/);
+  assert.match(mobile, /@container mobile-work \(max-width:\s*14em\)\s*\{\s*\.mobile-work-badge-label,\s*\.mobile-work-badge-dot\s*\{\s*display:\s*none;/, "a narrow Work keeps the count and drops the label");
+  for (const [name, css] of [["mobile.css", mobile], ["threebot.css", threebot]]) {
+    assert.match(rule(css, ".mobile-home .bot-list"), /padding:\s*var\(--mobile-header-height,\s*72px\)\s+0\s+12px/, `${name}: the list clears the measured header`);
+    assert.doesNotMatch(css, /\.mobile-home \.sidebar-header\s*\{[^}]*height:\s*\d+px/, `${name}: no fixed header height`);
+  }
+  assert.match(rule(mobile, ".mobile-attention"), /top:\s*calc\(var\(--mobile-header-height,\s*72px\)\s*\+\s*12px\)/);
+  const below = rule(mobile, '.mobile-attention[data-direction="below"]');
+  assert.match(below, /top:\s*auto/);
+  assert.match(below, /bottom:\s*12px/, "Needs attention ↓ floats at the bottom of the list, not over the first Bot");
+  for (const [name, css, selector] of [["mobile.css", mobile, ".mobile-home .mobile-header-actions > button"], ["threebot.css", threebot, ".mobile-home .mobile-header-actions > button"], ["theme-grokbot.css", grokbot, 'html[data-ui-style="grokbot"] .mobile-home .mobile-header-actions > button']]) {
+    const body = rule(css, selector);
+    assert.match(body, /width:\s*44px/, `${name}: header buttons are 44px wide`);
+    assert.match(body, /height:\s*44px/, `${name}: header buttons are 44px tall`);
+  }
+  assert.match(rule(mobile, ".mobile-home .mobile-work"), /min-height:\s*44px/);
+  assert.match(rule(grokbot, 'html[data-ui-style="grokbot"] .mobile-home .sidebar-header > .mobile-work'), /min-height:\s*44px/, "the grokbot theme's 30px desktop header buttons don't shrink Work");
+  assert.doesNotMatch(grokbot, /\.mobile-home \.sidebar-header\s*\{[^}]*height:\s*\d+px/);
+  // The desktop sidebar header and the iPhone safe area (the root pads it) are untouched.
+  assert.match(layout, /\.sidebar-header \{ height: 60px; padding-inline: 16px; \}/);
+  assert.doesNotMatch(header, /safe-area/);
+});
+
 test("Work filters by group with counts, and j/k move between rows", async () => {
   await render(WorkPage, {}, rows);
   const pills = [...document.querySelectorAll("[aria-label=Show] button")].map((el) => [el.textContent.replace(/\s+/g, " ").trim(), el.getAttribute("aria-pressed")]);
-  assert.deepEqual(pills, [["All 5", "true"], ["Needs you 3", "false"], ["Working 1", "false"], ["Done 1", "false"]]);
+  assert.deepEqual(pills, [["All 5", "true"], ["Needs you 3", "false"], ["Working 1", "false"], ["Done 1", "false"], ["Idle 0", "false"]]);
   const titles = () => [...document.querySelectorAll("[data-work-row]")].map((el) => el.querySelector(".break-words")?.textContent);
   assert.deepEqual(titles(), ["Ask child", "Ask other", "Broken run", "Busy run", "Finished run"]);
 

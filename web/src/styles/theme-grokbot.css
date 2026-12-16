@@ -738,22 +738,40 @@ html[data-ui-style="grokbot"] .update-button {
     border-right: 0;
   }
 
+  /* Height follows the content (one 72px row, or two when it wraps): see mobile.css. */
   html[data-ui-style="grokbot"] .mobile-home .sidebar-header {
-    height: 82px;
-    padding: 14px 16px 24px;
-    justify-content: space-between;
+    height: auto;
+    padding: 14px 16px;
+    justify-content: flex-end;
   }
 
-  html[data-ui-style="grokbot"] .mobile-home .sidebar-header > button,
+  html[data-ui-style="grokbot"] .mobile-home .mobile-header-actions > button,
   html[data-ui-style="grokbot"] .mobile-home .mobile-account {
-    width: 42px;
-    height: 42px;
+    width: 44px;
+    height: 44px;
     border: 0.5px solid var(--sand-border-secondary, var(--border-strong));
     background: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
     backdrop-filter: blur(var(--sand-blur));
     -webkit-backdrop-filter: blur(var(--sand-blur));
     box-shadow: var(--sand-shadow-inline, var(--shadow-pop));
     color: var(--fg);
+  }
+
+  /* Beats the 30px desktop header-button rule above, which would otherwise reach Work here. */
+  html[data-ui-style="grokbot"] .mobile-home .sidebar-header > .mobile-work {
+    width: auto;
+    height: auto;
+    min-height: 44px;
+    border: 0.5px solid var(--sand-border-secondary, var(--border-strong));
+    background: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
+    backdrop-filter: blur(var(--sand-blur));
+    -webkit-backdrop-filter: blur(var(--sand-blur));
+    box-shadow: var(--sand-shadow-inline, var(--shadow-pop));
+    color: var(--fg);
+  }
+
+  html[data-ui-style="grokbot"] .mobile-home .sidebar-header > .mobile-work[aria-current="page"] {
+    background: var(--bg-active);
   }
 
   /* Authentic 3-column centered floating pinned avatars on phones. */

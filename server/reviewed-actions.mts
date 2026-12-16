@@ -44,12 +44,12 @@ const T3_REFUSED = new Set([
   "ThreadManagementWorktreeRestoreError",
 ]);
 
-function hasT3Receipt(value: unknown): boolean {
+export function hasT3Receipt(value: unknown): boolean {
   const sequence = (value as { sequence?: unknown } | null | undefined)?.sequence;
   return typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence >= 0;
 }
 
-function isT3Refusal(error: unknown, threadId: string): boolean {
+export function isT3Refusal(error: unknown, threadId: string): boolean {
   const seen = new Set<unknown>();
   const deleted = `Thread ${threadId} is deleted.`;
   const archived = `Thread ${threadId} is archived.`;

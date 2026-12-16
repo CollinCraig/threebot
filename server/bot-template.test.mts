@@ -132,3 +132,14 @@ test("Where coding work runs: the setting tells Bots where to start coding work,
   const nas = { environmentId: "nas", label: "truenas" };
   assert.match(codingWorkSection({ preferred: m5, fallback: nas }), /use \*\*truenas\*\* \(environmentId `nas`\) instead and start it there/);
 });
+
+test("routine handoffs: send names every argument, reply passes threadId, handoffId and requestId, and both stay on this machine", () => {
+  const text = render();
+  const send = text.split("\n").find((line) => line.includes("with `routine_handoff_send`"))!;
+  assert.ok(send, "the Routines bullet mentions routine_handoff_send");
+  for (const arg of ["threadId t", "`routineId`", "`toBot`", "`key`", "`evidenceRev`", "`message`"]) assert.ok(send.includes(arg), `send guidance names ${arg}`);
+  assert.match(send, /On another machine, use `t3_thread_send`/);
+  assert.match(send, /never counts as a wake/);
+  const reply = text.split("\n").find((line) => line.includes("[Routine handoff]"))!;
+  for (const arg of ["`routine_handoff_reply`", "threadId t", "`handoffId`", "`requestId`", "`answer`"]) assert.ok(reply.includes(arg), `reply guidance names ${arg}`);
+});

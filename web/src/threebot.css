@@ -131,10 +131,12 @@
 .details-model .flex > div { min-width: 0; }
 
 @media (max-width: 760px), (pointer: coarse) and (max-width: 1024px) {
-  .mobile-home .sidebar-header { height: 76px; padding: 14px 16px 18px; justify-content: flex-end; gap: 10px; }
-  .mobile-home .sidebar-header > button { width: 42px; height: 42px; border: 0; background: var(--bg-card); color: var(--fg); }
+  .mobile-home .sidebar-header { height: auto; padding: 14px 16px; justify-content: flex-end; gap: 10px; }
+  .mobile-home .mobile-header-actions > button { width: 44px; height: 44px; border: 0; background: var(--bg-card); color: var(--fg); }
   .mobile-home .mobile-account { color: var(--fg-muted); }
-  .mobile-home .bot-list { padding: 76px 0 12px; }
+  .mobile-home .mobile-work { background: var(--bg-card); color: var(--fg); }
+  .mobile-home .mobile-work[aria-current="page"] { background: var(--bg-active); }
+  .mobile-home .bot-list { padding: var(--mobile-header-height, 72px) 0 12px; }
 
   /* Pinned agents are cards rather than large centred avatars. */
   .mobile-home .pinned-bots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 8px 16px 14px; justify-content: stretch; }

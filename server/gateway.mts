@@ -82,6 +82,8 @@ import { createPushRoutes } from "./routes/push.mts";
 import { createReadAloudRoutes } from "./routes/read-aloud.mts";
 import { createGatewayRooms } from "./routes/rooms.mts";
 import { createRoutineProgressRoutes } from "./routes/routine-progress.mts";
+import { createRoutineHandoffRoutes } from "./routes/routine-handoffs.mts";
+import { createRoutineHandoffStore } from "./routine-handoffs.mts";
 import type { HttpError } from "./routes/router.mts";
 import { codingWorkPatch, createSettingsRoutes, createSettingsStore } from "./routes/settings.mts";
 import { createSetupRoutes } from "./routes/setup.mts";
@@ -366,11 +368,15 @@ const fileSnapshots = createFileSnapshots({
 
 const existingAdoptedDirs = (await readAdopted(cfg.botsRoot).catch(() => [])).map((entry) => entry.path);
 const openTasksDir = resolveOpenTasksDir(cfg.botsRoot, cfg.vaultKeyFile, dataRoot, existingAdoptedDirs);
+// Routine Bot handoffs (routine-handoffs.mts) live inside the same gateway-owned folder, outside every Bot's.
+const routineHandoffs = createRoutineHandoffStore({
+  dir: path.join(openTasksDir, "routine-handoffs"), log: (line) => console.log(line), onChange: () => events.emit("routine-handoffs"),
+});
 
 let provisioner: ReturnType<typeof startProvisioner> | null = null;
 const botWorkspace = createBotWorkspace({
   here, dataRoot, botsRoot: cfg.botsRoot, appDir, port: cfg.port, botMcpUrl: cfg.botMcpUrl, botMcpToken,
-  vaultKeyFile: cfg.vaultKeyFile, openTasksDir, db, events, executorConfig, executorLabOn, environmentPool, projectsClient,
+  vaultKeyFile: cfg.vaultKeyFile, openTasksDir, forgetRoutineHandoffs: routineHandoffs.forgetBot, db, events, executorConfig, executorLabOn, environmentPool, projectsClient,
   fileSnapshots, mcpTokenBroker, requireLocalT3, localEnvironmentId,
   shellThreads: (omitIdleSubagents, environmentId) => botEnvs.shellThreads(omitIdleSubagents, environmentId, { fresh: true }),
   listMachines: (opts) => cluster.machines.list(opts),
@@ -452,7 +458,11 @@ const actions = createReviewedActions({
 const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson });
 
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
-  appDir, openTasksDir, appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
+  appDir, openTasksDir, routineHandoffs, environmentPool, localEnvironmentId,
+  listRoutines: () => botEnvs.usageRoutines("local", { timeoutMs: 5_000 }),
+  routineRecords: () => routinePrefs.all(),
+  knownSecret: (text) => secretMasker.maskText(text) !== text,
+  appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
   settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, threadLineage, feedbackTools, draftTools: reviewTools(actions), recordAudit,
 });
 
@@ -700,6 +710,9 @@ const routineProgressRoutes = createRoutineProgressRoutes({
     })),
   localEnvironmentId, readBody,
 });
+const routineHandoffRoutes = createRoutineHandoffRoutes({
+  store: routineHandoffs, listBots: botWorkspace.listBots, instanceOf: botWorkspace.openTasksInstanceId,
+});
 const openTasksRoutes = createOpenTasksRoutes({
   stateDir: openTasksDir,
   getBot: botWorkspace.getBot,
@@ -860,7 +873,7 @@ const authenticatedHandlers = [
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
   readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
   settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle, externalMemoryRoutes.handle,
-  routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, openTasksRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
+  routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, routineHandoffRoutes.handle, openTasksRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
   catalogRoutes.handle, themeRoutes.handle, docsRoutes.handle, oauthProxyRoutes.handle,
   memoryGuardRoutes.handle, fileSnapshotRoutes.handle, botSkillsRoutes.handle, botRoutes.handle,
 ];

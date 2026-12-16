@@ -146,6 +146,7 @@ export {
 export {
   select,
   openExchange,
+  openRoutineHandoff,
   setDetailsOpen,
   setSidebarCompact,
   setColumnWidth,
