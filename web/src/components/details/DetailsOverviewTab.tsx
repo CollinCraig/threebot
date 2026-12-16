@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { ArrowRightLeft, ChevronRight, Clock, Folder, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
-import { ModelPicker } from "../ModelPicker";
+import { ModelPicker, modelDisplayName } from "../ModelPicker";
 import { CodingWorkRows } from "../MachinesPane";
 import { BotExportDialog } from "../BotArchive";
 import { BotMcpSection } from "../McpServers";
@@ -19,10 +19,12 @@ import { BotHandoffsActivity } from "../RoutineHandoffs";
 import { AvatarEditorDialog } from "../AvatarEditor";
 import { ShareTemplateModal } from "../TemplateStore";
 import { Pill, Switch } from "../ui";
-import { botMainThreadKey, openDialog, refreshBots, selectThread, setBotModel, toast, updateBot, useApp } from "../../store";
+import { botMainThreadKey, dismissBotModelSync, openDialog, refreshBots, retryBotModelWrite, selectThread, setBotDefaultModel, setBotMainThreadModel, setBotModel, toast, updateBot, useApp } from "../../store";
 import { sharedObjects } from "../../lib/objectAvatars";
 import { useAvatarDrawing } from "../useAvatarDrawing";
-import type { Bot, ModelSelection, ScheduledTask } from "../../lib/types";
+import type { Bot, ModelSelection, Provider, ScheduledTask } from "../../lib/types";
+import { botModelRelation, modelSelectionsEqual, type BotModelWriteResult } from "../../lib/botModel";
+import { buildTraitsTriggerDisplay, getSelectedTraits } from "../../lib/modelTraits";
 import { formatTokens, readBotUsage, totalIn } from "../../lib/usageApi";
 import { pushDeviceStatus, type PushDeviceStatus } from "../../lib/push";
 import { chatModelFrom } from "../../lib/routines";
@@ -102,18 +104,192 @@ export function DetailsOverviewTab({
   );
 }
 
+function optionDetail(selection: ModelSelection, providers: Provider[]): string {
+  const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
+  const model = provider?.models.find((candidate) => candidate.slug === selection.model);
+  if (provider && model) {
+    const display = buildTraitsTriggerDisplay({ driver: provider.driver, descriptors: getSelectedTraits(model, selection.options).descriptors });
+    if (display.label) return display.label;
+  }
+  return (selection.options ?? []).map((option) => `${option.id}: ${String(option.value)}`).join(", ");
+}
+
+function modelName(selection: ModelSelection | null | undefined, providers: Provider[]): string {
+  return selection ? modelDisplayName(selection, providers) || selection.model : "";
+}
+
+function modelWithDetail(selection: ModelSelection, providers: Provider[], detail: boolean): string {
+  const name = modelName(selection, providers);
+  if (!detail) return name;
+  const options = optionDetail(selection, providers);
+  return options ? `${name} (${options})` : name;
+}
+
+function fullModelLabel(selection: ModelSelection | null | undefined, providers: Provider[], empty: string): string {
+  return selection ? modelWithDetail(selection, providers, true) : empty;
+}
+
+function sameModelIdentity(a: ModelSelection | null | undefined, b: ModelSelection | null | undefined): boolean {
+  return Boolean(a && b && a.instanceId === b.instanceId && a.model === b.model);
+}
+
 /** Which model answers here. Lives with the Bot's other settings rather than in the writing row. */
-function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | null }) {
+export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | null }) {
   const t = useT();
   const main = botMainThreadKey(bot);
-  const key = !threadId || threadId === bot.mainThreadId ? main : threadId;
-  const shell = useApp((s) => key ? s.threads[key] : undefined);
+  const isMainView = !threadId || threadId === bot.mainThreadId || threadId === main;
+  const key = isMainView ? main : threadId;
+  const shell = useApp((s) => (key ? s.threads[key] : undefined));
   const project = useApp((s) => (bot.projectId ? s.projects[botScopedKey(bot, bot.projectId)] : undefined));
-  const model = key === main ? chatModelFrom(bot, shell, project) : shell?.modelSelection ?? project?.defaultModelSelection ?? null;
-  const change = (selection: ModelSelection) => (key && key !== main
-    ? threadClient(key).dispatch({ type: "thread.model-selection.set", threadId: threadTarget(key).threadId, modelSelection: selection })
-    : setBotModel(bot.slug, selection)).catch((error: unknown) => toast(error instanceof Error ? error.message : t("bots.details.changeModelError")));
-  return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}><ModelPicker threadId={key} environmentId={bot.activeEnvironmentId ?? bot.environmentId} value={model} onChange={change} title={t("modelPicker.modelAndEffortAria")} triggerClassName="min-h-11 rounded-2xl bg-card px-3 py-1.5 hover:bg-[var(--bg-hover)]" /></DetailsSection></div>;
+  const sync = useApp((s) => (bot.projectId ? s.botModelSync[botScopedKey(bot, bot.projectId)] : undefined));
+  const providers = useApp((s) => s.providers);
+  const [separate, setSeparate] = useState(false);
+  useEffect(() => { setSeparate(false); }, [bot.slug]);
+  const busy = sync?.busy === true;
+  const partial = sync?.partial ?? null;
+  const environmentId = bot.activeEnvironmentId ?? bot.environmentId;
+  const notSet = t("bots.details.modelNotSet");
+  const triggerClass = "min-h-11 w-full min-w-0 rounded-xl bg-elevated px-3 py-1.5 hover:bg-hover disabled:opacity-50";
+
+  const report = async (write: Promise<BotModelWriteResult>, quietPartial = true) => {
+    try {
+      const result = await write;
+      if (result.status === "failed" || result.status === "uncertain" || (result.status === "partial" && !quietPartial)) {
+        toast(result.error || t("bots.details.changeModelError"));
+      }
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t("bots.details.changeModelError"));
+    }
+  };
+
+  if (!isMainView) {
+    const ownSelection = shell?.modelSelection ?? null;
+    const fallbackSelection = !ownSelection && project?.defaultModelSelection ? project.defaultModelSelection : null;
+    const value = ownSelection ?? project?.defaultModelSelection ?? null;
+    const changeThread = (selection: ModelSelection) => {
+      if (!key) return;
+      void threadClient(key).dispatch({ type: "thread.model-selection.set", threadId: threadTarget(key).threadId, modelSelection: selection })
+        .catch((error: unknown) => toast(error instanceof Error ? error.message : t("bots.details.changeModelError")));
+    };
+    return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}>
+      <div className="min-w-0 rounded-2xl bg-card px-3.5 py-3">
+        <div className="text-[13px] font-medium">{t("bots.details.thisThread")}</div>
+        <p className="text-[12px] text-muted">{t("bots.details.thisThreadHelp")}</p>
+        {fallbackSelection && <p className="text-[12px] text-muted">{t("bots.details.thisThreadUsingDefault")}</p>}
+        <ModelPicker threadId={key} environmentId={environmentId} value={value} onChange={changeThread} disabled={busy}
+          ariaLabel={`${t("bots.details.thisThread")}: ${fullModelLabel(value, providers, t("modelPicker.chooseModel"))}`}
+          title={t("bots.details.thisThread")} triggerClassName={`mt-2 ${triggerClass}`} />
+      </div>
+    </DetailsSection></div>;
+  }
+
+  const relation = botModelRelation({ mainThreadId: bot.mainThreadId, mainThread: shell, project });
+  const mainSelection = shell?.modelSelection ?? null;
+  const defaultSelection = project?.defaultModelSelection ?? null;
+  const changeAll = (selection: ModelSelection) => void report(setBotModel(bot.slug, selection));
+  const changeDefault = (selection: ModelSelection) => void report(setBotDefaultModel(bot.slug, selection));
+  const changeMain = (selection: ModelSelection) => void report(setBotMainThreadModel(bot.slug, selection));
+  const retryMain = async () => {
+    try {
+      const result = await retryBotModelWrite(bot.slug);
+      if (result && result.status !== "saved" && result.status !== "partial") toast(result.error || t("bots.details.changeModelError"));
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t("bots.details.changeModelError"));
+    }
+  };
+
+  if (relation === "project-only") {
+    return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}>
+      <div className="min-w-0 rounded-2xl bg-card px-3.5 py-3">
+        <ModelPicker threadId={main} environmentId={environmentId} value={defaultSelection} fallback={notSet} onChange={changeAll} disabled={busy}
+          ariaLabel={`${t("bots.details.newThreads")}: ${fullModelLabel(defaultSelection, providers, notSet)}`}
+          title={t("bots.details.newThreads")} triggerClassName={triggerClass} />
+        <p className="mt-2 text-[12px] text-muted">{t("bots.details.modelNewThreadsHelp")}</p>
+      </div>
+    </DetailsSection></div>;
+  }
+
+  if (relation === "loading" && !separate && !partial) {
+    const value = chatModelFrom(bot, shell, project);
+    return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}>
+      <div className="min-w-0 rounded-2xl bg-card px-3.5 py-3">
+        <ModelPicker threadId={main} environmentId={environmentId} value={value} onChange={changeAll} disabled={busy}
+          ariaLabel={`${t("bots.details.modelTitle")}: ${fullModelLabel(value, providers, t("modelPicker.chooseModel"))}`}
+          title={t("modelPicker.modelAndEffortAria")} triggerClassName={triggerClass} />
+      </div>
+    </DetailsSection></div>;
+  }
+
+  const showRows = separate || relation === "divergent" || !!partial;
+  if (!showRows) {
+    const value = defaultSelection ?? mainSelection;
+    return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}>
+      <div className="min-w-0 rounded-2xl bg-card px-3.5 py-3">
+        <ModelPicker threadId={main} environmentId={environmentId} value={value} onChange={changeAll} disabled={busy}
+          ariaLabel={`${t("bots.details.modelTitle")}: ${fullModelLabel(value, providers, notSet)}`}
+          title={t("modelPicker.modelAndEffortAria")} triggerClassName={triggerClass} />
+        <p className="mt-2 text-[12px] text-muted">{t("bots.details.modelSharedHelp")}</p>
+        <button type="button" disabled={busy} onClick={() => setSeparate(true)} className="mt-0.5 min-h-11 rounded-xl px-2 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.setSeparately")}</button>
+      </div>
+    </DetailsSection></div>;
+  }
+
+  const onlyOptionsDiffer = relation === "divergent" && sameModelIdentity(mainSelection, defaultSelection) && !modelSelectionsEqual(mainSelection, defaultSelection);
+  const partialOnlyOptions = Boolean(partial && sameModelIdentity(partial.savedProject, mainSelection) && !modelSelectionsEqual(partial.savedProject, mainSelection));
+  const savedText = partial ? modelWithDetail(partial.savedProject, providers, partialOnlyOptions) : "";
+  const currentText = partial ? (mainSelection ? modelWithDetail(mainSelection, providers, partialOnlyOptions) : notSet) : "";
+  const retrying = Boolean(partial && sync?.busy && sync.target === "mainThread");
+  const mainDetail = onlyOptionsDiffer ? optionDetail(mainSelection!, providers) : "";
+  const defaultDetail = onlyOptionsDiffer && defaultSelection ? optionDetail(defaultSelection, providers) : "";
+  return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}>
+    <div className="min-w-0 rounded-2xl bg-card px-3.5 py-3">
+      <div className="min-w-0 space-y-3">
+        <div className="min-w-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="text-[13px] font-medium">{t("bots.details.mainThread")}</span>
+            {mainDetail && <span className="text-[12px] text-muted">{mainDetail}</span>}
+          </div>
+          <ModelPicker threadId={main} environmentId={environmentId} value={mainSelection} onChange={changeMain} disabled={busy}
+            ariaLabel={`${t("bots.details.mainThread")}: ${fullModelLabel(mainSelection, providers, notSet)}`}
+            title={t("bots.details.mainThread")} triggerClassName={`mt-1.5 ${triggerClass}`} />
+        </div>
+        <div className="min-w-0">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="text-[13px] font-medium">{t("bots.details.newThreads")}</span>
+            {project !== undefined && defaultSelection === null && <span className="text-[12px] text-muted">{notSet}</span>}
+            {defaultDetail && <span className="text-[12px] text-muted">{defaultDetail}</span>}
+          </div>
+          <ModelPicker threadId={main} environmentId={environmentId} value={defaultSelection} fallback={notSet} onChange={changeDefault} disabled={busy}
+            ariaLabel={`${t("bots.details.newThreads")}: ${fullModelLabel(defaultSelection, providers, notSet)}`}
+            title={t("bots.details.newThreads")} triggerClassName={`mt-1.5 ${triggerClass}`} />
+        </div>
+      </div>
+      {partial && (
+        <div role={retrying ? "status" : "alert"} aria-live={retrying ? "polite" : undefined} className="mt-3 min-w-0 rounded-xl border border-line bg-elevated px-3 py-2.5">
+          <p className="text-[13px] font-medium">{t("bots.details.modelPartialTitle")}</p>
+          <p className="mt-1 break-words text-[12.5px] text-muted">{t("bots.details.modelPartialText", { saved: savedText, current: currentText })}</p>
+          {partial.error && <p className="mt-1 break-words text-[12px] text-muted">{partial.error}</p>}
+          <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
+            <button type="button" disabled={busy} onClick={() => void retryMain()} className="min-h-11 rounded-full bg-pill px-3.5 text-[12.5px] font-medium text-pill-fg disabled:opacity-50">{retrying ? t("bots.details.retryingMainThread") : t("bots.details.retryMainThread")}</button>
+            <button type="button" disabled={busy} onClick={() => dismissBotModelSync(bot.slug)} className="min-h-11 rounded-full px-3 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.dismissModelNotice")}</button>
+          </div>
+        </div>
+      )}
+      {!partial && relation === "divergent" && (
+        <div className="mt-3 min-w-0">
+          <p className="break-words text-[12.5px] text-muted">{t("bots.details.modelDivergentNote")}</p>
+          {mainSelection && (
+            <button type="button" disabled={busy} onClick={() => void report(setBotDefaultModel(bot.slug, mainSelection))} className="mt-0.5 min-h-11 rounded-xl px-2 text-left text-[12.5px] font-medium text-fg hover:bg-hover disabled:opacity-50">{t("bots.details.useMainThreadForNew")}</button>
+          )}
+        </div>
+      )}
+      {!partial && separate && relation === "aligned" && (
+        <div className="mt-3 min-w-0">
+          <button type="button" disabled={busy} onClick={() => setSeparate(false)} className="min-h-11 rounded-xl px-2 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.useOneModelForBoth")}</button>
+        </div>
+      )}
+    </div>
+  </DetailsSection></div>;
 }
 
 /** Which machine hosts this Bot right now, plus native T3 ThreadHandoff ("Move to machine…"). */
