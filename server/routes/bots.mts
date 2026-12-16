@@ -123,7 +123,7 @@ export function createBotRoutes({
   memoryTidyPrompt: (bot: Bot) => string;
   setMemoryTidy: (opts: { client: any; bot: Bot; frequency: MemoryTidyFrequency; modelSelection: unknown }) => Promise<{ task?: { id: string } | null }>;
   loadInstructions: (bot: Bot) => Promise<{ revision: string; [key: string]: unknown }>;
-  instructionsTarget: (bot: Bot) => InstructionsTarget;
+  instructionsTarget: (bot: Bot, userName?: string) => InstructionsTarget;
   saveInstructions: (target: InstructionsTarget, opts: { text: unknown; expectedRevision: unknown }) => Promise<{ ok: boolean; code?: string; [key: string]: unknown }>;
   writeAgentsMd: (bot: Bot, settings: TemplateSettings) => Promise<void>;
   getSettings: () => Promise<TemplateSettings>;
@@ -221,7 +221,7 @@ export function createBotRoutes({
     await loadInstructions(bot);
     // An adopted Bot's text is copied into its managed files, which are written from the settings: read them before saving.
     const settings = bot.adopted ? await getSettings() : null;
-    const result = await saveInstructions(instructionsTarget(bot), { text: body?.text, expectedRevision: body?.expectedRevision });
+    const result = await saveInstructions(instructionsTarget(bot, settings?.userName), { text: body?.text, expectedRevision: body?.expectedRevision });
     // Write the managed files now, not on the next watcher tick.
     if (result.ok && settings) await writeAgentsMd(bot, settings);
     return send(res, result.ok ? 200 : result.code === "conflict" ? 409 : 400, result, { "cache-control": "no-store" });

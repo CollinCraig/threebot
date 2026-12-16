@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { MANAGED_END, MANAGED_START, MARKER_REMOVED, ownerText, replaceCustom } from "./bot-template.mts";
+import { adoptedInstructionsSection, locateManaged, MANAGED_END, MANAGED_START, MARKER_REMOVED, ownerBudgetBytes, ownerText, PROVIDER_CUT_BYTES, replaceCustom, RULES_END, splitManaged } from "./bot-template.mts";
 import { withFileLock } from "./file-lock.mts";
 import { writeTextAtomic } from "./memory.mts";
 import { budgetProjectInstructions, projectInstructionWarning, warnProjectInstructions, type CodexInstructionFile } from "./project-instructions.mts";
@@ -16,10 +16,25 @@ export const INSTRUCTION_LIMITS = Object.freeze({
   customChars: 12_000,
   // Some harnesses read only the start of a long instructions file (Antigravity stops at 24 KB,
   // Codex at 32 KB). The owner's text and the rules come first, so a cut drops the memory snapshot
-  // at the end; warn with room to spare. The managed block itself is about 15–17 KB.
+  // at the end; warn with room to spare. The managed block itself is about 15–17 KB. Saves that
+  // would push the rules themselves past the cut are refused (see `DraftBudget`).
   warnTotalBytes: 22_000,
   maxTotalBytes: 32_000,
 });
+
+/** The parts of an instructions file, for saying which of them a provider's cut would drop. */
+export type InstructionPart = "instructions" | "rules" | "guide" | "memory" | "project";
+const PART_ORDER: InstructionPart[] = ["instructions", "rules", "guide", "memory", "project"];
+
+/**
+ * How the file's size follows from a draft, so the editor shows the exact size before saving: with
+ * the draft's bytes (sanitized and trimmed) `n`, the file is `baseBytes + (n ? perTextBytes + n : 0)`.
+ * `perTextBytes` is the blank line before the managed block, or an adopted Bot's "Standing
+ * instructions" heading and attribution. A draft over `maxTextBytes` would push Threebot's safety rules
+ * past the first `PROVIDER_CUT_BYTES` of the file, so saving it is refused unless it is no longer
+ * than the text already there (an older, longer file can still be shortened).
+ */
+export type DraftBudget = { baseBytes: number; perTextBytes: number; maxTextBytes: number | null };
 
 export type InstructionFile = {
   path: string;
@@ -34,6 +49,10 @@ export type InstructionFile = {
   maxChars: number;
   /** Past this many bytes, the tabs warn that a harness may cut the end of the file. */
   warnAt: number;
+  /** Where the shortest provider cut is, in bytes, and the parts of `totalFile` past it. */
+  cutAt: number;
+  clipped: InstructionPart[];
+  draft: DraftBudget;
   /** A hard save limit, only when the gateway doesn't budget the rendered file. */
   maxTotalBytes: number | null;
   projectDocWarning?: ReturnType<typeof projectInstructionWarning>;
@@ -69,6 +88,7 @@ export function sanitizeInstructions(value: string): string {
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "")
     .replaceAll(MANAGED_START, MARKER_REMOVED)
     .replaceAll(MANAGED_END, MARKER_REMOVED)
+    .replaceAll(RULES_END, MARKER_REMOVED)
     .replaceAll("<memory>", "&lt;memory&gt;")
     .replaceAll("</memory>", "&lt;/memory&gt;");
 }
@@ -97,14 +117,13 @@ function customText(existing: string): { managed: boolean; text: string } {
  */
 export type InstructionsTarget = (
   | { kind: "agents"; botDir: string }
-  | { kind: "adopted"; botDir: string; renderedFiles: string[] }
+  | { kind: "adopted"; botDir: string; renderedFiles: string[]; /** Who the "Standing instructions" heading names. */ userName?: string }
 ) & { projectDoc?: { slug: string; file: CodexInstructionFile; path: string } };
 
 export const ADOPTED_INSTRUCTIONS = "INSTRUCTIONS.md";
 
-/** Room for the "Standing instructions" heading and attribution the template puts around the text (with a long user name). */
-const ADOPTED_SECTION_OVERHEAD = 400;
-const adoptedSectionBytes = (text: string) => text.trim() ? Buffer.byteLength(text, "utf8") + ADOPTED_SECTION_OVERHEAD : 0;
+const byteLength = (text: string) => Buffer.byteLength(text, "utf8");
+const STANDING_HEADING = "\n## Standing instructions\n";
 
 const targetFile = (target: InstructionsTarget) => path.join(target.botDir, target.kind === "agents" ? "AGENTS.md" : ADOPTED_INSTRUCTIONS);
 
@@ -113,21 +132,109 @@ export async function readAdoptedInstructions(botDir: string): Promise<string> {
   return sanitizeInstructions(await readTextIfExists(path.join(botDir, ADOPTED_INSTRUCTIONS))).trim();
 }
 
-/** The largest file the instructions end up in, so the tabs can warn before a harness cuts it. */
-async function renderedFile(target: InstructionsTarget, existing: string): Promise<{ file: string; bytes: number }> {
-  if (target.kind === "agents") return { file: "AGENTS.md", bytes: Buffer.byteLength(existing, "utf8") };
-  const sizes = await Promise.all(target.renderedFiles.map(async (file) => ({ file: path.basename(file), bytes: Buffer.byteLength(await readTextIfExists(file), "utf8") })));
-  return sizes.reduce((largest, size) => size.bytes > largest.bytes ? size : largest, { file: path.basename(target.renderedFiles[0] ?? "AGENTS.override.md"), bytes: 0 });
-}
-const renderedBytes = async (target: InstructionsTarget, existing: string) => (await renderedFile(target, existing)).bytes;
+type Rendered = { file: string; content: string; bytes: number };
 
-/** The size of the instructions file a new session reads, with the size the tabs warn at. */
-export type InstructionSize = { file: string; bytes: number; warnAt: number };
+/** The files a new session reads the instructions from, largest first (a Bot in its own folder: just `AGENTS.md`). */
+async function renderedFiles(target: InstructionsTarget, existing: string): Promise<Rendered[]> {
+  if (target.kind === "agents") return [{ file: "AGENTS.md", content: existing, bytes: byteLength(existing) }];
+  const files = await Promise.all(target.renderedFiles.map(async (file) => {
+    const content = await readTextIfExists(file);
+    return { file: path.basename(file), content, bytes: byteLength(content) };
+  }));
+  files.sort((a, b) => b.bytes - a.bytes);
+  return files.length ? files : [{ file: "AGENTS.override.md", content: "", bytes: 0 }];
+}
+
+/**
+ * The parts of an instructions file that start or run past the first `PROVIDER_CUT_BYTES`, which is
+ * all some harnesses read. A Bot's own text is "instructions": in `AGENTS.md` it is outside the managed
+ * block, in an adopted Bot's files it is the "Standing instructions" section after the rules. Text
+ * outside an adopted Bot's block, or the copy of the project's AGENTS.md in it, is "project".
+ */
+export function clippedParts(content: string, kind: InstructionsTarget["kind"]): InstructionPart[] {
+  const cut = PROVIDER_CUT_BYTES;
+  if (byteLength(content) <= cut) return [];
+  const outside: InstructionPart = kind === "agents" ? "instructions" : "project";
+  const at = locateManaged(content);
+  if (!at) return content.trim() ? [outside] : [];
+  // Each part as [part, from, to], character offsets into `content`, in file order.
+  const find = (needle: string, from = at.start) => {
+    const index = content.indexOf(needle, from);
+    return index === -1 || index >= at.end ? -1 : index;
+  };
+  const memoryFrom = find("\n<memory>\n");
+  const memoryClose = memoryFrom === -1 ? -1 : find("\n</memory>", memoryFrom);
+  const memoryTo = memoryClose === -1 ? -1 : memoryClose + "\n</memory>".length;
+  const projectFrom = find("\n## This project's own instructions\n", memoryTo === -1 ? at.start : memoryTo);
+  const rulesEnd = find(RULES_END);
+  const guideTo = memoryFrom !== -1 ? memoryFrom : projectFrom !== -1 ? projectFrom : at.end;
+  const parts: [InstructionPart, number, number][] = [[outside, 0, at.start]];
+  if (rulesEnd === -1) parts.push(["rules", at.start, guideTo]);
+  else {
+    const heading = kind === "adopted" ? content.lastIndexOf(STANDING_HEADING, rulesEnd) : -1;
+    const section = heading > at.start ? heading : -1;
+    parts.push(["rules", at.start, section === -1 ? rulesEnd : section]);
+    if (section !== -1) parts.push(["instructions", section, rulesEnd]);
+    parts.push(["guide", rulesEnd, guideTo]);
+  }
+  if (memoryTo !== -1) parts.push(["memory", memoryFrom, memoryTo]);
+  if (projectFrom !== -1) parts.push(["project", projectFrom, at.end]);
+  parts.push([outside, at.end, content.length]);
+  const clipped = new Set<InstructionPart>();
+  for (const [part, from, to] of parts) {
+    if (content.slice(from, to).trim() && byteLength(content.slice(0, to)) > cut) clipped.add(part);
+  }
+  return PART_ORDER.filter((part) => clipped.has(part));
+}
+
+/** The draft arithmetic for the editor and the save check (see `DraftBudget`). */
+function draftBudget(target: InstructionsTarget, files: Rendered[]): DraftBudget {
+  if (target.kind === "agents") {
+    const managed = splitManaged(files[0].content)?.managed.trimEnd();
+    if (!managed) return { baseBytes: files[0].bytes, perTextBytes: 2, maxTextBytes: null };
+    // A block from before the rules were marked is rewritten at the gateway's next start; until then, no check.
+    return { baseBytes: byteLength(managed) + 1, perTextBytes: 2, maxTextBytes: managed.includes(RULES_END) ? ownerBudgetBytes(managed) : null };
+  }
+  const perTextBytes = byteLength(adoptedInstructionsSection(target.userName || "the user", "x")) - 1;
+  let baseBytes = 0, maxTextBytes: number | null = null;
+  for (const { content, bytes } of files) {
+    const at = locateManaged(content);
+    const rulesEnd = at ? content.indexOf(RULES_END, at.start) : -1;
+    if (!at || rulesEnd === -1 || rulesEnd > at.end) {
+      baseBytes = Math.max(baseBytes, bytes);
+      continue;
+    }
+    const heading = content.lastIndexOf(STANDING_HEADING, rulesEnd);
+    const sectionFrom = heading > at.start ? heading : rulesEnd;
+    baseBytes = Math.max(baseBytes, bytes - byteLength(content.slice(sectionFrom, rulesEnd)));
+    const room = PROVIDER_CUT_BYTES - byteLength(content.slice(0, sectionFrom)) - perTextBytes - byteLength(RULES_END);
+    maxTextBytes = maxTextBytes === null ? room : Math.min(maxTextBytes, room);
+  }
+  return { baseBytes, perTextBytes, maxTextBytes };
+}
+
+const draftTotal = (budget: DraftBudget, textBytes: number) => budget.baseBytes + (textBytes ? budget.perTextBytes + textBytes : 0);
+
+/** Why a draft can't be saved because it would push the safety rules out of a provider's view, or null. */
+function rulesBudgetError(budget: DraftBudget, file: string, nextBytes: number, beforeBytes: number): string | null {
+  if (budget.maxTextBytes === null || nextBytes <= budget.maxTextBytes || nextBytes <= beforeBytes) return null;
+  return `Instructions this long would push Threebot's safety rules past the first ${PROVIDER_CUT_BYTES / 1024} KB of ${file}, which is all some AI providers read. Shorten them by ${(nextBytes - Math.max(budget.maxTextBytes, beforeBytes)).toLocaleString("en-US")} bytes.`;
+}
+
+/** The size of the instructions file a new session reads, with the size the tabs warn at and what a cut would drop. */
+export type InstructionSize = { file: string; bytes: number; warnAt: number; cutAt: number; clipped: InstructionPart[] };
+
+const sizeOf = (target: InstructionsTarget, [largest]: Rendered[]): InstructionSize => ({
+  file: largest.file,
+  bytes: largest.bytes,
+  warnAt: INSTRUCTION_LIMITS.warnTotalBytes,
+  cutAt: PROVIDER_CUT_BYTES,
+  clipped: clippedParts(largest.content, target.kind),
+});
 
 /** For the Memory tab: memory is copied into the same file, so it grows the file too. */
 export async function readInstructionSize(target: InstructionsTarget): Promise<InstructionSize> {
-  const { file, bytes } = await renderedFile(target, target.kind === "agents" ? await readTextIfExists(targetFile(target)) : "");
-  return { file, bytes, warnAt: INSTRUCTION_LIMITS.warnTotalBytes };
+  return sizeOf(target, await renderedFiles(target, target.kind === "agents" ? await readTextIfExists(targetFile(target)) : ""));
 }
 
 async function current(target: InstructionsTarget) {
@@ -139,7 +246,8 @@ async function current(target: InstructionsTarget) {
 /** What the Instructions tab loads: the owner's text, its revision, and the file's size. */
 export async function readInstructions(target: InstructionsTarget): Promise<InstructionFile> {
   const { existing, managed, text } = await current(target);
-  const { file: totalFile, bytes: totalBytes } = await renderedFile(target, existing);
+  const files = await renderedFiles(target, existing);
+  const { file: totalFile, bytes: totalBytes, cutAt, clipped } = sizeOf(target, files);
   const projectDoc = target.projectDoc;
   const projectDocWarning = projectDoc && projectInstructionWarning(projectDoc.file, target.kind === "agents"
     ? totalBytes : Buffer.byteLength(await readTextIfExists(projectDoc.path), "utf8"));
@@ -152,6 +260,9 @@ export async function readInstructions(target: InstructionsTarget): Promise<Inst
     totalFile,
     maxChars: INSTRUCTION_LIMITS.customChars,
     warnAt: INSTRUCTION_LIMITS.warnTotalBytes,
+    cutAt,
+    clipped,
+    draft: draftBudget(target, files),
     maxTotalBytes: projectDoc ? null : INSTRUCTION_LIMITS.maxTotalBytes,
     ...(projectDocWarning ? { projectDocWarning } : {}),
     managed,
@@ -179,12 +290,16 @@ export function saveInstructions(target: InstructionsTarget, { text, expectedRev
       return { ok: false, code: "conflict", message: "The instructions changed since you opened them.", revision: revisionOf(before), text: before };
     }
     const next = sanitizeInstructions(text).trim();
+    const files = await renderedFiles(target, existing);
+    const budget = draftBudget(target, files);
+    // The adopted section carries the text sanitized and trimmed; compare like with like.
+    const beforeBytes = byteLength(target.kind === "agents" ? before : sanitizeInstructions(before).trim());
+    const rulesError = rulesBudgetError(budget, files[0].file, byteLength(next), beforeBytes);
+    if (rulesError) return { ok: false, code: "invalid", message: rulesError };
     let content = target.kind === "agents" ? replaceCustom(existing, next) : next ? `${next}\n` : "";
     if (target.projectDoc && target.kind === "agents") content = budgetProjectInstructions(content);
-    // An adopted Bot's text lands inside other files; estimate the largest one after the change.
-    const totalBytes = target.kind === "agents"
-      ? Buffer.byteLength(content, "utf8")
-      : await renderedBytes(target, existing) - adoptedSectionBytes(before) + adoptedSectionBytes(content);
+    // An adopted Bot's text lands inside other files; work out the largest one after the change.
+    const totalBytes = target.kind === "agents" ? byteLength(content) : draftTotal(budget, byteLength(next));
     const totalError = target.projectDoc ? null : instructionTotalError(totalBytes);
     if (totalError) return { ok: false, code: "invalid", message: totalError };
     // Keep the temp-and-rename write, so a reader never sees half a file.

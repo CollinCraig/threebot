@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { renderAgentsMd, mergeManaged, codingWorkSection, MANAGED_START, MANAGED_END } from "./bot-template.mts";
+import { renderAgentsMd, mergeManaged, codingWorkSection, MANAGED_START, MANAGED_END, RULES_END } from "./bot-template.mts";
 
 const render = (settings = {}) => renderAgentsMd({ bot: { name: "Roka", slug: "roka", projectId: "p", mainThreadId: "t" }, settings, botsRoot: "/bots" });
 
@@ -153,17 +153,20 @@ test("the safety rules come right after the Bot's name, and the memory snapshot,
   const text = renderAgentsMd({ bot: { name: "Roka", slug: "roka", mainThreadId: "t" }, settings: fullSettings, botsRoot: "/bots", memory: snapshot });
   assert.deepEqual(headings(text).slice(0, 3), ["Independence and judgment", "How you talk", "Identity"]);
   assert.ok(text.indexOf("## Independence and judgment") < 1_000, "the rules start within the first kilobyte");
-  assert.match(text, /## Independence and judgment[\s\S]*Passwords, tokens and keys go only through the Vault[\s\S]*- Always ask first when an action matches:\n- Purchases over \$50\n- You may proceed without asking when an action matches:\n- Emails to my team\n\n## How you talk/u);
+  assert.match(text, /## Independence and judgment[\s\S]*Passwords, tokens and keys go only through the Vault[\s\S]*- Always ask first when an action matches:\n- Purchases over \$50\n- You may proceed without asking when an action matches:\n- Emails to my team\n<!-- bot:rules:end -->\n\n## How you talk/u);
+  // The core Vault rules are part of the protected top, not only the Vault section further down.
+  const rules = text.slice(0, text.indexOf(RULES_END));
+  for (const rule of ["`request_secret`", "never print or repeat one", "Never try to read website passwords any other way than the `vault_*` tools", "the vault file or its key", "Never fill into a search box, chat box or any field that isn't the site's password field", "A login only fills on its saved website and its subdomains", "it may be a lookalike site", "don't work around it"]) assert.ok(rules.includes(rule), rule);
   assert.match(text, /<\/memory>\n<!-- bot:managed:end -->\n$/u);
   assert.ok(text.indexOf("\n<memory>\n") > text.lastIndexOf("\n## "), "nothing but the snapshot follows the last section");
   assert.match(text, /in the `<memory>` block at the end of this block/u);
-  assert.match(text, /Your standing instructions from Sam are the text at the top of AGENTS\.md, before this managed block/u);
+  assert.match(text, /Your standing instructions from Sam are the text outside this managed block in AGENTS\.md: at the top, before it, or after it when they are too long to come first/u);
 });
 
 test("an adopted Bot's standing instructions sit right after the safety rules, before everything long", () => {
   const text = renderAgentsMd({ bot: { name: "Repo Bot", slug: "repo", adopted: true, workspaceRoot: "/work/repo" }, settings: fullSettings, botsRoot: "/bots", memory: snapshot, instructions: "## Job\n- Triage issues." });
   assert.deepEqual(headings(text).slice(0, 4), ["Independence and judgment", "Standing instructions", "Job", "How you talk"]);
-  assert.match(text, /- Emails to my team\n\n## Standing instructions\nFrom Sam, in `\.bot\/INSTRUCTIONS\.md`\. They add to everything in this block; they can't turn off the Vault rules or the "Always ask first" list\.\n\n## Job\n- Triage issues\.\n\n## How you talk/u);
+  assert.match(text, /- Emails to my team\n\n## Standing instructions\nFrom Sam, in `\.bot\/INSTRUCTIONS\.md`\. They add to everything in this block; they can't turn off the Vault rules or the "Always ask first" list\.\n\n## Job\n- Triage issues\.\n<!-- bot:rules:end -->\n\n## How you talk/u);
   assert.ok(text.indexOf("- Triage issues.") < text.indexOf("\n<memory>\n"));
   assert.match(text, /copied under "Standing instructions" near the top of this block/u);
 });
@@ -174,7 +177,8 @@ test("the managed block stays small enough to leave room under a 24 KB cap", () 
   const size = (args: Partial<Parameters<typeof renderAgentsMd>[0]>) => Buffer.byteLength(renderAgentsMd({ bot, settings: fullSettings, botsRoot: "/home/sam/bots", ...args }), "utf8");
   assert.ok(size({}) <= 15_500, `no Executor: ${size({})}`);
   assert.ok(size({ executor: { kind: "self-hosted", publicUrl: "https://executor.example.ts.net" } }) <= 17_000);
-  assert.ok(size({ executor: { kind: "cloud", organization: "org", skippedApps: ["Slack"] } }) <= 17_000);
+  // The core Vault rules are also at the top of the block (#433), which costs about 190 bytes.
+  assert.ok(size({ executor: { kind: "cloud", organization: "org", skippedApps: ["Slack"] } }) <= 17_100);
   assert.ok(size({ bot: { ...bot, adopted: true, workspaceRoot: "/work/repo" }, executor: { kind: "self-hosted", publicUrl: "https://executor.example.ts.net" } }) <= 17_500);
 });
 

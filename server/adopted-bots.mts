@@ -12,7 +12,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
-import { MANAGED_END, MANAGED_START } from "./bot-template.mts";
+import { locateManaged, MANAGED_END, MANAGED_START } from "./bot-template.mts";
 import { withFileLock } from "./file-lock.mts";
 
 /** Which machine the folder is on. Only this machine for now; the field is there for adopting elsewhere later. */
@@ -241,13 +241,13 @@ export function withProjectAgents(block: string, agents: string) {
 
 /** Takes the managed block back out of a file it was merged into, leaving the user's text as it was. */
 export function stripManaged(text: string) {
-  const s = text.indexOf(MANAGED_START);
-  const e = text.indexOf(MANAGED_END);
-  if (s === -1 || e === -1) return text;
-  let after = e + MANAGED_END.length;
+  // Only the block Threebot wrote: a marker quoted in the project's own notes (in a code fence, or mid-line) stays.
+  const at = locateManaged(text);
+  if (!at) return text;
+  let after = at.end;
   // mergeManaged put the block, its newline and a blank line in front of the user's text.
-  while (text[after] === "\n" && after - (e + MANAGED_END.length) < 2) after++;
-  return text.slice(0, s) + text.slice(after);
+  while (text[after] === "\n" && after - at.end < 2) after++;
+  return text.slice(0, at.start) + text.slice(after);
 }
 
 /**

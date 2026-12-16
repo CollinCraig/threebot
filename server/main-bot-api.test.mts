@@ -113,15 +113,23 @@ test('gateway budgets AGENTS.md on save and warns without logging owner rules', 
   assert.equal(await readFile(path.join(memoryDir, 'MEMORY.md'), 'utf8'), memory);
   assert.equal((await app.request(route)).body.projectDocWarning, undefined);
 
+  // Under the character limit, but 33,000 bytes: it would push the safety rules past a 24 KB cut (#433).
   const oversized = `${'無'.repeat(11_000)}\nprivate-rule-marker`;
-  const saved = await app.request('/api/instructions', 'PUT', { slug: 'alpha', text: oversized, expectedRevision: fitted.body.revision });
+  const refused = await app.request('/api/instructions', 'PUT', { slug: 'alpha', text: oversized, expectedRevision: fitted.body.revision });
+  assert.equal(refused.status, 400);
+  assert.match(refused.body.message, /safety rules past the first 24 KB of AGENTS\.md/u);
+  assert.ok((await readFile(agents, 'utf8')).startsWith(`${rules}\n\n`));
+  const long = `${'無'.repeat(6_000)}\nprivate-rule-marker`;
+  const saved = await app.request('/api/instructions', 'PUT', { slug: 'alpha', text: long, expectedRevision: fitted.body.revision });
   assert.equal(saved.status, 200);
   const warned = (await app.request(route)).body;
-  assert.equal(warned.text, oversized);
+  assert.equal(warned.text, long);
   assert.equal(warned.totalFile, 'AGENTS.md');
   assert.equal(warned.warnAt, 22_000);
+  // A 24 KB cut keeps the instructions and the rules; the tabs say what it does drop.
+  assert.ok(warned.clipped.length && !warned.clipped.includes('rules') && !warned.clipped.includes('instructions'));
   // The Memory tab gets the same size, since memory is copied into this file.
-  assert.deepEqual((await app.request('/api/memory?slug=alpha')).body.instructionsSize, { file: 'AGENTS.md', bytes: warned.totalBytes, warnAt: 22_000 });
+  assert.deepEqual((await app.request('/api/memory?slug=alpha')).body.instructionsSize, { file: 'AGENTS.md', bytes: warned.totalBytes, warnAt: 22_000, cutAt: 24_576, clipped: warned.clipped });
   assert.deepEqual(warned.projectDocWarning, { file: 'AGENTS.md', bytes: warned.totalBytes, limitBytes: 32_768 });
   assert.match(app.logs(), /\[instructions\] alpha\/AGENTS\.md: \d+ bytes; Codex may truncate/u);
   assert.doesNotMatch(app.logs(), /private-rule-marker/u);
@@ -132,7 +140,9 @@ test('at start, the gateway moves an existing Bot\'s standing instructions above
   const botsRoot = await seedBots(root);
   const agents = path.join(botsRoot, 'alpha', 'AGENTS.md');
   // An AGENTS.md as gateways before #430 wrote it: an old managed block, then the owner's text.
-  const own = '## Approval gates\n- Never pay an invoice over $500 without asking.\n\n```sh\n  keep   this spacing\n```\nÜnïcödé 🦫';
+  // Whitespace and markers that must survive as typed (#433): a Markdown line break (two trailing spaces),
+  // a marker quoted mid-line, and a fenced example of a whole block.
+  const own = '## Approval gates\n- Never pay an invoice over $500 without asking.  \n- Quote: <!-- bot:managed:end --> stays.\n\n```sh\n  keep   this spacing\n```\n```md\n<!-- bot:managed:start -->\n# You are Example\n<!-- bot:managed:end -->\n```\nÜnïcödé 🦫  ';
   await writeFile(agents, `<!-- bot:managed:start -->\n# You are alpha\n\nOld managed text.\n<!-- bot:managed:end -->\n\n${own}\n`);
   const app = await gateway(root);
   t.after(async () => { await app.stop(); await rm(root, { recursive: true, force: true }); });
@@ -146,7 +156,14 @@ test('at start, the gateway moves an existing Bot\'s standing instructions above
   assert.ok(content.endsWith('<!-- bot:managed:end -->\n'));
   assert.equal(content.split('Never pay an invoice').length, 2, 'moved, not copied');
   assert.doesNotMatch(content, /Old managed text/u);
-  assert.equal((await app.request('/api/instructions?slug=alpha')).body.text, own);
+  const loaded = (await app.request('/api/instructions?slug=alpha')).body;
+  assert.equal(loaded.text, own);
+  assert.doesNotMatch(content, /managed marker removed/u);
+  // Only trailing spaces change: that is a change, with a new revision.
+  await writeFile(agents, content.replace('asking.  \n', 'asking.\n'));
+  const edited = (await app.request('/api/instructions?slug=alpha')).body;
+  assert.equal(edited.text, own.replace('asking.  \n', 'asking.\n'));
+  assert.notEqual(edited.revision, loaded.revision);
 });
 
 test('gateway main-Bot endpoints persist replacement and reject unsafe hides/deletes', async (t) => {

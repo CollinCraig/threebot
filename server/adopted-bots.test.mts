@@ -223,6 +223,46 @@ test("an adopted Bot's files keep the block on top and the project's own text af
   assert.ok(merged.indexOf('## Standing instructions') < merged.indexOf('## How you talk'));
 });
 
+test("release gives back a project's local notes byte for byte, even when they show the managed markers as examples", async (t) => {
+  // #433: notes that quote the markers, in fences and mid-line, and even a whole example block.
+  const notes = [
+    '# My local notes',
+    'The gateway writes `<!-- bot:managed:start -->` … `<!-- bot:managed:end -->` mid-line here.',
+    '',
+    '```md',
+    '<!-- bot:managed:start -->',
+    '# You are Example',
+    '<!-- bot:managed:end -->',
+    '```',
+    '~~~',
+    '<!-- bot:managed:end -->',
+    '~~~',
+    'Trailing spaces stay.  ',
+    '',
+  ].join('\n');
+  const dir = await tempDir(t, 'adopt-fenced-');
+  for (const name of ['CLAUDE.local.md', 'AGENTS.override.md']) await writeFile(path.join(dir, name), notes);
+  const { files } = await planAdoption(dir, null);
+  assert.equal(files.find((f) => f.path === 'CLAUDE.local.md')!.mode, 'merged');
+  assert.equal(files.find((f) => f.path === 'AGENTS.override.md')!.mode, 'merged');
+  const render = (instructions: string) => renderAgentsMd({ bot: { name: 'Repo Bot', slug: 'repo-bot', adopted: true, workspaceRoot: dir }, settings: { userName: 'Sam' }, botsRoot: '/bots', instructions });
+  for (const name of ['CLAUDE.local.md', 'AGENTS.override.md']) {
+    const file = path.join(dir, name);
+    // Adoption, then rewrites as the instructions change: the notes stay after the block, untouched.
+    for (const instructions of ['## Job\n- Triage issues.', '## Job\n- Triage and label issues.', '']) {
+      await writeFile(file, mergeManaged(await readFile(file, 'utf8'), render(instructions)));
+      const text = await readFile(file, 'utf8');
+      assert.ok(text.startsWith(MANAGED_START));
+      assert.ok(text.endsWith(`${MANAGED_END}\n\n${notes}`), `${name}: ${JSON.stringify(text.slice(-200))}`);
+      assert.equal(text.split(MANAGED_START).length, notes.split(MANAGED_START).length + 1, 'one block, plus the examples');
+    }
+  }
+  await undoAdoptionFiles(entryFor(dir, 'repo-bot', { files }));
+  for (const name of ['CLAUDE.local.md', 'AGENTS.override.md']) assert.equal(await readFile(path.join(dir, name), 'utf8'), notes, name);
+  // Nothing to take out: the notes alone are left as they are.
+  assert.equal(stripManaged(notes), notes);
+});
+
 test("project instructions may be missing, but other read failures propagate", async (t) => {
   const dir = await tempDir(t, 'adopt-project-instructions-');
   assert.equal(await projectAgentsMd(dir), '');

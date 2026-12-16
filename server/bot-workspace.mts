@@ -610,16 +610,17 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
   }
 
   /** Where the Instructions tab reads and writes a Bot's standing instructions (see instructions.mts). */
-  function instructionsTarget(bot: Bot): InstructionsTarget {
+  function instructionsTarget(bot: Bot, userName?: string): InstructionsTarget {
     const file: CodexInstructionFile = bot.adopted ? CODEX_FILE : "AGENTS.md";
     const projectDoc = { slug: bot.slug, file, path: path.join(bot.workspaceRoot, file) };
     if (!bot.adopted) return { kind: "agents", botDir: bot.dataDir, projectDoc };
-    return { kind: "adopted", botDir: bot.dataDir, projectDoc, renderedFiles: [CLAUDE_FILE, CODEX_FILE].map((name) => path.join(bot.workspaceRoot, name)) };
+    return { kind: "adopted", botDir: bot.dataDir, projectDoc, renderedFiles: [CLAUDE_FILE, CODEX_FILE].map((name) => path.join(bot.workspaceRoot, name)), userName };
   }
 
   /** The tab's view of a Bot's instructions; a free zone without its managed block is repaired first. */
   async function loadInstructions(bot: Bot) {
-    const target = instructionsTarget(bot);
+    // An adopted Bot's section heading names the user, and the editor's size estimate counts it.
+    const target = instructionsTarget(bot, bot.adopted ? (await getSettings()).userName : undefined);
     const file = await readInstructions(target);
     if (file.managed) return file;
     await writeAgentsMd(bot, await getSettings());
@@ -633,9 +634,10 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
    */
   async function writeBotInstructions(bot: Bot, text: string) {
     const current = await loadInstructions(bot);
-    const result = await saveInstructions(instructionsTarget(bot), { text, expectedRevision: current.revision });
+    const settings = bot.adopted ? await getSettings() : null;
+    const result = await saveInstructions(instructionsTarget(bot, settings?.userName), { text, expectedRevision: current.revision });
     if (!result.ok) throw Object.assign(new Error(result.message), { status: result.code === "invalid" ? 400 : 409 });
-    if (bot.adopted) await writeAgentsMd(bot, await getSettings());
+    if (settings) await writeAgentsMd(bot, settings);
   }
 
   // Authoritative memory content snapshots for enforcing `<!-- yours -->` owner locks across bot edits.

@@ -2,6 +2,16 @@
 // above the block Threebot manages. Saves carry the revision they started from, so they
 // never silently replace an edit the Bot made in the meantime.
 
+/** The parts of an instructions file a provider's cut can drop (see `InstructionsSizeWarning`). */
+export type InstructionPart = "instructions" | "rules" | "guide" | "memory" | "project";
+
+/**
+ * How the file's size follows from a draft: with the draft's bytes as the gateway saves it (`savedBytes`)
+ * `n`, the file is `baseBytes + (n ? perTextBytes + n : 0)`. A draft longer than `maxTextBytes` would
+ * push the safety rules past the provider cut, unless it is no longer than the saved text.
+ */
+export type DraftBudget = { baseBytes: number; perTextBytes: number; maxTextBytes: number | null };
+
 export type InstructionFile = {
   path: string;
   text: string;
@@ -12,6 +22,11 @@ export type InstructionFile = {
   totalFile?: string;
   maxChars: number;
   warnAt: number;
+  /** Where the shortest provider cut is, and the parts of the file past it; an older gateway sends neither. */
+  cutAt?: number;
+  clipped?: InstructionPart[];
+  /** The draft arithmetic; an older gateway doesn't send it. */
+  draft?: DraftBudget;
   maxTotalBytes: number | null;
   projectDocWarning?: { file: string; bytes: number; limitBytes: number };
   managed: boolean;
@@ -36,6 +51,35 @@ export const instructionsApi = {
   save: async (input: { slug: string; text: string; expectedRevision: string }) =>
     (await request<InstructionSaveResult>("/api/instructions", { method: "PUT", body: JSON.stringify(input) }, { allowConflict: true })).body,
 };
+
+// The gateway's markers, which it takes out of the owner's text (server/bot-template.mts).
+const MARKERS = ["<!-- bot:managed:start -->", "<!-- bot:managed:end -->", "<!-- bot:rules:end -->"];
+const MARKER_REMOVED = "[managed marker removed]";
+const utf8 = (text: string) => new TextEncoder().encode(text).length;
+
+/** The bytes the gateway writes for a draft: the same clean-up as its `sanitizeInstructions`, then trimmed. */
+export function savedBytes(draft: string): number {
+  let text = draft.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, "");
+  for (const marker of MARKERS) text = text.replaceAll(marker, MARKER_REMOVED);
+  return utf8(text.replaceAll("<memory>", "&lt;memory&gt;").replaceAll("</memory>", "&lt;/memory&gt;").trim());
+}
+
+/**
+ * The size of the instructions file once a draft is saved, the way the gateway puts it together: the blank
+ * line before the managed block, or an adopted Bot's "Standing instructions" heading around the text.
+ */
+export function draftSize(file: InstructionFile, draft: string): { totalBytes: number; overBy: number; rulesOverBy: number } {
+  const bytes = savedBytes(draft);
+  const budget = file.draft;
+  // An older gateway: the old estimate.
+  if (!budget) return { totalBytes: Math.max(0, file.totalBytes - file.bytes + utf8(draft)), overBy: 0, rulesOverBy: 0 };
+  const totalBytes = budget.baseBytes + (bytes ? budget.perTextBytes + bytes : 0);
+  if (budget.maxTextBytes === null) return { totalBytes, overBy: 0, rulesOverBy: 0 };
+  // Past `maxTextBytes`; a save that makes it longer than the saved text is refused (`rulesOverBy`).
+  const overBy = Math.max(0, bytes - budget.maxTextBytes);
+  const allowed = Math.max(budget.maxTextBytes, savedBytes(file.text));
+  return { totalBytes, overBy, rulesOverBy: Math.max(0, bytes - allowed) };
+}
 
 /** The short example the empty state and the editor placeholder show. Not written to the file. */
 export const INSTRUCTIONS_EXAMPLE =

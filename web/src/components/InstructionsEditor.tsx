@@ -14,7 +14,7 @@ type View = "write" | "preview";
  * draft and makes the save/discard decisions visible.
  */
 export function InstructionsEditor({
-  bot, file, draft, onDraft, totalBytes, tooLong, overWarn, lengthError,
+  bot, file, draft, onDraft, totalBytes, tooLong, overWarn, sizeNote, lengthError,
   unchanged, saving, conflict, error, confirmDiscard, onSave, onOverwrite, onUseTheirs,
   onRequestClose, onCancel, onKeepEditing,
 }: {
@@ -25,6 +25,8 @@ export function InstructionsEditor({
   totalBytes: number;
   tooLong: boolean;
   overWarn: boolean;
+  /** What a provider's cut would do to the file at this size, or "". */
+  sizeNote: string;
   lengthError: string;
   unchanged: boolean;
   saving: boolean;
@@ -105,7 +107,7 @@ export function InstructionsEditor({
 
       {error && <p role="alert" className="instructions-editor-alert text-danger">Couldn't refresh instructions: {error}</p>}
       {lengthError && <p role="alert" className="instructions-editor-alert text-danger">{lengthError}</p>}
-      {overWarn && !tooLong && <p className="instructions-editor-alert text-attention"><TriangleAlert size={12} className="mr-1 inline-block align-[-2px]" aria-hidden="true" />At {formatBytes(totalBytes)}, some AI providers may cut the end of this file (Antigravity reads 24 KB, Codex 32 KB), where {bot.name}’s memory is. Consider tightening it, or trim memory.</p>}
+      {sizeNote && !tooLong && <p className="instructions-editor-alert instructions-editor-size text-attention"><TriangleAlert size={12} className="mr-1 inline-block align-[-2px]" aria-hidden="true" />{sizeNote}</p>}
 
       {conflict && <div role="alert" className="instructions-editor-conflict">
         These instructions changed while you were editing, maybe by {bot.name} or in another tab.

@@ -41,7 +41,7 @@ const revision = (text: string) => `r${text.length}:${text.slice(-8)}`;
 let root, host, disk, puts, tidies, notes;
 beforeEach(() => {
   useApp.setState({ tasks: [] });
-  disk = { bot: "# Alpha memory\n\n## People\n- **Ana** runs payroll.\n", shared: "", instructionsSize: undefined as { file: string; bytes: number; warnAt: number } | undefined };
+  disk = { bot: "# Alpha memory\n\n## People\n- **Ana** runs payroll.\n", shared: "", instructionsSize: undefined as { file: string; bytes: number; warnAt: number; cutAt?: number; clipped?: string[] } | undefined };
   puts = [];
   tidies = [];
   notes = {};
@@ -543,4 +543,21 @@ test("the Memory tab warns when the instructions file memory is copied into pass
   assert.match(text, /Antigravity stops at 24 KB and Codex at 32 KB/u);
   assert.match(text, /Your instructions and the safety rules come first/u);
   assert.match(text, /Tidy Alpha’s memory below, or shorten its instructions in the Instructions tab\./u);
+});
+
+test("the Memory tab names what a 24 KB cut drops from the instructions file", async () => {
+  const warning = () => host.querySelector(".instructions-size-warning");
+  disk.instructionsSize = { file: "AGENTS.override.md", bytes: 26_000, warnAt: 22_000, cutAt: 24_576, clipped: ["memory", "project"] };
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  assert.equal(warning()?.getAttribute("role"), "status");
+  assert.match(warning()?.textContent ?? "", /\(AGENTS\.override\.md\) is 25\.4 KB[\s\S]*missed by those providers: Alpha’s memory and the project’s own instructions\./u);
+  await act(async () => root.unmount());
+
+  disk.instructionsSize = { file: "AGENTS.md", bytes: 30_000, warnAt: 22_000, cutAt: 24_576, clipped: ["instructions", "guide", "memory"] };
+  root = createRoot(host);
+  await act(async () => root.render(h(MemoryTab, { bot })));
+  await settle();
+  assert.equal(warning()?.getAttribute("role"), "alert");
+  assert.match(warning()?.textContent ?? "", /your standing instructions, Threebot’s guide to its tools and Alpha’s memory\./u);
 });
