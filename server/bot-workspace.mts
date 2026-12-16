@@ -896,6 +896,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
         await policyStore.set(slug, policyPatch);
         policyWritten = true;
       }
+      createdInRegistry = true;
       const savedBot = await mainBots.save(slug, {
         name: cleaned.name,
         label: cleaned.label ?? "",
@@ -916,7 +917,6 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
         model: cleaned.model ?? null,
         createdAt: new Date().toISOString(),
       }, { create: true });
-      createdInRegistry = true;
       const bot = await withBotPolicy(savedBot);
       // The Bot's folder and managed block exist now; seed the owner's part before T3 starts a session.
       if (typeof cleaned.instructions === "string" && cleaned.instructions.trim()) await writeBotInstructions(bot, cleaned.instructions);
@@ -954,18 +954,21 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       createdBot = bot;
       importingSlugs.delete(slug);
     } catch (error) {
-      // Roll back completely: the reservation holds until the folder and state are gone, so nothing picks up a half-created Bot.
+      // Roll back completely: the reservation holds until the folder is actually gone, so nothing picks up a half-created Bot.
+      let dirRemoved = false;
       try {
         await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+        dirRemoved = !existsSync(dir);
         if (policyWritten) await policyStore.remove(slug).catch(() => {});
         await untrustInCodex(dir).catch(() => {});
         if (createdInRegistry) {
           mainBots.invalidate();
-          if (previousMain) await mainBots.select(previousMain).catch(() => {});
+          const currentMain = await readJson(path.join(botsRoot, ".botapp", "main-bot.json"), null);
+          if (previousMain && currentMain?.slug === slug) await mainBots.select(previousMain).catch(() => {});
           else await mainBots.list().catch(() => {});
         }
       } finally {
-        importingSlugs.delete(slug);
+        if (dirRemoved) importingSlugs.delete(slug);
       }
       throw error;
     }

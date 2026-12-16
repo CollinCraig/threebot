@@ -226,10 +226,16 @@ export function clippedParts(content: string, kind: InstructionsTarget["kind"]):
     const index = content.indexOf(needle, from);
     return index === -1 || index >= at.end ? -1 : index;
   };
-  const memoryFrom = find("\n<memory>\n");
-  const memoryClose = memoryFrom === -1 ? -1 : find("\n</memory>", memoryFrom);
-  const memoryTo = memoryClose === -1 ? -1 : memoryClose + "\n</memory>".length;
-  const projectFrom = find("\n## This project's own instructions\n", memoryTo === -1 ? at.start : memoryTo);
+  const findRe = (pattern: RegExp, from = at.start): { index: number; length: number } | null => {
+    const match = pattern.exec(content.slice(from, at.end));
+    return match ? { index: from + match.index, length: match[0].length } : null;
+  };
+  const memoryStart = findRe(/\r?\n<memory>\r?\n/u);
+  const memoryFrom = memoryStart ? memoryStart.index : -1;
+  const memoryClose = memoryFrom === -1 ? null : findRe(/\r?\n<\/memory>/u, memoryFrom);
+  const memoryTo = memoryClose ? memoryClose.index + memoryClose.length : -1;
+  const projectStart = findRe(/\r?\n## This project's own instructions\r?\n/u, memoryTo === -1 ? at.start : memoryTo);
+  const projectFrom = projectStart ? projectStart.index : -1;
   const rulesEnd = find(RULES_END);
   const guideTo = memoryFrom !== -1 ? memoryFrom : projectFrom !== -1 ? projectFrom : at.end;
   const parts: [InstructionPart, number, number][] = [[outside, 0, at.start]];

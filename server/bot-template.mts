@@ -273,11 +273,19 @@ export function locateManaged(
   const fenced = fencedRanges(text);
   const inFence = (index: number) => fenced.some(([from, to]) => index >= from && index < to);
   const signed = (index: number) => /^\r?\n# You are /u.test(text.slice(index + MANAGED_START.length, index + MANAGED_START.length + 12));
+  const atFileStart = (index: number) => index === 0 || (index === 1 && text[0] === "\uFEFF");
   const blocks = starts.flatMap((start) => {
     const end = lineStarts(text, MANAGED_END, start + MANAGED_START.length)[0];
     if (end === undefined) return [];
     const block = { start, end: end + MANAGED_END.length };
-    return [{ ...block, signed: signed(start), fenced: inFence(start), placed: start === 0 || !text.slice(block.end).trim() }];
+    const rulesEnd = text.indexOf(RULES_END, start);
+    return [{
+      ...block,
+      signed: signed(start),
+      fenced: inFence(start),
+      placed: atFileStart(start) || !text.slice(block.end).trim(),
+      hasRulesEnd: rulesEnd !== -1 && rulesEnd < block.end,
+    }];
   });
   const lines = like ? new Set(like.split(/\r?\n/u)) : null;
   const score = ({ start, end }: { start: number; end: number }) => lines
@@ -288,6 +296,9 @@ export function locateManaged(
     ...(allowFencedTail ? [blocks.filter((b) => b.signed && b.placed)] : []),
     blocks.filter((b) => b.signed && !b.fenced),
     blocks.filter((b) => !b.fenced),
+    // Last resort: an unclosed fence above a genuine Threebot block (marked with RULES_END) must not hide it
+    // when text also follows the block or in an adopted file, which would duplicate the block on rewrite.
+    blocks.filter((b) => b.signed && b.hasRulesEnd),
   ];
   for (const group of groups) {
     if (!group.length) continue;
@@ -298,11 +309,11 @@ export function locateManaged(
   return null;
 }
 
-/** Where `marker` begins a line, from `from` on. */
+/** Where `marker` begins a line (including right after a leading UTF-8 BOM), from `from` on. */
 function lineStarts(text: string, marker: string, from = 0): number[] {
   const found: number[] = [];
   for (let index = text.indexOf(marker, from); index !== -1; index = text.indexOf(marker, index + marker.length)) {
-    if (index === 0 || text[index - 1] === "\n") found.push(index);
+    if (index === 0 || text[index - 1] === "\n" || (index === 1 && text[0] === "\uFEFF")) found.push(index);
   }
   return found;
 }
@@ -314,7 +325,8 @@ function fencedRanges(text: string): [number, number][] {
   for (let at = 0; at < text.length;) {
     const next = text.indexOf("\n", at);
     const lineEnd = next === -1 ? text.length : next + 1;
-    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(text.slice(at, lineEnd).replace(/\r?\n$/u, ""));
+    const rawLine = at === 0 && text[0] === "\uFEFF" ? text.slice(1, lineEnd) : text.slice(at, lineEnd);
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(rawLine.replace(/\r?\n$/u, ""));
     if (fence) {
       const [, marks, rest] = fence;
       if (!open) {

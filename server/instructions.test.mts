@@ -90,7 +90,21 @@ test("only a marker at the start of a line, outside a code fence, can be the man
   for (const fence of ["```", "~~~"]) {
     const unclosed = `Notes.\n${fence}\nnever closed\n\n${managed}\n`;
     assert.equal(splitManaged(unclosed)?.managed, managed, fence);
+    // Even when text ALSO appears below a real Threebot block (marked with RULES_END), the unclosed fence must not hide it.
+    const realBlock = `${MANAGED_START}\n# You are Alpha\n${RULES_END}\nManaged text.\n${MANAGED_END}`;
+    const sandwiched = `Top.\n${fence}\nnever closed\n\n${realBlock}\n\nAdded by bot.\n`;
+    assert.equal(splitManaged(sandwiched)?.managed, realBlock, `${fence} sandwiched`);
+    const migrated = mergeManaged(sandwiched, realBlock, { ownerFirst: true });
+    assert.equal(migrated.split(MANAGED_START).length, 2, `${fence}: real block is not duplicated`);
+    assert.ok(migrated.includes("Added by bot."), `${fence}: trailing text is kept`);
   }
+  // A leading UTF-8 BOM (e.g. PowerShell Set-Content -Encoding utf8 / Notepad on Windows) must not hide the managed block.
+  const bomLegacy = `\uFEFF${managed}\n\nMy rules.\n`;
+  assert.equal(splitManaged(bomLegacy)?.managed, managed);
+  assert.equal(ownerText(bomLegacy), "My rules.");
+  const bomMigrated = mergeManaged(bomLegacy, `${managed}\n`, { ownerFirst: true });
+  assert.equal(bomMigrated, `My rules.\n\n${managed}\n`);
+  assert.equal(bomMigrated.split(MANAGED_START).length, 2, "BOM does not duplicate the managed block");
   // A whole fake block above the real one, outside a fence: the one where Threebot writes it wins.
   const fake = `${MANAGED_START}\n# You are Fake\n${MANAGED_END}`;
   const quoted = `Copied from somewhere:\n${fake}\n\n${managed}\n`;
@@ -459,6 +473,9 @@ test("clippedParts names what a 24 KB cut drops, in either kind of file", () => 
   // An adopted Bot: its section is "instructions", text outside the block is the project's.
   const adopted = renderAgentsMd({ bot: { name: "Repo", slug: "repo", adopted: true, workspaceRoot: "/p" }, settings: bigSettings, botsRoot: "/bots", memory: bigMemory, instructions: "y".repeat(19_000) });
   assert.deepEqual(clippedParts(mergeManaged("My notes.\n", adopted), "adopted"), ["guide", "memory", "project"]);
+  // CRLF-converted files classify memory and project sections identically to LF files.
+  const crlfAdopted = mergeManaged("My notes.\r\n", adopted).replace(/\r?\n/g, "\r\n");
+  assert.deepEqual(clippedParts(crlfAdopted, "adopted"), ["guide", "memory", "project"]);
 });
 
 test("an adopted Bot's save is checked against its section's room before the rules end, and sized exactly", async (t) => {

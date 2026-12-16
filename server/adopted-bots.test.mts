@@ -309,6 +309,14 @@ test('adopted files with an unclosed tilde or backtick fence at EOF never mispar
   for (const name of ['CLAUDE.local.md', 'AGENTS.override.md']) {
     assert.equal(await readFile(path.join(dir, name), 'utf8'), tildeNotes, `${name} restored byte for byte`);
   }
+  // A leading UTF-8 BOM on an adopted file still strips the managed block cleanly on release.
+  const bomMerged = `\uFEFF${block}\nUser notes.\n`;
+  assert.equal(stripManaged(bomMerged), '\uFEFFUser notes.\n');
+  assert.equal(mergeManaged(bomMerged, updated).split(MANAGED_START).length, 2);
+  // An unclosed fence added above a genuine adopted Threebot block (containing RULES_END) must not duplicate it.
+  const aboveFence = `# User header\n~~~\nunclosed\n\n${block}\nUser footer.\n`;
+  assert.equal(mergeManaged(aboveFence, updated).split(MANAGED_START).length, 2);
+  assert.equal(stripManaged(aboveFence), '# User header\n~~~\nunclosed\n\nUser footer.\n');
 });
 
 test("project instructions may be missing, but other read failures propagate", async (t) => {
