@@ -75,7 +75,7 @@ const originalCreate = URL.createObjectURL, originalRevoke = URL.revokeObjectURL
 const load = () => import(`${pathToFileURL(filename).href}?instance=${serial++}`);
 const deferred = <T = unknown,>() => { let resolve, reject; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 // The DOM types have no SpeechRecognition constructor; the app looks it up on window.
-type SpeechWindow = typeof window & { SpeechRecognition?: new () => unknown };
+type SpeechWindow = typeof window & { SpeechRecognition?: new () => unknown; webkitSpeechRecognition?: new () => unknown };
 function boundaries() {
   runtime.useApp.setState({ bots: { [bot.slug]: bot }, threads: { child: { id: "child", activeRunId: "active-run", modelSelection: { instanceId: "claude", model: "opus", options: [{ id: "effort", value: "medium" }] } } }, projects: {}, providers: [{
     instanceId: "claude", driver: "claudeCode", displayName: "Claude", enabled: true, status: "ready",
@@ -100,7 +100,7 @@ beforeEach(async () => {
   runtime = await load(); boundaries();
   host = document.createElement("main"); document.body.append(host); root = runtime.createRoot(host);
 });
-afterEach(async () => { await runtime.act(async () => root.unmount()); mediaLists.clear(); document.body.replaceChildren(); delete (window as SpeechWindow).SpeechRecognition; });
+afterEach(async () => { await runtime.act(async () => root.unmount()); mediaLists.clear(); document.body.replaceChildren(); delete (window as SpeechWindow).SpeechRecognition; delete (window as SpeechWindow).webkitSpeechRecognition; });
 after(async () => {
   URL.createObjectURL = originalCreate; URL.revokeObjectURL = originalRevoke;
   for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
@@ -298,7 +298,38 @@ test("leaving the chat while T3 dictation is starting never leaves the microphon
     await click(host.querySelector('.composer-dictate'));
     await runtime.act(async () => root.unmount());
     await runtime.act(async () => { gate.resolve(); for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
-    assert.ok(speech.tracks.length > 0 && speech.tracks.every((track) => track.stopped), "a recording that starts after unmount is cancelled");
+    assert.ok(speech.calls.some((call) => call.url === "/t3/api/voice/status"), "T3 status check ran before unmount");
+    assert.equal(speech.tracks.length, 0, "unmounting before status resolves never opens the microphone");
+    root = runtime.createRoot(host);
+  } finally { speech.restore(); }
+});
+
+test("leaving the chat while T3 recording getUserMedia is in flight cancels the recording track", async () => {
+  const speech = fakeT3Speech();
+  const recGate = deferred<any>();
+  let micCalls = 0;
+  Object.defineProperty(window.navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      getUserMedia: () => {
+        micCalls += 1;
+        const track = { stopped: false, stop() { this.stopped = true; } };
+        speech.tracks.push(track);
+        const stream = { getTracks: () => [track] };
+        if (micCalls === 1) return Promise.resolve(stream);
+        return recGate.promise.then(() => stream);
+      },
+    },
+  });
+  try {
+    runtime.useApp.setState({ runtimeFeatures: { ...runtime.useApp.getState().runtimeFeatures, voiceTranscription: true } });
+    await render();
+    await click(host.querySelector('.composer-dictate'));
+    await runtime.act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+    assert.equal(micCalls, 2, "recording getUserMedia is in flight");
+    await runtime.act(async () => root.unmount());
+    await runtime.act(async () => { recGate.resolve(); for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0)); });
+    assert.ok(speech.tracks.length === 2 && speech.tracks.every((track) => track.stopped), "recording track opened after unmount is cancelled");
     root = runtime.createRoot(host);
   } finally { speech.restore(); }
 });
@@ -650,4 +681,307 @@ test("resizing from mobile to wide or updating drafts while a modal stays open n
   runtime.useApp.setState({ dialog: null });
   await render({ threadId: bot.mainThreadId });
   assert.equal(document.activeElement, textarea(), "desktop entry focuses the composer once no modal is open");
+});
+
+const waitMs = (ms: number) => runtime.act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
+
+function stubUserAgent(userAgent: string, maxTouchPoints = 0) {
+  const uaDesc = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
+  const touchDesc = Object.getOwnPropertyDescriptor(window.navigator, "maxTouchPoints");
+  Object.defineProperty(window.navigator, "userAgent", { configurable: true, value: userAgent });
+  Object.defineProperty(window.navigator, "maxTouchPoints", { configurable: true, value: maxTouchPoints });
+  return () => {
+    if (uaDesc) Object.defineProperty(window.navigator, "userAgent", uaDesc);
+    else Reflect.deleteProperty(window.navigator, "userAgent");
+    if (touchDesc) Object.defineProperty(window.navigator, "maxTouchPoints", touchDesc);
+    else Reflect.deleteProperty(window.navigator, "maxTouchPoints");
+  };
+}
+
+test("browser dictation auto-restarts across premature onend, preserves text without duplication, and stops cleanly on explicit Stop", async () => {
+  const recognitions = [];
+  const infoLogs = [];
+  const debugLogs = [];
+  const originalInfo = console.info;
+  const originalDebug = console.debug;
+  console.info = (...args) => infoLogs.push(args);
+  console.debug = (...args) => debugLogs.push(args);
+  (window as SpeechWindow).SpeechRecognition = class {
+    continuous = false;
+    interimResults = false;
+    lang = "";
+    started = false;
+    stopped = false;
+    aborted = false;
+    declare onresult: (ev: any) => void;
+    declare onerror: (ev: any) => void;
+    declare onend: () => void;
+    constructor() { recognitions.push(this); }
+    start() { this.started = true; }
+    stop() { this.stopped = true; }
+    abort() { this.aborted = true; }
+  };
+  try {
+    await render();
+    await type("Draft:");
+    const mic = () => host.querySelector('.composer-dictate');
+    await click(mic());
+    assert.equal(recognitions.length, 1);
+    assert.equal(recognitions[0].continuous, true);
+    assert.equal(mic().getAttribute("aria-pressed"), "true");
+
+    // Segment 1 produces text and ends prematurely (simulating iOS Safari ~1-2s onend)
+    await runtime.act(async () => {
+      recognitions[0].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: "first sentence" } }] });
+      recognitions[0].onend();
+    });
+    assert.equal(textarea().value, "Draft: first sentence");
+    assert.equal(mic().getAttribute("aria-pressed"), "true", "stays listening across premature onend");
+
+    await waitMs(220);
+    assert.equal(recognitions.length, 2, "auto-restarted a fresh SpeechRecognition instance");
+    assert.equal(recognitions[1].started, true);
+
+    // Segment 2 has fresh ev.results starting at index 0; previously spoken text is preserved without duplication
+    await runtime.act(async () => {
+      recognitions[1].onresult({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: "second" } }] });
+      recognitions[1].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: "second sentence" } }] });
+    });
+    assert.equal(textarea().value, "Draft: first sentence second sentence");
+
+    // Explicit Stop tap ends dictation cleanly without restarting
+    await click(mic());
+    assert.equal(mic().getAttribute("aria-pressed"), "false");
+    assert.equal(recognitions[1].stopped, true);
+    await waitMs(250);
+    assert.equal(recognitions.length, 2, "no restart after explicit Stop");
+    assert.equal(textarea().value, "Draft: first sentence second sentence");
+
+    const selectLog = infoLogs.find((entry) => entry[0] === "[dictation]" && entry[1] === "select");
+    const endLog = infoLogs.find((entry) => entry[0] === "[dictation]" && entry[1] === "end");
+    const restartLog = debugLogs.find((entry) => entry[0] === "[dictation]" && entry[1] === "restart");
+    assert.ok(selectLog, "logged engine selection");
+    assert.equal(selectLog[2].engine, "browser");
+    assert.ok(restartLog, "logged auto-restart");
+    assert.equal(restartLog[2].restartCount, 1);
+    assert.ok(endLog, "logged final end reason");
+    assert.equal(endLog[2].reason, "user-stop");
+    assert.equal(endLog[2].restartCount, 1);
+    assert.equal(typeof endLog[2].durationMs, "number");
+  } finally {
+    console.info = originalInfo;
+    console.debug = originalDebug;
+  }
+});
+
+test("typing or sending while listening aborts dictation without overwriting user edits or restarting", async () => {
+  const recognitions = [];
+  (window as SpeechWindow).SpeechRecognition = class {
+    continuous = false;
+    aborted = false;
+    declare onresult: (ev: any) => void;
+    declare onend: () => void;
+    constructor() { recognitions.push(this); }
+    start() {}
+    abort() { this.aborted = true; }
+  };
+  await render();
+  const mic = () => host.querySelector('.composer-dictate');
+  await click(mic());
+  assert.equal(recognitions.length, 1);
+  await runtime.act(async () => {
+    recognitions[0].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: "spoken words" } }] });
+  });
+  assert.equal(textarea().value, "spoken words");
+
+  // User edits the draft while listening -> aborts immediately and preserves user edit
+  await type("spoken words + manual edit");
+  assert.equal(mic().getAttribute("aria-pressed"), "false");
+  assert.equal(recognitions[0].aborted, true);
+  assert.equal(textarea().value, "spoken words + manual edit");
+  await waitMs(220);
+  assert.equal(recognitions.length, 1, "does not restart after user edit");
+
+  // Start again, dictate, then hit Send while listening -> aborts without refilling cleared draft
+  await click(mic());
+  assert.equal(recognitions.length, 2);
+  await runtime.act(async () => {
+    recognitions[1].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: "more" } }] });
+  });
+  assert.equal(textarea().value, "spoken words + manual edit more");
+  await click(send());
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].command.text, "spoken words + manual edit more");
+  assert.equal(textarea().value, "");
+  assert.equal(mic().getAttribute("aria-pressed"), "false");
+  assert.equal(recognitions[1].aborted, true);
+  await waitMs(220);
+  assert.equal(recognitions.length, 2, "does not restart after sending");
+  assert.equal(textarea().value, "");
+  await runtime.act(async () => sends[0].resolve({ sequence: 1 }));
+});
+
+test("switching threads while listening aborts dictation without restarting or writing into the new thread", async () => {
+  const recognitions = [];
+  (window as SpeechWindow).SpeechRecognition = class {
+    aborted = false;
+    declare onresult: (ev: any) => void;
+    declare onend: () => void;
+    constructor() { recognitions.push(this); }
+    start() {}
+    abort() { this.aborted = true; }
+  };
+  await render({ threadId: "child" });
+  const mic = () => host.querySelector('.composer-dictate');
+  await click(mic());
+  assert.equal(recognitions.length, 1);
+  await runtime.act(async () => {
+    recognitions[0].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: "child note" } }] });
+  });
+  assert.equal(textarea().value, "child note");
+
+  await render({ threadId: bot.mainThreadId });
+  assert.equal(recognitions[0].aborted, true, "switching threads aborts active dictation");
+  assert.equal(mic().getAttribute("aria-pressed"), "false");
+  assert.equal(textarea().value, "", "new thread draft stays clean");
+  await waitMs(220);
+  assert.equal(recognitions.length, 1, "does not restart after switching threads");
+});
+
+test("fatal speech errors stop immediately with a clear toast and never restart", async () => {
+  for (const [code, pattern] of [
+    ["not-allowed", /allow microphone access/i],
+    ["service-not-allowed", /isn't allowed/i],
+    ["audio-capture", /microphone isn't available/i],
+  ] as const) {
+    const recognitions = [];
+    (window as SpeechWindow).SpeechRecognition = class {
+      aborted = false;
+      declare onerror: (ev: any) => void;
+      declare onend: () => void;
+      constructor() { recognitions.push(this); }
+      start() {}
+      abort() { this.aborted = true; }
+    };
+    runtime.useApp.setState({ toast: null });
+    await render();
+    const mic = () => host.querySelector('.composer-dictate');
+    await click(mic());
+    assert.equal(recognitions.length, 1);
+    await runtime.act(async () => {
+      recognitions[0].onerror({ error: code });
+      recognitions[0].onend?.();
+    });
+    assert.equal(mic().getAttribute("aria-pressed"), "false", `${code} stops listening`);
+    assert.match(runtime.useApp.getState().toast ?? "", pattern, `${code} shows a clear toast`);
+    await waitMs(220);
+    assert.equal(recognitions.length, 1, `${code} does not restart`);
+  }
+});
+
+test("quick-end loop guard stops cleanly after repeated immediate empty onend events", async () => {
+  const recognitions = [];
+  (window as SpeechWindow).SpeechRecognition = class {
+    declare onend: () => void;
+    constructor() { recognitions.push(this); }
+    start() {}
+    abort() {}
+  };
+  runtime.useApp.setState({ toast: null });
+  await render();
+  const mic = () => host.querySelector('.composer-dictate');
+  await click(mic());
+  assert.equal(recognitions.length, 1);
+
+  // Trigger 4 immediate empty onend events with backoff waits (200ms, 400ms, 600ms)
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await runtime.act(async () => { recognitions.at(-1).onend(); });
+    if (attempt < 3) {
+      assert.equal(mic().getAttribute("aria-pressed"), "true");
+      await waitMs((attempt + 1) * 200 + 40);
+      assert.equal(recognitions.length, attempt + 2);
+    }
+  }
+  assert.equal(mic().getAttribute("aria-pressed"), "false", "stops cleanly at quick-end limit");
+  assert.match(runtime.useApp.getState().toast ?? "", /isn't responding/i);
+  await waitMs(300);
+  assert.equal(recognitions.length, 4, "no further restarts after guard trips");
+});
+
+test("iOS WebKit skips the getUserMedia pre-probe before webkitSpeechRecognition.start() while Android still calls requestMicrophone()", async () => {
+  const infoLogs = [];
+  const originalInfo = console.info;
+  console.info = (...args) => infoLogs.push(args);
+  let gumCalls = 0;
+  Object.defineProperty(window.navigator, "mediaDevices", {
+    configurable: true,
+    value: {
+      getUserMedia: async () => {
+        gumCalls += 1;
+        return { getTracks: () => [{ stop() {} }] };
+      },
+    },
+  });
+
+  // 1) iOS Home Screen PWA / Safari UA with webkitSpeechRecognition
+  const restoreIos = stubUserAgent(
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1",
+    5,
+  );
+  const iosRecognitions = [];
+  (window as SpeechWindow).webkitSpeechRecognition = class {
+    started = false;
+    continuous = false;
+    constructor() { iosRecognitions.push(this); }
+    start() { this.started = true; }
+    stop() {}
+    abort() {}
+  };
+  try {
+    await render();
+    await click(host.querySelector('.composer-dictate'));
+    assert.equal(gumCalls, 0, "iOS WebKit does not call getUserMedia before webkitSpeechRecognition.start()");
+    assert.equal(iosRecognitions.length, 1);
+    assert.equal(iosRecognitions[0].started, true);
+    assert.equal(iosRecognitions[0].continuous, true);
+    const iosSelect = infoLogs.find((entry) => entry[0] === "[dictation]" && entry[1] === "select");
+    assert.ok(iosSelect);
+    assert.equal(iosSelect[2].iosWebKit, true);
+    assert.equal(iosSelect[2].probeMic, false);
+    await click(host.querySelector('.composer-dictate'));
+  } finally {
+    restoreIos();
+    delete (window as SpeechWindow).webkitSpeechRecognition;
+  }
+
+  // 2) Android Chrome UA still calls requestMicrophone() (getUserMedia) before SpeechRecognition.start()
+  infoLogs.length = 0;
+  const restoreAndroid = stubUserAgent(
+    "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    5,
+  );
+  const androidRecognitions = [];
+  (window as SpeechWindow).SpeechRecognition = class {
+    started = false;
+    continuous = false;
+    constructor() { androidRecognitions.push(this); }
+    start() { this.started = true; }
+    stop() {}
+    abort() {}
+  };
+  try {
+    await click(host.querySelector('.composer-dictate'));
+    assert.equal(gumCalls, 1, "Android still pre-probes microphone via requestMicrophone()");
+    assert.equal(androidRecognitions.length, 1);
+    assert.equal(androidRecognitions[0].started, true);
+    const androidSelect = infoLogs.find((entry) => entry[0] === "[dictation]" && entry[1] === "select");
+    assert.ok(androidSelect);
+    assert.equal(androidSelect[2].iosWebKit, false);
+    assert.equal(androidSelect[2].probeMic, true);
+    await click(host.querySelector('.composer-dictate'));
+  } finally {
+    restoreAndroid();
+    Reflect.deleteProperty(window.navigator, "mediaDevices");
+    console.info = originalInfo;
+  }
 });

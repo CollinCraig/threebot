@@ -33,6 +33,7 @@ import { voiceChatSupported } from "./voiceSettings";
 import { preloadDetails } from "./LazyDetails";
 import { optionalView } from "./optionalView";
 import { requestMicrophone } from "../lib/voiceChat";
+import { shouldProbeMicrophoneForBrowserSpeech } from "../lib/browserDictation";
 import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Menu, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
@@ -670,7 +671,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
         if (!threadId || !voiceChatSupported()) return;
         // Fetch the dock while the microphone prompt is up.
         void loadVoiceDock().catch(() => {});
-        const problem = await requestMicrophone();
+        const problem = shouldProbeMicrophoneForBrowserSpeech() ? await requestMicrophone() : null;
         if (problem) toast(problem); else setVoiceChat(true);
       }} />}
       {reverting && reverting.threadId === threadId && <MessageRevertDialog threadId={reverting.threadId} snippet={reverting.text} target={reverting.target} onClose={() => setReverting(null)} onReverted={() => finishRevert(reverting.text)} onFail={() => { toast(t("chat.needsConnection")); setReverting(null); }} />}
