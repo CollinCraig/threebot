@@ -26,11 +26,15 @@ async function load(path: string) {
 const {
   isIOSWebKit,
   shouldProbeMicrophoneForBrowserSpeech,
+  joinTranscriptPieces,
   startBrowserDictation,
-  QUICK_END_MS,
   MAX_QUICK_ENDS,
   RESTART_BASE_DELAY_MS,
+  NO_SPEECH_RESTART_DELAY_MS,
   QUICK_END_BACKOFF_MS,
+  SILENCE_IDLE_LIMIT_MS,
+  STALL_WATCHDOG_MS,
+  STOP_FLUSH_TIMEOUT_MS,
 } = await load("../src/lib/browserDictation.ts");
 const { appendDictation } = await load("../src/lib/t3Speech.ts");
 
@@ -55,14 +59,20 @@ function createHarness({
   initialText = "",
   lang = "en-US",
   iosWebKit = true,
-  maxEmptyRestarts,
+  silenceIdleLimitMs,
+  stallWatchdogMs,
+  stopFlushTimeoutMs,
   onStart,
+  onStop,
 }: {
   initialText?: string;
   lang?: string;
   iosWebKit?: boolean;
-  maxEmptyRestarts?: number;
+  silenceIdleLimitMs?: number;
+  stallWatchdogMs?: number;
+  stopFlushTimeoutMs?: number;
   onStart?: (index: number, rec: any) => void;
+  onStop?: (index: number, rec: any) => void;
 } = {}) {
   let draftText = initialText;
   let time = 10_000;
@@ -70,7 +80,8 @@ function createHarness({
   const recognitions: any[] = [];
   const errors: string[] = [];
   const ends: string[] = [];
-  const scheduled: Array<{ run: () => void; ms: number; cancelled: boolean }> = [];
+  const timers: Array<{ id: number; run: () => void; ms: number; fireAt: number; cancelled: boolean }> = [];
+  let nextTimerId = 1;
 
   const setExternalText = (next: string) => {
     draftText = next;
@@ -87,6 +98,9 @@ function createHarness({
         onresult: null,
         onerror: null,
         onend: null,
+        onaudiostart: null,
+        onspeechstart: null,
+        onspeechend: null,
         started: 0,
         stopped: 0,
         aborted: 0,
@@ -96,6 +110,7 @@ function createHarness({
         },
         stop() {
           this.stopped += 1;
+          onStop?.(index, this);
         },
         abort() {
           this.aborted += 1;
@@ -120,20 +135,36 @@ function createHarness({
     onEnd: (reason: string) => ends.push(reason),
     now: () => time,
     schedule: (run: () => void, ms: number) => {
-      const entry = { run, ms, cancelled: false };
-      scheduled.push(entry);
+      const entry = { id: nextTimerId++, run, ms, fireAt: time + ms, cancelled: false };
+      timers.push(entry);
       return () => { entry.cancelled = true; };
     },
-    ...(maxEmptyRestarts !== undefined ? { maxEmptyRestarts } : {}),
+    ...(silenceIdleLimitMs !== undefined ? { silenceIdleLimitMs } : {}),
+    ...(stallWatchdogMs !== undefined ? { stallWatchdogMs } : {}),
+    ...(stopFlushTimeoutMs !== undefined ? { stopFlushTimeoutMs } : {}),
   });
 
-  const flushNextRestart = () => {
-    const next = scheduled.find((item) => !item.cancelled);
-    assert.ok(next, "expected a scheduled restart");
+  const activeTimers = () => timers.filter((item) => !item.cancelled).sort((a, b) => a.fireAt - b.fireAt);
+
+  const flushNextTimer = () => {
+    const next = activeTimers()[0];
+    assert.ok(next, "expected a scheduled timer");
     next.cancelled = true;
-    time += next.ms;
+    time = Math.max(time, next.fireAt);
     next.run();
     return next.ms;
+  };
+
+  const advance = (ms: number) => {
+    const target = time + ms;
+    while (true) {
+      const next = activeTimers()[0];
+      if (!next || next.fireAt > target) break;
+      next.cancelled = true;
+      time = next.fireAt;
+      next.run();
+    }
+    time = target;
   };
 
   return {
@@ -141,12 +172,14 @@ function createHarness({
     recognitions,
     errors,
     ends,
-    scheduled,
+    timers,
     get text() { return draftText; },
-    advance(ms: number) { time += ms; },
+    get now() { return time; },
+    advance,
+    advanceClockOnly(ms: number) { time += ms; },
     setExternalText,
-    flushNextRestart,
-    pendingRestarts: () => scheduled.filter((item) => !item.cancelled),
+    flushNextTimer,
+    activeTimers,
   };
 }
 
@@ -189,11 +222,11 @@ test("premature onend auto-restarts and preserves committed text across multiple
   assert.equal(h.text, "Note: check the");
   h.recognitions[0].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: "check the build" } }] });
   assert.equal(h.text, "Note: check the build");
-  h.advance(1500);
+  h.advanceClockOnly(1500);
   h.recognitions[0].onend();
 
   assert.equal(h.ends.length, 0, "premature onend keeps dictation active");
-  assert.equal(h.flushNextRestart(), RESTART_BASE_DELAY_MS);
+  assert.equal(h.flushNextTimer(), RESTART_BASE_DELAY_MS);
   assert.equal(h.recognitions.length, 2);
 
   // Segment 2: fresh results array starting at index 0, plus an unfinalized trailing interim when onend fires
@@ -205,10 +238,10 @@ test("premature onend auto-restarts and preserves committed text across multiple
     ],
   });
   assert.equal(h.text, "Note: check the build and ship the fix");
-  h.advance(1200);
+  h.advanceClockOnly(1200);
   h.recognitions[1].onend();
 
-  assert.equal(h.flushNextRestart(), RESTART_BASE_DELAY_MS);
+  assert.equal(h.flushNextTimer(), RESTART_BASE_DELAY_MS);
   assert.equal(h.recognitions.length, 3);
 
   // Segment 3: sparse resultIndex=1 update after resultIndex=0 final
@@ -222,16 +255,16 @@ test("premature onend auto-restarts and preserves committed text across multiple
   });
   assert.equal(h.text, "Note: check the build and ship the fix today please");
 
-  // Explicit stop ends cleanly without restarting
+  // Explicit stop flushes cleanly until onend without restarting
   h.session!.stop();
   assert.equal(h.session!.active, false);
+  assert.equal(h.session!.stopping, true);
   assert.equal(h.recognitions[2].stopped, 1);
+  h.recognitions[2].onend();
+  assert.equal(h.session!.stopping, false);
   assert.deepEqual(h.ends, ["user-stop"]);
-  assert.equal(h.pendingRestarts().length, 0);
+  assert.equal(h.activeTimers().length, 0);
   assert.equal(h.errors.length, 0);
-
-  // Late events after stop are ignored
-  h.recognitions[2].onend?.();
   assert.equal(h.recognitions.length, 3);
 
   const startLog = logs.info.find((entry) => entry[0] === "[dictation]" && entry[1] === "start");
@@ -247,18 +280,118 @@ test("premature onend auto-restarts and preserves committed text across multiple
   assert.equal((endLog[2] as any).hadText, true);
 });
 
+test("stop keeps onresult active until onend so final flushed words are never discarded", (t) => {
+  const logs = captureLogs();
+  t.after(() => logs.restore());
+
+  const h = createHarness();
+  h.recognitions[0].onresult({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: "send the" } }] });
+  assert.equal(h.text, "send the");
+
+  // User taps Stop; recognizer flushes final "send the report" before firing onend
+  h.session!.stop();
+  assert.equal(h.session!.active, false);
+  assert.equal(h.session!.stopping, true);
+  assert.equal(h.recognitions[0].stopped, 1);
+  assert.equal(h.ends.length, 0, "waits for onend to finish flushing");
+
+  h.recognitions[0].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: "send the report" } }] });
+  assert.equal(h.text, "send the report", "final flushed words are preserved");
+
+  h.recognitions[0].onend();
+  assert.equal(h.session!.stopping, false);
+  assert.deepEqual(h.ends, ["user-stop"]);
+  assert.equal(h.recognitions.length, 1, "does not restart after user stop");
+  assert.equal(h.activeTimers().length, 0, "stop timeout and watchdog are both cleared");
+});
+
+test("stop cleans up via bounded safety timeout when onend never fires, and aborts immediately on draft edits", (t) => {
+  const logs = captureLogs();
+  t.after(() => logs.restore());
+
+  // 1) Recognizer ignores stop() and never fires onend -> safety timeout aborts cleanly
+  const h1 = createHarness();
+  h1.recognitions[0].onresult({ results: [{ isFinal: true, 0: { transcript: "almost done" } }] });
+  h1.session!.stop();
+  assert.equal(h1.session!.stopping, true);
+  assert.equal(h1.flushNextTimer(), STOP_FLUSH_TIMEOUT_MS);
+  assert.equal(h1.session!.stopping, false);
+  assert.equal(h1.recognitions[0].aborted, 1);
+  assert.deepEqual(h1.ends, ["user-stop"]);
+  assert.equal(h1.text, "almost done");
+
+  // 2) User edits the draft while stopping -> immediately aborts flush and ignores late results
+  const h2 = createHarness();
+  h2.recognitions[0].onresult({ results: [{ isFinal: false, 0: { transcript: "send the" } }] });
+  h2.session!.stop();
+  assert.equal(h2.session!.stopping, true);
+  h2.setExternalText("send the invoice");
+  assert.equal(h2.session!.stopping, false);
+  assert.equal(h2.recognitions[0].aborted, 1);
+  assert.deepEqual(h2.ends, ["draft-changed"]);
+  h2.recognitions[0].onresult?.({ results: [{ isFinal: true, 0: { transcript: "send the report" } }] });
+  assert.equal(h2.text, "send the invoice", "late flush never overwrites user edit");
+});
+
+test("withdrawn interim results restore the committed prefix or original draft, and punctuation joins without extra spaces", (t) => {
+  const logs = captureLogs();
+  t.after(() => logs.restore());
+
+  // Unit assertions on joinTranscriptPieces
+  assert.equal(joinTranscriptPieces("hello", "! Next", "en-US", appendDictation), "hello! Next");
+  assert.equal(joinTranscriptPieces("hello", ", world", "en-US", appendDictation), "hello, world");
+  assert.equal(joinTranscriptPieces("hello", ". Done", "en-US", appendDictation), "hello. Done");
+  assert.equal(joinTranscriptPieces("hello ", "world", "en-US", appendDictation), "hello world");
+  assert.equal(joinTranscriptPieces("hello", " world", "en-US", appendDictation), "hello world");
+  assert.equal(joinTranscriptPieces("hello ", "! Next", "en-US", appendDictation), "hello! Next");
+  assert.equal(joinTranscriptPieces("修正", "テスト", "ja-JP", appendDictation), "修正テスト");
+
+  // 1) Interim-only result followed by an empty result list restores original draft
+  const h1 = createHarness({ initialText: "Note:" });
+  h1.recognitions[0].onresult({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: "false start" } }] });
+  assert.equal(h1.text, "Note: false start");
+  h1.recognitions[0].onresult({ resultIndex: 0, results: [] });
+  assert.equal(h1.text, "Note:", "withdrawn interim restores original draft");
+  h1.session!.abort("user-stop");
+
+  // 2) Punctuation between adjacent results and across restarts is preserved without inserting spaces
+  const h2 = createHarness();
+  h2.recognitions[0].onresult({
+    resultIndex: 0,
+    results: [
+      { isFinal: true, 0: { transcript: "hello" } },
+      { isFinal: true, 0: { transcript: "! Next" } },
+    ],
+  });
+  assert.equal(h2.text, "hello! Next");
+
+  // After a restart, a withdrawn interim restores the committed prefix cleanly
+  h2.advanceClockOnly(1200);
+  h2.recognitions[0].onend();
+  h2.flushNextTimer();
+  h2.recognitions[1].onresult({ resultIndex: 0, results: [{ isFinal: false, 0: { transcript: "um" } }] });
+  assert.equal(h2.text, "hello! Next um");
+  h2.recognitions[1].onresult({ resultIndex: 0, results: [] });
+  assert.equal(h2.text, "hello! Next", "withdrawn interim restores committed prefix");
+
+  // Punctuation at the start of a restarted segment attaches cleanly too
+  h2.recognitions[1].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: ", right?" } }] });
+  assert.equal(h2.text, "hello! Next, right?");
+  h2.session!.abort("user-stop");
+});
+
 test("spaceless languages join across restarts without inserting ASCII spaces", (t) => {
   const logs = captureLogs();
   t.after(() => logs.restore());
 
   const h = createHarness({ initialText: "修正", lang: "ja-JP" });
   h.recognitions[0].onresult({ results: [{ isFinal: true, 0: { transcript: "テスト" } }] });
-  h.advance(1500);
+  h.advanceClockOnly(1500);
   h.recognitions[0].onend();
-  h.flushNextRestart();
+  h.flushNextTimer();
   h.recognitions[1].onresult({ results: [{ isFinal: true, 0: { transcript: "完了" } }] });
   assert.equal(h.text, "修正テスト完了");
-  h.session!.stop();
+  h.session!.abort("user-stop");
 });
 
 test("typing or clearing the draft aborts dictation immediately without overwriting edits or restarting", (t) => {
@@ -275,16 +408,17 @@ test("typing or clearing the draft aborts dictation immediately without overwrit
   assert.equal(h.recognitions[0].aborted, 1);
   assert.deepEqual(h.ends, ["draft-changed"]);
   assert.equal(h.text, "hello world!");
+  assert.equal(h.activeTimers().length, 0);
 
   // Even during a pending restart timer, editing the draft cancels the restart cleanly
   const h2 = createHarness();
   h2.recognitions[0].onresult({ results: [{ isFinal: true, 0: { transcript: "first" } }] });
-  h2.advance(1200);
+  h2.advanceClockOnly(1200);
   h2.recognitions[0].onend();
-  assert.equal(h2.pendingRestarts().length, 1);
+  assert.equal(h2.activeTimers().length, 1);
   h2.setExternalText(""); // draft cleared / sent
   assert.equal(h2.session!.active, false);
-  assert.equal(h2.pendingRestarts().length, 0);
+  assert.equal(h2.activeTimers().length, 0);
   assert.equal(h2.recognitions.length, 1);
   assert.deepEqual(h2.ends, ["draft-changed"]);
   assert.equal(h2.text, "");
@@ -306,7 +440,7 @@ for (const [code, expectedPattern] of [
 
     assert.equal(h.session!.active, false);
     assert.equal(h.recognitions.length, 1);
-    assert.equal(h.pendingRestarts().length, 0);
+    assert.equal(h.activeTimers().length, 0);
     assert.deepEqual(h.ends, ["fatal-error"]);
     assert.equal(h.errors.length, 1);
     assert.match(h.errors[0], expectedPattern);
@@ -318,27 +452,27 @@ for (const [code, expectedPattern] of [
   });
 }
 
-test("quick-end loop guard backs off and stops cleanly after repeated immediate empty onend events", (t) => {
+test("quick-end loop guard backs off and stops cleanly after repeated immediate empty crash-like onend events", (t) => {
   const logs = captureLogs();
   t.after(() => logs.restore());
 
   const h = createHarness();
   const delays: number[] = [];
   for (let i = 0; i < MAX_QUICK_ENDS - 1; i++) {
-    h.advance(100); // < QUICK_END_MS
+    h.advanceClockOnly(100); // < QUICK_END_MS, no no-speech error
     h.recognitions.at(-1).onend();
     assert.equal(h.session!.active, true, `still retries before attempt ${MAX_QUICK_ENDS}`);
-    delays.push(h.flushNextRestart());
+    delays.push(h.flushNextTimer());
   }
   assert.deepEqual(delays, [QUICK_END_BACKOFF_MS, QUICK_END_BACKOFF_MS * 2, QUICK_END_BACKOFF_MS * 3]);
   assert.equal(h.recognitions.length, MAX_QUICK_ENDS);
 
   // The 4th immediate empty end trips the guard
-  h.advance(100);
+  h.advanceClockOnly(100);
   h.recognitions.at(-1).onend();
 
   assert.equal(h.session!.active, false);
-  assert.equal(h.pendingRestarts().length, 0);
+  assert.equal(h.activeTimers().length, 0);
   assert.equal(h.recognitions.length, MAX_QUICK_ENDS);
   assert.deepEqual(h.ends, ["quick-end-limit"]);
   assert.equal(h.errors.length, 1);
@@ -350,34 +484,76 @@ test("quick-end loop guard backs off and stops cleanly after repeated immediate 
   assert.equal((endLog[2] as any).restartCount, MAX_QUICK_ENDS - 1);
 });
 
-test("speech in a segment resets the quick-end guard, while prolonged empty pauses stay bounded", (t) => {
+test("ordinary 500ms no-speech cycles survive past 3.2s and use the elapsed silence budget instead of quick-end cap", (t) => {
   const logs = captureLogs();
   t.after(() => logs.restore());
 
-  const h = createHarness({ maxEmptyRestarts: 3 });
+  const h = createHarness();
 
-  // 2 quick empty ends, then a valid short spoken segment resets both counters
-  for (let i = 0; i < 2; i++) {
-    h.advance(50);
-    h.recognitions.at(-1).onend();
-    h.flushNextRestart();
-  }
-  h.recognitions.at(-1).onresult({ results: [{ isFinal: true, 0: { transcript: "still going" } }] });
-  h.advance(50);
-  h.recognitions.at(-1).onend();
-  assert.equal(h.flushNextRestart(), RESTART_BASE_DELAY_MS, "spoken segment resets backoff");
-
-  // Now 3 slow no-speech pauses (> QUICK_END_MS) trip maxEmptyRestarts quietly (preserving spoken text)
-  for (let i = 0; i < 3; i++) {
+  // 8 consecutive 500ms no-speech cycles (~6s total) must NOT prematurely stop at 4 cycles (~3.2s)
+  for (let i = 0; i < 8; i++) {
+    h.advanceClockOnly(500);
     h.recognitions.at(-1).onerror({ error: "no-speech" });
-    h.advance(QUICK_END_MS + 500);
     h.recognitions.at(-1).onend();
-    if (i < 2) h.flushNextRestart();
+    assert.equal(h.session!.active, true, `cycle ${i + 1} stays alive during ordinary pause`);
+    assert.equal(h.flushNextTimer(), NO_SPEECH_RESTART_DELAY_MS);
+  }
+  assert.equal(h.errors.length, 0);
+
+  // Speaking after the pause works cleanly and resets the idle budget
+  h.recognitions.at(-1).onresult({ results: [{ isFinal: true, 0: { transcript: "after a pause" } }] });
+  assert.equal(h.text, "after a pause");
+  h.advanceClockOnly(500);
+  h.recognitions.at(-1).onend();
+  assert.equal(h.flushNextTimer(), RESTART_BASE_DELAY_MS);
+
+  // Prolonged continuous silence eventually hits SILENCE_IDLE_LIMIT_MS cleanly without spamming a toast
+  let elapsedSilence = 0;
+  while (h.session!.active && elapsedSilence < SILENCE_IDLE_LIMIT_MS + 5000) {
+    h.advanceClockOnly(3000);
+    elapsedSilence += 3000;
+    h.recognitions.at(-1).onerror({ error: "no-speech" });
+    h.recognitions.at(-1).onend();
+    if (h.session!.active) {
+      h.flushNextTimer();
+      elapsedSilence += NO_SPEECH_RESTART_DELAY_MS;
+    }
   }
   assert.equal(h.session!.active, false);
-  assert.deepEqual(h.ends, ["empty-restart-limit"]);
-  assert.equal(h.text, "still going");
+  assert.deepEqual(h.ends, ["silence-timeout"]);
+  assert.equal(h.text, "after a pause");
   assert.equal(h.errors.length, 0, "does not spam a toast when text was already captured");
+});
+
+test("stall watchdog terminates a hung recognizer that emits no events, and resets on activity", (t) => {
+  const logs = captureLogs();
+  t.after(() => logs.restore());
+
+  // 1) Completely hung recognizer (zero events after start) triggers stall-timeout
+  const h1 = createHarness();
+  h1.advance(STALL_WATCHDOG_MS - 1);
+  assert.equal(h1.session!.active, true);
+  h1.advance(1);
+  assert.equal(h1.session!.active, false);
+  assert.equal(h1.recognitions[0].aborted, 1);
+  assert.deepEqual(h1.ends, ["stall-timeout"]);
+  assert.equal(h1.errors.length, 1);
+  assert.match(h1.errors[0], /isn't responding/i);
+  const stallLog = logs.info.find((entry) => entry[0] === "[dictation]" && entry[1] === "error" && (entry[2] as any).code === "stalled");
+  assert.ok(stallLog);
+
+  // 2) Activity events (onaudiostart, onspeechstart, onresult) reset the watchdog so healthy speech continues
+  const h2 = createHarness();
+  h2.advance(STALL_WATCHDOG_MS - 2000);
+  h2.recognitions[0].onaudiostart();
+  h2.advance(STALL_WATCHDOG_MS - 2000);
+  h2.recognitions[0].onspeechstart();
+  h2.advance(STALL_WATCHDOG_MS - 2000);
+  h2.recognitions[0].onresult({ results: [{ isFinal: true, 0: { transcript: "still healthy" } }] });
+  assert.equal(h2.session!.active, true, "activity kept the stall watchdog reset");
+  assert.equal(h2.text, "still healthy");
+  h2.session!.abort("user-stop");
+  assert.equal(h2.activeTimers().length, 0, "abort cancels watchdog timer");
 });
 
 test("stopping during a pending restart cancels the timer cleanly without creating another instance", (t) => {
@@ -386,13 +562,14 @@ test("stopping during a pending restart cancels the timer cleanly without creati
 
   const h = createHarness();
   h.recognitions[0].onresult({ results: [{ isFinal: true, 0: { transcript: "one moment" } }] });
-  h.advance(1500);
+  h.advanceClockOnly(1500);
   h.recognitions[0].onend();
-  assert.equal(h.pendingRestarts().length, 1);
+  assert.equal(h.activeTimers().length, 1);
 
   h.session!.stop();
   assert.equal(h.session!.active, false);
-  assert.equal(h.pendingRestarts().length, 0);
+  assert.equal(h.session!.stopping, false);
+  assert.equal(h.activeTimers().length, 0);
   assert.equal(h.recognitions.length, 1);
   assert.deepEqual(h.ends, ["user-stop"]);
   assert.equal(h.text, "one moment");
@@ -419,9 +596,9 @@ test("synchronous start errors on initial start and on restart end cleanly with 
   });
   assert.ok(h2.session?.active);
   h2.recognitions[0].onresult({ results: [{ isFinal: true, 0: { transcript: "kept text" } }] });
-  h2.advance(1500);
+  h2.advanceClockOnly(1500);
   h2.recognitions[0].onend();
-  h2.flushNextRestart();
+  h2.flushNextTimer();
 
   assert.equal(h2.session!.active, false);
   assert.equal(h2.text, "kept text");

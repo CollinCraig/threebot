@@ -286,14 +286,21 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const [openFile, setOpenFile] = useState<{ path: string; itemId?: string } | null>(null);
   const openWorkspaceFile = useCallback((path: string, options?: { itemId?: string }) => setOpenFile({ path, itemId: options?.itemId }), []);
   const [voiceChat, setVoiceChat] = useState(false);
+  const [startingVoiceChat, setStartingVoiceChat] = useState(false);
+  const voiceChatToken = useRef(0);
   const voiceCalls = useApp((s) => (threadId ? s.threadMeta?.[threadId]?.voiceCalls : undefined));
   useEffect(() => {
+    voiceChatToken.current += 1;
     setVoiceChat(false);
+    setStartingVoiceChat(false);
     if (!threadId) return;
     void loadThreadMeta(threadId);
     const refresh = () => { if (document.visibilityState === "visible") void loadThreadMeta(threadId); };
     document.addEventListener("visibilitychange", refresh);
-    return () => document.removeEventListener("visibilitychange", refresh);
+    return () => {
+      voiceChatToken.current += 1;
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [threadId]);
 
   const items = useMemo(() => {
@@ -667,12 +674,19 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           onNotify={toast}
         />
       )}
-      {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">{t("chat.archivedReadOnly")}</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} restoreTo={restoreTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat} onVoiceChat={async () => {
-        if (!threadId || !voiceChatSupported()) return;
+      {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">{t("chat.archivedReadOnly")}</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} restoreTo={restoreTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat || startingVoiceChat} onVoiceChat={async () => {
+        if (!threadId || voiceChat || startingVoiceChat || !voiceChatSupported()) return;
+        const token = ++voiceChatToken.current;
+        setStartingVoiceChat(true);
         // Fetch the dock while the microphone prompt is up.
         void loadVoiceDock().catch(() => {});
-        const problem = shouldProbeMicrophoneForBrowserSpeech() ? await requestMicrophone() : null;
-        if (problem) toast(problem); else setVoiceChat(true);
+        try {
+          const problem = shouldProbeMicrophoneForBrowserSpeech() ? await requestMicrophone() : null;
+          if (voiceChatToken.current !== token) return;
+          if (problem) toast(problem); else setVoiceChat(true);
+        } finally {
+          if (voiceChatToken.current === token) setStartingVoiceChat(false);
+        }
       }} />}
       {reverting && reverting.threadId === threadId && <MessageRevertDialog threadId={reverting.threadId} snippet={reverting.text} target={reverting.target} onClose={() => setReverting(null)} onReverted={() => finishRevert(reverting.text)} onFail={() => { toast(t("chat.needsConnection")); setReverting(null); }} />}
       {openFile && <FileViewer bot={bot} threadId={threadId} path={openFile.path} itemId={openFile.itemId} onOpenFile={openWorkspaceFile} onClose={() => setOpenFile(null)} onAsk={archived ? undefined : askAboutFile} />}

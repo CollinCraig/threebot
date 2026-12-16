@@ -749,13 +749,17 @@ test("browser dictation auto-restarts across premature onend, preserves text wit
     });
     assert.equal(textarea().value, "Draft: first sentence second sentence");
 
-    // Explicit Stop tap ends dictation cleanly without restarting
+    // Explicit Stop tap preserves final words emitted before onend and ends cleanly without restarting
     await click(mic());
     assert.equal(mic().getAttribute("aria-pressed"), "false");
     assert.equal(recognitions[1].stopped, true);
+    await runtime.act(async () => {
+      recognitions[1].onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: "second sentence finalized" } }] });
+      recognitions[1].onend();
+    });
     await waitMs(250);
     assert.equal(recognitions.length, 2, "no restart after explicit Stop");
-    assert.equal(textarea().value, "Draft: first sentence second sentence");
+    assert.equal(textarea().value, "Draft: first sentence second sentence finalized");
 
     const selectLog = infoLogs.find((entry) => entry[0] === "[dictation]" && entry[1] === "select");
     const endLog = infoLogs.find((entry) => entry[0] === "[dictation]" && entry[1] === "end");
@@ -983,5 +987,91 @@ test("iOS WebKit skips the getUserMedia pre-probe before webkitSpeechRecognition
     restoreAndroid();
     Reflect.deleteProperty(window.navigator, "mediaDevices");
     console.info = originalInfo;
+  }
+});
+
+test("pending async dictation start is cancelled by a second mic tap, draft edit, Send, or Voice Chat", async () => {
+  const recognitions = [];
+  (window as SpeechWindow).SpeechRecognition = class {
+    started = false;
+    constructor() { recognitions.push(this); }
+    start() { this.started = true; }
+    stop() {}
+    abort() {}
+  };
+  globalThis.MediaRecorder = class {} as unknown as typeof MediaRecorder;
+
+  let cloudGate = deferred<Response>();
+  globalThis.fetch = (url, init) => {
+    if (url === "/api/voice/cloud") return cloudGate.promise;
+    const result = deferred<Response>();
+    uploads.push({ url, init, ...result });
+    return result.promise;
+  };
+
+  try {
+    const mic = () => host.querySelector('.composer-dictate');
+
+    // 1) Tapping Mic again while cloudTranscription() is pending cancels start cleanly
+    await render();
+    await click(mic());
+    assert.equal(mic().getAttribute("aria-pressed"), "true", "pending start reflects active press");
+    await click(mic());
+    assert.equal(mic().getAttribute("aria-pressed"), "false", "second tap cancels pending start");
+    await runtime.act(async () => {
+      cloudGate.resolve(Response.json({ provider: null }));
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(recognitions.length, 0, "cancelled pending start never opens SpeechRecognition");
+
+    // 2) Typing while cloudTranscription() is pending cancels start without touching the draft
+    cloudGate = deferred<Response>();
+    await click(mic());
+    await type("typed while pending");
+    await runtime.act(async () => {
+      cloudGate.resolve(Response.json({ provider: null }));
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(recognitions.length, 0, "draft edit cancels pending start");
+    assert.equal(textarea().value, "typed while pending");
+
+    // 3) Hitting Send while cloudTranscription() is pending cancels start so mic never opens into cleared draft
+    cloudGate = deferred<Response>();
+    await click(mic());
+    await click(send());
+    assert.equal(sends.length, 1);
+    assert.equal(textarea().value, "");
+    await runtime.act(async () => {
+      cloudGate.resolve(Response.json({ provider: null }));
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(recognitions.length, 0, "Send cancels pending start");
+    await runtime.act(async () => sends[0].resolve({ sequence: 1 }));
+
+    // 4) Entering Voice Chat while cloudTranscription() is pending cancels dictation so it cannot collide with VoiceDock
+    cloudGate = deferred<Response>();
+    let voiceChatStarted = 0;
+    await render({ threadId: bot.mainThreadId, onVoiceChat: () => { voiceChatStarted += 1; } });
+    await click(mic());
+    await click(actions());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent.trim() === "Start voice chat"));
+    assert.equal(voiceChatStarted, 1);
+    await runtime.act(async () => {
+      cloudGate.resolve(Response.json({ provider: null }));
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(recognitions.length, 0, "Voice Chat start cancels pending dictation");
+
+    // 5) Switching inVoiceChat to true while pending also cancels dictation
+    cloudGate = deferred<Response>();
+    await click(mic());
+    await runtime.act(async () => root.render(runtime.createElement(runtime.Composer, { key: "composer", bot, threadId: bot.mainThreadId, working: false, inVoiceChat: true, onVoiceChat: () => {} })));
+    await runtime.act(async () => {
+      cloudGate.resolve(Response.json({ provider: null }));
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(recognitions.length, 0, "inVoiceChat=true cancels pending dictation");
+  } finally {
+    delete globalThis.MediaRecorder;
   }
 });
