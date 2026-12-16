@@ -79,6 +79,7 @@
   bottom: max(24px, env(safe-area-inset-bottom));
   display: flex;
   max-width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
   align-items: center;
   gap: 8px;
   padding: 8px 8px 8px 16px;
@@ -95,6 +96,8 @@
 /* Wraps instead of truncating: the end of the hostname (its registrable domain) must stay visible. */
 .html-render-link-prompt-text {
   min-width: 0;
+  max-height: calc(100dvh - 56px);
+  overflow-y: auto;
   overflow-wrap: anywhere;
 }
 

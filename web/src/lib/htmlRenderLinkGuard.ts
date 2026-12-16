@@ -117,7 +117,10 @@ export function installHtmlRenderLinkGuard(view: Window | null | undefined): voi
   });
   listen("pointerup", (event) => {
     if (event.pointerType === "mouse" || !event.pointerType) return;
-    if (!state.cancelled.delete(event.pointerId)) outside("pointer");
+    const cancelledAt = state.cancelled.get(event.pointerId);
+    state.cancelled.delete(event.pointerId);
+    const wasCancelled = cancelledAt !== undefined && state.now() - cancelledAt <= CANCELLED_TTL_MS;
+    if (!wasCancelled) outside("pointer");
   });
   listen("mousedown", () => outside("pointer"));
   listen("click", (event) => outside(event.detail === 0 ? "key" : "pointer"));

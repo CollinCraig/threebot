@@ -833,7 +833,7 @@ function buildLinkBridgeScript(): string {
     `if(top!==null&&isFinite(top))parent.postMessage({type:${scrollType},instanceId:ID,top},"*");};`,
     `const goHash=(hash)=>{if(location.hash!==hash){try{location.hash=hash;}catch{}}toAnchor(hash.slice(1));};`,
     `addEventListener("message",(e)=>{const d=e.data;if(e.source===parent&&d&&typeof d==="object"&&d.type===${anchorType}&&typeof d.hash==="string"&&(d.hash===""||d.hash.charAt(0)==="#"))goHash(d.hash);});`,
-    `const ME=document.currentScript;const hasT3=()=>Array.from(document.scripts).some((s)=>s!==ME&&String(s.text).includes("ui/open-link"));`,
+    `const ME=document.currentScript;const hasT3=()=>Array.from(document.scripts).some((s)=>{if(s===ME)return false;const ty=String(s.type||"").trim().toLowerCase();if(ty&&ty!=="text/javascript"&&ty!=="application/javascript"&&ty!=="module")return false;const tx=String(s.text||"");return tx.includes("ui/open-link")&&tx.includes("t3-link-");});`,
     `addEventListener("click",(e)=>{const l=linkOf(e);if(!l||!inPage(l.raw)||!hasT3())return;try{Object.defineProperty(e,"composedPath",{configurable:true,value:function(){const p=Event.prototype.composedPath.call(this);return this.currentTarget===document&&this.eventPhase===1?p.filter((n)=>n!==l.n):p;}});}catch{}},true);`,
     `const onLink=(e)=>{if(!e.isTrusted||e.defaultPrevented)return;const aux=e.type==="auxclick";if(aux?e.button!==1:e.button!==0)return;const l=linkOf(e);if(!l)return;const raw=l.raw;`,
     `const plain=!aux&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey;if(!raw){e.preventDefault();return;}`,

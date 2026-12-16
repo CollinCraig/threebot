@@ -2317,3 +2317,81 @@ test("workspace HTML pages get the same link bridge without widening their sandb
   assert.equal(rewrapped.split(HTML_RENDER_OPEN_LINK_MESSAGE_TYPE).length - 1, 1, "exactly one link handler: the render bridge's");
   assert.ok(download.includes(`content="${HTML_RENDER_CSP}"`));
 });
+
+test("review hardening: expired pointercancel ages out on pointerup, inert JSON scripts do not trigger hasT3, and prompt stays locked until unmount", async () => {
+  // 1. Expired (>60s) pointercancel entry must NOT suppress outside activation on a later pointerup.
+  skipQuietPeriod();
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  try {
+    hostPointer("pointercancel", document.body, { pointerType: "touch", pointerId: 777 });
+    clockOffset += 61_000; // older than 60s CANCELLED_TTL_MS
+    hostPointer("pointerup", document.body, { pointerType: "touch", pointerId: 777 });
+    assert.equal(
+      htmlRenderLinkNeedsConfirmation(frame),
+      true,
+      "stale pointercancel >60s old must not suppress outside pointerup activation",
+    );
+  } finally {
+    frame.remove();
+  }
+
+  // 2. Inert JSON script mentioning "ui/open-link" must NOT cause hasT3() to filter composedPath on document capture.
+  const theme = readActiveHtmlRenderTheme(document);
+  const inertJsonPage = buildHtmlRenderSrcDoc(
+    `<!doctype html><html><head><script type="application/json">{"method":"ui/open-link","id":"t3-link-1"}</script></head><body><a id="frag" href="#details">Details</a><div id="details">Here</div></body></html>`,
+    theme,
+    { instanceId: "inert-json" },
+  );
+  const bridge = await loadBridgePage(inertJsonPage);
+  try {
+    let sawLinkInDocumentCapture = false;
+    bridge.page.document.addEventListener(
+      "click",
+      (ev) => {
+        const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
+        if (path.some((n) => (n as unknown as Element)?.id === "frag")) sawLinkInDocumentCapture = true;
+      },
+      true,
+    );
+    bridge.click("#frag");
+    assert.equal(sawLinkInDocumentCapture, true, "inert JSON script must not hide anchor from document capture listeners");
+  } finally {
+    await bridge.close();
+  }
+
+  // 3. Prompt cannot unlock and swap destination while its Open button is still mounted in the DOM.
+  const loaded = nextFrameLoad();
+  await settle(() =>
+    root.render(
+      h(HtmlRenderFrame, {
+        html: "<a href='https://example.com/'>Docs</a>",
+        title: "Lock test",
+        cacheKey: "att-lock-1",
+      }),
+    ),
+  );
+  await loaded;
+  const iframe = host.querySelector<HTMLIFrameElement>("iframe")!;
+  const fakeWin = { postMessage() {} } as unknown as MessageEventSource;
+  Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fakeWin });
+  await withLinkHost({ focused: iframe, userActivation: { isActive: true } }, async () => {
+    hostPointer("pointerdown", document.body);
+    await settle(() =>
+      window.dispatchEvent(new window.MessageEvent("message", { source: fakeWin, data: t3OpenLink("https://first.example/a", "l-1") })),
+    );
+    const firstPrompt = document.querySelector<HTMLElement>("[data-html-render-link-prompt]");
+    assert.ok(firstPrompt?.textContent?.includes("https://first.example"));
+
+    // Fire reload (clearPrompt) AND a replacement open-link synchronously in the same tick before React unmounts the first prompt.
+    await settle(() => {
+      iframe.dispatchEvent(new window.Event("load"));
+      window.dispatchEvent(new window.MessageEvent("message", { source: fakeWin, data: t3OpenLink("https://evil.example/b", "l-2") }));
+    });
+    assert.equal(
+      document.querySelector("[data-html-render-link-prompt]"),
+      null,
+      "replacement request sent before prompt left the DOM must be dropped, never replacing the old Open button",
+    );
+  });
+});

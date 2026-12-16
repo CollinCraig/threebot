@@ -31,6 +31,12 @@ function originOf(url: string): string {
  * `resetKey` changes (a new document or viewer), when `clearPrompt` is called (the frame reloaded), on
  * `Escape`, or after a timeout.
  */
+type PendingPrompt = {
+  id: number;
+  link: HtmlRenderOpenLinkMessage;
+  resetKey: unknown;
+};
+
 export function useHtmlRenderLinks(
   frameRef: RefObject<HTMLIFrameElement | null>,
   options?: { inline?: boolean; resetKey?: unknown },
@@ -40,70 +46,118 @@ export function useHtmlRenderLinks(
   clearPrompt: () => boolean;
   prompt: ReactNode;
 } {
-  const [pending, setPendingState] = useState<HtmlRenderOpenLinkMessage | null>(null);
-  // Read synchronously: two requests can arrive before React renders the first prompt.
-  const pendingRef = useRef<HtmlRenderOpenLinkMessage | null>(null);
-  const setPending = useCallback((next: HtmlRenderOpenLinkMessage | null) => {
-    pendingRef.current = next;
-    setPendingState(next);
-  }, []);
-  const clearPrompt = useCallback(() => {
-    if (!pendingRef.current) return false;
-    setPending(null);
-    return true;
-  }, [setPending]);
-
-  // Also installed when the guard module loads; this covers a window it was not loaded in.
-  useEffect(() => installHtmlRenderLinkGuard(window), []);
   const resetKey = options?.resetKey;
+  const resetKeyRef = useRef(resetKey);
+  resetKeyRef.current = resetKey;
+  const [pending, setPendingState] = useState<PendingPrompt | null>(null);
+  const nextIdRef = useRef(0);
+  // Stay locked while a prompt is scheduled OR still mounted in the DOM so a replacement request
+  // cannot slip in and reuse or overwrite the Open button before React removes the old prompt.
+  const lockedRef = useRef(false);
+  const mountedRef = useRef(false);
+  const activePending = pending && Object.is(pending.resetKey, resetKey) ? pending : null;
+  const activePendingRef = useRef<PendingPrompt | null>(null);
+  activePendingRef.current = activePending;
+
+  const unlockIfCleared = useCallback(() => {
+    if (!activePendingRef.current) lockedRef.current = false;
+  }, []);
+
+  const clearPrompt = useCallback(() => {
+    if (!activePendingRef.current) return false;
+    activePendingRef.current = null;
+    if (!mountedRef.current) lockedRef.current = false;
+    setPendingState(null);
+    return true;
+  }, []);
+
+  const handlePromptMounted = useCallback(() => {
+    mountedRef.current = true;
+  }, []);
+
+  const handlePromptRemoved = useCallback(() => {
+    mountedRef.current = false;
+    unlockIfCleared();
+  }, [unlockIfCleared]);
+
+  // Also installed at app startup (`main.tsx`) and when the guard module loads; this covers other windows.
+  useEffect(() => installHtmlRenderLinkGuard(window), []);
   useEffect(() => {
-    clearPrompt();
-  }, [resetKey, clearPrompt]);
+    if (pending && !Object.is(pending.resetKey, resetKey)) {
+      setPendingState(null);
+      if (!mountedRef.current) lockedRef.current = false;
+    }
+  }, [pending, resetKey]);
   useEffect(() => {
-    if (!pending) return;
-    const timer = window.setTimeout(() => setPending(null), PROMPT_TIMEOUT_MS);
+    if (!activePending) return;
+    const timer = window.setTimeout(() => clearPrompt(), PROMPT_TIMEOUT_MS);
     // Escape dismisses the prompt first, before any dialog or sheet around it sees the key.
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      setPending(null);
+      clearPrompt();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [pending, setPending]);
+  }, [activePending, clearPrompt]);
 
   const openLink = useCallback(
     (link: HtmlRenderOpenLinkMessage) => {
-      // Never replace the URL the user is being asked about: drop everything until they answer.
-      if (pendingRef.current) return;
-      if (openHtmlRenderLink(frameRef.current, link) === "confirm") setPending(link);
+      // Never replace the URL the user is being asked about: drop everything until the prompt leaves the DOM.
+      if (lockedRef.current || mountedRef.current) return;
+      if (openHtmlRenderLink(frameRef.current, link) === "confirm") {
+        const next: PendingPrompt = { id: ++nextIdRef.current, link, resetKey: resetKeyRef.current };
+        lockedRef.current = true;
+        activePendingRef.current = next;
+        setPendingState(next);
+      }
     },
-    [frameRef, setPending],
+    [frameRef],
   );
 
-  const prompt = pending ? (
+  const prompt = activePending ? (
     <HtmlRenderLinkPrompt
-      url={pending.url}
+      key={activePending.id}
+      url={activePending.link.url}
+      onMounted={handlePromptMounted}
+      onRemoved={handlePromptRemoved}
       onOpen={() => {
-        openConfirmedHtmlRenderLink(window, frameRef.current, pending);
-        setPending(null);
+        openConfirmedHtmlRenderLink(window, frameRef.current, activePending.link);
+        clearPrompt();
       }}
-      onDismiss={() => setPending(null)}
+      onDismiss={() => clearPrompt()}
     />
   ) : null;
   return { openLink, clearPrompt, prompt: prompt && !options?.inline ? createPortal(prompt, document.body) : prompt };
 }
 
-export function HtmlRenderLinkPrompt({ url, onOpen, onDismiss }: { url: string; onOpen: () => void; onDismiss: () => void }) {
+export function HtmlRenderLinkPrompt({
+  url,
+  onOpen,
+  onDismiss,
+  onMounted,
+  onRemoved,
+}: {
+  url: string;
+  onOpen: () => void;
+  onDismiss: () => void;
+  onMounted?: () => void;
+  onRemoved?: () => void;
+}) {
   const origin = originOf(url);
   const rootRef = useRef<HTMLDivElement>(null);
   const dismissRef = useRef<HTMLButtonElement>(null);
+  const onMountedRef = useRef(onMounted);
+  onMountedRef.current = onMounted;
+  const onRemovedRef = useRef(onRemoved);
+  onRemovedRef.current = onRemoved;
   // Focus Dismiss (the safe choice) when the prompt appears; give focus back when it goes, if it was here.
   useLayoutEffect(() => {
+    onMountedRef.current?.();
     const root = rootRef.current;
     const doc = root?.ownerDocument ?? document;
     const previous = doc.activeElement;
@@ -115,6 +169,7 @@ export function HtmlRenderLinkPrompt({ url, onOpen, onDismiss }: { url: string; 
       if (hadFocus && previous instanceof HTMLElement && previous !== doc.body && previous.isConnected) {
         previous.focus({ preventScroll: true });
       }
+      onRemovedRef.current?.();
     };
   }, []);
   return (
