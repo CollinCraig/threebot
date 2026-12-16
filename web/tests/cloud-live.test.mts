@@ -250,3 +250,78 @@ test("socket closing while AudioContext.resume() is pending settles inactive and
     }
   }
 });
+
+test("socket closing or aborting settles startLiveDictation immediately even if AudioContext.resume() never resolves", async () => {
+  let socket!: FakeWebSocket;
+  let endCalls = 0;
+
+  class FakeWebSocket {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    readyState = 1;
+    onopen: (() => void) | null = null;
+    onmessage: ((event: { data: string }) => void) | null = null;
+    onclose: ((event: { code: number }) => void) | null = null;
+    constructor() { socket = this; }
+    send() {}
+    close() { this.readyState = 3; }
+  }
+  class FakeAudioContext {
+    state = "suspended";
+    sampleRate = 24_000;
+    destination = {};
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createScriptProcessor() { return { connect() {}, disconnect() {}, onaudioprocess: null }; }
+    resume() { return new Promise<void>(() => {}); }
+    async close() {}
+  }
+
+  const globals = {
+    navigator: { mediaDevices: { async getUserMedia() { return { getTracks: () => [{ stop() {} }] }; } } },
+    window: { AudioContext: FakeAudioContext },
+    location: { protocol: "http:", host: "gateway.invalid" },
+    WebSocket: FakeWebSocket,
+  };
+  const originals = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
+
+  try {
+    // 1) Socket closes while resume() never resolves
+    const pending1 = startLiveDictation({
+      lang: "en-US",
+      onText() {},
+      onError() {},
+      onLimit() {},
+      onEnd: () => { endCalls += 1; },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    socket.readyState = 3;
+    socket.onclose?.({ code: 1006 });
+    const session1 = await pending1;
+    assert.equal(session1.active, false, "settles inactive immediately on socket close");
+    assert.equal(endCalls, 1);
+
+    // 2) AbortSignal fires while resume() never resolves
+    const controller = new AbortController();
+    const pending2 = startLiveDictation({
+      lang: "en-US",
+      signal: controller.signal,
+      onText() {},
+      onError() {},
+      onLimit() {},
+      onEnd: () => { endCalls += 1; },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort();
+    const session2 = await pending2;
+    assert.equal(session2.active, false, "settles inactive immediately on abort");
+    assert.equal(endCalls, 1, "abort does not double-fire onEnd");
+  } finally {
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

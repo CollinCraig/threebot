@@ -81,6 +81,8 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
   let stopped = false;
   let cancelled = false;
   let failed = false;
+  let settleStartup!: () => void;
+  const startupSettled = new Promise<void>((resolve) => { settleStartup = resolve; });
 
   const releaseAudio = () => {
     processor.onaudioprocess = null;
@@ -97,6 +99,7 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
     cleanupAbort();
     clearTimeout(limit);
     releaseAudio();
+    settleStartup();
     onEnd();
   };
   const cancel = () => {
@@ -126,6 +129,7 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
     socket.onclose = null;
     releaseAudio();
     try { socket.close(); } catch { /* already closed */ }
+    settleStartup();
   };
   const stop = () => {
     if (stopped) return;
@@ -176,7 +180,9 @@ export async function startLiveDictation({ lang, onText, onError, onLimit, onEnd
     end();
   };
   const limit = setTimeout(() => { if (cancelled || signal?.aborted) return; onLimit(); stop(); }, MAX_LIVE_SECONDS * 1000);
-  if (context.state === "suspended") await context.resume().catch(() => {});
+  if (context.state === "suspended") {
+    await Promise.race([context.resume().catch(() => {}), startupSettled]);
+  }
   if (cancelled || signal?.aborted) {
     abortStartup();
     return noop;
