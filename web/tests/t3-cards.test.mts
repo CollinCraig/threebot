@@ -188,7 +188,7 @@ test("a move or feedback card waiting on the user counts as Needs you, a dot and
   assert.deepEqual(card, { id: "handoff_request-1", type: "handoff_request" });
   const overlaid = cards.withPendingCard(shell, card);
   assert.equal(cards.withPendingCard(shell, card), overlaid, "the same shell and card give the same object");
-  assert.deepEqual(workState(overlaid), { group: "needs", status: "Needs you", request: { kind: "inline", id: "handoff_request-1" }, at: STAMP });
+  assert.deepEqual(workState(overlaid), { group: "needs", status: "Needs you", request: { kind: "inline", id: "handoff_request-1" }, at: STAMP, startedAt: null, endedAt: null });
   assert.equal(threadDot(overlaid).state, "needs_you");
   const running = { ...shell, activeRunId: "run-2" };
   assert.equal(cards.withPendingCard(running, card), running, "a run still going is working, not waiting");

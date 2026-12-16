@@ -2405,6 +2405,16 @@ export const catalog: MessageCatalog = {
   "botThreads.openTitle": "{title}을(를) T3 Code에서 열기. 길게 누르거나 우클릭하면 여기에서 열립니다.",
   "work.groupAria": "{name} 그룹",
   "work.filterAria": "표시",
+  "work.timing.started": "시작 {time}",
+  "work.timing.ended": "종료 {time}",
+  "work.timing.runningFor": "{duration}째 실행 중",
+  "work.timing.ranFor": "{duration} 동안 실행",
+  "work.timing.rangeTitle": "{start}~{end}",
+  "work.idle.lastActive": "마지막 활동 {time}",
+  "work.idle.noActivity": "최근 활동 없음",
+  "work.idle.lastFailed": "마지막 실행 실패",
+  "work.idle.lastStopped": "마지막 실행 중지됨",
+  "work.idle.empty": "대기 중인 Bot이 없습니다.",
 
   // ── push ────────────────────────────────────────────────────────────────────
   "push.bot.finished": "완료됨",

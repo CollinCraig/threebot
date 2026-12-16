@@ -2405,6 +2405,16 @@ export const catalog: MessageCatalog = {
   "botThreads.openTitle": "{title} を T3 Code で開く。長押しまたは右クリックでここから開きます。",
   "work.groupAria": "グループ {name}",
   "work.filterAria": "表示",
+  "work.timing.started": "開始 {time}",
+  "work.timing.ended": "終了 {time}",
+  "work.timing.runningFor": "{duration} 実行中",
+  "work.timing.ranFor": "所要時間 {duration}",
+  "work.timing.rangeTitle": "{start}〜{end}",
+  "work.idle.lastActive": "最終アクティビティ {time}",
+  "work.idle.noActivity": "最近のアクティビティはありません",
+  "work.idle.lastFailed": "前回の実行は失敗しました",
+  "work.idle.lastStopped": "前回の実行は停止されました",
+  "work.idle.empty": "待機中の Bot はありません。",
 
   // ── push ────────────────────────────────────────────────────────────────────
   "push.bot.finished": "完了しました",

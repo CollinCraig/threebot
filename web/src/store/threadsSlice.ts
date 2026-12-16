@@ -49,6 +49,12 @@ const remoteShellKey = (environmentId: string) => `shell:${environmentId}`;
 const remoteShellLive = (environmentId: string | undefined) => !!environmentId && shellStreams.has(remoteShellKey(environmentId));
 const remoteShellLeases = new Map<string, () => void>();
 
+/** Whether a directly paired machine's shell stream is up right now, so its stored shells are current. */
+export function remoteShellStreaming(environmentId: string) {
+  const entry = shellStreams.get(remoteShellKey(environmentId));
+  return !!entry && entry.handle.live();
+}
+
 /** Maintain live shell subscriptions for every online directly paired remote T3 environment. */
 export function syncRemoteShells(machines: Machine[] | null | undefined) {
   const activeDirect = new Set(

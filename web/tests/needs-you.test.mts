@@ -90,7 +90,7 @@ test("the sidebar shows Needs you with the live count only while something waits
 test("Work filters by group with counts, and j/k move between rows", async () => {
   await render(WorkPage, {}, rows);
   const pills = [...document.querySelectorAll("[aria-label=Show] button")].map((el) => [el.textContent.replace(/\s+/g, " ").trim(), el.getAttribute("aria-pressed")]);
-  assert.deepEqual(pills, [["All 5", "true"], ["Needs you 3", "false"], ["Working 1", "false"], ["Done 1", "false"]]);
+  assert.deepEqual(pills, [["All 5", "true"], ["Needs you 3", "false"], ["Working 1", "false"], ["Done 1", "false"], ["Idle 0", "false"]]);
   const titles = () => [...document.querySelectorAll("[data-work-row]")].map((el) => el.querySelector(".break-words")?.textContent);
   assert.deepEqual(titles(), ["Ask child", "Ask other", "Broken run", "Busy run", "Finished run"]);
 

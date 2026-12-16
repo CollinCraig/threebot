@@ -2405,6 +2405,16 @@ export const catalog: MessageCatalog = {
   "botThreads.openTitle": "Abrir {title} en T3 Code. Mantén pulsado o haz clic derecho para abrirlo aquí.",
   "work.groupAria": "Grupo {name}",
   "work.filterAria": "Mostrar",
+  "work.timing.started": "Inicio: {time}",
+  "work.timing.ended": "Fin: {time}",
+  "work.timing.runningFor": "En curso desde hace {duration}",
+  "work.timing.ranFor": "Duró {duration}",
+  "work.timing.rangeTitle": "De {start} a {end}",
+  "work.idle.lastActive": "Última actividad: {time}",
+  "work.idle.noActivity": "Sin actividad reciente",
+  "work.idle.lastFailed": "La última ejecución falló",
+  "work.idle.lastStopped": "La última ejecución se detuvo",
+  "work.idle.empty": "No hay Bots inactivos.",
 
   // ── push ────────────────────────────────────────────────────────────────────
   "push.bot.finished": "Finalizó",

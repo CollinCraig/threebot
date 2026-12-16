@@ -2405,6 +2405,16 @@ export const catalog: MessageCatalog = {
   "botThreads.openTitle": "在 T3 Code 中打开{title}。长按或右键点击可在此处打开。",
   "work.groupAria": "{name} 分组",
   "work.filterAria": "显示",
+  "work.timing.started": "开始于 {time}",
+  "work.timing.ended": "结束于 {time}",
+  "work.timing.runningFor": "已运行 {duration}",
+  "work.timing.ranFor": "运行了 {duration}",
+  "work.timing.rangeTitle": "{start} 至 {end}",
+  "work.idle.lastActive": "最后活动 {time}",
+  "work.idle.noActivity": "最近没有活动",
+  "work.idle.lastFailed": "上次运行失败",
+  "work.idle.lastStopped": "上次运行已停止",
+  "work.idle.empty": "没有空闲的 Bot。",
 
   // ── push ────────────────────────────────────────────────────────────────────
   "push.bot.finished": "已完成",

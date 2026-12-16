@@ -169,9 +169,10 @@ export function SearchDialog() {
   // What waits on a person here: Work's "Needs you" rows for this device's threads (a pending request, or a
   // recent failure not yet opened), with Work's owner and order.
   const needs = useMemo(() => {
-    const { roots } = workRoots(Object.values(bots), tasks, routineAlerts);
     const local = machines?.find((machine) => machine.local)?.environmentId;
-    const ancestry = { threads, delegates: new Map<string, string>(), environmentKey: (environmentId: string, threadId: string) => environmentId === local ? threadId : threadKey({ environmentId, threadId }) };
+    const environmentKey = (environmentId: string, threadId: string) => environmentId === local ? threadId : threadKey({ environmentId, threadId });
+    const { roots } = workRoots(Object.values(bots), tasks, routineAlerts, environmentKey);
+    const ancestry = { threads, delegates: new Map<string, string>(), environmentKey };
     return Object.entries(threads).flatMap(([id, thread]) => {
       const state = isWorkflowStep(thread) ? undefined : workState(thread);
       const owner = state?.group === "needs" ? workOwner(id, ancestry, roots) : undefined;

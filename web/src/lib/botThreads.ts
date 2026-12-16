@@ -27,7 +27,7 @@ export function launchedThreads(items: TurnItem[]): { threadId: string; environm
   });
 }
 
-const STATUS = { needs: "waiting", working: "running", Completed: "done", Failed: "failed", Cancelled: "stopped" } as const;
+const STATUS = { needs: "waiting", working: "running", Completed: "done", Failed: "failed", Stopped: "stopped" } as const;
 
 /** Projects and threads share one namespace per machine. Only wire requests use raw IDs. */
 export function botScopedKey(bot: Pick<Bot, "environmentId" | "activeEnvironmentId">, id: string) {
