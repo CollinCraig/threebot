@@ -5,10 +5,10 @@
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { adoptedInstructionsSection, locateManaged, MANAGED_END, MANAGED_START, MARKER_REMOVED, ownerBudgetBytes, ownerText, PROVIDER_CUT_BYTES, replaceCustom, RULES_END, splitManaged } from "./bot-template.mts";
+import { adoptedInstructionsSection, locateManaged, MANAGED_END, MANAGED_START, MARKER_REMOVED, ownerBudgetBytes, ownerText, PROVIDER_CUT_BYTES, renderAgentsMd, replaceCustom, RULES_END, splitManaged } from "./bot-template.mts";
 import { withFileLock } from "./file-lock.mts";
 import { writeTextAtomic } from "./memory.mts";
-import { budgetProjectInstructions, projectInstructionWarning, warnProjectInstructions, type CodexInstructionFile } from "./project-instructions.mts";
+import { budgetedTotalBytes, budgetProjectInstructions, memorySnapshotTrimCurve, projectInstructionWarning, warnProjectInstructions, type CodexInstructionFile, type MemoryTrimBudget } from "./project-instructions.mts";
 
 /** What the Instructions tab may write, and when it warns. */
 export const INSTRUCTION_LIMITS = Object.freeze({
@@ -34,7 +34,17 @@ const PART_ORDER: InstructionPart[] = ["instructions", "rules", "guide", "memory
  * past the first `PROVIDER_CUT_BYTES` of the file, so saving it is refused unless it is no longer
  * than the text already there (an older, longer file can still be shortened).
  */
-export type DraftBudget = { baseBytes: number; perTextBytes: number; maxTextBytes: number | null };
+export type DraftFileBudget = { baseBytes: number; memoryTrim?: MemoryTrimBudget };
+
+export type DraftBudget = {
+  baseBytes: number;
+  perTextBytes: number;
+  maxTextBytes: number | null;
+  /** Exact memory-snapshot trimming curve when Codex's 32 KiB budget applies to the file. */
+  memoryTrim?: MemoryTrimBudget;
+  /** Per-file budgets for adopted Bots with multiple rendered files where one is memory-budgeted. */
+  files?: DraftFileBudget[];
+};
 
 export type InstructionFile = {
   path: string;
@@ -117,13 +127,36 @@ function customText(existing: string): { managed: boolean; text: string } {
  */
 export type InstructionsTarget = (
   | { kind: "agents"; botDir: string }
-  | { kind: "adopted"; botDir: string; renderedFiles: string[]; /** Who the "Standing instructions" heading names. */ userName?: string }
+  | {
+      kind: "adopted";
+      botDir: string;
+      renderedFiles: string[];
+      /** Who the "Standing instructions" heading names. */
+      userName?: string;
+      /** Used when no rendered file exists on disk yet, so size/budget checks never fall back to 0. */
+      renderFallback?: () => Promise<Array<{ file: string; content: string }>>;
+    }
 ) & { projectDoc?: { slug: string; file: CodexInstructionFile; path: string } };
 
 export const ADOPTED_INSTRUCTIONS = "INSTRUCTIONS.md";
 
 const byteLength = (text: string) => Buffer.byteLength(text, "utf8");
-const STANDING_HEADING = "\n## Standing instructions\n";
+const STANDING_HEADING_RE = /\r?\n## Standing instructions\r?\n/gu;
+const ADOPTED_ATTRIBUTION_RE = /^From [^\r\n]*, in `\.bot\/INSTRUCTIONS\.md`\./u;
+
+/** Finds the first `## Standing instructions` heading in an adopted managed block's rules header. */
+function findStandingHeading(content: string, start: number, rulesEnd: number): number {
+  STANDING_HEADING_RE.lastIndex = start;
+  let first = -1;
+  let match: RegExpExecArray | null;
+  while ((match = STANDING_HEADING_RE.exec(content)) !== null) {
+    if (match.index >= rulesEnd) break;
+    if (first === -1) first = match.index;
+    const after = content.slice(match.index + match[0].length, rulesEnd);
+    if (ADOPTED_ATTRIBUTION_RE.test(after)) return match.index;
+  }
+  return first;
+}
 
 const targetFile = (target: InstructionsTarget) => path.join(target.botDir, target.kind === "agents" ? "AGENTS.md" : ADOPTED_INSTRUCTIONS);
 
@@ -134,15 +167,46 @@ export async function readAdoptedInstructions(botDir: string): Promise<string> {
 
 type Rendered = { file: string; content: string; bytes: number };
 
+async function readTextWithPresence(file: string): Promise<{ exists: boolean; content: string }> {
+  try {
+    return { exists: true, content: await fs.readFile(file, "utf8") };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { exists: false, content: "" };
+    throw error;
+  }
+}
+
 /** The files a new session reads the instructions from, largest first (a Bot in its own folder: just `AGENTS.md`). */
 async function renderedFiles(target: InstructionsTarget, existing: string): Promise<Rendered[]> {
   if (target.kind === "agents") return [{ file: "AGENTS.md", content: existing, bytes: byteLength(existing) }];
-  const files = await Promise.all(target.renderedFiles.map(async (file) => {
-    const content = await readTextIfExists(file);
-    return { file: path.basename(file), content, bytes: byteLength(content) };
+  const loaded = await Promise.all(target.renderedFiles.map(async (file) => {
+    const { exists, content } = await readTextWithPresence(file);
+    return { file: path.basename(file), content, bytes: byteLength(content), exists };
   }));
+  let files: Rendered[];
+  if (loaded.some((entry) => entry.exists)) {
+    files = loaded.map(({ file, content, bytes }) => ({ file, content, bytes }));
+  } else {
+    const fallback = target.renderFallback ? await target.renderFallback() : [];
+    if (fallback.length) {
+      files = fallback.map(({ file, content }) => ({ file, content, bytes: byteLength(content) }));
+    } else {
+      // No rendered files on disk yet: synthesize an adopted block estimate instead of returning 0 bytes.
+      const workspaceRoot = path.dirname(target.botDir);
+      const name = path.basename(workspaceRoot) || "Bot";
+      const instructions = await readAdoptedInstructions(target.botDir);
+      const block = renderAgentsMd({
+        bot: { name, slug: "bot", adopted: true, workspaceRoot },
+        settings: { userName: target.userName },
+        botsRoot: workspaceRoot,
+        instructions,
+      });
+      const fallbackFile = target.renderedFiles.length ? path.basename(target.renderedFiles[0]) : "AGENTS.override.md";
+      files = [{ file: fallbackFile, content: block, bytes: byteLength(block) }];
+    }
+  }
   files.sort((a, b) => b.bytes - a.bytes);
-  return files.length ? files : [{ file: "AGENTS.override.md", content: "", bytes: 0 }];
+  return files;
 }
 
 /**
@@ -155,7 +219,7 @@ export function clippedParts(content: string, kind: InstructionsTarget["kind"]):
   const cut = PROVIDER_CUT_BYTES;
   if (byteLength(content) <= cut) return [];
   const outside: InstructionPart = kind === "agents" ? "instructions" : "project";
-  const at = locateManaged(content);
+  const at = locateManaged(content, undefined, { allowFencedTail: kind === "agents" });
   if (!at) return content.trim() ? [outside] : [];
   // Each part as [part, from, to], character offsets into `content`, in file order.
   const find = (needle: string, from = at.start) => {
@@ -171,8 +235,7 @@ export function clippedParts(content: string, kind: InstructionsTarget["kind"]):
   const parts: [InstructionPart, number, number][] = [[outside, 0, at.start]];
   if (rulesEnd === -1) parts.push(["rules", at.start, guideTo]);
   else {
-    const heading = kind === "adopted" ? content.lastIndexOf(STANDING_HEADING, rulesEnd) : -1;
-    const section = heading > at.start ? heading : -1;
+    const section = kind === "adopted" ? findStandingHeading(content, at.start, rulesEnd) : -1;
     parts.push(["rules", at.start, section === -1 ? rulesEnd : section]);
     if (section !== -1) parts.push(["instructions", section, rulesEnd]);
     parts.push(["guide", rulesEnd, guideTo]);
@@ -192,28 +255,58 @@ function draftBudget(target: InstructionsTarget, files: Rendered[]): DraftBudget
   if (target.kind === "agents") {
     const managed = splitManaged(files[0].content)?.managed.trimEnd();
     if (!managed) return { baseBytes: files[0].bytes, perTextBytes: 2, maxTextBytes: null };
+    const memoryTrim = target.projectDoc ? memorySnapshotTrimCurve(managed) : undefined;
     // A block from before the rules were marked is rewritten at the gateway's next start; until then, no check.
-    return { baseBytes: byteLength(managed) + 1, perTextBytes: 2, maxTextBytes: managed.includes(RULES_END) ? ownerBudgetBytes(managed) : null };
+    return {
+      baseBytes: byteLength(managed) + 1,
+      perTextBytes: 2,
+      maxTextBytes: managed.includes(RULES_END) ? ownerBudgetBytes(managed) : null,
+      ...(memoryTrim ? { memoryTrim } : {}),
+    };
   }
   const perTextBytes = byteLength(adoptedInstructionsSection(target.userName || "the user", "x")) - 1;
   let baseBytes = 0, maxTextBytes: number | null = null;
-  for (const { content, bytes } of files) {
-    const at = locateManaged(content);
+  const fileBudgets: DraftFileBudget[] = [];
+  for (const { file, content, bytes } of files) {
+    const at = locateManaged(content, undefined, { allowFencedTail: false });
     const rulesEnd = at ? content.indexOf(RULES_END, at.start) : -1;
     if (!at || rulesEnd === -1 || rulesEnd > at.end) {
       baseBytes = Math.max(baseBytes, bytes);
+      fileBudgets.push({ baseBytes: bytes });
       continue;
     }
-    const heading = content.lastIndexOf(STANDING_HEADING, rulesEnd);
-    const sectionFrom = heading > at.start ? heading : rulesEnd;
-    baseBytes = Math.max(baseBytes, bytes - byteLength(content.slice(sectionFrom, rulesEnd)));
+    const heading = findStandingHeading(content, at.start, rulesEnd);
+    const sectionFrom = heading !== -1 ? heading : rulesEnd;
+    const fileBase = bytes - byteLength(content.slice(sectionFrom, rulesEnd));
+    baseBytes = Math.max(baseBytes, fileBase);
+    const memoryTrim = target.projectDoc && file === target.projectDoc.file
+      ? memorySnapshotTrimCurve(content.slice(at.start, at.end))
+      : undefined;
+    fileBudgets.push({ baseBytes: fileBase, ...(memoryTrim ? { memoryTrim } : {}) });
     const room = PROVIDER_CUT_BYTES - byteLength(content.slice(0, sectionFrom)) - perTextBytes - byteLength(RULES_END);
     maxTextBytes = maxTextBytes === null ? room : Math.min(maxTextBytes, room);
   }
-  return { baseBytes, perTextBytes, maxTextBytes };
+  const hasTrim = fileBudgets.some((entry) => entry.memoryTrim);
+  return {
+    baseBytes,
+    perTextBytes,
+    maxTextBytes,
+    ...(hasTrim
+      ? fileBudgets.length === 1
+        ? { memoryTrim: fileBudgets[0].memoryTrim }
+        : { files: fileBudgets }
+      : {}),
+  };
 }
 
-const draftTotal = (budget: DraftBudget, textBytes: number) => budget.baseBytes + (textBytes ? budget.perTextBytes + textBytes : 0);
+/** Exact total byte size of the largest rendered instructions file for `textBytes` of standing instructions. */
+export function draftTotal(budget: DraftBudget, textBytes: number): number {
+  const delta = textBytes ? budget.perTextBytes + textBytes : 0;
+  if (budget.files?.length) {
+    return Math.max(...budget.files.map((entry) => budgetedTotalBytes(entry.baseBytes + delta, entry.memoryTrim)));
+  }
+  return budgetedTotalBytes(budget.baseBytes + delta, budget.memoryTrim);
+}
 
 /** Why a draft can't be saved because it would push the safety rules out of a provider's view, or null. */
 function rulesBudgetError(budget: DraftBudget, file: string, nextBytes: number, beforeBytes: number): string | null {
@@ -249,8 +342,12 @@ export async function readInstructions(target: InstructionsTarget): Promise<Inst
   const files = await renderedFiles(target, existing);
   const { file: totalFile, bytes: totalBytes, cutAt, clipped } = sizeOf(target, files);
   const projectDoc = target.projectDoc;
-  const projectDocWarning = projectDoc && projectInstructionWarning(projectDoc.file, target.kind === "agents"
-    ? totalBytes : Buffer.byteLength(await readTextIfExists(projectDoc.path), "utf8"));
+  const projectDocBytes = projectDoc
+    ? target.kind === "agents"
+      ? totalBytes
+      : (files.find((entry) => entry.file === projectDoc.file)?.bytes ?? Buffer.byteLength(await readTextIfExists(projectDoc.path), "utf8"))
+    : 0;
+  const projectDocWarning = projectDoc && projectInstructionWarning(projectDoc.file, projectDocBytes);
   return {
     path: target.kind === "agents" ? "AGENTS.md" : `.bot/${ADOPTED_INSTRUCTIONS}`,
     text,
@@ -292,8 +389,8 @@ export function saveInstructions(target: InstructionsTarget, { text, expectedRev
     const next = sanitizeInstructions(text).trim();
     const files = await renderedFiles(target, existing);
     const budget = draftBudget(target, files);
-    // The adopted section carries the text sanitized and trimmed; compare like with like.
-    const beforeBytes = byteLength(target.kind === "agents" ? before : sanitizeInstructions(before).trim());
+    // Compare sanitized, trimmed text on both sides (matching the editor's `savedBytes`).
+    const beforeBytes = byteLength(sanitizeInstructions(before).trim());
     const rulesError = rulesBudgetError(budget, files[0].file, byteLength(next), beforeBytes);
     if (rulesError) return { ok: false, code: "invalid", message: rulesError };
     let content = target.kind === "agents" ? replaceCustom(existing, next) : next ? `${next}\n` : "";

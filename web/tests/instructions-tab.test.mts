@@ -41,7 +41,7 @@ beforeEach(() => {
   disk = {
     text: baseText, total: 19000, budgeted: false, projectDocWarning: undefined as { file: string; bytes: number; limitBytes: number } | undefined,
     // What a current gateway adds (#433); an older one sends neither.
-    draft: undefined as { baseBytes: number; perTextBytes: number; maxTextBytes: number | null } | undefined,
+    draft: undefined as { baseBytes: number; perTextBytes: number; maxTextBytes: number | null; memoryTrim?: { limitBytes: number; snapshotBytes: number; steps: [number, number][] }; files?: { baseBytes: number; memoryTrim?: { limitBytes: number; snapshotBytes: number; steps: [number, number][] } }[] } | undefined,
     clipped: undefined as string[] | undefined,
   };
   puts = [];
@@ -231,13 +231,43 @@ test("past 22 KB the tab and the editor warn that a provider may cut the file, e
   assert.match(disk.text, /One more rule/u);
 });
 
-test("past Codex's 32 KB the tab shows the Codex warning alone", async () => {
+test("past Codex's 32 KB the tab shows both the Codex alert and the 24 KB size warning", async () => {
   disk.total = 34_000;
+  disk.clipped = ["instructions", "guide", "memory"];
   disk.projectDocWarning = { file: "AGENTS.md", bytes: disk.total, limitBytes: 32_768 };
   await act(async () => root.render(h(InstructionsTab, { bot })));
   await settle();
-  assert.match(host.textContent ?? "", /Codex may not read all your rules/u);
-  assert.equal(host.querySelector(".instructions-size-warning"), null);
+  const alerts = [...host.querySelectorAll('[role="alert"]')].map((el) => el.textContent ?? "");
+  assert.ok(
+    alerts.some((text) => text.includes("Codex may not read all your rules") && text.includes((34_000).toLocaleString()) && text.includes((32_768).toLocaleString())),
+    `Codex >32 KiB alert is shown: ${JSON.stringify(alerts)}`,
+  );
+  const sizeWarning = host.querySelector(".instructions-size-warning");
+  assert.ok(sizeWarning, "24 KiB Antigravity size warning is shown alongside Codex alert");
+  assert.equal(sizeWarning.getAttribute("role"), "alert");
+  assert.match(sizeWarning.textContent ?? "", /Antigravity stops at 24 KB and Codex at 32 KB[\s\S]*your standing instructions, Threebot’s guide to its tools and Alpha’s memory/u);
+});
+
+test("the editor accounts for exact memory snapshot trimming when computing live draft size", async () => {
+  disk.text = "";
+  disk.total = 27_000;
+  disk.budgeted = true;
+  // Base file is 27,000 bytes (17,000 fixed + 10,000 memory snapshot). At 32,768 limit:
+  // adding 8,000 bytes + 2 separator => 35,002 raw => 25,002 fixed => 7,766 available for memory => trimmed snapshot keeps 7,500 bytes => 32,502 total (31.7 KB).
+  disk.draft = {
+    baseBytes: 27_000,
+    perTextBytes: 2,
+    maxTextBytes: 20_000,
+    memoryTrim: { limitBytes: 32_768, snapshotBytes: 10_000, steps: [[500, 480], [7_600, 7_500]] },
+  };
+  await act(async () => root.render(h(InstructionsTab, { bot })));
+  await settle();
+  await click(button("Write"));
+  const modal = dialog()!;
+  await type(modal.querySelector("textarea") as HTMLTextAreaElement, "a".repeat(8_000));
+  // 32,502 / 1024 = 31.74 -> 31.7 KB total (NOT 34.2 KB untrimmed!).
+  assert.match(modal.textContent ?? "", /31\.7 KB total/u);
+  assert.doesNotMatch(modal.textContent ?? "", /34\.2 KB total/u);
 });
 
 test("the editor's size counts the blank line before the managed block: 21,999 bytes plus one typed byte is 22,002", async () => {

@@ -227,6 +227,23 @@ test('gateway main-Bot endpoints persist replacement and reject unsafe hides/del
     const tooLong = await request('/api/bots', 'POST', { name: 'Delta', instructions: 'x'.repeat(12_001) });
     assert.equal(tooLong.status, 400);
     assert.equal((await request('/api/bots')).body.bots.some((bot: Bot) => bot.slug === 'delta'), false);
+    // Instructions under 12k chars but past the 24 KB safety-rules budget fail during seed and roll back cleanly (#433).
+    const overBudget = await request('/api/bots', 'POST', {
+      name: 'Epsilon',
+      primary: true,
+      executorApproval: 'ask',
+      instructions: '無'.repeat(9_000),
+    });
+    assert.equal(overBudget.status, 400);
+    assert.match(overBudget.body.error ?? overBudget.body.message ?? '', /safety rules past the first 24 KB/u);
+    assert.equal(existsSync(path.join(botsRoot, 'epsilon')), false, 'no half-created Bot folder left on disk');
+    assert.equal((await request('/api/bots')).body.bots.some((bot: Bot) => bot.slug === 'epsilon'), false, 'no Bot left in registry');
+    assert.deepEqual(main((await request('/api/bots')).body.bots), ['beta'], 'existing main Bot is preserved after rollback');
+    // The slug is completely free to reuse cleanly afterward.
+    const recreated = await request('/api/bots', 'POST', { name: 'Epsilon', instructions: 'Keep it brief.' });
+    assert.equal(recreated.status, 200, JSON.stringify(recreated.body));
+    assert.equal(recreated.body.slug, 'epsilon');
+    assert.equal((await request('/api/bots/epsilon', 'DELETE')).status, 200);
     assert.equal((await request('/api/bots/missing', 'PUT', { primary: true })).status, 404);
     // A colour is a palette name or a hex colour, stored as "#rrggbb"; anything else is refused.
     assert.equal((await request('/api/bots/alpha', 'PUT', { color: '#3FA7D6' })).body.color, '#3fa7d6');

@@ -263,7 +263,11 @@ function cloudInstructions(userName: string, executor: TemplateExecutor): string
  * Within a group, the block sharing the most lines with `like` (the block about to be written) wins
  * or, without it, the longest (a quoted example is short); `ambiguous` is set on a tie.
  */
-export function locateManaged(text: string, like?: string): { start: number; end: number; ambiguous: boolean } | null {
+export function locateManaged(
+  text: string,
+  like?: string,
+  { allowFencedTail = true }: { allowFencedTail?: boolean } = {},
+): { start: number; end: number; ambiguous: boolean } | null {
   const starts = lineStarts(text, MANAGED_START);
   if (!starts.length) return null;
   const fenced = fencedRanges(text);
@@ -275,16 +279,17 @@ export function locateManaged(text: string, like?: string): { start: number; end
     const block = { start, end: end + MANAGED_END.length };
     return [{ ...block, signed: signed(start), fenced: inFence(start), placed: start === 0 || !text.slice(block.end).trim() }];
   });
-  const lines = like ? new Set(like.split("\n")) : null;
+  const lines = like ? new Set(like.split(/\r?\n/u)) : null;
   const score = ({ start, end }: { start: number; end: number }) => lines
-    ? text.slice(start, end).split("\n").filter((line) => lines.has(line)).length
+    ? text.slice(start, end).split(/\r?\n/u).filter((line) => lines.has(line)).length
     : end - start;
-  for (const group of [
+  const groups = [
     blocks.filter((b) => b.signed && b.placed && !b.fenced),
-    blocks.filter((b) => b.signed && b.placed),
+    ...(allowFencedTail ? [blocks.filter((b) => b.signed && b.placed)] : []),
     blocks.filter((b) => b.signed && !b.fenced),
     blocks.filter((b) => !b.fenced),
-  ]) {
+  ];
+  for (const group of groups) {
     if (!group.length) continue;
     const best = Math.max(...group.map(score));
     const top = group.filter((block) => score(block) === best);
@@ -345,11 +350,17 @@ const byteLength = (text: string) => Buffer.byteLength(text, "utf8");
 export function ownerText(existing: string, like?: string): string | null {
   const parts = splitManaged(existing, like);
   if (!parts) return null;
-  const above = parts.prefix.endsWith(SEPARATOR) ? parts.prefix.slice(0, -SEPARATOR.length) : parts.prefix;
+  const above = parts.prefix.replace(/(?:\r\n\r\n|\n\n)$/u, "");
   let below = parts.custom;
-  for (let i = 0; i < 2 && below.startsWith("\n"); i++) below = below.slice(1);
-  if (below.endsWith("\n")) below = below.slice(0, -1);
-  return [above, below].filter((part) => part.trim()).join(SEPARATOR);
+  for (let i = 0; i < 2; i++) {
+    if (below.startsWith("\r\n")) below = below.slice(2);
+    else if (below.startsWith("\n")) below = below.slice(1);
+    else break;
+  }
+  if (below.endsWith("\r\n")) below = below.slice(0, -2);
+  else if (below.endsWith("\n")) below = below.slice(0, -1);
+  const crlf = parts.prefix.endsWith("\r\n") || parts.custom.startsWith("\r\n") || parts.custom.endsWith("\r\n");
+  return [above, below].filter((part) => part.trim()).join(crlf ? "\r\n\r\n" : SEPARATOR);
 }
 
 /** Bytes of the managed block up to the end of its rules (the whole block, for one written before they were marked). */
@@ -385,9 +396,9 @@ export function composeAgentsMd(owner: string, block: string): string {
  *   back out exactly (`stripManaged`).
  */
 export function mergeManaged(existing: string, block: string, { ownerFirst = false }: { ownerFirst?: boolean } = {}): string {
-  const at = locateManaged(existing, block);
+  const at = locateManaged(existing, block, { allowFencedTail: ownerFirst });
   // A file without a block is all the owner's, less its last newline (the blank line before the block stands in for it).
-  if (ownerFirst && !at?.ambiguous) return composeAgentsMd(at ? ownerText(existing, block) ?? "" : existing.replace(/\n$/u, ""), block);
+  if (ownerFirst && !at?.ambiguous) return composeAgentsMd(at ? ownerText(existing, block) ?? "" : existing.replace(/\r?\n$/u, ""), block);
   if (!existing) return block;
   if (!at) return block + "\n" + existing;
   return existing.slice(0, at.start) + block.trimEnd() + existing.slice(at.end);

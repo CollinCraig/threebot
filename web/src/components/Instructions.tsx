@@ -193,7 +193,7 @@ export function InstructionsTab({ bot }: { bot: Bot }) {
           {projectDocWarning && <p role="alert" className="mb-3 rounded-xl border border-line p-3 text-[13px] text-attention">
             Codex may not read all your rules. {projectDocWarning.file} is {projectDocWarning.bytes.toLocaleString()} bytes, above Codex’s default limit of {projectDocWarning.limitBytes.toLocaleString()} bytes. Shorten your instructions or check your Codex settings.
           </p>}
-          {!projectDocWarning && <InstructionsSizeWarning botName={bot.name} file={file.totalFile ?? "AGENTS.md"} bytes={file.totalBytes} warnAt={file.warnAt} cutAt={file.cutAt} clipped={file.clipped} fix={`Trim ${bot.name}’s memory in the Memory tab, or shorten these instructions.`} />}
+          <InstructionsSizeWarning botName={bot.name} file={file.totalFile ?? "AGENTS.md"} bytes={file.totalBytes} warnAt={file.warnAt} cutAt={file.cutAt} clipped={file.clipped} fix={`Trim ${bot.name}’s memory in the Memory tab, or shorten these instructions.`} />
 
           {hasInstructions ? (
             <div className="instructions-preview memory-view md rounded-xl border border-line bg-card px-3.5 py-3 text-[13.5px] leading-[21px] break-words"><RichMarkdown>{file.text}</RichMarkdown></div>

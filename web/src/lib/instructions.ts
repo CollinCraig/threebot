@@ -5,12 +5,22 @@
 /** The parts of an instructions file a provider's cut can drop (see `InstructionsSizeWarning`). */
 export type InstructionPart = "instructions" | "rules" | "guide" | "memory" | "project";
 
+export type MemoryTrimBudget = { limitBytes: number; snapshotBytes: number; steps: [number, number][] };
+export type DraftFileBudget = { baseBytes: number; memoryTrim?: MemoryTrimBudget };
+
 /**
  * How the file's size follows from a draft: with the draft's bytes as the gateway saves it (`savedBytes`)
- * `n`, the file is `baseBytes + (n ? perTextBytes + n : 0)`. A draft longer than `maxTextBytes` would
- * push the safety rules past the provider cut, unless it is no longer than the saved text.
+ * `n`, the file is `baseBytes + (n ? perTextBytes + n : 0)`, trimmed to Codex's 32 KiB memory budget when
+ * `memoryTrim` / `files` is sent. A draft longer than `maxTextBytes` would push the safety rules past the
+ * provider cut, unless it is no longer than the saved text.
  */
-export type DraftBudget = { baseBytes: number; perTextBytes: number; maxTextBytes: number | null };
+export type DraftBudget = {
+  baseBytes: number;
+  perTextBytes: number;
+  maxTextBytes: number | null;
+  memoryTrim?: MemoryTrimBudget;
+  files?: DraftFileBudget[];
+};
 
 export type InstructionFile = {
   path: string;
@@ -64,16 +74,32 @@ export function savedBytes(draft: string): number {
   return utf8(text.replaceAll("<memory>", "&lt;memory&gt;").replaceAll("</memory>", "&lt;/memory&gt;").trim());
 }
 
+function budgetedTotal(rawTotal: number, trim?: MemoryTrimBudget): number {
+  if (!trim || rawTotal <= trim.limitBytes) return rawTotal;
+  const fixedBytes = rawTotal - trim.snapshotBytes;
+  const available = trim.limitBytes - fixedBytes;
+  let replacementBytes = 0;
+  for (const [minAvailable, keptBytes] of trim.steps) {
+    if (minAvailable <= available) replacementBytes = keptBytes;
+    else break;
+  }
+  return fixedBytes + replacementBytes;
+}
+
 /**
  * The size of the instructions file once a draft is saved, the way the gateway puts it together: the blank
- * line before the managed block, or an adopted Bot's "Standing instructions" heading around the text.
+ * line before the managed block, or an adopted Bot's "Standing instructions" heading around the text, plus
+ * exact memory-snapshot trimming when the gateway budgets the rendered file.
  */
 export function draftSize(file: InstructionFile, draft: string): { totalBytes: number; overBy: number; rulesOverBy: number } {
   const bytes = savedBytes(draft);
   const budget = file.draft;
   // An older gateway: the old estimate.
   if (!budget) return { totalBytes: Math.max(0, file.totalBytes - file.bytes + utf8(draft)), overBy: 0, rulesOverBy: 0 };
-  const totalBytes = budget.baseBytes + (bytes ? budget.perTextBytes + bytes : 0);
+  const delta = bytes ? budget.perTextBytes + bytes : 0;
+  const totalBytes = budget.files?.length
+    ? Math.max(...budget.files.map((entry) => budgetedTotal(entry.baseBytes + delta, entry.memoryTrim)))
+    : budgetedTotal(budget.baseBytes + delta, budget.memoryTrim);
   if (budget.maxTextBytes === null) return { totalBytes, overBy: 0, rulesOverBy: 0 };
   // Past `maxTextBytes`; a save that makes it longer than the saved text is refused (`rulesOverBy`).
   const overBy = Math.max(0, bytes - budget.maxTextBytes);

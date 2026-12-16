@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { MANAGED_END, MANAGED_START, PROVIDER_CUT_BYTES, RULES_END, composeAgentsMd, locateManaged, ownerBudgetBytes, ownerText, replaceCustom, splitManaged } from "./bot-template.mts";
-import { INSTRUCTION_LIMITS, clippedParts, readAdoptedInstructions, readInstructionSize, readInstructions, readTextIfExists, saveInstructions, sanitizeInstructions } from "./instructions.mts";
+import { INSTRUCTION_LIMITS, clippedParts, draftTotal, readAdoptedInstructions, readInstructionSize, readInstructions, readTextIfExists, saveInstructions, sanitizeInstructions } from "./instructions.mts";
 import { renderAgentsMd, mergeManaged } from "./bot-template.mts";
 import { renderMemoryBlock } from "./memory.mts";
+import { budgetProjectInstructions } from "./project-instructions.mts";
+import { withProjectAgents } from "./adopted-bots.mts";
 
 const managed = `${MANAGED_START}\n# You are Alpha\n\nManaged text.\n${MANAGED_END}`;
 const owner = "## What this Bot is for\n- Review code.";
@@ -84,9 +86,11 @@ test("only a marker at the start of a line, outside a code fence, can be the man
   }
   // A marker mid-line is never one.
   assert.equal(locateManaged(`x ${MANAGED_START}\n${MANAGED_END}`), null);
-  // An unclosed fence in the owner's text doesn't hide the real block, which is signed "# You are".
-  const unclosed = `Notes.\n\`\`\`\nnever closed\n\n${managed}\n`;
-  assert.equal(splitManaged(unclosed)?.managed, managed);
+  // An unclosed fence (backtick or tilde) in the owner's text doesn't hide the real block, which is signed "# You are".
+  for (const fence of ["```", "~~~"]) {
+    const unclosed = `Notes.\n${fence}\nnever closed\n\n${managed}\n`;
+    assert.equal(splitManaged(unclosed)?.managed, managed, fence);
+  }
   // A whole fake block above the real one, outside a fence: the one where Threebot writes it wins.
   const fake = `${MANAGED_START}\n# You are Fake\n${MANAGED_END}`;
   const quoted = `Copied from somewhere:\n${fake}\n\n${managed}\n`;
@@ -136,6 +140,31 @@ test("rewriting an older AGENTS.md moves the owner's text above the block, word 
   assert.equal(next.split("Ask before buying anything.").length, 2);
   // Text on both sides (someone wrote above an old file) is all kept, above first, each part as it was.
   assert.equal(mergeManaged(`Top note.\n${old}`, managed, { ownerFirst: true }), `Top note.\n\n\n${tricky}\n\n${managed}\n`);
+});
+
+test("CRLF migration preserves line endings without mixing separators or duplicating/dropping blank lines", () => {
+  const crlfBlock = `${MANAGED_START}\r\n# You are Alpha\r\n\r\nOld rules.\r\n${MANAGED_END}`;
+  const ownerCrlf = "## Rules\r\n- First rule.\r\n- Second rule.";
+  // Legacy CRLF file (owner below block): strips only the separator and final CRLF, no dangling CR or extra blank lines.
+  const legacyCrlf = `${crlfBlock}\r\n\r\n${ownerCrlf}\r\n`;
+  assert.equal(ownerText(legacyCrlf), ownerCrlf);
+  const migrated = mergeManaged(legacyCrlf, `${managed}\n`, { ownerFirst: true });
+  assert.equal(migrated, `${ownerCrlf}\n\n${managed}\n`);
+  assert.equal(ownerText(migrated), ownerCrlf);
+  assert.equal(mergeManaged(migrated, `${managed}\n`, { ownerFirst: true }), migrated);
+
+  // New-layout CRLF file (edited on Windows with CRLF throughout): no blank-line growth on rewrite.
+  const aboveCrlf = `${ownerCrlf}\r\n\r\n${crlfBlock}\r\n`;
+  assert.equal(ownerText(aboveCrlf), ownerCrlf);
+  assert.equal(mergeManaged(aboveCrlf, `${managed}\n`, { ownerFirst: true }), `${ownerCrlf}\n\n${managed}\n`);
+
+  // Text both above and below in a CRLF file: joined with CRLF blank-line separator, no mixed LF/CRLF.
+  const bothCrlf = `Top line 1\r\nTop line 2\r\n\r\n${crlfBlock}\r\n\r\nBottom line 1\r\nBottom line 2\r\n`;
+  assert.equal(ownerText(bothCrlf), "Top line 1\r\nTop line 2\r\n\r\nBottom line 1\r\nBottom line 2");
+  assert.equal(mergeManaged(bothCrlf, `${managed}\n`, { ownerFirst: true }), `Top line 1\r\nTop line 2\r\n\r\nBottom line 1\r\nBottom line 2\n\n${managed}\n`);
+
+  // No-block CRLF file: strips trailing CRLF cleanly without leaving a bare CR.
+  assert.equal(mergeManaged("My own AGENTS.md.\r\n", managed, { ownerFirst: true }), `My own AGENTS.md.\n\n${managed}\n`);
 });
 
 test("rewriting a Bot's own AGENTS.md: new, empty, or without a block", () => {
@@ -374,8 +403,8 @@ test("a save that would push the safety rules past 24 KB is refused; one that fi
     const file = await readFile(join(dir, "AGENTS.md"), "utf8");
     assert.ok(file.startsWith(text));
     assert.ok(rulesEndByte(file) <= PROVIDER_CUT_BYTES, `the rules end at byte ${rulesEndByte(file)}`);
-    // The editor's arithmetic is the file's size exactly (unless Codex's 32 KiB budget dropped the memory copy).
-    if (file.includes("\n</memory>\n")) assert.equal(current.draft.baseBytes + current.draft.perTextBytes + Buffer.byteLength(text), Buffer.byteLength(file));
+    // The editor's arithmetic is the file's size exactly, including when Codex's 32 KiB budget trims/drops memory.
+    assert.equal(draftTotal(current.draft, Buffer.byteLength(text)), Buffer.byteLength(file));
     if (saved.ok) assert.equal(saved.totalBytes, Buffer.byteLength(file));
     assert.equal(current.draft.baseBytes, Buffer.byteLength(block));
   }
@@ -468,4 +497,114 @@ test("an adopted Bot's save is checked against its section's room before the rul
   await render();
   assert.ok(rulesEndByte(await readFile(claude, "utf8")) <= PROVIDER_CUT_BYTES);
   assert.equal(rulesEndByte(await readFile(claude, "utf8")), PROVIDER_CUT_BYTES);
+});
+
+test("missing adopted rendered files fall back to a rendered budget estimate instead of 0", async (t) => {
+  const project = await mkdtemp(join(tmpdir(), "instructions-adopted-missing-"));
+  t.after(() => rm(project, { recursive: true }));
+  const botDir = join(project, ".bot");
+  await mkdir(botDir);
+  const claude = join(project, "CLAUDE.local.md");
+  const codex = join(project, "AGENTS.override.md");
+  const target = { kind: "adopted" as const, botDir, renderedFiles: [claude, codex], userName: "Sam" };
+
+  // Neither CLAUDE.local.md nor AGENTS.override.md exists on disk yet.
+  const size = await readInstructionSize(target);
+  assert.ok(size.bytes > 10_000, `fallback size should reflect managed block, got ${size.bytes}`);
+  const before = await readInstructions(target);
+  assert.equal(before.totalBytes, size.bytes);
+  assert.ok(before.draft.baseBytes > 10_000);
+  assert.ok(before.draft.maxTextBytes !== null && before.draft.maxTextBytes > 0 && before.draft.maxTextBytes < PROVIDER_CUT_BYTES);
+
+  // Oversized standing instructions are rejected against the 24 KiB rules budget even before rendered files exist.
+  const oversized = fill(before.draft.maxTextBytes! + 100);
+  const refused = await saveInstructions(target, { text: oversized, expectedRevision: before.revision });
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.match(refused.message, /safety rules past the first 24 KB/u);
+
+  // Valid instructions save cleanly; custom renderFallback is also honored when provided.
+  const customBlock = renderAgentsMd({ bot: { name: "Custom", slug: "custom", adopted: true, workspaceRoot: project }, settings: bigSettings, botsRoot: "/bots", memory: bigMemory });
+  const withFallback = { ...target, renderFallback: async () => [{ file: "AGENTS.override.md", content: customBlock }] };
+  const loaded = await readInstructions(withFallback);
+  assert.equal(loaded.totalBytes, Buffer.byteLength(customBlock));
+  assert.equal(loaded.totalFile, "AGENTS.override.md");
+  const saved = await saveInstructions(withFallback, { text: "## Job\n- Keep CI green.", expectedRevision: loaded.revision });
+  assert.equal(saved.ok, true);
+});
+
+test("draftTotal matches exact saved bytes across partial and full memory trimming, and for adopted files containing a Standing instructions heading", async (t) => {
+  // 1. Bot's own AGENTS.md with large memory snapshot + projectDoc (Codex 32 KiB trimming).
+  const block = renderAgentsMd({ bot: { name: "Roka", slug: "roka", mainThreadId: "t" }, settings: bigSettings, botsRoot: "/bots", memory: bigMemory });
+  const dir = await fixture(mergeManaged("", block, { ownerFirst: true }));
+  t.after(() => rm(dir, { recursive: true }));
+  const target = { kind: "agents" as const, botDir: dir, projectDoc: { slug: "roka", file: "AGENTS.md" as const, path: join(dir, "AGENTS.md") } };
+  const initial = await readInstructions(target);
+  assert.ok(initial.draft.memoryTrim, "memoryTrim curve is populated for budgeted AGENTS.md");
+  // Test under 32 KiB, partially trimmed memory, and completely dropped memory (with zero off-by-N drift).
+  for (const bytes of [0, 1_000, 9_500, 14_000, initial.draft.maxTextBytes!]) {
+    // Reset to full memory snapshot before each save so each length is tested from the same baseline.
+    await writeFile(join(dir, "AGENTS.md"), mergeManaged("", block, { ownerFirst: true }));
+    const current = await readInstructions(target);
+    const text = bytes === 0 ? "" : fill(bytes);
+    const predicted = draftTotal(current.draft, Buffer.byteLength(text));
+    const saved = await saveInstructions(target, { text, expectedRevision: current.revision });
+    assert.equal(saved.ok, true, `bytes=${bytes}`);
+    const actual = Buffer.byteLength(await readFile(join(dir, "AGENTS.md"), "utf8"));
+    assert.equal(predicted, actual, `exact draftTotal match at ${bytes} bytes`);
+    if (saved.ok) assert.equal(saved.totalBytes, actual, `exact saved.totalBytes at ${bytes} bytes`);
+  }
+
+  // 2. Adopted Bot whose standing instructions themselves contain `## Standing instructions`, plus two rendered files where AGENTS.override.md trims memory.
+  const project = await mkdtemp(join(tmpdir(), "instructions-adopted-heading-"));
+  t.after(() => rm(project, { recursive: true }));
+  const botDir = join(project, ".bot");
+  await mkdir(botDir);
+  const claude = join(project, "CLAUDE.local.md");
+  const codex = join(project, "AGENTS.override.md");
+  const repoAgents = `# Repo rules\n${"- Follow repo conventions.\n".repeat(120)}`.trim();
+  const bot = { name: "Repo Bot", slug: "repo", adopted: true, workspaceRoot: project };
+  const renderAdopted = async () => {
+    const rendered = renderAgentsMd({ bot, settings: bigSettings, botsRoot: "/bots", memory: bigMemory, instructions: await readAdoptedInstructions(botDir) });
+    await writeFile(claude, mergeManaged(await readTextIfExists(claude), rendered));
+    const override = mergeManaged(await readTextIfExists(codex), withProjectAgents(rendered, repoAgents));
+    await writeFile(codex, budgetProjectInstructions(override));
+  };
+  await writeFile(join(botDir, "INSTRUCTIONS.md"), "- Top rule.\n\n## Standing instructions\n- Nested section with same heading.\n");
+  await renderAdopted();
+
+  const adoptedTarget = {
+    kind: "adopted" as const,
+    botDir,
+    renderedFiles: [claude, codex],
+    userName: "Sam",
+    projectDoc: { slug: "repo", file: "AGENTS.override.md" as const, path: codex },
+  };
+  // clippedParts must attribute the owner's nested heading to "instructions", never "rules" (even when the text before the nested heading crosses 24 KiB).
+  const hugeNested = `${"- Top rule.\n".repeat(2_000)}## Standing instructions\n- Tail rule.`;
+  const hugeBlock = renderAgentsMd({ bot, settings: bigSettings, botsRoot: "/bots", memory: bigMemory, instructions: hugeNested });
+  const clipped = clippedParts(hugeBlock, "adopted");
+  assert.ok(clipped.includes("instructions") && !clipped.includes("rules"), `expected instructions (not rules) clipped, got ${JSON.stringify(clipped)}`);
+
+  // Exact draftTotal and maxTextBytes even when existing standing instructions contain `## Standing instructions` and memory trims!
+  for (const nextText of [
+    "## Standing instructions\n- Replacement rule.",
+    `## Standing instructions\n- Longer rules.\n${"k".repeat(7_000)}`,
+    "",
+  ]) {
+    // Re-seed from fresh full memory to compare predicted vs freshly rendered files.
+    await writeFile(join(botDir, "INSTRUCTIONS.md"), "- Top rule.\n\n## Standing instructions\n- Nested section with same heading.\n");
+    await rm(claude, { force: true });
+    await rm(codex, { force: true });
+    await renderAdopted();
+    const before = await readInstructions(adoptedTarget);
+    const predicted = draftTotal(before.draft, Buffer.byteLength(nextText));
+    const saved = await saveInstructions(adoptedTarget, { text: nextText, expectedRevision: before.revision });
+    assert.equal(saved.ok, true, saved.ok ? "" : saved.message);
+    await rm(claude, { force: true });
+    await rm(codex, { force: true });
+    await renderAdopted();
+    const actualMax = Math.max(Buffer.byteLength(await readFile(claude, "utf8")), Buffer.byteLength(await readFile(codex, "utf8")));
+    assert.equal(predicted, actualMax, `adopted exact draftTotal for ${JSON.stringify(nextText.slice(0, 25))}`);
+    if (saved.ok) assert.equal(saved.totalBytes, actualMax);
+  }
 });

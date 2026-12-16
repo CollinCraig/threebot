@@ -609,21 +609,70 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     }
   }
 
+  async function resolvedExecutorForInstructions() {
+    if (!(await executorLabOn())) return null;
+    try {
+      if (!executorConfig.profile || !executorMcpDefinition(executorConfig.profile)) return null;
+      return {
+        kind: executorConfig.profile.kind,
+        publicUrl: executorConfig.profile.publicUrl,
+        organization: executorConfig.profile.organization,
+        skippedApps: (executorConfig.profile as ExecutorProfile & { skippedApps?: string[] }).skippedApps ?? [],
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Renders an adopted Bot's instruction files in memory when neither exists on disk yet. */
+  async function renderAdoptedFallback(bot: Bot): Promise<Array<{ file: string; content: string }>> {
+    const [settings, executor, memory, instructions, adoption] = await Promise.all([
+      getSettings(),
+      resolvedExecutorForInstructions(),
+      readSnapshot({ botDir: bot.dataDir, sharedFile: path.join(botsRoot, ".botapp", "shared-memory.md") }),
+      readAdoptedInstructions(bot.dataDir),
+      readAdopted(botsRoot).then((entries) => entries.find((entry) => entry.slug === bot.slug)),
+    ]);
+    const block = renderAgentsMd({ bot, settings, botsRoot, executor, memory, instructions });
+    const files: Array<{ file: string; content: string }> = [];
+    for (const name of [CLAUDE_FILE, CODEX_FILE]) {
+      const entry = adoption?.files.find((file) => file.path === name);
+      if (adoption && (!entry || entry.mode === "skipped")) continue;
+      const includeProject = name === CODEX_FILE && (!entry || entry.mode === "created");
+      const text = includeProject ? withProjectAgents(block, await projectAgentsMd(bot.workspaceRoot)) : block;
+      const content = name === CODEX_FILE ? budgetProjectInstructions(text) : text;
+      files.push({ file: name, content });
+    }
+    return files;
+  }
+
   /** Where the Instructions tab reads and writes a Bot's standing instructions (see instructions.mts). */
   function instructionsTarget(bot: Bot, userName?: string): InstructionsTarget {
     const file: CodexInstructionFile = bot.adopted ? CODEX_FILE : "AGENTS.md";
     const projectDoc = { slug: bot.slug, file, path: path.join(bot.workspaceRoot, file) };
     if (!bot.adopted) return { kind: "agents", botDir: bot.dataDir, projectDoc };
-    return { kind: "adopted", botDir: bot.dataDir, projectDoc, renderedFiles: [CLAUDE_FILE, CODEX_FILE].map((name) => path.join(bot.workspaceRoot, name)), userName };
+    return {
+      kind: "adopted",
+      botDir: bot.dataDir,
+      projectDoc,
+      renderedFiles: [CLAUDE_FILE, CODEX_FILE].map((name) => path.join(bot.workspaceRoot, name)),
+      userName,
+      renderFallback: () => renderAdoptedFallback(bot),
+    };
   }
 
   /** The tab's view of a Bot's instructions; a free zone without its managed block is repaired first. */
   async function loadInstructions(bot: Bot) {
     // An adopted Bot's section heading names the user, and the editor's size estimate counts it.
-    const target = instructionsTarget(bot, bot.adopted ? (await getSettings()).userName : undefined);
+    const settings = bot.adopted ? await getSettings() : null;
+    const target = instructionsTarget(bot, settings?.userName);
     const file = await readInstructions(target);
-    if (file.managed) return file;
-    await writeAgentsMd(bot, await getSettings());
+    const adoptedNeedsRender = bot.adopted && (
+      file.draft.maxTextBytes === null
+      || !(existsSync(path.join(bot.workspaceRoot, CLAUDE_FILE)) && existsSync(path.join(bot.workspaceRoot, CODEX_FILE)))
+    );
+    if (file.managed && !adoptedNeedsRender) return file;
+    await writeAgentsMd(bot, settings ?? await getSettings());
     return readInstructions(target);
   }
 
@@ -813,7 +862,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     const cleaned = objectAvatarPatch(colorPatch(metadataPatch as NewBot));
     // Validate before the folder exists: a too-long seed must not leave an orphan Bot behind.
     if (typeof cleaned.instructions === "string" && cleaned.instructions.trim()) {
-      const textError = instructionTextError(sanitizeInstructions(cleaned.instructions).trim());
+      const textError = instructionTextError(cleaned.instructions) ?? instructionTextError(sanitizeInstructions(cleaned.instructions).trim());
       if (textError) throw Object.assign(new Error(textError), { status: 400 });
     }
     // Its AGENTS.md is written from the settings: an unreadable settings.json fails here, before the Bot exists.
@@ -825,10 +874,13 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     if (animation && !picture) throw Object.assign(new Error("An animated avatar needs its still picture"), { status: 400 });
     const slug = await freeSlug(cleaned.name ?? "bot");
     const dir = botDir(slug);
-    if (seed) {
-      await fs.mkdir(dir);
-      importingSlugs.add(slug);
-    }
+    const previousMain = cleaned.primary ? (await mainBots.list()).find((entry) => entry.primary)?.slug ?? null : null;
+    await fs.mkdir(botsRoot, { recursive: true });
+    await fs.mkdir(dir);
+    importingSlugs.add(slug);
+    let policyWritten = false;
+    let createdInRegistry = false;
+    let createdBot: Bot;
     try {
       await fs.mkdir(path.join(dir, "memory"), { recursive: true });
       await fs.mkdir(path.join(dir, "library"), { recursive: true });
@@ -840,7 +892,10 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       const priorInstanceId = readStoredOpenTasksInstanceId(slug);
       rotateOpenTasksInstanceId(slug);
       await cleanupBotOpenTasksFiles(slug, priorInstanceId);
-      if (hasPolicyChanges) await policyStore.set(slug, policyPatch);
+      if (hasPolicyChanges) {
+        await policyStore.set(slug, policyPatch);
+        policyWritten = true;
+      }
       const savedBot = await mainBots.save(slug, {
         name: cleaned.name,
         label: cleaned.label ?? "",
@@ -861,6 +916,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
         model: cleaned.model ?? null,
         createdAt: new Date().toISOString(),
       }, { create: true });
+      createdInRegistry = true;
       const bot = await withBotPolicy(savedBot);
       // The Bot's folder and managed block exist now; seed the owner's part before T3 starts a session.
       if (typeof cleaned.instructions === "string" && cleaned.instructions.trim()) await writeBotInstructions(bot, cleaned.instructions);
@@ -890,20 +946,31 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           policy: "portable",
         }));
         await writeMcpConfig(dir, slug, undefined, updated.executorApproval, { environmentId: targetEnv, projectId: remote.projectId }).catch(() => {});
+        importingSlugs.delete(slug);
         return updated;
       }
       // Skills and memory land before the provisioner sees the Bot, so T3 never starts on a half-copied skill.
-      if (seed) {
-        await seed(bot);
+      if (seed) await seed(bot);
+      createdBot = bot;
+      importingSlugs.delete(slug);
+    } catch (error) {
+      // Roll back completely: the reservation holds until the folder and state are gone, so nothing picks up a half-created Bot.
+      try {
+        await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {});
+        if (policyWritten) await policyStore.remove(slug).catch(() => {});
+        await untrustInCodex(dir).catch(() => {});
+        if (createdInRegistry) {
+          mainBots.invalidate();
+          if (previousMain) await mainBots.select(previousMain).catch(() => {});
+          else await mainBots.list().catch(() => {});
+        }
+      } finally {
         importingSlugs.delete(slug);
       }
-      await runProvisionerNow();
-      return (await getBot(slug)) ?? bot;
-    } catch (error) {
-      // The reservation holds until the folder is gone, so nothing picks up a half-removed Bot.
-      if (seed) await fs.rm(dir, { recursive: true, force: true }).finally(() => importingSlugs.delete(slug));
       throw error;
     }
+    await runProvisionerNow();
+    return (await getBot(slug)) ?? createdBot;
   }
 
   /** This machine's T3 projects that could become Bots: not already a Bot, and not inside the Bots folder. */

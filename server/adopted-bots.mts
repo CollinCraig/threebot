@@ -242,11 +242,15 @@ export function withProjectAgents(block: string, agents: string) {
 /** Takes the managed block back out of a file it was merged into, leaving the user's text as it was. */
 export function stripManaged(text: string) {
   // Only the block Threebot wrote: a marker quoted in the project's own notes (in a code fence, or mid-line) stays.
-  const at = locateManaged(text);
+  const at = locateManaged(text, undefined, { allowFencedTail: false });
   if (!at) return text;
   let after = at.end;
   // mergeManaged put the block, its newline and a blank line in front of the user's text.
-  while (text[after] === "\n" && after - at.end < 2) after++;
+  for (let i = 0; i < 2; i++) {
+    if (text.startsWith("\r\n", after)) after += 2;
+    else if (text[after] === "\n") after += 1;
+    else break;
+  }
   return text.slice(0, at.start) + text.slice(after);
 }
 
