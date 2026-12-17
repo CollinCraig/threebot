@@ -40,7 +40,7 @@ function produced(directory, files) {
 /** The gateway rewriting the shell and worker for one iOS status bar style, as it does when serving them. */
 function withStatusBar(build, style) {
   const files = new Map(build.files);
-  files.set("index.html", Buffer.from(iosStatusBarHtml(files.get("index.html").toString("utf8"), style)));
+  files.set("index.html", Buffer.from(iosStatusBarHtml(files.get("index.html").toString(), style)));
   const source = iosStatusBarWorker(build.source, style);
   const manifest = JSON.parse(source.match(/^const BUILD = (\{.+\});$/m)[1]);
   return { ...build, files, source, manifest };
