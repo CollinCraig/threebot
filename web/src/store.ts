@@ -56,6 +56,7 @@ export {
   releaseBot,
   deleteBot,
   setBotModel,
+  botModelKey,
   setBotDefaultModel,
   setBotMainThreadModel,
   retryBotModelWrite,

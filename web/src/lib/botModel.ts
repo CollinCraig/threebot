@@ -26,6 +26,8 @@ export type BotModelSyncEntry = {
     retryTarget: "mainThread";
     error: string;
     uncertain: boolean;
+    /** Main-thread selection observed when the partial failure was recorded; absent on old entries. */
+    mainAtFailure?: ModelSelection | null;
   } | null;
 };
 
@@ -73,6 +75,7 @@ export function botModelRelation({
   if (!mainThreadId) return "project-only";
   const projectSelection = project.defaultModelSelection ?? null;
   const threadSelection = mainThread?.modelSelection ?? null;
+  if (projectSelection == null && threadSelection == null) return "aligned";
   if (projectSelection != null && threadSelection != null && modelSelectionsEqual(threadSelection, projectSelection)) {
     return "aligned";
   }

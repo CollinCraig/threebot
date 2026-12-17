@@ -402,7 +402,7 @@ export function deleteBot(slug: string) {
 const botModelQueues = new Map<string, Promise<void>>();
 const MODEL_WRITE_ERROR = "Couldn't change the model";
 
-function botModelKey(bot: Bot) {
+export function botModelKey(bot: Pick<Bot, "slug" | "projectId" | "environmentId" | "activeEnvironmentId">) {
   return bot.projectId ? botScopedKey(bot, bot.projectId) : `bot:${bot.slug}`;
 }
 function botModelClient(bot: Bot) {
@@ -450,19 +450,22 @@ function failedModelWrite(requested: ModelSelection, error: string): BotModelWri
 
 /** Updates only the default for new threads. */
 export async function setBotDefaultModel(slug: string, model: ModelSelection): Promise<BotModelWriteResult> {
-  const bot = get().bots[slug];
-  if (!bot) return failedModelWrite(model, "This Bot is no longer available");
-  if (!bot.projectId) return failedModelWrite(model, "This Bot has no project");
-  const botKey = botModelKey(bot);
-  const client = botModelClient(bot);
-  const projectId = bot.projectId;
-  beginBotModelSync(botKey, bot.slug, "project");
+  const initial = get().bots[slug];
+  if (!initial) return failedModelWrite(model, "This Bot is no longer available");
+  if (!initial.projectId) return failedModelWrite(model, "This Bot has no project");
+  const botKey = botModelKey(initial);
+  beginBotModelSync(botKey, initial.slug, "project");
   try {
     return await queueBotModelWrite(botKey, async () => {
+      const bot = get().bots[slug];
+      if (!bot || !bot.projectId) {
+        setBotModelSync(botKey, null);
+        return failedModelWrite(model, !bot ? "This Bot is no longer available" : "This Bot has no project");
+      }
       const partial = partialOf(botKey);
       setBotModelSync(botKey, { botKey, slug: bot.slug, busy: true, target: "project", partial });
       try {
-        await client.call("projects.mutate", { type: "project.update", commandId: uuid(), projectId, defaultModelSelection: model });
+        await botModelClient(bot).call("projects.mutate", { type: "project.update", commandId: uuid(), projectId: bot.projectId, defaultModelSelection: model });
       } catch (error) {
         const status = modelStepStatus(error);
         finishBotModelSync(botKey, bot.slug, partial);
@@ -473,26 +476,29 @@ export async function setBotDefaultModel(slug: string, model: ModelSelection): P
     });
   } catch (error) {
     const status = modelStepStatus(error);
-    finishBotModelSync(botKey, bot.slug, partialOf(botKey));
+    finishBotModelSync(botKey, initial.slug, partialOf(botKey));
     return { status, requested: model, project: status, mainThread: "not-attempted", retryTarget: "project", error: modelWriteError(error) };
   }
 }
 
 /** Updates only the Bot's main thread. */
 export async function setBotMainThreadModel(slug: string, model: ModelSelection): Promise<BotModelWriteResult> {
-  const bot = get().bots[slug];
-  if (!bot) return failedModelWrite(model, "This Bot is no longer available");
-  if (!bot.mainThreadId) return failedModelWrite(model, "This Bot has no main thread yet");
-  const botKey = botModelKey(bot);
-  const client = botModelClient(bot);
-  const mainThreadId = bot.mainThreadId;
-  beginBotModelSync(botKey, bot.slug, "mainThread");
+  const initial = get().bots[slug];
+  if (!initial) return failedModelWrite(model, "This Bot is no longer available");
+  if (!initial.mainThreadId) return failedModelWrite(model, "This Bot has no main thread yet");
+  const botKey = botModelKey(initial);
+  beginBotModelSync(botKey, initial.slug, "mainThread");
   try {
     return await queueBotModelWrite(botKey, async () => {
+      const bot = get().bots[slug];
+      if (!bot || !bot.mainThreadId) {
+        setBotModelSync(botKey, null);
+        return failedModelWrite(model, !bot ? "This Bot is no longer available" : "This Bot has no main thread yet");
+      }
       const partial = partialOf(botKey);
       setBotModelSync(botKey, { botKey, slug: bot.slug, busy: true, target: "mainThread", partial });
       try {
-        await client.dispatch({ type: "thread.model-selection.set", threadId: mainThreadId, modelSelection: model });
+        await botModelClient(bot).dispatch({ type: "thread.model-selection.set", threadId: bot.mainThreadId, modelSelection: model });
       } catch (error) {
         const status = modelStepStatus(error);
         finishBotModelSync(botKey, bot.slug, partial);
@@ -503,23 +509,29 @@ export async function setBotMainThreadModel(slug: string, model: ModelSelection)
     });
   } catch (error) {
     const status = modelStepStatus(error);
-    finishBotModelSync(botKey, bot.slug, partialOf(botKey));
+    finishBotModelSync(botKey, initial.slug, partialOf(botKey));
     return { status, requested: model, project: "not-attempted", mainThread: status, retryTarget: "mainThread", error: modelWriteError(error) };
   }
 }
 
 /** Writes the default for new threads first, then the main thread. A main-thread failure stays partial. */
 export async function setBotModel(slug: string, model: ModelSelection): Promise<BotModelWriteResult> {
-  const bot = get().bots[slug];
-  if (!bot) return failedModelWrite(model, "This Bot is no longer available");
-  if (!bot.projectId) return failedModelWrite(model, "This Bot has no project");
-  const botKey = botModelKey(bot);
-  const client = botModelClient(bot);
-  const projectId = bot.projectId;
-  const mainThreadId = bot.mainThreadId;
-  beginBotModelSync(botKey, bot.slug, "both");
+  const initial = get().bots[slug];
+  if (!initial) return failedModelWrite(model, "This Bot is no longer available");
+  if (!initial.projectId) return failedModelWrite(model, "This Bot has no project");
+  const botKey = botModelKey(initial);
+  const hadMainThread = Boolean(initial.mainThreadId);
+  beginBotModelSync(botKey, initial.slug, "both");
   try {
     return await queueBotModelWrite(botKey, async () => {
+      const bot = get().bots[slug];
+      if (!bot || !bot.projectId || (hadMainThread && !bot.mainThreadId)) {
+        setBotModelSync(botKey, null);
+        return failedModelWrite(model, !bot ? "This Bot is no longer available" : !bot.projectId ? "This Bot has no project" : "This Bot has no main thread yet");
+      }
+      const client = botModelClient(bot);
+      const projectId = bot.projectId;
+      const mainThreadId = bot.mainThreadId;
       const partialBefore = partialOf(botKey);
       setBotModelSync(botKey, { botKey, slug: bot.slug, busy: true, target: "both", partial: partialBefore });
       try {
@@ -538,7 +550,9 @@ export async function setBotModel(slug: string, model: ModelSelection): Promise<
       } catch (error) {
         const status = modelStepStatus(error);
         const errorText = modelWriteError(error);
-        const partial: BotModelSyncEntry["partial"] = { requested: model, savedProject: model, retryTarget: "mainThread", error: errorText, uncertain: status === "uncertain" };
+        const mainKey = botScopedKey(bot, mainThreadId);
+        const mainAtFailure = get().threads[mainKey]?.modelSelection ?? null;
+        const partial: BotModelSyncEntry["partial"] = { requested: model, savedProject: model, retryTarget: "mainThread", error: errorText, uncertain: status === "uncertain", mainAtFailure };
         finishBotModelSync(botKey, bot.slug, partial);
         return { status: "partial", requested: model, project: "saved", mainThread: status, retryTarget: "mainThread", error: errorText } satisfies BotModelWriteResult;
       }
@@ -547,7 +561,7 @@ export async function setBotModel(slug: string, model: ModelSelection): Promise<
     });
   } catch (error) {
     const status = modelStepStatus(error);
-    finishBotModelSync(botKey, bot.slug, partialOf(botKey));
+    finishBotModelSync(botKey, initial.slug, partialOf(botKey));
     return { status, requested: model, project: status, mainThread: "not-attempted", retryTarget: "project", error: modelWriteError(error) };
   }
 }
@@ -564,7 +578,11 @@ export async function retryBotModelWrite(slug: string): Promise<BotModelWriteRes
   }
   try {
     return await queueBotModelWrite(botKey, async () => {
-      const bot = get().bots[slug] ?? initial;
+      const bot = get().bots[slug];
+      if (!bot) {
+        setBotModelSync(botKey, null);
+        return null;
+      }
       const partial = partialOf(botKey);
       if (!partial) {
         if (get().botModelSync[botKey]?.busy) setBotModelSync(botKey, null);
@@ -579,6 +597,10 @@ export async function retryBotModelWrite(slug: string): Promise<BotModelWriteRes
       if (currentSelection && modelSelectionsEqual(currentSelection, partial.requested)) {
         finishBotModelSync(botKey, bot.slug, null);
         return { status: "saved", requested: partial.requested, project: "saved", mainThread: "saved", retryTarget: null };
+      }
+      if (partial.mainAtFailure !== undefined && !modelSelectionsEqual(currentSelection ?? null, partial.mainAtFailure)) {
+        finishBotModelSync(botKey, bot.slug, null);
+        return { status: "failed", requested: partial.requested, project: "not-attempted", mainThread: "not-attempted", retryTarget: null, error: "The main thread changed to a different model." };
       }
       const project = botProject(bot);
       if (project) {
