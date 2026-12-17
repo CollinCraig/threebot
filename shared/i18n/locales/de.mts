@@ -1910,6 +1910,7 @@ export const catalog: MessageCatalog = {
   "settings.usageStats.seeWhatsSent": "Anzeigen, was gesendet wird",
   "settings.usageStats.whatsCollected": "Was erfasst wird",
   "settings.usageStats.privacyDetails": "Datenschutzdetails",
+  "settings.usageStats.liveStats": "Live-Statistiken",
   "settings.labs.desc": "Experimentelle Funktionen ausprobieren",
   "settings.labs.intro": "Funktionen, die noch Gestalt annehmen. Wenn du eine ausschaltest, wird sie für dich und deine Bots ausgeblendet; nichts wird gelöscht.",
   "settings.labs.projectsTitle": "Projekt-Board",

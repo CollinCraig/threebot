@@ -1910,6 +1910,7 @@ export const catalog: MessageCatalog = {
   "settings.usageStats.seeWhatsSent": "전송 내용 보기",
   "settings.usageStats.whatsCollected": "수집 항목",
   "settings.usageStats.privacyDetails": "개인정보 보호 상세 정보",
+  "settings.usageStats.liveStats": "실시간 통계",
   "settings.labs.desc": "실험적 기능 미리 사용해 보기",
   "settings.labs.intro": "아직 다듬고 있는 기능들이에요. 꺼 두면 나와 Bot 모두에게 숨겨지며 데이터는 삭제되지 않아요.",
   "settings.labs.projectsTitle": "프로젝트 보드",

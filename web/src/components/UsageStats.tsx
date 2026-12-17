@@ -9,6 +9,8 @@ import { Group, Row } from "./SettingsParts";
 import { Modal, Pill, Spinner, Switch } from "./ui";
 
 export const PRIVACY_URL = "https://github.com/swk-tools/threebot/blob/main/PRIVACY.md";
+/** The public charts built from opted-in installs' daily totals (no install IDs or model names). */
+export const PUBLIC_STATS_URL = "https://threebot.dev/stats/";
 export const TELEMETRY_TRUST_LINE = "Only Threebot version, OS, and token counts per model — never chats, prompts, or file names.";
 const SUMMARY = "Once a day, a random install ID, the Threebot, T3 Code and Node versions, your OS, install type, how many Bots and routines you have (in ranges), which features are on, and how many tokens your Bots used per model. Never messages, names, titles, files, Vault items, apps, emails or addresses.";
 
@@ -64,7 +66,7 @@ export function UsageStatsPane({ title }: { title?: string }) {
       <Row title="Next ping">{!showing && <Pill variant="soft" onClick={() => setShowing(true)}>See what's sent</Pill>}</Row>
       {showing && <div className="p-4"><NextPing /></div>}
     </Group>
-    <p className="-mt-4 mb-6 pl-3.5 pt-2 text-[12.5px] text-muted">Anonymous stats help decide what to build and which versions still need support. They're off unless you turn them on. <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">What's collected</a></p>
+    <p className="-mt-4 mb-6 pl-3.5 pt-2 text-[12.5px] text-muted">Anonymous stats help decide what to build and which versions still need support. They're off unless you turn them on. Shared totals also appear in the public charts, without install IDs or model names. <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">What's collected</a>{" · "}<a href={PUBLIC_STATS_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">Live stats</a></p>
   </>;
 }
 
@@ -133,7 +135,7 @@ export function StatsReminder({ large = false, onDone }: { large?: boolean; onDo
       <div className="px-5 pb-5">
         <p className="text-[13.5px] text-muted">{SUMMARY}</p>
         <p className="mt-2 text-[13px] text-muted">You can change this any time in Settings → General → Privacy. <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">Privacy details</a></p>
-        <div className="mt-4">{showing ? <NextPing /> : <button type="button" className="text-[13px] text-muted underline underline-offset-2 hover:text-fg" onClick={() => setShowing(true)}>Preview payload</button>}</div>
+        <div className="mt-4">{showing ? <NextPing /> : <p className="text-[13px] text-muted"><button type="button" className="underline underline-offset-2 hover:text-fg" onClick={() => setShowing(true)}>Preview payload</button>{" · "}<a href={PUBLIC_STATS_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-fg">Live stats</a></p>}</div>
         <div className="mt-5 flex justify-end gap-2">
           <Pill variant="soft" onClick={() => answer(false)}>No thanks</Pill>
           <Pill onClick={() => answer(true)}>Share</Pill>

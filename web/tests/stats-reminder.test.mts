@@ -50,6 +50,7 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { SidebarReminders } from ${JSON.stringify(join(src, "components/SidebarReminders.tsx"))};
+      export { UsageStatsPane, PUBLIC_STATS_URL } from ${JSON.stringify(join(src, "components/UsageStats.tsx"))};
       export { STATS_ASKED_KEY } from ${JSON.stringify(join(src, "lib/statsReminder.ts"))};
       export { useApp } from ${JSON.stringify(join(src, "store.ts"))};` : undefined,
   }],
@@ -62,7 +63,7 @@ for (const output of bundle.output) {
   await writeFile(outPath, output.type === "chunk" ? output.code : output.source);
 }
 const file = join(directory, "stats-reminder.mjs");
-const { createElement: h, act, createRoot, SidebarReminders, STATS_ASKED_KEY, useApp } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, SidebarReminders, UsageStatsPane, PUBLIC_STATS_URL, STATS_ASKED_KEY, useApp } = await import(pathToFileURL(file).href);
 after(async () => {
   for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
   await window.happyDOM.close();
@@ -208,10 +209,27 @@ test("Details opens the privacy summary with Share and No thanks", async () => {
     const dialog = document.querySelector('[role="dialog"]')!;
     assert.match(dialog.textContent ?? "", /Never messages, names/);
     assert.ok(dialog.querySelector('a[href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md"]'));
+    const live = dialog.querySelector('a[href="https://threebot.dev/stats/"]');
+    assert.equal(live?.textContent, "Live stats", "the public charts sit next to Preview payload");
+    assert.equal(live?.getAttribute("rel"), "noopener noreferrer");
     const share = [...dialog.querySelectorAll("button")].find((b) => b.textContent === "Share")!;
     await act(async () => { share.click(); await flush(); });
     assert.deepEqual(telemetryPuts, [{ enabled: true }]);
     assert.equal(document.querySelector('[role="dialog"]'), null);
     assert.equal(view.stats(), null);
   } finally { await view.unmount(); }
+});
+
+test("Settings → General → Privacy links what's collected and the live public stats it feeds", async () => {
+  assert.equal(PUBLIC_STATS_URL, "https://threebot.dev/stats/");
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    await act(async () => { root.render(h(UsageStatsPane, { title: "Privacy" })); await flush(); });
+    const links = [...document.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("target"), a.getAttribute("rel")]);
+    assert.deepEqual(links, [
+      ["What's collected", "https://github.com/swk-tools/threebot/blob/main/PRIVACY.md", "_blank", "noopener noreferrer"],
+      ["Live stats", "https://threebot.dev/stats/", "_blank", "noopener noreferrer"],
+    ]);
+    assert.match(document.body.textContent ?? "", /off unless you turn them on\. Shared totals also appear in the public charts, without install IDs or model names\./);
+  } finally { await act(async () => root.unmount()); }
 });
