@@ -1026,7 +1026,7 @@ Automate recurring Bot work on top of T3 Code's scheduler — with natural-langu
 
 #### How Routines Work
 
-Every Threebot routine is a real **T3 Code scheduled task**. A routine can run in one of three places:
+Every routine is a real **T3 Code scheduled task**, run in one of three places:
 
 - **In the Bot's main chat:** Posts directly in the main conversation and uses the Bot's normal notification settings.
 - **In its own dedicated conversation (`freshSession`):** Runs in a separate T3 thread so routine noise never clutters your main chat; the main chat shows a single concise report line (`Completed`, `Passed quietly`, `Failed`, `Needs attention`, or `Running…`) with an **Open** button.
@@ -1034,13 +1034,13 @@ Every Threebot routine is a real **T3 Code scheduled task**. A routine can run i
 
 #### Natural-Language Schedules
 
-Ask any Bot in chat — for example:
+Ask any Bot in chat, for example:
 
 - *"Check my GitHub notifications every weekday at 8:30am and summarize anything blocking a release."*
 - *"Every 2 hours during business hours, scan the support queue and alert me only if a P0 ticket arrives."*
 - *"Every Sunday night at 9pm, tidy your memory notes."*
 
-The Bot creates the task via `schedule_task` using your timezone from **Settings → Timezone** (defaulting to the server's local timezone). You can also create and manage routines directly in **Bot Details → Routines**.
+The Bot creates the task via `schedule_task` using your timezone from **Settings → Timezone** (defaulting to the server's local timezone). It passes its project and main thread ids (runs post to its chat), sets `freshSession` when offered unless a run needs the conversation so far, names it briefly, and confirms what, when and where results go. You can also create and manage routines directly in **Bot Details → Routines**.
 
 #### Quiet `(pass)` Runs
 
@@ -1056,8 +1056,6 @@ Nothing new in the inbox since 08:00. (pass)
 
 #### Fallback Model Chains
 
-Long-running schedules shouldn't break just because one provider hits a rate limit, quota cap, or outage.
-
 - Configure a **Fallback Model Chain** per routine in **Bot Details → Routines → Advanced** with up to **6 models** across up to **3 provider families** (for example: Claude → Codex → Gemini via Antigravity → local Ollama). It works on any T3 Code version: for this machine's routines the Threebot gateway keeps the chain (`.botapp/routine-fallbacks.json`, keyed by task id, removed with the routine) and runs it. Once T3 Code stores chains itself (`capabilities.routineFallbackModels`), the editor saves there instead and the gateway reads the chain from the task.
 - When a run fails because its model is **out of usage**, **rate limited**, **overloaded** or its **provider is down**, the gateway moves the run to the next model in the chain: one model per failure, never the model that failed, a model already tried, or an account whose usage window is used up, and never more times than the chain is long. A run that hit its usage limit is resumed with T3's own continuation on the next model, so nothing it already did is repeated; any other capacity failure is sent again only if the run ran no tools (no command, file change or MCP call). A user's stop, a refused permission, a bad request or an unknown error is never retried.
 - A routine with no chain uses **Settings → Models → Backup model**, once. Every decision is recorded (`.botapp/model-failover.json`, `GET /api/model-failover?task=<id>`) and shown under the routine's **Advanced** options as **Last failover**, with whether the backup finished the run.
@@ -1069,7 +1067,7 @@ Long-running schedules shouldn't break just because one provider hits a rate lim
 - When a turn in a Bot's chat fails on capacity (the same rules as above), the gateway continues it on the backup model once and says so in the chat: which model took over, why, whether it finished, and a **Switch back** button. A failover it declined (the backup is the same model or account, also out of usage, or the turn had already run tools) says why too.
 - Sending with a model makes T3 keep it, so the Bot stays on the backup until you switch back.
 - Before sending, the app also checks T3's usage windows: if the conversation's account is used up and the backup's isn't, the message goes straight to the backup.
-- **Consecutive failure recovery:** If a routine accumulates three or more consecutive observed failures (`consecutiveObservedFailures`), **Bot Details → Routines** surfaces a recovery card showing the latest error with quick actions: **Try another model** (updates the model without triggering an immediate run), **View history**, **Open conversation**, and **Run now**.
+- **Consecutive failure recovery:** If a routine accumulates three or more consecutive observed failures (`consecutiveObservedFailures`), **Bot Details → Routines** shows a recovery card with the latest error and quick actions: **Try another model** (updates the model without triggering an immediate run), **View history**, **Open conversation**, and **Run now**.
 
 #### Zero-Token Gate Scripts
 
@@ -1104,7 +1102,7 @@ HEADERS="$(curl -fsSI https://api.github.com/repos/swk-tools/threebot/releases/l
 NEW_ETAG="$(printf '%s\n' "$HEADERS" | awk -F': ' 'tolower($1)=="etag" {gsub(/\r/,"",$2); print $2}')"
 
 if [ -n "$NEW_ETAG" ] && [ "$NEW_ETAG" = "$PREV_ETAG" ]; then
-  # Nothing changed — skip the LLM run completely (zero tokens).
+  # Unchanged: skip the run (zero tokens).
   exit 1
 fi
 
@@ -1112,7 +1110,7 @@ printf '%s\n' "$NEW_ETAG" > "$STATE_FILE"
 exit 0
 ```
 
-Keep gate scripts fast (well under the 60-second limit), read-only toward external systems, and secret-free (never hardcode credentials in the script).
+Keep gate scripts fast (well under 60 seconds), read-only toward external systems, and free of hardcoded credentials.
 
 #### Progress Notes
 
@@ -1121,8 +1119,9 @@ Because routines commonly start in fresh sessions (`freshSession`), multi-part w
 - **Bot tools (`bot` MCP server):**
   - `routine_progress_read` — read the current checkpoint at the start of a run.
   - `routine_progress_save` — replace the entire note with the updated position (passing `""` clears it).
+  - Both take the routine's id, which is in T3's `list_scheduled_tasks`.
 - **Guardrails:** Capped at **8 KB** (~2,000 tokens), stripped/rejected if it contains control characters or secrets (passwords, keys, tokens belong in the Vault), and strictly scoped to the owning Bot's folder.
-- **Best practice:** Store a cursor/position (*"Triaged issues up to #264; #261 waiting on CI"*), not a full history log — every run's report already stays in chat and routine history.
+- **Best practice:** Store a position (*"Triaged issues up to #264; #261 waiting on CI"*), not a log: every run's report already stays in chat and routine history.
 - **Inspect & clear in the UI:** View or clear a routine's progress note directly in **Bot Details → Routines** (backed by `GET` and `DELETE /api/bots/<slug>/routines/<id>/progress`, with optimistic conflict protection if a run just updated it).
 
 #### Bot Handoffs Across Runs
@@ -1132,19 +1131,19 @@ A routine in a fresh session can't remember asking another Bot the same thing an
 - **`routine_handoff_send`** (`bot` MCP server): `threadId` (your main thread), `routineId` (one of your own routines), `toBot`, a stable `key` (`invoice-1042`), an `evidenceRev` that changes only with the evidence (a hash, `updatedAt`, last event id), `message`, optional `changeSummary`, and `mode`:
   - `wake_if_changed` (default) delivers only when `evidenceRev` differs from the last one the other Bot was **woken** for; otherwise it returns the last request and answer.
   - `record_only` logs an update without waking the other Bot; it never counts as a wake.
-  - `force_wake` always delivers: for your explicit request, due monitoring, or an uncertain write.
+  - `force_wake` always delivers: only for your explicit request, due monitoring, or an uncertain write.
 - **Same machine only:** both Bots must run on this Threebot gateway (the ledger is per gateway); for a Bot on another machine use `t3_thread_send`.
-- **Answers:** a delivered handoff quotes the request, then a `[Routine handoff]` block with the sender, routine, evidence, last request and answer, what changed, and its `handoffId` and `requestId`. **`routine_handoff_reply`** (`threadId`, `handoffId`, `requestId`, `answer`) lets only the receiving Bot answer that wake. **`routine_handoff_list`** pages both sides, record-only updates included.
+- **Answers:** a delivered handoff quotes the request, then a `[Routine handoff]` block with the sender, routine, evidence, last request and answer, what changed, and its `handoffId` and `requestId`. **`routine_handoff_reply`** (`threadId`, `handoffId`, `requestId`, `answer`) lets only the receiving Bot answer that wake. **`routine_handoff_list`** pages both sides, record-only updates included (check it before asking again); role `recipient` shows updates logged for you, which need no answer.
 - **Honest delivery:** a wake is saved with a fresh T3 command id before it's sent and counts only once T3 accepts it. An unconfirmed one is retried with the same id and text (never twice); a refused one isn't. Normal messages and `t3_thread_send` are untouched.
 - **In the app:** a routine that hands work off shows a badge in **Bot Details → Routines**; its page lists each handoff (request, answer, status, counts, timeline) and updates live. Each Bot's Details lists recent **Routine handoffs**, sent and received; **Activity & Security** records them on both Bots.
 - **Limits:** 300 groups (old timelines are trimmed first), 40 events each; known Vault secrets and control characters are refused; a deleted Bot's handoffs are removed (`GET /api/routine-handoffs?routineId=` or `?bot=`).
 
 #### Inline Editing, Alerts & Run History
 
-- **Inline editing:** In **Bot Details → Routines**, edit a routine's **title**, **instruction prompt**, **schedule**, **model / fallback chain**, and **gate script** in place without deleting and recreating the task.
-- **Per-routine alerts:** Own-thread and new-thread routines start with **Finished**, **Failed**, and **Waiting** push alerts turned off by default so enabling routines never causes alert fatigue. Toggle each alert level per routine (`PUT /api/routine-alerts/<taskId>`).
-- **Run history:** Threebot keeps up to **200 recent observations** per routine in `threebot.db` (`GET /api/routine-history`), linking directly to the exact run's thread and assistant reply.
-- **Manual trigger:** Click **Run now** to test a routine immediately without altering its schedule.
+- **Inline editing:** In **Bot Details → Routines**, edit a routine's **title**, **instruction prompt**, **schedule**, **model / fallback chain**, and **gate script** in place.
+- **Per-routine alerts:** Own-thread and new-thread routines start with **Finished**, **Failed**, and **Waiting** push alerts off, so routines never cause alert fatigue. Toggle each per routine (`PUT /api/routine-alerts/<taskId>`).
+- **Run history:** Threebot keeps up to **200 recent observations** per routine in `threebot.db` (`GET /api/routine-history`), each linked to its run's thread and reply.
+- **Manual trigger:** **Run now** tests a routine without altering its schedule.
 
 #### Worked example
 
@@ -1360,7 +1359,7 @@ Every Bot has its own color (`color` in `.bot/bot.json` — one of the named pal
 
 How a Bot changes its own look in `.bot/bot.json`: a named colour or hex colour, a built-in object avatar with a material, its own drawing as an `avatarDefinition`, or a picture that keeps moving.
 
-A Bot's `AGENTS.md` lists the colour names and object avatar ids this Threebot version knows, and points here for the drawing format. Ask a Bot to "look like a fox" or "be a teal rocket" and it edits its own profile; the app picks the change up within a few seconds.
+A Bot's `AGENTS.md` names these fields and points here (`threebot_docs` slug `bot-avatars`) for the colour names, object avatar ids and drawing format this Threebot version knows, and for the profile a Bot writes when it creates a helper Bot. Ask a Bot to "look like a fox" or "be a teal rocket" and it edits its own profile; the app picks the change up within a few seconds.
 
 #### The fields
 
@@ -1389,7 +1388,9 @@ An upload is checked before it is kept, and a refusal names the limit it broke: 
 
 #### Object avatars
 
-Set `shape` to `object:<id>` with one of the built-in ids (for example `object:rocket`, `object:cat` or `object:witch-hat`). The full list for the running version is in the Bot's `AGENTS.md`, under Identity.
+Set `shape` to `object:<id>` with one of the built-in ids, for example `object:rocket`, `object:cat` or `object:witch-hat`, and optionally a `material` (`"flat"`, the default, `"fluffy"` or `"glass"`). The built-in ids in this version:
+
+`barbell`, `book`, `brain`, `bull`, `bunny`, `camera`, `cat`, `chat`, `cloud`, `controller`, `ghost`, `lightbulb`, `magnifier`, `mug`, `paint-brush`, `palette`, `rocket`, `shield`, `sprout`, `star`, `watering-can`, `witch-hat`.
 
 #### Drawing an avatar
 
@@ -1417,6 +1418,29 @@ Rules for the definition (the same ones the avatar editor gives a model when you
 - **No other fields.** Anything else fails validation.
 
 A definition that fails validation isn't stored or drawn: the Bot shows the plain ball instead. If a drawn avatar doesn't appear, fix the path (most often a point outside 8..92, an unsupported command, or a path over the length limit) and save again.
+
+#### Creating a helper Bot
+
+Bots use subagents or `delegate_task` for short-lived parallel work. A Bot creates a helper Bot only when a job needs a long-lived owner, and says so. It writes `<botsRoot>/<short-slug>/.bot/bot.json` (the Bots folder its `AGENTS.md` names) with:
+
+```json
+{
+  "name": "...",
+  "label": "a few words on its job",
+  "shape": "<sphere|blob|squircle|sparkle|clover|flower|pebble|egg|wedge|hexagon|cloud|star|heart|drop>",
+  "color": "<a colour name, or #rrggbb>",
+  "section": "<the creating Bot's own section, or null>",
+  "createdBy": "<the creating Bot's name>",
+  "instructions": "its standing role and rules",
+  "brief": "its first task"
+}
+```
+
+- **`section`**: the sidebar section the creating Bot is in, so the helper sits next to it (`null` when it has none). Its `AGENTS.md` gives the exact value.
+- **`createdBy`**: the creating Bot's name.
+- **`instructions`**: the helper's standing role and rules; **`brief`**: its first task.
+
+The app sets it up within seconds, gives it those instructions, and delivers the brief as its first message.
 
 ---
 
@@ -1840,6 +1864,8 @@ When Executor is set up, your apps (email, calendar, Slack, GitHub, Notion, docs
 
 #### Self-hosted Executor: connecting an app
 
+Executor holds the credentials: a Bot never asks you for passwords or API keys for an app Executor can connect, and doesn't sign in to an unconnected app itself. It searches Executor's tools for the app and calls them; it falls back to the browser only when Executor has no tool for the job, and says why. It doesn't use its harness's own app connectors or plugins (like Codex's Gmail plugin), which may be signed in to another account.
+
 A Bot connects apps itself when you ask ("connect my Gmail", "add the Linear MCP") or when its work needs one, with the Executor Admin app's tools (it finds them with Executor's `search`: "apps install", "catalog", "importCustom", "accounts connect"). It installs the service from the catalog, or adds a remote MCP server by its URL, then requests a connection for the app's account requirement.
 
 Before it sends you a connect link, it makes sure the link leads straight to the service's sign-in, not to a form asking you for an OAuth client:
@@ -1849,7 +1875,7 @@ Before it sends you a connect link, it makes sure the link leads straight to the
 3. It registers the client with `oauthClients.register`: the issuer from `oauthSetup`, the client ID and secret, and the whole organization as the audience. It never pastes the secret in chat.
 4. Only then does it create the connection (`appAccounts.userConnect`) and send you its link.
 
-The link comes on its own line, like `[Connect Gmail](https://…)`, and the app shows it as a **Connect** card. After you sign in, the Bot checks the account works before using it. If the Executor Admin tools aren't available, the Bot sends you to your Executor's **Apps** page instead.
+The link comes on its own line, like `[Connect Gmail](https://…)`, and the app shows it as a **Connect** card. The Bot waits for you to finish signing in, then checks the account works before using it. If the Executor Admin tools aren't available, the Bot sends you to your Executor's **Apps** page instead.
 
 #### Creating a Google OAuth client
 
@@ -1866,11 +1892,12 @@ The Bot hands over to you only for the Google sign-in itself. Then it registers 
 
 #### Executor Cloud
 
-With Executor Cloud, there is no OAuth client to create: Bots use the hosted connection flow.
+With Executor Cloud, there is no OAuth client to create: Bots use the hosted connection flow, in the organization configured in Threebot (its `AGENTS.md` names it), never a manual Executor dashboard or developer OAuth clients. If the hosted flow needs extra setup, the Bot names the blocker; it never claims a connection that didn't happen.
 
+- Executor holds the account credentials: Bots never ask for app passwords or API keys in chat, and never expose the gateway token, private MCP configuration or credential files.
 - Bots discover tools with `search` and `describe`, then invoke the exact discovered paths with `call` or `execute`. The MCP surface is fixed; each app is not a separate MCP server.
-- Installed doesn't mean connected. A user account requirement connects with `appAccounts.userConnect`; an app requirement with `appAccounts.appConnect`, which needs app-edit access. To reconnect an existing account, the request includes its account ID.
-- The Bot sends the returned direct connection URL on its own line, and the app shows a tracked **Connect** card. After you finish, it checks `accounts.connection` (no busy-polling); the app counts as connected only once a saved account is linked to the requirement, and the Bot then re-discovers its tools.
+- Installed doesn't mean connected: the Bot checks the app's account requirements and linked accounts. A user account requirement connects with `appAccounts.userConnect`; an app requirement with `appAccounts.appConnect`, which needs app-edit access. The Bot discovers their exact signatures first. To reconnect an existing account, the request includes its account ID.
+- To connect an app, the Bot installs it if needed, requests its connection, and sends the returned direct connection URL on its own line, like `[Connect App](https://...)`; the app shows a tracked **Connect** card. Once you're back, it checks `accounts.connection` (no busy-polling; an opened or closed window isn't success); the app counts as connected only once a saved account is linked to the named requirement, and the Bot then re-discovers its tools.
 - Expired, cancelled or failed requests need a new connection request. The Bot explains the failure and keeps your existing account; it never substitutes another account or backend.
 - The self-hosted Executor is a separate backup: there is no automatic failover or credential sync, and Bots don't switch to it on their own. Apps you chose to skip are never connected unless you ask again.
 

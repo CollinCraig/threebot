@@ -2,7 +2,7 @@
 
 How a Bot changes its own look in `.bot/bot.json`: a named colour or hex colour, a built-in object avatar with a material, its own drawing as an `avatarDefinition`, or a picture that keeps moving.
 
-A Bot's `AGENTS.md` lists the colour names and object avatar ids this Threebot version knows, and points here for the drawing format. Ask a Bot to "look like a fox" or "be a teal rocket" and it edits its own profile; the app picks the change up within a few seconds.
+A Bot's `AGENTS.md` names these fields and points here (`threebot_docs` slug `bot-avatars`) for the colour names, object avatar ids and drawing format this Threebot version knows, and for the profile a Bot writes when it creates a helper Bot. Ask a Bot to "look like a fox" or "be a teal rocket" and it edits its own profile; the app picks the change up within a few seconds.
 
 ## The fields
 
@@ -31,7 +31,9 @@ An upload is checked before it is kept, and a refusal names the limit it broke: 
 
 ## Object avatars
 
-Set `shape` to `object:<id>` with one of the built-in ids (for example `object:rocket`, `object:cat` or `object:witch-hat`). The full list for the running version is in the Bot's `AGENTS.md`, under Identity.
+Set `shape` to `object:<id>` with one of the built-in ids, for example `object:rocket`, `object:cat` or `object:witch-hat`, and optionally a `material` (`"flat"`, the default, `"fluffy"` or `"glass"`). The built-in ids in this version:
+
+`barbell`, `book`, `brain`, `bull`, `bunny`, `camera`, `cat`, `chat`, `cloud`, `controller`, `ghost`, `lightbulb`, `magnifier`, `mug`, `paint-brush`, `palette`, `rocket`, `shield`, `sprout`, `star`, `watering-can`, `witch-hat`.
 
 ## Drawing an avatar
 
@@ -59,3 +61,26 @@ Rules for the definition (the same ones the avatar editor gives a model when you
 - **No other fields.** Anything else fails validation.
 
 A definition that fails validation isn't stored or drawn: the Bot shows the plain ball instead. If a drawn avatar doesn't appear, fix the path (most often a point outside 8..92, an unsupported command, or a path over the length limit) and save again.
+
+## Creating a helper Bot
+
+Bots use subagents or `delegate_task` for short-lived parallel work. A Bot creates a helper Bot only when a job needs a long-lived owner, and says so. It writes `<botsRoot>/<short-slug>/.bot/bot.json` (the Bots folder its `AGENTS.md` names) with:
+
+```json
+{
+  "name": "...",
+  "label": "a few words on its job",
+  "shape": "<sphere|blob|squircle|sparkle|clover|flower|pebble|egg|wedge|hexagon|cloud|star|heart|drop>",
+  "color": "<a colour name, or #rrggbb>",
+  "section": "<the creating Bot's own section, or null>",
+  "createdBy": "<the creating Bot's name>",
+  "instructions": "its standing role and rules",
+  "brief": "its first task"
+}
+```
+
+- **`section`**: the sidebar section the creating Bot is in, so the helper sits next to it (`null` when it has none). Its `AGENTS.md` gives the exact value.
+- **`createdBy`**: the creating Bot's name.
+- **`instructions`**: the helper's standing role and rules; **`brief`**: its first task.
+
+The app sets it up within seconds, gives it those instructions, and delivers the brief as its first message.

@@ -224,6 +224,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#animated-avatars">Animated avatars</a>
     <a href="#object-avatars">Object avatars</a>
     <a href="#drawing-an-avatar">Drawing an avatar</a>
+    <a href="#creating-a-helper-bot">Creating a helper Bot</a>
     <div class="toc-sep"></div>
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
@@ -276,7 +277,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     </aside>
 
     <div class="guide-body">
-<p>A Bot&#39;s <code>AGENTS.md</code> lists the colour names and object avatar ids this Threebot version knows, and points here for the drawing format. Ask a Bot to &quot;look like a fox&quot; or &quot;be a teal rocket&quot; and it edits its own profile; the app picks the change up within a few seconds.</p>
+<p>A Bot&#39;s <code>AGENTS.md</code> names these fields and points here (<code>threebot_docs</code> slug <code>bot-avatars</code>) for the colour names, object avatar ids and drawing format this Threebot version knows, and for the profile a Bot writes when it creates a helper Bot. Ask a Bot to &quot;look like a fox&quot; or &quot;be a teal rocket&quot; and it edits its own profile; the app picks the change up within a few seconds.</p>
 <h2 id="the-fields">The fields</h2>
 <p>All in the Bot&#39;s profile, <code>.bot/bot.json</code>:</p>
 <ul><li><strong><code>color</code></strong>: a named colour (<code>black</code>, <code>white</code>, <code>brown</code>, <code>red</code>, <code>orange</code>, <code>amber</code>, <code>green</code>, <code>teal</code>, <code>blue</code>, <code>purple</code>, <code>pink</code>, <code>gray</code>, <code>yellow</code>, <code>cyan</code>, <code>violet</code>, <code>magenta</code>), or any hex colour as <code>&quot;#rrggbb&quot;</code> (like <code>&quot;#3fa7d6&quot;</code>).</li><li><strong><code>shape</code></strong>: a basic shape (<code>sphere</code>, <code>blob</code>, <code>squircle</code>, <code>sparkle</code>, <code>clover</code>, <code>flower</code>, <code>pebble</code>, <code>egg</code>, <code>wedge</code>, <code>hexagon</code>, <code>cloud</code>, <code>star</code>, <code>heart</code>, <code>drop</code>), or <code>object:&lt;id&gt;</code> for an object avatar.</li><li><strong><code>material</code></strong>, for an object avatar: <code>&quot;flat&quot;</code> (the default), <code>&quot;fluffy&quot;</code> or <code>&quot;glass&quot;</code>.</li><li><strong><code>avatarDefinition</code></strong>: a drawn avatar, only together with <code>shape</code> set to <code>object:&lt;its id&gt;</code> (see below).</li><li><strong><code>avatarAnimation</code></strong>: the Bot&#39;s picture as one animated WebP, kept next to the still in <code>avatarImage</code> (see below). Optional, and written by the app, not by hand: its value is the <code>/api/bots/&lt;slug&gt;/avatar/&lt;sha256&gt;.webp</code> path the gateway mints when a user uploads a GIF or animated WebP with <strong>Keep it moving</strong> on.</li></ul>
@@ -287,7 +288,8 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <p>Only a GIF or an animated WebP can keep moving. Uploading a still picture, choosing a shape, an object avatar or a Petdex pet, and <strong>Reset to default</strong> all clear <code>avatarAnimation</code>, and so does saving a new picture without one.</p>
 <p>An upload is checked before it is kept, and a refusal names the limit it broke: the output is 512×512, at most 100 frames, at most 10 seconds long, at most 2 MB stored. A GIF with a single frame is refused with a hint to turn <strong>Keep it moving</strong> off and use it as a photo.</p>
 <h2 id="object-avatars">Object avatars</h2>
-<p>Set <code>shape</code> to <code>object:&lt;id&gt;</code> with one of the built-in ids (for example <code>object:rocket</code>, <code>object:cat</code> or <code>object:witch-hat</code>). The full list for the running version is in the Bot&#39;s <code>AGENTS.md</code>, under Identity.</p>
+<p>Set <code>shape</code> to <code>object:&lt;id&gt;</code> with one of the built-in ids, for example <code>object:rocket</code>, <code>object:cat</code> or <code>object:witch-hat</code>, and optionally a <code>material</code> (<code>&quot;flat&quot;</code>, the default, <code>&quot;fluffy&quot;</code> or <code>&quot;glass&quot;</code>). The built-in ids in this version:</p>
+<p><code>barbell</code>, <code>book</code>, <code>brain</code>, <code>bull</code>, <code>bunny</code>, <code>camera</code>, <code>cat</code>, <code>chat</code>, <code>cloud</code>, <code>controller</code>, <code>ghost</code>, <code>lightbulb</code>, <code>magnifier</code>, <code>mug</code>, <code>paint-brush</code>, <code>palette</code>, <code>rocket</code>, <code>shield</code>, <code>sprout</code>, <code>star</code>, <code>watering-can</code>, <code>witch-hat</code>.</p>
 <h2 id="drawing-an-avatar">Drawing an avatar</h2>
 <p>For anything the built-in objects don&#39;t cover, the Bot draws its own. Set <code>shape</code> to <code>object:&lt;unique-id&gt;</code> and add an <code>avatarDefinition</code> with exactly these fields:</p>
 <pre><code class="language-json">{
@@ -303,6 +305,20 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <p>Rules for the definition (the same ones the avatar editor gives a model when you ask it to draw):</p>
 <ul><li><strong><code>id</code></strong> matches the part after <code>object:</code> in <code>shape</code>, and is unique to this drawing.</li><li><strong><code>body.path</code></strong> is one soft, chunky silhouette in a 0 0 100 100 box, kept within 8..92 and wound clockwise.</li><li>Use only the commands M L H V C S Q T A Z, and keep the path under 1500 characters.</li><li>Put the eyes on the biggest part, with about 36 by 25 units of solid fill around them. In <code>eyes</code>, <code>x</code> and <code>y</code> are the point midway between the eyes, <code>spacing</code> the distance between them, and <code>scale</code> their size (1 is normal).</li><li><strong>No other fields.</strong> Anything else fails validation.</li></ul>
 <p>A definition that fails validation isn&#39;t stored or drawn: the Bot shows the plain ball instead. If a drawn avatar doesn&#39;t appear, fix the path (most often a point outside 8..92, an unsupported command, or a path over the length limit) and save again.</p>
+<h2 id="creating-a-helper-bot">Creating a helper Bot</h2>
+<p>Bots use subagents or <code>delegate_task</code> for short-lived parallel work. A Bot creates a helper Bot only when a job needs a long-lived owner, and says so. It writes <code>&lt;botsRoot&gt;/&lt;short-slug&gt;/.bot/bot.json</code> (the Bots folder its <code>AGENTS.md</code> names) with:</p>
+<pre><code class="language-json">{
+  &quot;name&quot;: &quot;...&quot;,
+  &quot;label&quot;: &quot;a few words on its job&quot;,
+  &quot;shape&quot;: &quot;&lt;sphere|blob|squircle|sparkle|clover|flower|pebble|egg|wedge|hexagon|cloud|star|heart|drop&gt;&quot;,
+  &quot;color&quot;: &quot;&lt;a colour name, or #rrggbb&gt;&quot;,
+  &quot;section&quot;: &quot;&lt;the creating Bot&#39;s own section, or null&gt;&quot;,
+  &quot;createdBy&quot;: &quot;&lt;the creating Bot&#39;s name&gt;&quot;,
+  &quot;instructions&quot;: &quot;its standing role and rules&quot;,
+  &quot;brief&quot;: &quot;its first task&quot;
+}</code></pre>
+<ul><li><strong><code>section</code></strong>: the sidebar section the creating Bot is in, so the helper sits next to it (<code>null</code> when it has none). Its <code>AGENTS.md</code> gives the exact value.</li><li><strong><code>createdBy</code></strong>: the creating Bot&#39;s name.</li><li><strong><code>instructions</code></strong>: the helper&#39;s standing role and rules; <strong><code>brief</code></strong>: its first task.</li></ul>
+<p>The app sets it up within seconds, gives it those instructions, and delivers the brief as its first message.</p>
     </div>
   </article>
 </main>
