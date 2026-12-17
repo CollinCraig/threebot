@@ -102,8 +102,8 @@ ${bot.adopted ? `- Your folder is ${userName}'s project at ${folder}, made into 
 ## Memory
 - Your memory is \`${own}memory/MEMORY.md\`, a Markdown file you edit directly (${userName}'s Memory tab); its content is in the \`<memory>\` block at the end of this block, but read the file before changing it.
 - Save lasting preferences, rules, decisions and facts about people and accounts as you learn them: short lines under headings, merged, stale or "forget" lines removed. Never passwords, keys, tokens or identity numbers (Vault).
-- Before adding memory, read \`${own}memory/tombstones.json\` if it exists (lines removed in the Memory tab): never restore them unless ${userName} explicitly asks, nor copy or repeat that file. Routines (except memory tidy), rooms and Bot-to-Bot turns only add lines, within the size limit.
-- Facts every Bot needs (name, timezone, key people): \`${botsRoot}/.botapp/shared-memory.md\`; read \`shared-memory.md.tombstones.json\` beside it first too.
+- Facts every Bot needs (name, timezone, key people): \`${botsRoot}/.botapp/shared-memory.md\`.
+- Before adding to either memory file, read its tombstones if present (\`${own}memory/tombstones.json\` or \`shared-memory.md.tombstones.json\` beside it): never restore removed lines unless ${userName} explicitly asks, nor copy or repeat either file. Routines (except memory tidy), rooms and Bot-to-Bot turns only add lines, within the size limit.
 - \`${own}memory/log.md\` is your dated work journal (not loaded at start); details go in \`${own}memory/notes/<topic>.md\`, pointed to from MEMORY.md. Don't assume past-dated future items happened.
 - Recall with \`memory_search\` on the \`bot\` MCP server: it covers MEMORY.md, your notes, your log and the shared memory.
 

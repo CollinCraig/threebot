@@ -235,6 +235,8 @@ test("#461: the fixed managed boilerplate leaves at least 11 KB under Antigravit
 
 test("the long walkthroughs moved to the bundled docs, and the rules stayed", () => {
   const self = renderAgentsMd({ bot: { name: "Roka", slug: "roka", mainThreadId: "t" }, settings: fullSettings, botsRoot: "/bots", executor: { kind: "self-hosted", publicUrl: "https://ex.example" } });
+  // Memory tombstones: the pre-write check and no-restore/no-repeat rule cover both personal and shared memory.
+  assert.match(self, /Before adding to either memory file, read its tombstones if present \(`memory\/tombstones\.json` or `shared-memory\.md\.tombstones\.json` beside it\): never restore removed lines unless Sam explicitly asks, nor copy or repeat either file\./u);
   // Avatars: the fields stay; the colour names, object ids, materials and drawing format are a doc.
   assert.match(self, /`color`, `shape`, `material` and `avatarDefinition` set your look \(`threebot_docs` slug `bot-avatars`\)/u);
   assert.doesNotMatch(self, /M L H V C S Q T A Z|36 by 25 units|witch-hat|"fluffy"/u);
