@@ -30,7 +30,7 @@ For a login saved with `apiToken: true`:
 2. Read that file inside the command that needs it, for example:
 
    ```sh
-   TOKEN="$(cat <file>)" curl -H "Authorization: Bearer $TOKEN" https://api.example.com/…
+   TOKEN="$(cat <file>)" && curl -H "Authorization: Bearer $TOKEN" https://api.example.com/…
    ```
 
 3. Never print the token. The file is deleted after an hour, so call `vault_secret_file` again whenever the token is needed, and remember the login id (not the file's path).
@@ -48,7 +48,7 @@ When nothing saved fits, the Bot saves a new login. This is the only way it asks
 
 ### If you paste a secret into chat
 
-The Bot doesn't ask again. It calls `request_secret` with `value` set to exactly what you pasted (no card is shown), saves the file it returns with `vault_save_login` as in step 3, and suggests you change the secret if it was sensitive. It never repeats it in a reply.
+The Bot doesn't ask again. It calls `request_secret` with `value` set to exactly what you pasted and `delivery: "file"` (no card is shown), saves the file it returns with `vault_save_login` as in step 3, and suggests you change the secret if it was sensitive. It never repeats it in a reply.
 
 ## Contact info
 

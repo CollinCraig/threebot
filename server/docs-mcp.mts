@@ -31,7 +31,7 @@ export const DOCS_MCP_INSTRUCTIONS =
  * Keeps Bots grounded in the exact docs bundled with the running Threebot installation.
  */
 export const BOT_DOCS_INSTRUCTIONS_SNIPPET = `## Threebot documentation
-- To set up, configure, customize or troubleshoot Threebot (phone app and Web Push, Tailscale or Cloudflare Access, linked machines and node sync, MCP and OAuth, routines, Fallback Model Chains, Zero-Token Gate Scripts, themes, templates, updates), don't guess: \`threebot_docs\` on the \`bot\` MCP server, \`{"action": "search", "query": "..."}\` (or \`{"action": "list"}\`), then \`{"action": "read", "slug": "..."}\` for the guide bundled with this version.`;
+- Don't guess how to set up or fix Threebot (phone app, remote access, node sync, MCP, OAuth, routines, Fallback Model Chains, Zero-Token Gate Scripts, themes, updates): \`threebot_docs\` on the \`bot\` MCP server, \`{"action": "search", "query": "..."}\` or \`{"action": "list"}\`, then \`{"action": "read", "slug": "..."}\`.`;
 
 /** Helper returning the Bot system instructions snippet for `threebot_docs`. */
 export function docsBotInstructionsSection(): string {

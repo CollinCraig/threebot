@@ -14,6 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { startFakeT3 } from '../scripts/fixture-t3.mts';
 import type { Bot } from './main-bot.mts';
 import { tokenForBot } from './bot-token.mts';
+import { ownerBudgetBytes } from './bot-template.mts';
 
 async function seedBots(root: string, withProjects = false) {
   const botsRoot = path.join(root, 'bots');
@@ -119,7 +120,17 @@ test('gateway budgets AGENTS.md on save and warns without logging owner rules', 
   assert.equal(refused.status, 400);
   assert.match(refused.body.message, /safety rules past the first 24 KB of AGENTS\.md/u);
   assert.ok((await readFile(agents, 'utf8')).startsWith(`${rules}\n\n`));
-  const long = `${'無'.repeat(6_000)}\nprivate-rule-marker`;
+  // Long enough that the owner's text and the managed block alone pass Codex's 32 KB (the memory snapshot is
+  // trimmed first), yet short enough to keep the safety rules within the first 24 KB. Both bounds come from the
+  // block the gateway rendered, so trimming or growing the template doesn't break this.
+  const managed = content.slice(content.indexOf('<!-- bot:managed:start -->'));
+  const managedWithoutMemory = managed.replace(/^<memory>\n[\s\S]*?^<\/memory>\n?/mu, '');
+  const marker = '\nprivate-rule-marker';
+  const unit = Buffer.byteLength('無');
+  const fewest = Math.floor((32_768 - Buffer.byteLength(`\n\n${managedWithoutMemory}`) - Buffer.byteLength(marker)) / unit) + 1;
+  const most = Math.floor((ownerBudgetBytes(managed) - Buffer.byteLength(marker)) / unit);
+  assert.ok(fewest <= most, `no owner text both passes 32 KB and keeps the rules in 24 KB (${fewest} > ${most} characters)`);
+  const long = `${'無'.repeat(Math.floor((fewest + most) / 2))}${marker}`;
   const saved = await app.request('/api/instructions', 'PUT', { slug: 'alpha', text: long, expectedRevision: fitted.body.revision });
   assert.equal(saved.status, 200);
   const warned = (await app.request(route)).body;
