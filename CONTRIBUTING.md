@@ -40,8 +40,8 @@ PRs that are ready for review (not drafts) are reviewed, tested and merged daily
 - Prefer merge commits rather than squashing so individual contributor commits and attribution stay intact.
 
 ### Security boundaries
-- Changes to `.github/`, dependency manifests and build config (`package.json`, lockfiles, `.npmrc`, Vite config/plugins), installers (`install.sh`, `install.ps1`, `windows/`), release scripts, the auto-updater, vault, auth, policy, executor proxy, T3 setup, telemetry, and the `threebot.dev` landing site (`web/src/landing/`, `web/public/welcome/`) require `@n1stal` approval via [`.github/CODEOWNERS`](.github/CODEOWNERS).
-- All other feature and bugfix PRs can be reviewed and merged freely by Write collaborators.
+- Changes to `.github/`, dependency manifests and build config (`package.json`, lockfiles, `.npmrc`, Vite config/plugins), installers (`install.sh`, `install.ps1`, `windows/`), release scripts, `scripts/sync-docs.mts`, the auto-updater, vault, auth, policy, executor proxy, T3 setup, telemetry, and hand-authored `threebot.dev` landing pages (`web/src/landing/`, `web/public/welcome/` outside synced docs) require `@n1stal` approval via [`.github/CODEOWNERS`](.github/CODEOWNERS).
+- All other feature, bugfix, and `docs/` PRs (including synced `web/public/welcome/docs/`, `llms*.txt`, and `sitemap.xml`) can be reviewed and merged freely by Write collaborators.
 
 ### Release cadence
 - **Stable releases:** at most **1 stable release per day** (except urgent security fixes); stable release tags (`v*`) are protected and cut by repository admins only.
