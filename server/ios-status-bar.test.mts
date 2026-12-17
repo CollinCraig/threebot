@@ -10,7 +10,9 @@ import { iosStatusBarHtml, iosStatusBarWorker } from "./ios-status-bar.mts";
 import { isIosStatusBarStyle, normalizeIosStatusBarStyle } from "../shared/ios-status-bar.mts";
 
 const html = `<!doctype html><html><head><meta name="apple-mobile-web-app-status-bar-style" content="default" /><meta name="threebot-shell" content="abc"></head></html>`;
-const worker = `self.addEventListener("install", () => {});\nconst BUILD = {"revision":"0123456789abcdef01234567","base":"/","entries":[]};`;
+const build = { revision: "0123456789abcdef01234567", base: "/", entries: [{ url: "/index.html", sha256: "x", markers: ['name="apple-mobile-web-app-status-bar-style" content="default"'] }] };
+const worker = `self.addEventListener("install", () => {});\nconst BUILD = ${JSON.stringify(build)};`;
+const manifestOf = (source: string) => JSON.parse(/^const BUILD = (\{.+\});$/m.exec(source)![1]);
 
 test("the iOS status bar style replaces only the meta content", () => {
   assert.match(iosStatusBarHtml(html, "black-translucent"), /name="apple-mobile-web-app-status-bar-style" content="black-translucent"/);
@@ -25,7 +27,10 @@ test("a non-default status bar style changes the served service worker revision 
   const translucent = iosStatusBarWorker(worker, "black-translucent");
   assert.notEqual(translucent, worker);
   assert.match(translucent, /"revision":"[0-9a-f]{24}"/);
+  assert.notEqual(manifestOf(translucent).revision, build.revision);
+  assert.deepEqual(manifestOf(translucent).entries[0].markers, ['name="apple-mobile-web-app-status-bar-style" content="black-translucent"'], "the precached shell marker carries the new style");
   assert.notEqual(translucent, iosStatusBarWorker(worker, "black"));
+  assert.deepEqual(manifestOf(iosStatusBarWorker(worker, "black")).entries[0].markers, ['name="apple-mobile-web-app-status-bar-style" content="black"']);
   assert.equal(iosStatusBarWorker(worker, "black-translucent"), translucent, "the same style always serves the same worker bytes");
   assert.equal(iosStatusBarWorker("no build here", "black-translucent"), "no build here");
 });
@@ -63,6 +68,7 @@ test("the gateway's static server serves the rewritten shell, the worker, and un
     const workerBody = await (await fetch(`${base}/sw.js`)).text();
     assert.match(workerBody, /\/\/ ios-status-bar:black-translucent/);
     assert.doesNotMatch(workerBody, /"revision":"0123456789abcdef01234567"/);
+    assert.deepEqual(manifestOf(workerBody).entries[0].markers, ['name="apple-mobile-web-app-status-bar-style" content="black-translucent"']);
     assert.equal(await (await fetch(`${base}/app.js`)).text(), "export const untouched = 1;\n");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -245,7 +245,11 @@ export function AppearancePane({ s }: { s: Settings }) {
                 <Select<IosStatusBarStyle>
                   label={t("settings.appearance.iosStatusBar")}
                   value={s.iosStatusBarStyle ?? "default"}
-                  onChange={(iosStatusBarStyle) => void save({ iosStatusBarStyle })}
+                  onChange={(iosStatusBarStyle) => void (async () => {
+                    if (!(await save({ iosStatusBarStyle }))) return;
+                    // Pull the new shell right away: its worker installs the rewritten page and reloads open windows.
+                    try { await (await navigator.serviceWorker?.getRegistration?.())?.update?.(); } catch { /* no service worker on this device */ }
+                  })()}
                   options={[
                     ["default", t("settings.appearance.iosStatusBarDefault")],
                     ["black", t("settings.appearance.iosStatusBarBlack")],
