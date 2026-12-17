@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { StdioSecurityReviewModal } from "./StdioSecurityReviewModal";
+import { ManualOAuthSetupModal } from "./ManualOAuthSetupModal";
 import { Modal, Pill, Spinner } from "./ui";
 import { botColor } from "../lib/character";
 import { mcpApi, type McpServerInput } from "../lib/mcp";
@@ -33,12 +34,14 @@ import {
   connectorToMcpInput,
   exportCatalogTemplate,
   fetchCatalog,
+  needsManualOAuthSetup,
   offlineCatalogResponse,
   TEMPLATE_CATEGORIES,
   templateAvatarToBotShape,
   templateToBotCreatePayload,
   type BotCreateFromTemplatePayload,
   type CatalogConnector,
+  type CatalogHttpConnector,
   type CatalogResponse,
   type CatalogStdioConnector,
   type CatalogTemplate,
@@ -99,6 +102,7 @@ export function TemplateStore({
   const [addedConnectors, setAddedConnectors] = useState<Set<string>>(() => new Set());
   const [addedSkills, setAddedSkills] = useState<Set<string>>(() => new Set());
   const [reviewingStdio, setReviewingStdio] = useState<CatalogStdioConnector | null>(null);
+  const [settingUpOAuth, setSettingUpOAuth] = useState<CatalogHttpConnector | null>(null);
   const [busyConnectorId, setBusyConnectorId] = useState<string | null>(null);
 
   const installedConnectors = useMemo(
@@ -181,6 +185,10 @@ export function TemplateStore({
   const requestConnectorInstall = (connector: CatalogConnector) => {
     if (connector.transport === "stdio" || connector.requiresReview) {
       setReviewingStdio(connector as CatalogStdioConnector);
+      return;
+    }
+    if (needsManualOAuthSetup(connector)) {
+      setSettingUpOAuth(connector);
       return;
     }
     void installConnector(connector, connectorToMcpInput(connector)).catch(() => {});
@@ -397,6 +405,20 @@ export function TemplateStore({
           onConfirm={async (input) => {
             await installConnector(reviewingStdio, input);
             setReviewingStdio(null);
+          }}
+        />
+      )}
+
+      {settingUpOAuth && (
+        <ManualOAuthSetupModal
+          connector={settingUpOAuth}
+          busy={busyConnectorId === settingUpOAuth.id}
+          onClose={() => {
+            if (busyConnectorId !== settingUpOAuth.id) setSettingUpOAuth(null);
+          }}
+          onConfirm={async (input) => {
+            await installConnector(settingUpOAuth, input);
+            setSettingUpOAuth(null);
           }}
         />
       )}
