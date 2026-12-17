@@ -12,7 +12,7 @@ const bundle = await buildOnce({
     resolveId: (id) => (id.endsWith("virtual:bot-model-test") ? "\0bot-model-test" : undefined),
     load: (id) => (id === "\0bot-model-test" ? `
       export * from ${JSON.stringify(source("lib/botModel.ts"))};
-      export { setBotModel, setBotDefaultModel, setBotMainThreadModel, retryBotModelWrite, dismissBotModelSync, useApp } from ${JSON.stringify(source("store.ts"))};
+      export { setBotModel, setBotDefaultModel, setBotMainThreadModel, retryBotModelWrite, dismissBotModelSync, deleteBot, releaseBot, useApp } from ${JSON.stringify(source("store.ts"))};
       export { t3, environmentT3, T3Client } from ${JSON.stringify(source("lib/t3.ts"))};
       export { botScopedKey } from ${JSON.stringify(source("lib/botThreads.ts"))};
     ` : undefined),
@@ -35,8 +35,8 @@ globalThis.localStorage = {
 
 const app = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
 const {
-  modelSelectionsEqual, botModelRelation,
-  setBotModel, setBotDefaultModel, setBotMainThreadModel, retryBotModelWrite, dismissBotModelSync,
+  modelSelectionsEqual, botModelRelation, sameModelIdentity,
+  setBotModel, setBotDefaultModel, setBotMainThreadModel, retryBotModelWrite, dismissBotModelSync, deleteBot, releaseBot,
   useApp, t3, environmentT3, T3Client, botScopedKey,
 } = app;
 
@@ -45,8 +45,9 @@ const CODEX_FAST = { instanceId: "codex", model: "gpt-6.1-sol", options: [{ id: 
 const CLAUDE = { instanceId: "claude", model: "claude-opus-5-5", options: [] };
 const MAKE_BOT = (patch: Record<string, unknown> = {}) => ({ slug: "alpha", name: "Alpha", projectId: "project", mainThreadId: "main", ...patch });
 const KEY = "project";
-const calls: { tag: string; payload: any }[] = [];
+const calls: { tag: string; payload: any; options?: any }[] = [];
 const commands: any[] = [];
+const dispatchOptions: any[] = [];
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const timeoutError = () => Object.assign(new Error("The request timed out"), { name: "TimeoutError" });
 const partialOf = () => useApp.getState().botModelSync[KEY]?.partial ?? null;
@@ -69,13 +70,15 @@ const seedPartial = (requested = CODEX, savedProject = CODEX, patch: Record<stri
 const installLocal = (overrides: { call?: (tag: string, payload: any) => Promise<any>; dispatch?: (command: any) => Promise<any> } = {}) => {
   calls.length = 0;
   commands.length = 0;
-  t3.call = async (tag: string, payload: any) => {
-    calls.push({ tag, payload });
+  dispatchOptions.length = 0;
+  t3.call = async (tag: string, payload: any, options?: any) => {
+    calls.push({ tag, payload, options });
     if (overrides.call) return overrides.call(tag, payload);
     return tag === "orchestration.dispatchCommand" ? { sequence: 1 } : {};
   };
-  t3.dispatch = async (command: any) => {
+  t3.dispatch = async (command: any, options?: any) => {
     commands.push(command);
+    dispatchOptions.push(options);
     if (overrides.dispatch) return overrides.dispatch(command);
     return { sequence: 1 };
   };
@@ -85,6 +88,7 @@ beforeEach(() => {
   values.clear();
   calls.length = 0;
   commands.length = 0;
+  dispatchOptions.length = 0;
   T3Client.prototype.connect = () => {};
   installLocal();
 });
@@ -104,6 +108,16 @@ test("modelSelectionsEqual considers options order, undefined vs [], duplicate i
   assert.equal(modelSelectionsEqual({ ...CODEX, instanceId: "claude" }, CODEX), false);
   assert.equal(modelSelectionsEqual(CODEX, null), false);
   assert.equal(modelSelectionsEqual(null, null), true);
+});
+
+test("sameModelIdentity compares provider and model slug, ignoring options", () => {
+  assert.equal(sameModelIdentity(CODEX, CODEX_FAST), true, "options and effort do not change identity");
+  assert.equal(sameModelIdentity(CODEX, { ...CODEX, options: undefined }), true);
+  assert.equal(sameModelIdentity(CODEX, CLAUDE), false);
+  assert.equal(sameModelIdentity(CODEX, { ...CODEX, instanceId: "claude" }), false);
+  assert.equal(sameModelIdentity(CODEX, null), false);
+  assert.equal(sameModelIdentity(null, CODEX), false);
+  assert.equal(sameModelIdentity(undefined, undefined), false);
 });
 
 test("botModelRelation stays loading without loaded data, and distinguishes aligned, project-only and divergent", () => {
@@ -142,7 +156,7 @@ test("setBotModel fails cleanly before touching the main thread when the project
   installLocal({ call: async () => { throw new Error("project offline"); } });
   const result = await setBotModel("alpha", CODEX);
   assert.equal(result.status, "failed");
-  assert.deepEqual([result.project, result.mainThread, result.retryTarget], ["failed", "not-attempted", "project"]);
+  assert.deepEqual([result.project, result.mainThread, result.retryTarget], ["failed", "not-attempted", null]);
   assert.match(result.error ?? "", /project offline/);
   assert.equal(calls.length, 1);
   assert.equal(commands.length, 0, "the main thread was not touched");
@@ -154,7 +168,7 @@ test("setBotModel marks an uncertain project timeout without touching the main t
   installLocal({ call: async () => { throw timeoutError(); } });
   const result = await setBotModel("alpha", CODEX);
   assert.equal(result.status, "uncertain");
-  assert.deepEqual([result.project, result.mainThread, result.retryTarget], ["uncertain", "not-attempted", "project"]);
+  assert.deepEqual([result.project, result.mainThread, result.retryTarget], ["uncertain", "not-attempted", null]);
   assert.equal(commands.length, 0);
 });
 
@@ -215,7 +229,7 @@ test("setBotDefaultModel writes only the project default and reports failures ho
   installLocal({ call: async () => { throw new Error("no project update"); } });
   const failed = await setBotDefaultModel("alpha", CLAUDE);
   assert.equal(failed.status, "failed");
-  assert.deepEqual([failed.project, failed.mainThread, failed.retryTarget], ["failed", "not-attempted", "project"]);
+  assert.deepEqual([failed.project, failed.mainThread, failed.retryTarget], ["failed", "not-attempted", null]);
   assert.equal(commands.length, 0);
 
   seed(MAKE_BOT());
@@ -436,4 +450,99 @@ test("model writes for one Bot are serialized", async () => {
   assert.deepEqual(calls.map((call) => call.payload.defaultModelSelection), [CODEX, CLAUDE]);
   assert.deepEqual(commands.map((command) => command.modelSelection), [CODEX, CLAUDE]);
   assert.equal(useApp.getState().botModelSync[KEY], undefined);
+});
+
+
+test("model writes pass an explicit 15 second timeout", async () => {
+  seed(MAKE_BOT());
+  installLocal();
+  await setBotModel("alpha", CODEX);
+  assert.deepEqual(calls[0].options, { timeoutMs: 15_000 });
+  assert.deepEqual(dispatchOptions[0], { timeoutMs: 15_000 });
+
+  seedPartial();
+  installLocal();
+  await retryBotModelWrite("alpha");
+  assert.deepEqual(dispatchOptions[0], { timeoutMs: 15_000 });
+
+  seed(MAKE_BOT());
+  installLocal();
+  await setBotDefaultModel("alpha", CODEX);
+  assert.deepEqual(calls[0].options, { timeoutMs: 15_000 });
+
+  seed(MAKE_BOT());
+  installLocal();
+  await setBotMainThreadModel("alpha", CODEX);
+  assert.deepEqual(dispatchOptions[0], { timeoutMs: 15_000 });
+});
+
+test("setBotModel leaves mainAtFailure unknown when the main thread shell is not loaded", async () => {
+  seed(MAKE_BOT(), { threads: {} });
+  installLocal({ dispatch: async () => { throw new Error("thread offline"); } });
+  const result = await setBotModel("alpha", CODEX);
+  assert.equal(result.status, "partial");
+  assert.equal(partialOf()?.mainAtFailure, undefined);
+});
+
+test("retryBotModelWrite does not reject when the main thread shell has not arrived yet", async () => {
+  seedPartial(CODEX, CODEX, { threads: {} });
+  installLocal();
+  const result = await retryBotModelWrite("alpha");
+  assert.equal(result?.status, "saved");
+  assert.equal(commands.length, 1);
+  assert.equal(useApp.getState().botModelSync[KEY], undefined);
+});
+
+test("only an explicit retry marks the sync entry as retrying", async () => {
+  seedPartial();
+  let release!: () => void;
+  t3.dispatch = (command: any) => {
+    commands.push(command);
+    return new Promise((resolve) => { release = () => resolve({ sequence: 1 }); });
+  };
+  const retry = retryBotModelWrite("alpha");
+  await flush();
+  assert.equal(useApp.getState().botModelSync[KEY]?.retrying, true);
+  assert.equal(useApp.getState().botModelSync[KEY]?.target, "mainThread");
+  release();
+  assert.equal((await retry)?.status, "saved");
+
+  seedPartial();
+  const write = setBotMainThreadModel("alpha", CLAUDE);
+  await flush();
+  const entry = useApp.getState().botModelSync[KEY];
+  assert.equal(entry?.busy, true);
+  assert.equal(entry?.target, "mainThread");
+  assert.equal(entry?.retrying, undefined);
+  release();
+  await write;
+});
+
+test("publishing a Bot list clears stale model sync entries for removed Bots", async () => {
+  const alpha = MAKE_BOT();
+  const beta = MAKE_BOT({ slug: "beta", projectId: "project-beta", mainThreadId: "main-beta" });
+  const entry = (slug: string, botKey: string) => ({ botKey, slug, busy: false, target: null, partial: null });
+  const originalFetch = globalThis.fetch;
+  const list = (bots: unknown[]) => new Response(JSON.stringify({ bots, archive: null }), { status: 200, headers: { "content-type": "application/json" } });
+  try {
+    globalThis.fetch = (async () => list([beta])) as typeof fetch;
+
+    seed(beta, {
+      bots: { alpha, beta },
+      botModelSync: { project: entry("alpha", "project"), "project-beta": entry("beta", "project-beta") },
+    });
+    await releaseBot("alpha");
+    assert.equal(useApp.getState().botModelSync.project, undefined);
+    assert.ok(useApp.getState().botModelSync["project-beta"], "another Bot's sync entry stays");
+
+    seed(beta, {
+      bots: { alpha, beta },
+      botModelSync: { project: entry("alpha", "project"), "project-beta": entry("beta", "project-beta") },
+    });
+    await deleteBot("alpha");
+    assert.equal(useApp.getState().botModelSync.project, undefined);
+    assert.ok(useApp.getState().botModelSync["project-beta"], "another Bot's sync entry stays");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

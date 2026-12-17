@@ -139,8 +139,8 @@ test("the chat says which model took over and why, switches back, and can be dis
     assert.ok(back, "switch back is offered while the conversation is on the backup");
     await act(async () => back!.click());
     await settle();
-    // Back to the model the Bot had: its project default and its conversation, as the model picker does.
-    assert.ok(commands.some((command) => command.tag === "projects.mutate" && JSON.stringify(command.defaultModelSelection) === JSON.stringify(CODEX)));
+    // Back to the model the Bot had: only its main chat, leaving the default for new chats untouched.
+    assert.equal(commands.some((command) => command.tag === "projects.mutate"), false, "switching back never rewrites the default for new chats");
     assert.ok(commands.some((command) => command.tag === "orchestration.dispatchCommand" && command.type === "thread.model-selection.set" && JSON.stringify(command.modelSelection) === JSON.stringify(CODEX)));
     assert.equal(host.querySelector(".model-failover-notice"), null, "switching back closes the notice");
   } finally { t3.call = original; }
@@ -190,11 +190,13 @@ test("a routine shows its last failover, and its fallback editor shows without T
   assert.equal(host.querySelector("[data-routine-advanced]"), null, "another machine's routine without T3 support stays hidden");
 });
 
-test("switching back keeps the failover notice and reports a partial update when the main thread fails", async () => {
+test("switching back keeps the failover notice and reports the error when the main thread update fails", async () => {
   handler = (url) => url.startsWith("/api/model-failover?") ? json({ events: [event()] }) : json({}, 404);
   useApp.setState({ botModelSync: {} } as any);
+  const commands: Record<string, unknown>[] = [];
   const original = t3.call.bind(t3);
   t3.call = async (tag: string, payload: Record<string, unknown>) => {
+    commands.push({ tag, ...payload });
     if (tag === "orchestration.dispatchCommand" && payload.type === "thread.model-selection.set") throw new Error("thread offline");
     return tag === "orchestration.dispatchCommand" ? { sequence: 1 } : {};
   };
@@ -206,10 +208,9 @@ test("switching back keeps the failover notice and reports a partial update when
     await act(async () => back!.click());
     await settle();
     assert.match(host.textContent ?? "", /Backup model/);
-    assert.equal((host.querySelector(".model-failover-notice") === null), false, "the failover notice stays visible after a partial switch back");
-    assert.match(useApp.getState().toast ?? "", /Saved GPT-6\.1 Sol .*for new chats/);
-    assert.match(useApp.getState().toast ?? "", /couldn't be switched back/);
-    assert.equal(/^Switched back to/.test(useApp.getState().toast ?? ""), false);
-    assert.equal(useApp.getState().botModelSync.project?.partial?.retryTarget, "mainThread");
+    assert.equal((host.querySelector(".model-failover-notice") === null), false, "the failover notice stays visible after a failed switch back");
+    assert.equal(useApp.getState().toast, "thread offline");
+    assert.equal(commands.some((command) => command.tag === "projects.mutate"), false, "a failed switch back never rewrites the default for new chats");
+    assert.equal(useApp.getState().botModelSync.project?.partial ?? null, null, "a failed main-chat write leaves no partial retry warning");
   } finally { t3.call = original; }
 });

@@ -591,3 +591,103 @@ test("SearchDialog uses an honest default-only message when the Bot has no main 
   assert.equal(dispatchCalls().length, 0);
   assert.equal(calls.filter((call) => call.tag === "projects.mutate").length, 1);
 });
+
+
+test("expanding and collapsing the model rows moves focus to the matching picker trigger", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({ bots: { [target.slug]: target }, selected: target.slug }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
+  const expand = byText(/Use different models/);
+  assert.ok(expand);
+  await act(async () => expand!.click());
+  const mainTrigger = byAria(/^Main chat:/);
+  assert.ok(mainTrigger);
+  assert.equal(document.activeElement === mainTrigger, true, "Use different models focuses the main chat picker trigger");
+  const collapse = byText(/Use one model for both/);
+  assert.ok(collapse);
+  await act(async () => collapse!.click());
+  const single = byAria(/^Model:/);
+  assert.ok(single);
+  assert.equal(document.activeElement === single, true, "Use one model for both focuses the compact picker trigger");
+});
+
+test("a partial warning clears itself when the main chat already reached the requested model", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    projects: { [syncKey]: project(DEEP) },
+    threads: { main: shell("main", DEEP) },
+    botModelSync: { [syncKey]: { ...partial(DEEP), slug: target.slug } },
+  }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
+  await settle();
+  assert.equal(containsNull(host.querySelector('[role="alert"]')), true);
+  assert.equal(/Saved Deep for new chats/.test(host.textContent ?? ""), false);
+  assert.equal(useApp.getState().botModelSync[syncKey], undefined);
+});
+
+test("partial copy distinguishes an unconfirmed switch from a main chat that could not be updated", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    projects: { [syncKey]: project(DEEP) },
+    threads: { main: shell("main", FAST) },
+    botModelSync: { [syncKey]: { ...partial(DEEP, DEEP, { uncertain: true }), slug: target.slug } },
+  }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
+  let alert = host.querySelector<HTMLElement>('[role="alert"]');
+  assert.ok(alert);
+  assert.match(alert!.textContent ?? "", /Saved Deep for new chats, but couldn't confirm whether main chat switched\./);
+  assert.equal(/still on|Not set/.test(alert!.textContent ?? ""), false);
+
+  const noCurrent = freshBot();
+  await act(async () => {
+    useApp.setState(baseState({
+      bots: { [noCurrent.slug]: noCurrent }, selected: noCurrent.slug,
+      projects: { [syncKey]: project(DEEP) },
+      threads: { main: shell("main", null) },
+      botModelSync: { [syncKey]: { ...partial(DEEP, DEEP, { uncertain: false, mainAtFailure: null }), slug: noCurrent.slug } },
+    }) as any);
+  });
+  await act(async () => root.render(h(ModelSection, { bot: noCurrent, threadId: "main" })));
+  alert = host.querySelector<HTMLElement>('[role="alert"]');
+  assert.ok(alert);
+  assert.match(alert!.textContent ?? "", /Saved Deep for new chats, but main chat couldn't be updated\./);
+  assert.equal(/still on|Not set/.test(alert!.textContent ?? ""), false, "the alert never says the main chat is still on Not set");
+});
+
+test("a side chat model picker stays enabled while the Bot's main model write is busy", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    projects: { [syncKey]: project(FAST) },
+    threads: { main: shell("main", FAST), side: shell("side", DEEP, { projectId: "project" }) },
+    botModelSync: { [syncKey]: { botKey: syncKey, slug: target.slug, busy: true, target: "both", partial: null } },
+  }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "side" })));
+  const picker = byAria(/^This side chat:/);
+  assert.ok(picker);
+  assert.equal(picker!.disabled, false);
+  await act(async () => picker!.click());
+  const fast = document.querySelector<HTMLButtonElement>('button.model-row[data-model-slug="gpt-fast"]');
+  assert.ok(fast);
+  await act(async () => fast!.click());
+  await closePicker();
+  await settle();
+  assert.deepEqual(dispatchCalls().map((command) => [command.type, command.threadId]), [["thread.model-selection.set", "side"]]);
+});
+
+test("a direct main chat edit while a partial warning exists does not say Retrying", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    projects: { [syncKey]: project(DEEP) },
+    threads: { main: shell("main", FAST) },
+    botModelSync: { [syncKey]: { botKey: syncKey, slug: target.slug, busy: true, target: "mainThread", partial: partial(DEEP).partial } },
+  }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
+  const alert = host.querySelector<HTMLElement>('[role="alert"]');
+  assert.ok(alert);
+  assert.ok(byText(/Retry main chat/), "the action stays labeled Retry main chat");
+  assert.equal(byText(/Retrying…/) === undefined, true, "a direct main chat write does not look like a retry");
+});
