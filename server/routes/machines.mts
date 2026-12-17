@@ -12,6 +12,7 @@ import type { NodeSync } from "../node-sync.mts";
 import { isPrivatePeerAddress, resolvePeerAddresses } from "../peer-network.mts";
 import type { T3StreamHandle } from "../t3-adapter.mts";
 import { T3ToolError } from "../t3-mcp.mts";
+import { parseModelSelection, type ModelSelection } from "../target-model.mts";
 
 export function createMachineRoutes({
   machines,
@@ -46,7 +47,7 @@ export function createMachineRoutes({
   resolveEnvironment: (environmentId: string) => Promise<EnvironmentTarget>;
   resolveThreadLink: (ref: { environmentId: string; threadId: string }) => Promise<string>;
   handoff?: HandoffService;
-  failoverBot?: (slug: string, input: { targetEnvironmentId?: string; userMessage?: string }) => Promise<unknown>;
+  failoverBot?: (slug: string, input: { targetEnvironmentId?: string; userMessage?: string; modelSelection?: ModelSelection }) => Promise<unknown>;
   snapshotBot?: (slug: string) => Promise<unknown>;
   nodeSync?: NodeSync;
   recordAudit?: (entry: AuditInput) => void;
@@ -199,9 +200,11 @@ export function createMachineRoutes({
     if (!failoverBot) return send(res, 409, { error: "Bot failover is not configured." });
     requireJson(req);
     const body = await readBody(req, 65_536);
+    const modelSelection = parseModelSelection(body?.modelSelection);
     const result = await failoverBot(match![1], {
       targetEnvironmentId: typeof body?.targetEnvironmentId === "string" ? body.targetEnvironmentId : undefined,
       userMessage: typeof body?.userMessage === "string" ? body.userMessage : undefined,
+      ...(modelSelection ? { modelSelection } : {}),
     });
     events.emit("bots", { action: "failover", slug: match![1] });
     return send(res, 200, result, { "cache-control": "no-store" });
