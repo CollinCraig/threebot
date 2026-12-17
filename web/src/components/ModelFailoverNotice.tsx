@@ -7,7 +7,7 @@ import { ArrowLeftRight, X } from "lucide-react";
 import { useT } from "../i18n";
 import { failoverEvents, failoverModelLabel, type FailoverEvent } from "../lib/modelFailover";
 import { threadClient, threadTarget } from "../lib/t3";
-import { botMainThreadKey, setBotModel, toast, useApp } from "../store";
+import { botMainThreadKey, setBotMainThreadModel, toast, useApp } from "../store";
 import { watchFailover } from "../store/events";
 import type { Bot, Provider } from "../lib/types";
 
@@ -101,12 +101,11 @@ export function ModelFailoverNotice({ bot, threadId }: { bot: Bot; threadId: str
     setBusy(true);
     try {
       if (threadId === botMainThreadKey(bot) || threadId === bot.mainThreadId) {
-        const write = await setBotModel(bot.slug, event.from);
+        // A usage-limit failover moved only the main chat, so switching back must not change the default for new chats.
+        const write = await setBotMainThreadModel(bot.slug, event.from);
         if (write.status === "saved") {
           toast(t("failover.switchedBack", { model: from }));
           close();
-        } else if (write.status === "partial") {
-          toast(t("failover.switchedBackPartial", { model: from }));
         } else {
           toast(write.error || t("bots.details.changeModelError"));
         }

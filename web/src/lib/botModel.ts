@@ -11,7 +11,7 @@ export type BotModelWriteResult = {
   requested: ModelSelection;
   project: BotModelStepStatus;
   mainThread: BotModelStepStatus;
-  retryTarget: "project" | "mainThread" | null;
+  retryTarget: "mainThread" | null;
   error?: string;
 };
 
@@ -20,6 +20,8 @@ export type BotModelSyncEntry = {
   slug: string;
   busy: boolean;
   target: "both" | "project" | "mainThread" | null;
+  /** True only while an explicit retry of a partial write is in flight. */
+  retrying?: boolean;
   partial: {
     requested: ModelSelection;
     savedProject: ModelSelection;
@@ -34,6 +36,11 @@ export type BotModelSyncEntry = {
 /** Stable text for one option, including its value type, so true, "true" and duplicate ids stay distinct. */
 function optionToken(option: ProviderOptionSelection): string {
   return JSON.stringify([typeof option.id, option.id, typeof option.value, option.value]);
+}
+
+/** Whether two selections name the same model, ignoring options and effort. */
+export function sameModelIdentity(a: ModelSelection | null | undefined, b: ModelSelection | null | undefined): boolean {
+  return Boolean(a && b && a.instanceId === b.instanceId && a.model === b.model);
 }
 
 /**

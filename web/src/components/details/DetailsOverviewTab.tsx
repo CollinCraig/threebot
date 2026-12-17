@@ -23,7 +23,7 @@ import { botMainThreadKey, botModelKey, dismissBotModelSync, openDialog, refresh
 import { sharedObjects } from "../../lib/objectAvatars";
 import { useAvatarDrawing } from "../useAvatarDrawing";
 import type { Bot, ModelSelection, Provider, ScheduledTask } from "../../lib/types";
-import { botModelRelation, modelSelectionsEqual, type BotModelWriteResult } from "../../lib/botModel";
+import { botModelRelation, modelSelectionsEqual, sameModelIdentity, type BotModelWriteResult } from "../../lib/botModel";
 import { useScopedModelLabelData } from "../../lib/useModelPickerData";
 import { buildTraitsTriggerDisplay, getSelectedTraits } from "../../lib/modelTraits";
 import { formatTokens, readBotUsage, totalIn } from "../../lib/usageApi";
@@ -130,10 +130,6 @@ function fullModelLabel(selection: ModelSelection | null | undefined, providers:
   return selection ? modelWithDetail(selection, providers, true) : empty;
 }
 
-function sameModelIdentity(a: ModelSelection | null | undefined, b: ModelSelection | null | undefined): boolean {
-  return Boolean(a && b && a.instanceId === b.instanceId && a.model === b.model);
-}
-
 /** Which model answers here. Lives with the Bot's other settings rather than in the writing row. */
 export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | null }) {
   const t = useT();
@@ -148,18 +144,40 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
   const [separate, setSeparate] = useState(false);
   const useOneRef = useRef<HTMLButtonElement>(null);
   const focusUseOneRef = useRef(false);
+  const mainTriggerRef = useRef<HTMLButtonElement>(null);
+  const singleTriggerRef = useRef<HTMLButtonElement>(null);
+  const focusMainTriggerRef = useRef(false);
+  const focusSingleTriggerRef = useRef(false);
   const busy = sync?.busy === true;
   const partial = sync?.partial ?? null;
   const relation = isMainView ? botModelRelation({ mainThreadId: bot.mainThreadId, mainThread: shell, project }) : null;
+  const mainSelection = isMainView ? (shell?.modelSelection ?? null) : null;
+  // The main chat already moved to the requested model; an old warning would claim it is still behind.
+  const convergedPartial = Boolean(isMainView && partial && shell !== undefined && mainSelection !== null && modelSelectionsEqual(mainSelection, partial.requested));
+  const activePartial = convergedPartial ? null : partial;
+  const showRows = separate || relation === "divergent" || !!activePartial;
   useEffect(() => { setSeparate(false); }, [bot.slug]);
   useEffect(() => {
-    if (isMainView && (relation === "divergent" || partial)) setSeparate(true);
-  }, [isMainView, relation, partial]);
+    if (isMainView && (relation === "divergent" || activePartial)) setSeparate(true);
+  }, [isMainView, relation, activePartial]);
+  useEffect(() => {
+    if (convergedPartial) dismissBotModelSync(bot.slug);
+  }, [convergedPartial, bot.slug]);
   useLayoutEffect(() => {
-    if (!isMainView || partial || relation !== "aligned" || !separate || !focusUseOneRef.current) return;
+    if (!isMainView || activePartial || relation !== "aligned" || !separate || !focusUseOneRef.current) return;
     focusUseOneRef.current = false;
     useOneRef.current?.focus();
-  }, [isMainView, partial, relation, separate]);
+  }, [isMainView, activePartial, relation, separate]);
+  useLayoutEffect(() => {
+    if (!isMainView || !showRows || !focusMainTriggerRef.current) return;
+    focusMainTriggerRef.current = false;
+    mainTriggerRef.current?.focus();
+  }, [isMainView, showRows]);
+  useLayoutEffect(() => {
+    if (!isMainView || showRows || relation !== "aligned" || activePartial || !focusSingleTriggerRef.current) return;
+    focusSingleTriggerRef.current = false;
+    singleTriggerRef.current?.focus();
+  }, [isMainView, showRows, relation, activePartial]);
   const notSet = t("bots.details.modelNotSet");
   const triggerClass = "min-h-11 w-full min-w-0 rounded-xl bg-elevated px-3 py-1.5 hover:bg-hover disabled:opacity-50";
 
@@ -188,14 +206,13 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
         <div className="text-[13px] font-medium">{t("bots.details.thisThread")}</div>
         <p className="text-[12px] text-muted">{t("bots.details.thisThreadHelp")}</p>
         {fallbackSelection && <p className="text-[12px] text-muted">{t("bots.details.thisThreadUsingDefault")}</p>}
-        <ModelPicker threadId={key} environmentId={environmentId} value={value} onChange={changeThread} disabled={busy}
+        <ModelPicker threadId={key} environmentId={environmentId} value={value} onChange={changeThread}
           ariaLabel={`${t("bots.details.thisThread")}: ${fullModelLabel(value, providers, t("modelPicker.chooseModel"))}`}
           title={t("bots.details.thisThread")} triggerClassName={`mt-2 ${triggerClass}`} />
       </div>
     </DetailsSection></div>;
   }
 
-  const mainSelection = shell?.modelSelection ?? null;
   const defaultSelection = project?.defaultModelSelection ?? null;
   const changeAll = (selection: ModelSelection) => void report(setBotModel(bot.slug, selection));
   const changeDefault = (selection: ModelSelection) => { setSeparate(true); void report(setBotDefaultModel(bot.slug, selection)); };
@@ -234,7 +251,7 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
     </DetailsSection></div>;
   }
 
-  if (relation === "loading" && !separate && !partial) {
+  if (relation === "loading" && !separate && !activePartial) {
     const value = chatModelFrom(bot, shell, project);
     return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}>
       <div className="min-w-0 rounded-2xl bg-card px-3.5 py-3">
@@ -245,25 +262,29 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
     </DetailsSection></div>;
   }
 
-  const showRows = separate || relation === "divergent" || !!partial;
   if (!showRows) {
     const value = defaultSelection ?? mainSelection;
     return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}>
       <div className="min-w-0 rounded-2xl bg-card px-3.5 py-3">
-        <ModelPicker threadId={main} environmentId={environmentId} value={value} onChange={changeAll} disabled={busy}
+        <ModelPicker threadId={main} environmentId={environmentId} value={value} onChange={changeAll} disabled={busy} triggerRef={singleTriggerRef}
           ariaLabel={`${t("bots.details.modelTitle")}: ${fullModelLabel(value, providers, notSet)}`}
           title={t("modelPicker.modelAndEffortAria")} triggerClassName={triggerClass} />
         <p className="mt-2 text-[12px] text-muted">{t("bots.details.modelSharedHelp")}</p>
-        <button type="button" disabled={busy} onClick={() => setSeparate(true)} className="-mx-2 mt-0.5 min-h-11 rounded-xl px-2 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.setSeparately")}</button>
+        <button type="button" disabled={busy} onClick={() => { focusMainTriggerRef.current = true; setSeparate(true); }} className="-mx-2 mt-0.5 min-h-11 rounded-xl px-2 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.setSeparately")}</button>
       </div>
     </DetailsSection></div>;
   }
 
   const onlyOptionsDiffer = relation === "divergent" && sameModelIdentity(mainSelection, defaultSelection) && !modelSelectionsEqual(mainSelection, defaultSelection);
-  const partialOnlyOptions = Boolean(partial && sameModelIdentity(partial.savedProject, mainSelection) && !modelSelectionsEqual(partial.savedProject, mainSelection));
-  const savedText = partial ? modelWithDetail(partial.savedProject, providers, partialOnlyOptions) : "";
-  const currentText = partial ? (mainSelection ? modelWithDetail(mainSelection, providers, partialOnlyOptions) : notSet) : "";
-  const retrying = Boolean(partial && sync?.busy && sync.target === "mainThread");
+  const partialOnlyOptions = Boolean(activePartial && sameModelIdentity(activePartial.savedProject, mainSelection) && !modelSelectionsEqual(activePartial.savedProject, mainSelection));
+  const savedText = activePartial ? modelWithDetail(activePartial.savedProject, providers, partialOnlyOptions) : "";
+  const currentText = activePartial ? (mainSelection ? modelWithDetail(mainSelection, providers, partialOnlyOptions) : notSet) : "";
+  const partialText = !activePartial ? "" : activePartial.uncertain
+    ? t("bots.details.modelPartialUncertainText", { saved: savedText })
+    : mainSelection === null
+      ? t("bots.details.modelPartialNoCurrentText", { saved: savedText })
+      : t("bots.details.modelPartialText", { saved: savedText, current: currentText });
+  const retrying = Boolean(activePartial && sync?.busy && sync.retrying === true);
   const mainDetail = onlyOptionsDiffer ? optionDetail(mainSelection!, providers) : "";
   const defaultDetail = onlyOptionsDiffer && defaultSelection ? optionDetail(defaultSelection, providers) : "";
   return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}>
@@ -274,7 +295,7 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
             <span className="text-[13px] font-medium">{t("bots.details.mainThread")}</span>
             {mainDetail && <span className="text-[12px] text-muted">{mainDetail}</span>}
           </div>
-          <ModelPicker threadId={main} environmentId={environmentId} value={mainSelection} onChange={changeMain} disabled={busy}
+          <ModelPicker threadId={main} environmentId={environmentId} value={mainSelection} onChange={changeMain} disabled={busy} triggerRef={mainTriggerRef}
             ariaLabel={`${t("bots.details.mainThread")}: ${fullModelLabel(mainSelection, providers, notSet)}`}
             title={t("bots.details.mainThread")} triggerClassName={`mt-1.5 ${triggerClass}`} />
         </div>
@@ -289,18 +310,18 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
             title={t("bots.details.newThreads")} triggerClassName={`mt-1.5 ${triggerClass}`} />
         </div>
       </div>
-      {partial && (
+      {activePartial && (
         <div role={retrying ? "status" : "alert"} aria-live={retrying ? "polite" : undefined} className="mt-3 min-w-0 rounded-xl border border-line bg-elevated px-3 py-2.5">
           <p className="text-[13px] font-medium">{t("bots.details.modelPartialTitle")}</p>
-          <p className="mt-1 break-words text-[12.5px] text-muted">{t("bots.details.modelPartialText", { saved: savedText, current: currentText })}</p>
-          {partial.error && <p className="mt-1 break-words text-[12px] text-muted">{partial.error}</p>}
+          <p className="mt-1 break-words text-[12.5px] text-muted">{partialText}</p>
+          {activePartial.error && <p className="mt-1 break-words text-[12px] text-muted">{activePartial.error}</p>}
           <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
             <button type="button" disabled={busy} onClick={() => void retryMain()} className="min-h-11 rounded-full bg-pill px-3.5 text-[12.5px] font-medium text-pill-fg disabled:opacity-50">{retrying ? t("bots.details.retryingMainThread") : t("bots.details.retryMainThread")}</button>
             <button type="button" disabled={busy} onClick={() => dismissBotModelSync(bot.slug)} className="min-h-11 rounded-full px-3 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.dismissModelNotice")}</button>
           </div>
         </div>
       )}
-      {!partial && relation === "divergent" && (
+      {!activePartial && relation === "divergent" && (
         <div className="mt-3 min-w-0">
           <p className="break-words text-[12.5px] text-muted">{t("bots.details.modelDivergentNote")}</p>
           {mainSelection && (
@@ -308,9 +329,9 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
           )}
         </div>
       )}
-      {!partial && separate && relation === "aligned" && (
+      {!activePartial && separate && relation === "aligned" && (
         <div className="mt-3 min-w-0">
-          <button ref={useOneRef} type="button" disabled={busy} onClick={() => setSeparate(false)} className="-mx-2 min-h-11 rounded-xl px-2 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.useOneModelForBoth")}</button>
+          <button ref={useOneRef} type="button" disabled={busy} onClick={() => { focusSingleTriggerRef.current = true; setSeparate(false); }} className="-mx-2 min-h-11 rounded-xl px-2 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.useOneModelForBoth")}</button>
         </div>
       )}
     </div>
