@@ -1,5 +1,5 @@
 import type { CloudTranscription, CloudTranscriptionPatch } from "./cloudSpeech";
-import type { AdoptableProject, Bot, GithubFeedbackMode, Machine, Settings, ThreadMeta, ThreadPreview } from "./types";
+import type { AdoptableProject, Bot, GithubFeedbackMode, Machine, ModelSelection, Settings, ThreadMeta, ThreadPreview } from "./types";
 import type { FeedbackClientContext, FeedbackRuntimeContext } from "../../../shared/feedback-context.mts";
 
 type Session = { authenticated: boolean; passwordRequired: boolean; accessLogin: boolean };
@@ -29,8 +29,27 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers: init.body ? { "content-type": "application/json", ...(init.headers ?? {}) } : init.headers,
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(body.error ?? `HTTP ${res.status}`), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(body.error ?? `HTTP ${res.status}`), {
+    status: res.status,
+    ...(typeof body.code === "string" ? { code: body.code } : {}),
+    ...(typeof body.targetEnvironmentId === "string" ? { targetEnvironmentId: body.targetEnvironmentId } : {}),
+    ...(typeof body.targetLabel === "string" ? { targetLabel: body.targetLabel } : {}),
+  });
   return body as T;
+}
+
+export type FailoverModelSelectionError = Error & {
+  status?: number;
+  code: "MODEL_SELECTION_REQUIRED" | "MODEL_UNAVAILABLE_ON_TARGET";
+  targetEnvironmentId?: string;
+  targetLabel?: string;
+};
+
+/** True when failover needs an explicit model choice that is available on the target machine. */
+export function isFailoverModelSelectionError(error: unknown): error is FailoverModelSelectionError {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  return code === "MODEL_SELECTION_REQUIRED" || code === "MODEL_UNAVAILABLE_ON_TARGET";
 }
 
 /** How this Threebot instance was installed. */
@@ -319,7 +338,7 @@ export const api = {
     req("/api/handoff/cancel", { method: "POST", body: JSON.stringify(input) }),
   handoffAdopt: (input: { environmentId?: string; threadId: string }) =>
     req("/api/handoff/adopt", { method: "POST", body: JSON.stringify(input) }),
-  failoverBot: (slug: string, input: { targetEnvironmentId?: string; userMessage?: string } = {}) =>
+  failoverBot: (slug: string, input: { targetEnvironmentId?: string; userMessage?: string; modelSelection?: ModelSelection } = {}) =>
     req<{ bot: Bot; threadId: string; projectId: string; target: { environmentId: string; label: string } }>(`/api/bots/${encodeURIComponent(slug)}/failover`, { method: "POST", body: JSON.stringify(input) }),
   snapshotBot: (slug: string) =>
     req<{ ok: boolean; bytes?: number; reason?: string }>(`/api/bots/${encodeURIComponent(slug)}/snapshot`, { method: "POST", body: "{}" }),

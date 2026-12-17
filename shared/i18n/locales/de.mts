@@ -612,6 +612,7 @@ export const catalog: MessageCatalog = {
   "chat.failover.continueOn": "Auf {target} weitermachen",
   "chat.failover.activeOn": "{bot} ist jetzt auf {target} aktiv",
   "chat.failover.error": "Konnte nicht auf einem anderen Rechner weitermachen",
+  "chat.failover.chooseModelOnTarget": "Wähle ein verfügbares Modell auf {machine}, um mit {bot} fortzufahren.",
   "chat.offline.notOnDeviceTitle": "Noch nicht auf diesem Gerät",
   "chat.offline.notOnDeviceBody": "Wird geladen, sobald das Gateway wieder erreichbar ist.",
   "chat.library.search": "Bibliothek durchsuchen",

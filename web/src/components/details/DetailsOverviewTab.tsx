@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowRightLeft, ChevronRight, Clock, Folder, Sparkles } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, isFailoverModelSelectionError } from "../../lib/api";
 import { ModelPicker, modelDisplayName } from "../ModelPicker";
 import { CodingWorkRows } from "../MachinesPane";
 import { BotExportDialog } from "../BotArchive";
@@ -318,11 +318,12 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
 }
 
 /** Which machine hosts this Bot right now, plus native T3 ThreadHandoff ("Move to machine…"). */
-function BotMachineSection({ bot }: { bot: Bot }) {
+export function BotMachineSection({ bot }: { bot: Bot }) {
   const t = useT();
   const machines = useApp((s) => s.machines);
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
+  const [modelChoice, setModelChoice] = useState<{ environmentId: string; label: string; chosen: ModelSelection | null; error: string | null } | null>(null);
   if (!machines || machines.length < 2) return null;
   const activeId = bot.activeEnvironmentId ?? bot.environmentId ?? "local";
   const current = machines.find((m) => m.environmentId === activeId || (activeId === "local" && m.local));
@@ -345,15 +346,28 @@ function BotMachineSection({ bot }: { bot: Bot }) {
     }
   };
 
-  const failover = async () => {
-    const dest = target || others.find((m) => m.route === "local" || m.route === "direct")?.environmentId;
+  const failover = async (modelSelection?: ModelSelection) => {
+    const dest = modelChoice?.environmentId ?? (target || others.find((m) => m.route === "local" || m.route === "direct")?.environmentId);
+    if (!dest) return;
     setBusy(true);
     try {
-      const res = await api.failoverBot(bot.slug, dest ? { targetEnvironmentId: dest } : {});
+      const res = await api.failoverBot(bot.slug, { targetEnvironmentId: dest, ...(modelSelection ? { modelSelection } : {}) });
+      setModelChoice(null);
       toast(t("chat.failover.activeOn", { bot: bot.name, target: res.target.label }));
       await refreshBots();
     } catch (error) {
-      toast(error instanceof Error ? error.message : t("bots.details.failoverError"));
+      if (isFailoverModelSelectionError(error)) {
+        const environmentId = error.targetEnvironmentId ?? dest;
+        const label = error.targetLabel ?? others.find((m) => m.environmentId === environmentId)?.label ?? environmentId;
+        setModelChoice((previous) => ({
+          environmentId,
+          label,
+          chosen: modelSelection ?? previous?.chosen ?? null,
+          error: error.code === "MODEL_UNAVAILABLE_ON_TARGET" ? error.message : null,
+        }));
+      } else {
+        toast(error instanceof Error ? error.message : t("bots.details.failoverError"));
+      }
     } finally {
       setBusy(false);
     }
@@ -372,7 +386,7 @@ function BotMachineSection({ bot }: { bot: Bot }) {
             {others.map((m) => <option key={m.environmentId} value={m.environmentId}>{m.label}</option>)}
           </select>
           {offline ? (
-            <Pill variant="soft" disabled={busy} onClick={() => void failover()}>
+            <Pill variant="soft" className="min-h-11" disabled={busy} onClick={() => void failover()}>
               {busy ? t("bots.details.continuing") : t("bots.details.continueHere")}
             </Pill>
           ) : (
@@ -380,6 +394,29 @@ function BotMachineSection({ bot }: { bot: Bot }) {
               <ArrowRightLeft size={13} /> {busy ? t("bots.details.moving") : t("common.move")}
             </Pill>
           )}
+        </div>
+      )}
+      {modelChoice && (
+        <div role="status" className="mt-3 flex min-w-0 flex-col gap-2 border-t border-line pt-3">
+          <p className="text-[12.5px] text-muted">{t("chat.failover.chooseModelOnTarget", { machine: modelChoice.label, bot: bot.name })}</p>
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <ModelPicker
+              environmentId={modelChoice.environmentId}
+              value={modelChoice.chosen}
+              onChange={(selection) => setModelChoice((previous) => previous ? { ...previous, chosen: selection, error: null } : previous)}
+              title={t("modelPicker.title")}
+              triggerClassName="min-h-11 min-w-0 max-w-full rounded-2xl bg-card px-3 py-1.5 hover:bg-[var(--bg-hover)]"
+            />
+            <div className="flex flex-wrap gap-2">
+              <button type="button" disabled={busy || !modelChoice.chosen} onClick={() => void failover(modelChoice.chosen ?? undefined)} className="min-h-11 rounded-full bg-pill px-3.5 text-[12.5px] font-medium text-pill-fg disabled:opacity-50">
+                {busy ? t("bots.details.continuing") : t("common.continue")}
+              </button>
+              <button type="button" disabled={busy} onClick={() => setModelChoice(null)} className="min-h-11 rounded-full bg-elevated px-3.5 text-[12.5px] font-medium disabled:opacity-50">
+                {t("common.cancel")}
+              </button>
+            </div>
+          </div>
+          {modelChoice.error && <p role="alert" className="text-[12.5px] text-danger">{modelChoice.error}</p>}
         </div>
       )}
     </div>

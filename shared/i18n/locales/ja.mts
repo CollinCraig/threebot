@@ -612,6 +612,7 @@ export const catalog: MessageCatalog = {
   "chat.failover.continueOn": "{target} で続行",
   "chat.failover.activeOn": "{bot} は現在 {target} で稼働しています",
   "chat.failover.error": "別のマシンで続行できませんでした",
+  "chat.failover.chooseModelOnTarget": "{machine} で利用可能なモデルを選んで {bot} との会話を続けてください。",
   "chat.offline.notOnDeviceTitle": "まだこのデバイスに保存されていません",
   "chat.offline.notOnDeviceBody": "ゲートウェイに接続できると自動的に読み込まれます。",
   "chat.library.search": "ライブラリを検索",

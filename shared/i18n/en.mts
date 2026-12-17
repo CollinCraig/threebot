@@ -612,6 +612,7 @@ export const en = {
   "chat.failover.continueOn": "Continue on {target}",
   "chat.failover.activeOn": "{bot} is now active on {target}",
   "chat.failover.error": "Couldn't continue on another machine",
+  "chat.failover.chooseModelOnTarget": "Choose an available model on {machine} to continue {bot}.",
   "chat.offline.notOnDeviceTitle": "Not on this device yet",
   "chat.offline.notOnDeviceBody": "It will load when the gateway is reachable.",
   "chat.library.search": "Search library",

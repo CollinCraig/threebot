@@ -1,15 +1,19 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { api, isFailoverModelSelectionError } from "../lib/api";
 import { findOnlinePeerNode, switchToNodeUrl, type KnownNode } from "../lib/nodeFailover";
 import { refreshBots, toast, useApp, type ThreadData } from "../store";
-import type { Bot } from "../lib/types";
+import type { Bot, ModelSelection } from "../lib/types";
+import { useT } from "../i18n";
+import { ModelPicker } from "./ModelPicker";
 import { Spinner } from "./ui";
 // Loads on first use: most chats never had a failover, so it stays out of the core shell.
 const ModelFailoverNotice = lazy(() => import("./ModelFailoverNotice").then((module) => ({ default: module.ModelFailoverNotice })));
 
 export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bot; threadId: string | null; data: ThreadData | undefined; isChild: boolean; offline: boolean }) {
+  const t = useT();
   const machines = useApp((s) => s.machines);
   const [failoverBusy, setFailoverBusy] = useState(false);
+  const [modelChoice, setModelChoice] = useState<{ environmentId: string; label: string; chosen: ModelSelection | null; error: string | null } | null>(null);
   const [peerNode, setPeerNode] = useState<KnownNode | null>(null);
   useEffect(() => {
     if (!offline) { setPeerNode(null); return; }
@@ -22,15 +26,29 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
   const failoverCandidate = !bot.adopted && activeMachine && activeMachine.status !== "online"
     ? machines?.find((m) => m.status === "online" && (m.route === "local" || m.route === "direct") && m.environmentId !== activeMachine.environmentId)
     : undefined;
-  const runFailover = async () => {
+  useEffect(() => { setModelChoice(null); }, [bot.slug, activeEnvId, failoverCandidate?.environmentId]);
+  const runFailover = async (modelSelection?: ModelSelection) => {
     if (!failoverCandidate || failoverBusy) return;
+    const targetEnvironmentId = modelChoice?.environmentId ?? failoverCandidate.environmentId;
     setFailoverBusy(true);
     try {
-      const res = await api.failoverBot(bot.slug, { targetEnvironmentId: failoverCandidate.environmentId });
-      toast(`${bot.name} is now active on ${res.target.label}`);
+      const res = await api.failoverBot(bot.slug, { targetEnvironmentId, ...(modelSelection ? { modelSelection } : {}) });
+      setModelChoice(null);
+      toast(t("chat.failover.activeOn", { bot: bot.name, target: res.target.label }));
       await refreshBots();
     } catch (e) {
-      toast(e instanceof Error ? e.message : "Couldn't continue on another machine");
+      if (isFailoverModelSelectionError(e)) {
+        const environmentId = e.targetEnvironmentId ?? targetEnvironmentId;
+        const label = e.targetLabel ?? machines?.find((m) => m.environmentId === environmentId)?.label ?? failoverCandidate.label;
+        setModelChoice((previous) => ({
+          environmentId,
+          label,
+          chosen: modelSelection ?? previous?.chosen ?? null,
+          error: e.code === "MODEL_UNAVAILABLE_ON_TARGET" ? e.message : null,
+        }));
+      } else {
+        toast(e instanceof Error ? e.message : t("chat.failover.error"));
+      }
     } finally {
       setFailoverBusy(false);
     }
@@ -44,11 +62,36 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
       </div>
     )}
     {!offline && !isChild && failoverCandidate && activeMachine && (
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px]">
-        <span className="text-muted"><strong className="text-fg">{activeMachine.label}</strong> is {activeMachine.status === "asleep" ? "asleep" : "offline"}. Continue talking to {bot.name} on <strong className="text-fg">{failoverCandidate.label}</strong>?</span>
-        <button type="button" disabled={failoverBusy} onClick={() => void runFailover()} className="rounded-full bg-pill px-3 py-1 text-[12.5px] font-medium text-pill-fg disabled:opacity-50">
-          {failoverBusy ? "Starting…" : `Continue on ${failoverCandidate.label}`}
-        </button>
+      <div className="mb-3 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-muted"><strong className="text-fg">{activeMachine.label}</strong> is {activeMachine.status === "asleep" ? "asleep" : "offline"}. Continue talking to {bot.name} on <strong className="text-fg">{failoverCandidate.label}</strong>?</span>
+          <button type="button" disabled={failoverBusy} onClick={() => void runFailover()} className="min-h-11 rounded-full bg-pill px-3.5 text-[12.5px] font-medium text-pill-fg disabled:opacity-50">
+            {failoverBusy ? "Starting…" : `Continue on ${failoverCandidate.label}`}
+          </button>
+        </div>
+        {modelChoice && (
+          <div role="status" className="mt-2.5 flex min-w-0 flex-col gap-2 border-t border-line pt-2.5">
+            <p className="text-[12.5px] text-muted">{t("chat.failover.chooseModelOnTarget", { machine: modelChoice.label, bot: bot.name })}</p>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <ModelPicker
+                environmentId={modelChoice.environmentId}
+                value={modelChoice.chosen}
+                onChange={(selection) => setModelChoice((previous) => previous ? { ...previous, chosen: selection, error: null } : previous)}
+                title={t("modelPicker.title")}
+                triggerClassName="min-h-11 min-w-0 max-w-full rounded-2xl bg-card px-3 py-1.5 hover:bg-[var(--bg-hover)]"
+              />
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={failoverBusy || !modelChoice.chosen} onClick={() => void runFailover(modelChoice.chosen ?? undefined)} className="min-h-11 rounded-full bg-pill px-3.5 text-[12.5px] font-medium text-pill-fg disabled:opacity-50">
+                  {failoverBusy ? t("bots.details.continuing") : t("common.continue")}
+                </button>
+                <button type="button" disabled={failoverBusy} onClick={() => setModelChoice(null)} className="min-h-11 rounded-full bg-elevated px-3.5 text-[12.5px] font-medium disabled:opacity-50">
+                  {t("common.cancel")}
+                </button>
+              </div>
+            </div>
+            {modelChoice.error && <p role="alert" className="text-[12.5px] text-danger">{modelChoice.error}</p>}
+          </div>
+        )}
       </div>
     )}
     {!data?.loaded && threadId && (data?.copyChecked && offline ? (

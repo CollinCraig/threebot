@@ -612,6 +612,7 @@ export const catalog: MessageCatalog = {
   "chat.failover.continueOn": "在 {target} 上继续",
   "chat.failover.activeOn": "{bot} 现已在 {target} 上运行",
   "chat.failover.error": "无法切换到另一台机器继续",
+  "chat.failover.chooseModelOnTarget": "选择 {machine} 上可用的模型以继续 {bot}。",
   "chat.offline.notOnDeviceTitle": "此设备尚未缓存该内容",
   "chat.offline.notOnDeviceBody": "待网关恢复连接后将自动加载。",
   "chat.library.search": "搜索资料库",
