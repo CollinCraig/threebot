@@ -119,7 +119,9 @@ test('gateway budgets AGENTS.md on save and warns without logging owner rules', 
   assert.equal(refused.status, 400);
   assert.match(refused.body.message, /safety rules past the first 24 KB of AGENTS\.md/u);
   assert.ok((await readFile(agents, 'utf8')).startsWith(`${rules}\n\n`));
-  const long = `${'無'.repeat(6_000)}\nprivate-rule-marker`;
+  // Long enough that the owner's text and the managed block alone pass Codex's 32 KB (the memory snapshot is
+  // trimmed first), yet short enough to keep the safety rules within the first 24 KB.
+  const long = `${'無'.repeat(7_300)}\nprivate-rule-marker`;
   const saved = await app.request('/api/instructions', 'PUT', { slug: 'alpha', text: long, expectedRevision: fitted.body.revision });
   assert.equal(saved.status, 200);
   const warned = (await app.request(route)).body;
