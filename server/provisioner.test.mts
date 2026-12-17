@@ -3,6 +3,9 @@ import { test } from "node:test";
 import { deliverBrief, launchMain, MAIN_GONE_AFTER_MS, owesBrief, seedInstructions } from "./provisioner.mts";
 import type { Bot } from "./main-bot.mts";
 
+const TEST_MODEL = { instanceId: "fixture", model: "fixture-model" };
+const DEFAULT_PROVIDERS = [{ instanceId: "fixture", enabled: true, status: "ready", models: [{ slug: "fixture-model", isDefault: true }] }];
+
 const bot = (extra: Partial<Bot> = {}) => ({
   slug: "helper",
   workspaceRoot: "/tmp/helper",
@@ -89,9 +92,9 @@ test("interrupted saves replay the same launch and brief command", async () => {
     current = { ...current, ...patch };
   };
 
-  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /interrupted main save/u);
+  await assert.rejects(launchMain(client, current, {}, TEST_MODEL, saveBot), /interrupted main save/u);
   const reservedThread = (current.provisioningMain as { threadId: string }).threadId;
-  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /interrupted brief save/u);
+  await assert.rejects(launchMain(client, current, {}, TEST_MODEL, saveBot), /interrupted brief save/u);
   assert.equal(current.mainThreadId, reservedThread);
   await deliverBrief(client, current, saveBot);
 
@@ -127,16 +130,16 @@ test("only a replayed refusal or thread conflict drops the saved command id", as
   // A dropped connection (no cause) and a T3 error that can follow a commit both keep the id.
   for (const error of [new Error("socket closed"), t3Error("OrchestratorDispatchError")]) {
     failures.push(error);
-    await assert.rejects(launchMain(client, current, {}, undefined, saveBot));
+    await assert.rejects(launchMain(client, current, {}, TEST_MODEL, saveBot));
     assert.ok(current.provisioningMain);
   }
   assert.equal(new Set(ids.map(({ commandId }) => commandId)).size, 1);
 
   // A replayed refusal drops it, so the next attempt is a fresh command.
   failures.push(t3Error("OrchestratorCommandPreviouslyRejectedError"));
-  await assert.rejects(launchMain(client, current, {}, undefined, saveBot));
+  await assert.rejects(launchMain(client, current, {}, TEST_MODEL, saveBot));
   assert.equal(current.provisioningMain, null);
-  await launchMain(client, current, {}, undefined, saveBot);
+  await launchMain(client, current, {}, TEST_MODEL, saveBot);
   assert.equal(new Set(ids.map(({ commandId }) => commandId)).size, 2);
 
   // Same for a brief, and one saved for thread A is not reused on thread B.
@@ -166,7 +169,7 @@ test("the brief is reserved in the same save that records the main thread", asyn
   const client = { call: async () => {}, dispatch: async () => { throw new Error("socket closed"); } } as any;
   const saves: any[] = [];
   const saveBot = async (_slug: string, patch: any) => { saves.push(patch); current = { ...current, ...patch }; };
-  await assert.rejects(launchMain(client, current, {}, undefined, saveBot), /socket closed/u);
+  await assert.rejects(launchMain(client, current, {}, TEST_MODEL, saveBot), /socket closed/u);
   const recorded = saves.find((patch) => patch.mainThreadId);
   assert.deepEqual(recorded.provisioningBrief, { threadId: recorded.mainThreadId, text: "First task", commandId: recorded.provisioningBrief.commandId });
   assert.equal(owesBrief(current), true, "a brief whose dispatch never answered is still owed");
@@ -177,7 +180,7 @@ test("a reservation with the wrong shape is replaced", async () => {
   const calls: any[] = [];
   const client = { call: async (_tag: string, payload: any) => { calls.push(payload); } } as any;
   const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
-  await launchMain(client, current, {}, undefined, saveBot);
+  await launchMain(client, current, {}, TEST_MODEL, saveBot);
   assert.notEqual(calls[0].commandId, "old");
   assert.equal(current.mainThreadId, calls[0].threadId);
 });
@@ -224,20 +227,20 @@ test("a main thread deleted after T3 accepted its launch and the local save fail
     current = { ...current, ...patch };
   };
   // T3 accepts the launch; the local save that records it fails.
-  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 0), /disk busy/u);
+  await assert.rejects(launchMain(t3.client, current, {}, TEST_MODEL, saveBot, () => 0), /disk busy/u);
   const first = current.provisioningMain as { threadId: string; commandId: string };
   assert.ok(first && !current.mainThreadId);
   // Someone deletes that thread in T3 before the next tick; every replay now fails.
   t3.remove(first.threadId);
-  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 5_000), /Project identity changed/u);
+  await assert.rejects(launchMain(t3.client, current, {}, TEST_MODEL, saveBot, () => 5_000), /Project identity changed/u);
   assert.equal((current.provisioningMain as any).commandId, first.commandId, "one answer is not enough: a launch still running looks the same");
   assert.equal((current.provisioningMain as any).goneSince, 5_000);
-  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 5_000 + MAIN_GONE_AFTER_MS - 1));
+  await assert.rejects(launchMain(t3.client, current, {}, TEST_MODEL, saveBot, () => 5_000 + MAIN_GONE_AFTER_MS - 1));
   assert.equal((current.provisioningMain as any).commandId, first.commandId);
   // Still gone a minute later: the IDs are dropped, and the next tick launches a new main thread.
-  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 5_000 + MAIN_GONE_AFTER_MS));
+  await assert.rejects(launchMain(t3.client, current, {}, TEST_MODEL, saveBot, () => 5_000 + MAIN_GONE_AFTER_MS));
   assert.equal(current.provisioningMain, null);
-  await launchMain(t3.client, current, {}, undefined, saveBot, () => 5_000 + MAIN_GONE_AFTER_MS + 5_000);
+  await launchMain(t3.client, current, {}, TEST_MODEL, saveBot, () => 5_000 + MAIN_GONE_AFTER_MS + 5_000);
   assert.ok(current.mainThreadId && current.mainThreadId !== first.threadId);
   assert.deepEqual([...t3.live], [current.mainThreadId], "exactly one live main thread");
   assert.equal(current.brief, null, "the brief went to the new thread");
@@ -250,12 +253,12 @@ test("a failed launch whose thread T3 can read keeps its IDs however long it fai
     if (patch.mainThreadId) throw new Error("disk busy");
     current = { ...current, ...patch };
   };
-  await assert.rejects(launchMain(t3.client, current, {}, undefined, saveBot, () => 0));
+  await assert.rejects(launchMain(t3.client, current, {}, TEST_MODEL, saveBot, () => 0));
   const first = current.provisioningMain as { commandId: string };
   // A launch that committed but failed to read back: the thread is live, so a new launch would be a second main thread.
   const failing = { ...t3.client, call: async (tag: string, payload: any) => tag === "orchestration.launchThread" ? Promise.reject(launchGone()) : t3.client.call(tag, payload) };
   for (const now of [5_000, 5_000 + MAIN_GONE_AFTER_MS, 10 * MAIN_GONE_AFTER_MS]) {
-    await assert.rejects(launchMain(failing, current, {}, undefined, saveBot, () => now));
+    await assert.rejects(launchMain(failing, current, {}, TEST_MODEL, saveBot, () => now));
     assert.deepEqual(current.provisioningMain, first);
   }
 });
@@ -266,7 +269,7 @@ test("a thread check that times out after a failed launch ends the tick and keep
   let current = bot({ projectId: "project-1" });
   const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
   const stalled = { ...t3.client, call: async (tag: string) => Promise.reject(tag === "orchestration.launchThread" ? new Error("socket closed") : new T3TimeoutError("no answer")) };
-  await assert.rejects(launchMain(stalled, current, {}, undefined, saveBot), { name: "T3TimeoutError" });
+  await assert.rejects(launchMain(stalled, current, {}, TEST_MODEL, saveBot), { name: "T3TimeoutError" });
   assert.ok(current.provisioningMain, "the IDs stay reserved for the replay");
 });
 
@@ -275,11 +278,11 @@ test("a thread that shows up after T3 first missed it keeps its IDs", async () =
   const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
   // The launch is still running in T3, so its thread is not there yet, and a reading error proves nothing.
   const failing = (read: () => Promise<unknown>) => ({ call: async (tag: string) => tag === "orchestration.launchThread" ? Promise.reject(new Error("socket closed")) : read() }) as any;
-  await assert.rejects(launchMain(failing(() => Promise.reject(projectionNotFound("T"))), current, {}, undefined, saveBot, () => 0));
+  await assert.rejects(launchMain(failing(() => Promise.reject(projectionNotFound("T"))), current, {}, TEST_MODEL, saveBot, () => 0));
   assert.equal((current.provisioningMain as any).goneSince, 0);
-  await assert.rejects(launchMain(failing(() => Promise.reject(new Error("socket closed"))), current, {}, undefined, saveBot, () => MAIN_GONE_AFTER_MS));
+  await assert.rejects(launchMain(failing(() => Promise.reject(new Error("socket closed"))), current, {}, TEST_MODEL, saveBot, () => MAIN_GONE_AFTER_MS));
   assert.equal((current.provisioningMain as any).commandId, "C", "an unreadable answer is not \"gone\"");
-  await assert.rejects(launchMain(failing(() => Promise.resolve({})), current, {}, undefined, saveBot, () => 2 * MAIN_GONE_AFTER_MS));
+  await assert.rejects(launchMain(failing(() => Promise.resolve({})), current, {}, TEST_MODEL, saveBot, () => 2 * MAIN_GONE_AFTER_MS));
   assert.deepEqual(current.provisioningMain, { projectId: "project-1", threadId: "T", commandId: "C" });
 });
 
@@ -293,18 +296,18 @@ test("the grace minute starts when T3 says the thread is gone, and a name in a m
     return read();
   } }) as any;
   const mentioned = Object.assign(new Error("x"), { cause: [{ _tag: "Fail", error: { _tag: "OrchestrationV2GetThreadProjectionError", message: "ProjectionStoreThreadNotFoundError" } }] });
-  await assert.rejects(launchMain(client(() => Promise.reject(mentioned)), current, {}, undefined, saveBot, () => time));
+  await assert.rejects(launchMain(client(() => Promise.reject(mentioned)), current, {}, TEST_MODEL, saveBot, () => time));
   assert.equal((current.provisioningMain as any).goneSince, undefined, "only an error class name counts");
-  await assert.rejects(launchMain(client(() => Promise.reject(projectionNotFound("T"))), current, {}, undefined, saveBot, () => time));
+  await assert.rejects(launchMain(client(() => Promise.reject(projectionNotFound("T"))), current, {}, TEST_MODEL, saveBot, () => time));
   assert.equal((current.provisioningMain as any).goneSince, 2 * MAIN_GONE_AFTER_MS);
 });
 
 // A stub T3: answers the HTTP routes and pings, and answers each RPC unless `hang` says to leave it unanswered.
-async function stubT3(hang: (tag: string, payload: any) => boolean) {
+async function stubT3(hang: (tag: string, payload: any) => boolean, options: { projects?: Array<{ id: string; workspaceRoot: string; title?: string; defaultModelSelection?: unknown }>; providers?: unknown[]; config?: unknown } = {}) {
   const { createServer } = await import("node:http");
   const { WebSocketServer } = await import("ws");
   const requests: { tag: string; payload: any }[] = [];
-  const projects: { id: string; workspaceRoot: string; title: string }[] = [];
+  const projects = [...(options.projects ?? [])] as Array<{ id: string; workspaceRoot: string; title?: string; defaultModelSelection?: unknown }>;
   let connections = 0;
   const http = createServer((req, res) => {
     res.setHeader("content-type", "application/json");
@@ -320,7 +323,12 @@ async function stubT3(hang: (tag: string, payload: any) => boolean) {
       if (msg._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
       if (msg._tag !== "Request") return;
       requests.push({ tag: msg.tag, payload: msg.payload });
-      if (msg.payload?.type === "project.create") projects.push({ id: msg.payload.projectId, workspaceRoot: msg.payload.workspaceRoot, title: msg.payload.title });
+      if (msg.payload?.type === "project.create") projects.push({ id: msg.payload.projectId, workspaceRoot: msg.payload.workspaceRoot, title: msg.payload.title, defaultModelSelection: msg.payload.defaultModelSelection });
+      if (msg.tag === "server.getConfig") {
+        const value = options.config !== undefined ? options.config : { providers: options.providers ?? DEFAULT_PROVIDERS };
+        ws.send(JSON.stringify({ _tag: "Exit", requestId: msg.id, exit: { _tag: "Success", value } }));
+        return;
+      }
       if (!hang(msg.tag, msg.payload)) ws.send(JSON.stringify({ _tag: "Exit", requestId: msg.id, exit: { _tag: "Success", value: {} } }));
     });
   });
@@ -428,4 +436,140 @@ test("a T3 restart is logged once, backs the ticks off, and recovers with one li
   clock += 5_000;
   await provisioner.poll();
   assert.equal(projectsAsked, 2);
+});
+
+test("provisioner isolates a Bot whose explicit model is not ready instead of substituting another provider", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { startProvisioner } = await import("./provisioner.mts");
+  const root = await mkdtemp(join(tmpdir(), "threebot-provisioner-"));
+  let bad = bot({ slug: "bad", workspaceRoot: join(root, "bad"), instructions: undefined, adopted: true, model: { instanceId: "claude", model: "claude-opus-5-5" } });
+  let good = bot({ slug: "good", workspaceRoot: join(root, "good"), instructions: undefined, adopted: true });
+  const errors: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  t.after(() => { console.error = originalError; });
+  const t3 = await stubT3(() => false, { providers: DEFAULT_PROVIDERS });
+  const provisioner = startProvisioner({
+    t3Url: t3.url, token: "x", intervalMs: 60_000,
+    listBots: async () => [bad, good],
+    saveBot: async (slug, patch) => {
+      if (slug === "bad") bad = { ...bad, ...patch } as Bot;
+      else good = { ...good, ...patch } as Bot;
+    },
+    getSettings: async () => ({}),
+  });
+  t.after(async () => { provisioner.stop(); await t3.close(); await rm(root, { recursive: true, force: true }); });
+  await provisioner.runNow();
+  assert.match(errors.join("\n"), /claude-opus-5-5 isn't available on this machine/);
+  assert.equal(t3.requests.some((r) => r.tag === "projects.mutate" && r.payload?.workspaceRoot === bad.workspaceRoot), false, "the unready Bot never gets a project");
+  assert.equal(bad.mainThreadId, undefined);
+  const launches = t3.requests.filter((r) => r.tag === "orchestration.launchThread");
+  assert.equal(launches.length, 1, "the healthy Bot still provisions in the same tick");
+  assert.equal(launches[0].payload.workspaceRoot, undefined);
+  assert.deepEqual(launches[0].payload.modelSelection, TEST_MODEL);
+  assert.ok(good.mainThreadId, "the healthy Bot launched");
+  assert.doesNotMatch(JSON.stringify(launches), /claude-opus-5-5/);
+});
+
+test("provisioner launches an existing project with its ready default model", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { startProvisioner } = await import("./provisioner.mts");
+  const root = await mkdtemp(join(tmpdir(), "threebot-provisioner-"));
+  const projectDefault = { instanceId: "fixture", model: "gpt-other" };
+  const providers = [{ instanceId: "fixture", enabled: true, status: "ready", models: [{ slug: "fixture-model", isDefault: true }, { slug: "gpt-other" }] }];
+  let current = bot({ workspaceRoot: root, instructions: undefined, adopted: true, projectId: "proj-1", mainThreadId: null });
+  const t3 = await stubT3(() => false, {
+    projects: [{ id: "proj-1", workspaceRoot: root, title: "Helper", defaultModelSelection: projectDefault }],
+    providers,
+  });
+  const provisioner = startProvisioner({
+    t3Url: t3.url, token: "x", intervalMs: 60_000,
+    listBots: async () => [current],
+    saveBot: async (_slug, patch) => { current = { ...current, ...patch } as Bot; },
+    getSettings: async () => ({ defaultModel: { instanceId: "fixture", model: "fixture-model" } }),
+  });
+  t.after(async () => { provisioner.stop(); await t3.close(); await rm(root, { recursive: true, force: true }); });
+  await provisioner.runNow();
+  const launch = t3.requests.find((r) => r.tag === "orchestration.launchThread");
+  assert.deepEqual(launch?.payload.modelSelection, projectDefault);
+  assert.equal(t3.requests.some((r) => r.tag === "projects.mutate" && r.payload?.type === "project.create"), false);
+  assert.ok(current.mainThreadId);
+});
+
+test("provisioner validates an existing projects default when creating the Bot record for it", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { startProvisioner } = await import("./provisioner.mts");
+  const root = await mkdtemp(join(tmpdir(), "threebot-provisioner-"));
+  const projectDefault = { instanceId: "fixture", model: "gpt-other" };
+  const providers = [{ instanceId: "fixture", enabled: true, status: "ready", models: [{ slug: "fixture-model", isDefault: true }, { slug: "gpt-other" }] }];
+  let current = bot({ workspaceRoot: root, instructions: undefined, adopted: true, projectId: null, mainThreadId: null });
+  const t3 = await stubT3(() => false, {
+    projects: [{ id: "proj-existing", workspaceRoot: root, title: "Helper", defaultModelSelection: projectDefault }],
+    providers,
+  });
+  const provisioner = startProvisioner({
+    t3Url: t3.url, token: "x", intervalMs: 60_000,
+    listBots: async () => [current],
+    saveBot: async (_slug, patch) => { current = { ...current, ...patch } as Bot; },
+    getSettings: async () => ({}),
+  });
+  t.after(async () => { provisioner.stop(); await t3.close(); await rm(root, { recursive: true, force: true }); });
+  await provisioner.runNow();
+  const launch = t3.requests.find((r) => r.tag === "orchestration.launchThread");
+  assert.equal(launch?.payload.projectId, "proj-existing");
+  assert.deepEqual(launch?.payload.modelSelection, projectDefault, "existing project default wins over pickReadyModel");
+  assert.equal(t3.requests.some((r) => r.tag === "projects.mutate" && r.payload?.type === "project.create"), false);
+});
+
+test("provisioner refuses to launch a Bot when no local model is ready and never uses a hardcoded model", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { startProvisioner } = await import("./provisioner.mts");
+  const root = await mkdtemp(join(tmpdir(), "threebot-provisioner-"));
+  let current = bot({ workspaceRoot: root, instructions: undefined, adopted: true });
+  const errors: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  t.after(() => { console.error = originalError; });
+  const t3 = await stubT3(() => false, { providers: [] });
+  const provisioner = startProvisioner({
+    t3Url: t3.url, token: "x", intervalMs: 60_000,
+    listBots: async () => [current],
+    saveBot: async (_slug, patch) => { current = { ...current, ...patch } as Bot; },
+    getSettings: async () => ({}),
+  });
+  t.after(async () => { provisioner.stop(); await t3.close(); await rm(root, { recursive: true, force: true }); });
+  await provisioner.runNow();
+  assert.match(errors.join("\n"), /No ready model is available on this machine/);
+  assert.equal(t3.requests.some((r) => r.tag === "orchestration.launchThread"), false);
+  assert.equal(t3.requests.some((r) => r.tag === "projects.mutate" && r.payload?.type === "project.create"), false);
+  assert.doesNotMatch(JSON.stringify(t3.requests), /claude-opus-5-5/);
+});
+
+test("provisioner keeps an explicit model on an old T3 that does not report providers", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { startProvisioner } = await import("./provisioner.mts");
+  const root = await mkdtemp(join(tmpdir(), "threebot-provisioner-"));
+  const explicit = { instanceId: "legacy", model: "legacy-model" };
+  let current = bot({ workspaceRoot: root, instructions: undefined, adopted: true, model: explicit });
+  const t3 = await stubT3(() => false, { config: {} });
+  const provisioner = startProvisioner({
+    t3Url: t3.url, token: "x", intervalMs: 60_000,
+    listBots: async () => [current],
+    saveBot: async (_slug, patch) => { current = { ...current, ...patch } as Bot; },
+    getSettings: async () => ({}),
+  });
+  t.after(async () => { provisioner.stop(); await t3.close(); await rm(root, { recursive: true, force: true }); });
+  await provisioner.runNow();
+  const launch = t3.requests.find((r) => r.tag === "orchestration.launchThread");
+  assert.deepEqual(launch?.payload.modelSelection, explicit);
 });

@@ -7,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import { isT3Timeout, T3Client } from "./t3rpc.mts";
 import { createThrottledLog, isTransientT3Error } from "./t3-transient.mts";
 import { syncBotProject } from "./bot-avatar.mts";
-import { pickReadyModel, type T3ProviderSummary } from "./t3-setup.mts";
+import { hasProviderReport, parseModelSelection, resolveTargetModel, targetModelError, type ModelSelection } from "./target-model.mts";
+import type { T3ProviderSummary } from "./t3-setup.mts";
 import type { Bot, BotPatch } from "./main-bot.mts";
 
 /** A project as T3's /api/projects lists it; only the fields used here. */
@@ -15,17 +16,49 @@ type T3Project = { id: string; workspaceRoot?: string; defaultModelSelection?: u
 /** The global settings the provisioner reads. */
 type ProvisionerSettings = { defaultModel?: unknown; autoReview?: boolean };
 
-const DEFAULT_MODEL = { instanceId: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "medium" }] };
-
-/** Pick a ready model from T3 when neither the Bot nor Threebot's settings name one yet. */
-async function resolveFallbackModel(c: T3Client): Promise<unknown> {
+/** Read T3's provider report once per tick; an old T3 that omits providers leaves the list unreported. */
+async function readLocalProviders(c: T3Client): Promise<readonly T3ProviderSummary[] | undefined> {
   try {
     const cfg = await c.call("server.getConfig", {}) as { providers?: T3ProviderSummary[] } | null;
-    return pickReadyModel(cfg?.providers) ?? DEFAULT_MODEL;
+    return hasProviderReport(cfg) ? cfg?.providers : undefined;
   } catch (error) {
     if (isT3Timeout(error)) throw error;
-    return DEFAULT_MODEL;
+    return undefined;
   }
+}
+
+/** Validate the Bot's explicit model, or pick from the project default, settings default and ready local providers. */
+function resolveBotModel({
+  bot,
+  projectDefault,
+  settingsDefault,
+  providers,
+  localId,
+}: {
+  bot: Bot;
+  projectDefault?: unknown;
+  settingsDefault?: unknown;
+  providers?: readonly T3ProviderSummary[];
+  localId?: string | null;
+}): ModelSelection {
+  const explicit = parseModelSelection(bot.model);
+  if (explicit) {
+    return resolveTargetModel({
+      requested: explicit,
+      providers,
+      allowReadyFallback: false,
+      targetEnvironmentId: localId ?? undefined,
+      targetLabel: "this machine",
+    });
+  }
+  return resolveTargetModel({
+    existingProjectDefault: projectDefault,
+    fallbackModel: settingsDefault,
+    providers,
+    allowReadyFallback: true,
+    targetEnvironmentId: localId ?? undefined,
+    targetLabel: "this machine",
+  });
 }
 
 export type SeedDeps = {
@@ -127,6 +160,14 @@ async function checkMainThread(c: T3Client, bot: Bot, operation: MainOperation, 
 }
 
 export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSettings, model: unknown, saveBot: SeedDeps["saveBot"], clock: () => number = Date.now) {
+  const modelSelection = model ?? settings.defaultModel;
+  if (!modelSelection) {
+    throw targetModelError({
+      code: "NO_READY_MODEL_ON_TARGET",
+      message: "No model is available for this Bot on this machine. Pick a model or sign in to a provider in T3 Code.",
+      targetLabel: "this machine",
+    });
+  }
   const reserved = mainOperation(bot.provisioningMain);
   const pending = reserved?.projectId === bot.projectId ? reserved : null;
   const operation = pending ?? { projectId: bot.projectId!, threadId: randomUUID(), commandId: randomUUID() };
@@ -138,7 +179,7 @@ export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSet
       threadId,
       projectId: bot.projectId,
       title: bot.name,
-      modelSelection: model ?? settings.defaultModel ?? DEFAULT_MODEL,
+      modelSelection,
       runtimeMode: settings.autoReview === false ? "full-access" : "auto",
       interactionMode: "default",
       workspaceStrategy: { type: "root" },
@@ -259,10 +300,14 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
       const byId = new Map<string, T3Project>(projects.map((p: T3Project) => [p.id, p]));
       const settings = await getSettings();
       const localId = localEnvironmentId ? await localEnvironmentId().catch(() => null) : null;
-      let fallbackModel: unknown = undefined;
-      const fallbackModelFor = async () => {
-        if (fallbackModel === undefined) fallbackModel = await resolveFallbackModel(c);
-        return fallbackModel;
+      let localProviders: readonly T3ProviderSummary[] | undefined;
+      let providersLoaded = false;
+      const localProvidersFor = async () => {
+        if (!providersLoaded) {
+          providersLoaded = true;
+          localProviders = await readLocalProviders(c);
+        }
+        return localProviders;
       };
       for (const bot of bots) {
         // A Bot whose active machine is another host (synced from a peer or moved via ThreadHandoff)
@@ -274,13 +319,19 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
           // Seed the standing role before either path can launch a session.
           if (typeof bot.instructions === "string" && bot.instructions.trim() && await seedInstructions(bot, { writeInstructions, saveBot }) === "retry") continue;
           if (!bot.projectId || !byId.has(bot.projectId)) {
-            await provision(c, bot, settings, byId, fallbackModelFor);
+            await provision(c, bot, settings, byId, localProvidersFor, localId);
           } else {
             const p = byId.get(bot.projectId)!;
             // A project the Bot was made from keeps its own title and icon.
             if (!bot.adopted) await syncBotProject(c, bot, p);
             if (!bot.mainThreadId) {
-              const chosenModel = p.defaultModelSelection ?? settings.defaultModel ?? await fallbackModelFor();
+              const chosenModel = resolveBotModel({
+                bot,
+                projectDefault: p.defaultModelSelection,
+                settingsDefault: settings.defaultModel,
+                providers: await localProvidersFor(),
+                localId,
+              });
               await launchMain(c, bot, settings, chosenModel, saveBot);
             } else if (owesBrief(bot)) await deliverBrief(c, bot, saveBot);
           }
@@ -304,9 +355,22 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
     }
   }
 
-  async function provision(c: T3Client, bot: Bot, settings: ProvisionerSettings, byId: Map<string, T3Project>, fallbackModelFor: () => Promise<unknown>) {
+  async function provision(
+    c: T3Client,
+    bot: Bot,
+    settings: ProvisionerSettings,
+    byId: Map<string, T3Project>,
+    localProvidersFor: () => Promise<readonly T3ProviderSummary[] | undefined>,
+    localId: string | null | undefined,
+  ) {
     const existing = [...byId.values()].find((p) => p.workspaceRoot === bot.workspaceRoot);
-    const model = bot.model ?? settings.defaultModel ?? await fallbackModelFor();
+    const model = resolveBotModel({
+      bot,
+      projectDefault: existing?.defaultModelSelection,
+      settingsDefault: settings.defaultModel,
+      providers: await localProvidersFor(),
+      localId,
+    });
     let projectId = existing?.id;
     if (!projectId) {
       projectId = randomUUID();
