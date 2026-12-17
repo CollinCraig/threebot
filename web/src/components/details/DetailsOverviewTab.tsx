@@ -254,7 +254,7 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
           ariaLabel={`${t("bots.details.modelTitle")}: ${fullModelLabel(value, providers, notSet)}`}
           title={t("modelPicker.modelAndEffortAria")} triggerClassName={triggerClass} />
         <p className="mt-2 text-[12px] text-muted">{t("bots.details.modelSharedHelp")}</p>
-        <button type="button" disabled={busy} onClick={() => setSeparate(true)} className="mt-0.5 min-h-11 rounded-xl px-2 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.setSeparately")}</button>
+        <button type="button" disabled={busy} onClick={() => setSeparate(true)} className="-mx-2 mt-0.5 min-h-11 rounded-xl px-2 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.setSeparately")}</button>
       </div>
     </DetailsSection></div>;
   }
@@ -283,6 +283,7 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
             <span className="text-[13px] font-medium">{t("bots.details.newThreads")}</span>
             {defaultDetail && <span className="text-[12px] text-muted">{defaultDetail}</span>}
           </div>
+          <p className="mt-0.5 text-[12px] text-muted">{t("bots.details.newThreadsHelp")}</p>
           <ModelPicker threadId={main} environmentId={environmentId} value={defaultSelection} fallback={notSet} onChange={changeDefault} disabled={busy}
             ariaLabel={`${t("bots.details.newThreads")}: ${fullModelLabel(defaultSelection, providers, notSet)}`}
             title={t("bots.details.newThreads")} triggerClassName={`mt-1.5 ${triggerClass}`} />
@@ -303,13 +304,13 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
         <div className="mt-3 min-w-0">
           <p className="break-words text-[12.5px] text-muted">{t("bots.details.modelDivergentNote")}</p>
           {mainSelection && (
-            <button type="button" disabled={busy} onClick={() => void useMainForNew(mainSelection)} className="mt-0.5 min-h-11 max-w-full rounded-xl px-2 text-left text-[12.5px] font-medium break-words text-fg hover:bg-hover disabled:opacity-50">{t("bots.details.useMainThreadForNew")}</button>
+            <button type="button" disabled={busy} onClick={() => void useMainForNew(mainSelection)} className="-mx-2 mt-0.5 min-h-11 max-w-full rounded-xl px-2 text-left text-[12.5px] font-medium break-words text-fg hover:bg-hover disabled:opacity-50">{t("bots.details.useMainThreadForNew")}</button>
           )}
         </div>
       )}
       {!partial && separate && relation === "aligned" && (
         <div className="mt-3 min-w-0">
-          <button ref={useOneRef} type="button" disabled={busy} onClick={() => setSeparate(false)} className="min-h-11 rounded-xl px-2 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.useOneModelForBoth")}</button>
+          <button ref={useOneRef} type="button" disabled={busy} onClick={() => setSeparate(false)} className="-mx-2 min-h-11 rounded-xl px-2 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.useOneModelForBoth")}</button>
         </div>
       )}
     </div>

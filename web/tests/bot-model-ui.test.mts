@@ -165,10 +165,10 @@ test("aligned main thread shows one compact picker, changes both, and Set separa
   useApp.setState(baseState({ bots: { [target.slug]: target }, selected: target.slug }) as any);
   await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
   const text = host.textContent ?? "";
-  assert.match(text, /Used for the main thread and new threads\./);
-  assert.ok(byText(/Set separately/));
+  assert.match(text, /Used for main chat, new side chats, and routines\./);
+  assert.ok(byText(/Use different models/));
   assert.ok(byAria(/^Model: Fast/));
-  assert.equal(/Different models are set/.test(text), false);
+  assert.equal(/Main chat and new chats are using different models\./.test(text), false);
 
   const trigger = byAria(/^Model: Fast/);
   await act(async () => trigger!.click());
@@ -182,13 +182,14 @@ test("aligned main thread shows one compact picker, changes both, and Set separa
   assert.deepEqual(dispatchCalls().map((command) => [command.type, command.threadId]), [["thread.model-selection.set", "main"]]);
   assert.equal(calls.find((call) => call.tag === "projects.mutate")!.payload.projectId, "project");
 
-  await act(async () => byText(/Set separately/)!.click());
-  assert.ok(byAria(/^Main thread:/));
-  assert.ok(byAria(/^New threads:/));
+  await act(async () => byText(/Use different models/)!.click());
+  assert.ok(byAria(/^Main chat:/));
+  assert.ok(byAria(/^New chats:/));
+  assert.match(host.textContent ?? "", /Side chats, routines, and future chats\./);
   assert.match(host.textContent ?? "", /Use one model for both/);
-  assert.equal(/Used for the main thread and new threads\./.test(host.textContent ?? ""), false);
+  assert.equal(/Used for main chat, new side chats, and routines\./.test(host.textContent ?? ""), false);
 
-  await act(async () => byAria(/^Main thread:/)!.click());
+  await act(async () => byAria(/^Main chat:/)!.click());
   const deepMain = document.querySelector<HTMLButtonElement>('button.model-row[data-model-slug="gpt-deep"]');
   assert.ok(deepMain);
   await act(async () => deepMain!.click());
@@ -197,15 +198,15 @@ test("aligned main thread shows one compact picker, changes both, and Set separa
   const lastDispatch = dispatchCalls().at(-1);
   assert.deepEqual([lastDispatch.type, lastDispatch.threadId], ["thread.model-selection.set", "main"]);
   assert.equal(lastDispatch.modelSelection.model, "gpt-deep");
-  assert.equal(calls.filter((call) => call.tag === "projects.mutate").length, 1, "the main thread picker never rewrites new threads");
+  assert.equal(calls.filter((call) => call.tag === "projects.mutate").length, 1, "the main chat picker never rewrites new chats");
 
   await act(async () => byText(/Use one model for both/)!.click());
-  assert.match(host.textContent ?? "", /Used for the main thread and new threads\./);
+  assert.match(host.textContent ?? "", /Used for main chat, new side chats, and routines\./);
 
-  await act(async () => byText(/Set separately/)!.click());
+  await act(async () => byText(/Use different models/)!.click());
   const otherBot = { ...target, slug: `${target.slug}-moved` };
   await act(async () => root.render(h(ModelSection, { bot: otherBot, threadId: "main" })));
-  assert.equal(byAria(/^Main thread:/) === undefined, true, "changing the Bot resets the local separate state");
+  assert.equal(byAria(/^Main chat:/) === undefined, true, "changing the Bot resets the local separate state");
 });
 
 test("divergent rows name each picker, distinguish options-only differences, and copy the main thread model to new threads", async () => {
@@ -217,22 +218,23 @@ test("divergent rows name each picker, distinguish options-only differences, and
   }) as any);
   await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
   const text = host.textContent ?? "";
-  assert.match(text, /Different models are set for the main thread and new threads\./);
-  assert.ok(byAria(/^Main thread: Fast/));
-  assert.ok(byAria(/^New threads: Deep/));
-  assert.ok(byText(/Use main thread model for new threads/));
-  assert.match(byAria(/^Main thread:/)!.textContent ?? "", /Fast/);
-  assert.match(byAria(/^New threads:/)!.textContent ?? "", /Deep/);
+  assert.match(text, /Main chat and new chats are using different models\./);
+  assert.match(text, /Side chats, routines, and future chats\./);
+  assert.ok(byAria(/^Main chat: Fast/));
+  assert.ok(byAria(/^New chats: Deep/));
+  assert.ok(byText(/Use main chat model for both/));
+  assert.match(byAria(/^Main chat:/)!.textContent ?? "", /Fast/);
+  assert.match(byAria(/^New chats:/)!.textContent ?? "", /Deep/);
   assert.ok(host.querySelector(".rounded-2xl.bg-card.min-w-0"));
-  for (const button of buttons().filter((entry) => /Main thread|New threads|Use main thread|Set separately/.test(entry.getAttribute("aria-label") ?? entry.textContent ?? ""))) {
+  for (const button of buttons().filter((entry) => /Main chat|New chats|Use main chat|Use different models/.test(entry.getAttribute("aria-label") ?? entry.textContent ?? ""))) {
     assert.match(button.className, /min-h-11/);
   }
 
-  await act(async () => byText(/Use main thread model for new threads/)!.click());
+  await act(async () => byText(/Use main chat model for both/)!.click());
   await settle();
   assert.equal(calls.filter((call) => call.tag === "projects.mutate").length, 1);
   assert.deepEqual(calls.find((call) => call.tag === "projects.mutate")!.payload.defaultModelSelection, FAST);
-  assert.equal(dispatchCalls().length, 0, "copying to new threads leaves the main thread untouched");
+  assert.equal(dispatchCalls().length, 0, "copying to new chats leaves the main chat untouched");
 
   const optionsTarget = freshBot();
   await act(async () => {
@@ -244,7 +246,7 @@ test("divergent rows name each picker, distinguish options-only differences, and
   });
   await act(async () => root.render(h(ModelSection, { bot: optionsTarget, threadId: "main" })));
   const optionsText = host.textContent ?? "";
-  assert.match(optionsText, /Different models are set for the main thread and new threads\./);
+  assert.match(optionsText, /Main chat and new chats are using different models\./);
   assert.match(optionsText, /High/);
   assert.match(optionsText, /Medium/);
 });
@@ -257,11 +259,11 @@ test("a null default for new threads is shown as Not set while divergent", async
     threads: { main: shell("main", FAST) },
   }) as any);
   await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
-  assert.match(host.textContent ?? "", /Different models are set for the main thread and new threads\./);
+  assert.match(host.textContent ?? "", /Main chat and new chats are using different models\./);
   assert.match(host.textContent ?? "", /Not set/);
-  assert.ok(byAria(/^New threads: Not set/));
-  assert.equal((host.textContent ?? "").match(/Not set/g)?.length, 1, "Not set appears once in the New threads row");
-  assert.equal(/Used for the main thread and new threads\./.test(host.textContent ?? ""), false);
+  assert.ok(byAria(/^New chats: Not set/));
+  assert.equal((host.textContent ?? "").match(/Not set/g)?.length, 1, "Not set appears once in the New chats row");
+  assert.equal(/Used for main chat, new side chats, and routines\./.test(host.textContent ?? ""), false);
 });
 
 test("aligning from divergent keeps both rows mounted and moves focus to Use one model for both", async () => {
@@ -272,9 +274,9 @@ test("aligning from divergent keeps both rows mounted and moves focus to Use one
     threads: { main: shell("main", DEEP) },
   }) as any);
   await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
-  assert.ok(byAria(/^Main thread: Deep/));
-  assert.ok(byAria(/^New threads: Fast/));
-  const action = byText(/Use main thread model for new threads/);
+  assert.ok(byAria(/^Main chat: Deep/));
+  assert.ok(byAria(/^New chats: Fast/));
+  const action = byText(/Use main chat model for both/);
   assert.ok(action);
   action!.focus();
   await act(async () => action!.click());
@@ -283,8 +285,8 @@ test("aligning from divergent keeps both rows mounted and moves focus to Use one
     useApp.setState({ projects: { [syncKey]: project(DEEP) } } as any);
   });
   await settle();
-  assert.ok(byAria(/^Main thread: Deep/), "the main thread row stays mounted");
-  assert.ok(byAria(/^New threads: Deep/), "the new threads row stays mounted");
+  assert.ok(byAria(/^Main chat: Deep/), "the main chat row stays mounted");
+  assert.ok(byAria(/^New chats: Deep/), "the new chats row stays mounted");
   const collapse = byText(/Use one model for both/);
   assert.ok(collapse, "the explicit collapse action appears once aligned");
   assert.equal(document.activeElement !== document.body, true, "focus never falls back to document.body");
@@ -316,11 +318,11 @@ test("remote Bot labels use the remote environment providers for aria names and 
       botModelSync: { [projectKey]: { ...partial(remoteDeep, remoteDeep, { mainAtFailure: remoteFast }), botKey: projectKey, slug: remote.slug } },
     }) as any);
     await act(async () => root.render(h(ModelSection, { bot: remote, threadId: mainKey })));
-    assert.ok(byAria(/^Main thread: Remote Fast/));
-    assert.ok(byAria(/^New threads: Remote Deep/));
+    assert.ok(byAria(/^Main chat: Remote Fast/));
+    assert.ok(byAria(/^New chats: Remote Deep/));
     const alert = host.querySelector<HTMLElement>('[role="alert"]');
     assert.ok(alert);
-    assert.match(alert!.textContent ?? "", /New threads: Remote Deep\. Main thread: Remote Fast\./);
+    assert.match(alert!.textContent ?? "", /Saved Remote Deep for new chats, but main chat is still on Remote Fast\./);
     assert.equal(/remote-deep|remote-fast/.test(alert!.textContent ?? ""), false, "raw slugs do not leak into the alert");
   } finally {
     stop();
@@ -348,21 +350,21 @@ test("a partial update shows an inline alert, disables actions while retrying, a
   const alert = host.querySelector<HTMLElement>('[role="alert"]');
   assert.ok(alert);
   assert.match(alert!.textContent ?? "", /Model partially updated/);
-  assert.match(alert!.textContent ?? "", /New threads: Deep\. Main thread: Fast\. Couldn't update the main thread\./);
-  assert.ok(byText(/Retry main thread/));
-  assert.ok(byAria(/^Main thread: Fast/));
-  assert.ok(byAria(/^New threads: Deep/));
-  assert.equal(byText(/Use main thread model for new threads/) === undefined, true, "the directional action is hidden during a partial failure");
+  assert.match(alert!.textContent ?? "", /Saved Deep for new chats, but main chat is still on Fast\./);
+  assert.ok(byText(/Retry main chat/));
+  assert.ok(byAria(/^Main chat: Fast/));
+  assert.ok(byAria(/^New chats: Deep/));
+  assert.equal(byText(/Use main chat model for both/) === undefined, true, "the directional action is hidden during a partial failure");
 
-  await act(async () => byText(/Retry main thread/)!.click());
+  await act(async () => byText(/Retry main chat/)!.click());
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   const retrying = byText(/Retrying…/);
   assert.ok(retrying);
   assert.equal(retrying!.disabled, true);
   const status = host.querySelector<HTMLElement>('[role="status"][aria-live="polite"]');
   assert.ok(status);
-  assert.equal(byAria(/^Main thread:/)!.disabled, true);
-  assert.equal(byAria(/^New threads:/)!.disabled, true);
+  assert.equal(byAria(/^Main chat:/)!.disabled, true);
+  assert.equal(byAria(/^New chats:/)!.disabled, true);
   assert.equal(byText(/Dismiss/)!.disabled, true);
 
   await act(async () => releaseRetry());
@@ -400,10 +402,10 @@ test("busy state disables every model action for that Bot", async () => {
   }) as any);
   await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
   assert.equal(byAria(/^Model:/)!.disabled, true);
-  assert.equal(byText(/Set separately/)!.disabled, true);
+  assert.equal(byText(/Use different models/)!.disabled, true);
 });
 
-test("a secondary thread has one This thread picker, notes a default fallback, and writes only that thread", async () => {
+test("a secondary thread has one This side chat picker, notes a default fallback, and writes only that thread", async () => {
   const target = freshBot();
   useApp.setState(baseState({
     bots: { [target.slug]: target }, selected: target.slug,
@@ -412,12 +414,12 @@ test("a secondary thread has one This thread picker, notes a default fallback, a
   }) as any);
   await act(async () => root.render(h(ModelSection, { bot: target, threadId: "side" })));
   let text = host.textContent ?? "";
-  assert.match(text, /This thread/);
-  assert.match(text, /Changes only this thread\./);
-  assert.equal(/Used for the main thread and new threads\./.test(text), false);
-  assert.equal(/Main thread/.test(text), false);
-  assert.ok(byAria(/^This thread: Deep/));
-  await act(async () => byAria(/^This thread:/)!.click());
+  assert.match(text, /This side chat/);
+  assert.match(text, /Changes only this chat\./);
+  assert.equal(/Used for main chat, new side chats, and routines\./.test(text), false);
+  assert.equal(/Main chat/.test(text), false);
+  assert.ok(byAria(/^This side chat: Deep/));
+  await act(async () => byAria(/^This side chat:/)!.click());
   const fast = document.querySelector<HTMLButtonElement>('button.model-row[data-model-slug="gpt-fast"]');
   assert.ok(fast);
   await act(async () => fast!.click());
@@ -430,8 +432,8 @@ test("a secondary thread has one This thread picker, notes a default fallback, a
   await act(async () => { useApp.setState({ threads: { main: shell("main", FAST), side: shell("side", null) } } as any); });
   await act(async () => root.render(h(ModelSection, { bot: target, threadId: "side" })));
   text = host.textContent ?? "";
-  assert.match(text, /Using the default for new threads\./);
-  assert.ok(byAria(/^This thread: Fast/));
+  assert.match(text, /Using the default for new chats\./);
+  assert.ok(byAria(/^This side chat: Fast/));
 });
 
 test("loading never claims the models match or differ", async () => {
@@ -439,9 +441,9 @@ test("loading never claims the models match or differ", async () => {
   useApp.setState(baseState({ bots: { [target.slug]: target }, selected: target.slug, projects: {}, threads: {} }) as any);
   await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
   const text = host.textContent ?? "";
-  assert.equal(/Used for the main thread and new threads\./.test(text), false);
-  assert.equal(/Different models are set/.test(text), false);
-  assert.equal(/Set separately/.test(text), false);
+  assert.equal(/Used for main chat, new side chats, and routines\./.test(text), false);
+  assert.equal(/Main chat and new chats are using different models\./.test(text), false);
+  assert.equal(/Use different models/.test(text), false);
 });
 
 test("ChatComposer reports a partial vision-model switch honestly instead of Switched to", async () => {
@@ -471,7 +473,7 @@ test("ChatComposer reports a partial vision-model switch honestly instead of Swi
   await act(async () => switchButton!.click());
   await settle();
   const toast = useApp.getState().toast ?? "";
-  assert.match(toast, /New threads now use GPT Vision/);
+  assert.match(toast, /Saved GPT Vision for new chats/);
   assert.match(toast, /couldn't be switched/i);
   assert.equal(/^Switched to/.test(toast), false);
   assert.equal(useApp.getState().botModelSync[syncKey]?.partial?.requested.model, "gpt-vision");
@@ -545,8 +547,8 @@ test("SearchDialog reports a partial model update and leaves the Details retry w
   await openSearch();
   await pickDeepFromSearch();
   const toast = useApp.getState().toast ?? "";
-  assert.match(toast, /New threads for Alpha now use GPT Deep/);
-  assert.match(toast, /main thread couldn't be updated/);
+  assert.match(toast, /Saved GPT Deep for Alpha's new chats/);
+  assert.match(toast, /main chat couldn't be updated/);
   assert.match(toast, /Retry in Details/);
   assert.equal(useApp.getState().dialog === null, true);
   assert.equal(useApp.getState().botModelSync[syncKey]?.partial?.savedProject.model, "gpt-deep");
@@ -585,7 +587,7 @@ test("SearchDialog uses an honest default-only message when the Bot has no main 
   });
   await openSearch();
   await pickDeepFromSearch();
-  assert.equal(useApp.getState().toast, "Alpha now uses GPT Deep for new threads");
+  assert.equal(useApp.getState().toast, "Alpha now uses GPT Deep for new chats");
   assert.equal(dispatchCalls().length, 0);
   assert.equal(calls.filter((call) => call.tag === "projects.mutate").length, 1);
 });

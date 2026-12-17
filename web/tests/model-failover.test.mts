@@ -207,7 +207,7 @@ test("switching back keeps the failover notice and reports a partial update when
     await settle();
     assert.match(host.textContent ?? "", /Backup model/);
     assert.equal((host.querySelector(".model-failover-notice") === null), false, "the failover notice stays visible after a partial switch back");
-    assert.match(useApp.getState().toast ?? "", /New threads now use GPT-6\.1 Sol/);
+    assert.match(useApp.getState().toast ?? "", /Saved GPT-6\.1 Sol .*for new chats/);
     assert.match(useApp.getState().toast ?? "", /couldn't be switched back/);
     assert.equal(/^Switched back to/.test(useApp.getState().toast ?? ""), false);
     assert.equal(useApp.getState().botModelSync.project?.partial?.retryTarget, "mainThread");
