@@ -1,6 +1,7 @@
 import { useContext, useEffect, useState } from "react";
 import clsx from "clsx";
 import { Bot as BotIcon } from "lucide-react";
+import type { IosStatusBarStyle } from "../../../../shared/ios-status-bar.mts";
 import { BUILTIN_PALETTE_IDS, type ThemePreferences } from "../../../../shared/theme-preferences.mts";
 import { useT } from "../../i18n";
 import { cloudTranscription, PROVIDER_LABELS, saveCloudTranscription, type CloudProvider, type CloudTranscription, type CloudTranscriptionPatch } from "../../lib/cloudSpeech";
@@ -239,6 +240,20 @@ export function AppearancePane({ s }: { s: Settings }) {
               </Row>
             </Group>
             <DeviceGroup />
+            <Group title={t("settings.appearance.iosHomeScreen")}>
+              <Row title={t("settings.appearance.iosStatusBar")} desc={t("settings.appearance.iosStatusBarDesc")}>
+                <Select<IosStatusBarStyle>
+                  label={t("settings.appearance.iosStatusBar")}
+                  value={s.iosStatusBarStyle ?? "default"}
+                  onChange={(iosStatusBarStyle) => void save({ iosStatusBarStyle })}
+                  options={[
+                    ["default", t("settings.appearance.iosStatusBarDefault")],
+                    ["black", t("settings.appearance.iosStatusBarBlack")],
+                    ["black-translucent", t("settings.appearance.iosStatusBarTranslucent")],
+                  ]}
+                />
+              </Row>
+            </Group>
           </>
         }
       />

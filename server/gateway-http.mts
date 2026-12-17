@@ -131,10 +131,19 @@ export async function writeJson(p: string, data: unknown) {
   }
 }
 
+export type StaticTransforms = {
+  /** Rewrites the app shell's index.html before it is served (the iOS status bar meta lives there). */
+  indexHtml?: (html: string) => string | Promise<string>;
+  /** Rewrites sw.js before it is served, so a changed shell setting reaches an installed PWA. */
+  serviceWorker?: (source: string) => string | Promise<string>;
+};
+
 /** Create the gateway's static file server with brotli/gzip caching and video range support. */
-export function createStaticServer(staticDir: string) {
+export function createStaticServer(staticDir: string, transforms: StaticTransforms = {}) {
   // Encoded bodies are rebuild-stable: the key carries the mtime and size, so a new build misses.
   const staticCompression = createCompressionCache();
+  const indexFile = path.join(staticDir, "index.html");
+  const workerFile = path.join(staticDir, "sw.js");
 
   return async function serveStatic(req: IncomingMessage, res: ServerResponse, urlPath: string) {
     const safe = path.normalize(decodeURIComponent(urlPath)).replace(/^(\.\.[/\\])+/, "");
@@ -155,6 +164,22 @@ export function createStaticServer(staticDir: string) {
       : ext === ".mp4"
         ? "public, max-age=86400"
         : "no-cache";
+    // A transformed file is rebuilt per request: it is small, and its bytes decide what the PWA caches.
+    const transform = file === indexFile ? transforms.indexHtml : file === workerFile ? transforms.serviceWorker : undefined;
+    if (transform) {
+      const raw = Buffer.from(await transform(await fs.readFile(file, "utf8")), "utf8");
+      const encoding = pickEncoding(req.headers["accept-encoding"], isCompressible(ext, raw.length));
+      if (encoding === "unacceptable") {
+        res.writeHead(406, { vary: "Accept-Encoding", "cache-control": "no-store" });
+        return res.end();
+      }
+      const body = encoding === "identity" ? raw : await encodeBody(raw, encoding);
+      res.writeHead(200, {
+        "content-type": MIME[ext] ?? "application/octet-stream", "cache-control": cache, vary: "Accept-Encoding",
+        ...(encoding === "identity" ? {} : { "content-encoding": encoding }), "content-length": body.length,
+      });
+      return res.end(req.method === "HEAD" ? undefined : body);
+    }
     // The bundle is text, and nothing between Tailscale and the browser compresses it.
     const compressible = isCompressible(ext, stat.size);
     const encoding = pickEncoding(req.headers["accept-encoding"], compressible);
