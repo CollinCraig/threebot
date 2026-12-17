@@ -18,7 +18,7 @@ import {
 import { Avatar, type AvatarState } from "./Avatar";
 import { ProviderAccountList } from "./AddProviderButton";
 import { Pill, Spinner, Switch } from "./ui";
-import { NextPing, PRIVACY_URL } from "./UsageStats";
+import { NextPing, PRIVACY_URL, PUBLIC_STATS_URL } from "./UsageStats";
 import { completeT3Setup, createBot as createStoreBot, saveSettings, useApp } from "../store";
 import { api, type SetupStatus } from "../lib/api";
 import { STAR_URL, dismissedHere, rememberDismissedHere } from "../lib/starReminder";
@@ -875,6 +875,8 @@ export function FirstRunWizard({
                       </button>
                       {" · "}
                       <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-fg">{t("settings.usageStats.privacyDetails")}</a>
+                      {" · "}
+                      <a href={PUBLIC_STATS_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-fg">{t("settings.usageStats.liveStats")}</a>
                     </p>
                   </div>
                   <Switch checked={shareStats} onChange={setShareStats} label={t("settings.usageStats.shareTitle")} />

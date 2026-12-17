@@ -1916,6 +1916,7 @@ export const catalog: MessageCatalog = {
   "settings.usageStats.seeWhatsSent": "Voir ce qui est envoyé",
   "settings.usageStats.whatsCollected": "Ce qui est collecté",
   "settings.usageStats.privacyDetails": "Détails sur la confidentialité",
+  "settings.usageStats.liveStats": "Statistiques en direct",
   "settings.labs.desc": "Essayer des fonctionnalités expérimentales",
   "settings.labs.intro": "Fonctionnalités encore en cours d’élaboration. En désactiver une la masque pour vous et vos Bots\u00A0; rien n’est supprimé.",
   "settings.labs.projectsTitle": "Tableau des projets",

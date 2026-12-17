@@ -1916,6 +1916,7 @@ export const catalog: MessageCatalog = {
   "settings.usageStats.seeWhatsSent": "送信内容を見る",
   "settings.usageStats.whatsCollected": "収集される情報",
   "settings.usageStats.privacyDetails": "プライバシーの詳細",
+  "settings.usageStats.liveStats": "ライブ統計",
   "settings.labs.desc": "実験的な機能を試す",
   "settings.labs.intro": "開発途上の機能です。オフにするとあなたと Bot から非表示になりますが、データは削除されません。",
   "settings.labs.projectsTitle": "プロジェクトボード",

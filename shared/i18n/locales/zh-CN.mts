@@ -1916,6 +1916,7 @@ export const catalog: MessageCatalog = {
   "settings.usageStats.seeWhatsSent": "查看发送内容",
   "settings.usageStats.whatsCollected": "收集的内容",
   "settings.usageStats.privacyDetails": "隐私详情",
+  "settings.usageStats.liveStats": "实时统计",
   "settings.labs.desc": "抢先体验实验性功能",
   "settings.labs.intro": "这些功能仍在打磨中。关闭某项功能只会将其对你和 Bot 隐藏，不会删除任何数据。",
   "settings.labs.projectsTitle": "项目看板",

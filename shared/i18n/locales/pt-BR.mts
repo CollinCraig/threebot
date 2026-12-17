@@ -1916,6 +1916,7 @@ export const catalog: MessageCatalog = {
   "settings.usageStats.seeWhatsSent": "Ver o que é enviado",
   "settings.usageStats.whatsCollected": "O que é coletado",
   "settings.usageStats.privacyDetails": "Detalhes de privacidade",
+  "settings.usageStats.liveStats": "Estatísticas ao vivo",
   "settings.labs.desc": "Experimente recursos em desenvolvimento",
   "settings.labs.intro": "Recursos que ainda estão tomando forma. Desativar um deles apenas oculta de você e dos seus Bots; nada é excluído.",
   "settings.labs.projectsTitle": "Quadro de projetos",

@@ -386,6 +386,11 @@ test("the last step asks once about anonymous usage stats, off by default, and s
   assert.ok(stats, "the stats opt-in shows");
   assert.match(stats!.textContent ?? "", /Only Threebot version, OS, and token counts per model/);
   assert.ok(stats!.querySelector(`a[href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md"]`));
+  // What the stats add up to, before deciding: the public charts, in a new tab.
+  const live = stats!.querySelector(`a[href="https://threebot.dev/stats/"]`);
+  assert.equal(live?.textContent, "Live stats");
+  assert.equal(live?.getAttribute("target"), "_blank");
+  assert.equal(live?.getAttribute("rel"), "noopener noreferrer");
   const previewBtn = stats!.querySelector("[data-wizard-stats-preview]") as HTMLButtonElement;
   assert.ok(previewBtn, "inline Preview payload toggle shows");
   assert.equal(previewBtn.getAttribute("aria-expanded"), "false");

@@ -1916,6 +1916,7 @@ export const en = {
   "settings.usageStats.seeWhatsSent": "See what's sent",
   "settings.usageStats.whatsCollected": "What's collected",
   "settings.usageStats.privacyDetails": "Privacy details",
+  "settings.usageStats.liveStats": "Live stats",
   "settings.labs.desc": "Try experimental features",
   "settings.labs.intro": "Features that are still taking shape. Switching one off hides it from you and your Bots; nothing is deleted.",
   "settings.labs.projectsTitle": "Projects board",
