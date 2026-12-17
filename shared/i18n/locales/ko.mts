@@ -1567,7 +1567,7 @@ export const catalog: MessageCatalog = {
   "connectors.oauth.clientSecret": "클라이언트 시크릿",
   "connectors.oauth.required": "필수",
   "connectors.oauth.optional": "선택",
-  "connectors.oauth.secretHint": "Vault에 저장되며 이 서버 로그인에만 사용됩니다.",
+  "connectors.oauth.secretHint": "시크릿으로 저장되며 이 서버 로그인에만 사용됩니다.",
   "connectors.oauth.clientIdRequired": "클라이언트 ID를 입력하세요.",
   "connectors.oauth.clientSecretRequired": "클라이언트 시크릿을 입력하세요.",
   "connectors.oauth.missingSetup": "이 커넥터에는 아직 설정 페이지가 없어 연결할 수 없습니다.",

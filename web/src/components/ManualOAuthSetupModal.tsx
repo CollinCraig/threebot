@@ -59,7 +59,13 @@ export function ManualOAuthSetupModal({
       title={t("connectors.oauth.title", { name: connector.name })}
       className="manual-oauth-modal w-[min(480px,94vw)]"
     >
-      <div className="dialog-body flex flex-col gap-4 p-4 sm:p-5">
+      <form
+        className="dialog-body flex flex-col gap-4 p-4 sm:p-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (canConfirm) void submit();
+        }}
+      >
         <div role="note" className="flex flex-col gap-2 rounded-2xl border border-line bg-card p-3.5 text-[12.5px] leading-5">
           <p className="text-fg">{t("connectors.oauth.body")}</p>
           {connector.auth.note && <p className="text-muted">{connector.auth.note}</p>}
@@ -131,15 +137,15 @@ export function ManualOAuthSetupModal({
             {t("common.cancel")}
           </Pill>
           <Pill
+            type="submit"
             disabled={!canConfirm}
-            onClick={() => void submit()}
             aria-label={`${t("connectors.oauth.submit")} ${connector.name}`}
           >
             {busy && <Spinner size={12} />}
             {t("connectors.oauth.submit")}
           </Pill>
         </div>
-      </div>
+      </form>
     </Modal>
   );
 }

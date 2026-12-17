@@ -1567,7 +1567,7 @@ export const en = {
   "connectors.oauth.clientSecret": "Client secret",
   "connectors.oauth.required": "Required",
   "connectors.oauth.optional": "Optional",
-  "connectors.oauth.secretHint": "Saved to your Vault and used only for this server's sign-in.",
+  "connectors.oauth.secretHint": "Stored as a secret and used only for this server's sign-in.",
   "connectors.oauth.clientIdRequired": "Enter the client ID.",
   "connectors.oauth.clientSecretRequired": "Enter the client secret.",
   "connectors.oauth.missingSetup": "This connector has no setup page yet, so it can't be connected.",

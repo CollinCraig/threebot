@@ -160,7 +160,10 @@ test("the setup modal cannot be submitted without the credentials the vendor req
 
     await setInputValue(modal.querySelector<HTMLInputElement>('input[aria-label="Client secret"]'), "shh");
     assert.equal(submitButton()?.disabled, false);
-    await act(async () => submitButton()?.click());
+    // Enter in either field submits the dialog, as pasting a client ID and pressing Enter does.
+    const form = modal.querySelector("form");
+    assert.ok(form, "the fields and actions sit in one form");
+    await act(async () => form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
     assert.deepEqual(saved, [{ enabled: true, url: "https://mcp.asana.com/mcp", oauth: { clientId: "client-1", clientSecret: { secret: "shh" } } }]);
 
     // The secret field is masked, and its value only ever lives in the field.

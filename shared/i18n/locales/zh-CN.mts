@@ -1567,7 +1567,7 @@ export const catalog: MessageCatalog = {
   "connectors.oauth.clientSecret": "客户端密钥",
   "connectors.oauth.required": "必填",
   "connectors.oauth.optional": "可选",
-  "connectors.oauth.secretHint": "保存到你的 Vault，仅用于登录此服务器。",
+  "connectors.oauth.secretHint": "作为密钥保存，仅用于登录此服务器。",
   "connectors.oauth.clientIdRequired": "请输入客户端 ID。",
   "connectors.oauth.clientSecretRequired": "请输入客户端密钥。",
   "connectors.oauth.missingSetup": "此连接器还没有设置页面，因此无法连接。",

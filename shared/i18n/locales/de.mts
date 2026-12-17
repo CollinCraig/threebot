@@ -1567,7 +1567,7 @@ export const catalog: MessageCatalog = {
   "connectors.oauth.clientSecret": "Client-Secret",
   "connectors.oauth.required": "Erforderlich",
   "connectors.oauth.optional": "Optional",
-  "connectors.oauth.secretHint": "Wird in deinem Vault gespeichert und nur für die Anmeldung an diesem Server verwendet.",
+  "connectors.oauth.secretHint": "Als Secret gespeichert und nur für die Anmeldung an diesem Server verwendet.",
   "connectors.oauth.clientIdRequired": "Gib die Client-ID ein.",
   "connectors.oauth.clientSecretRequired": "Gib das Client-Secret ein.",
   "connectors.oauth.missingSetup": "Dieser Connector hat noch keine Einrichtungsseite und kann nicht verbunden werden.",

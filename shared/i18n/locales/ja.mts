@@ -1567,7 +1567,7 @@ export const catalog: MessageCatalog = {
   "connectors.oauth.clientSecret": "クライアントシークレット",
   "connectors.oauth.required": "必須",
   "connectors.oauth.optional": "任意",
-  "connectors.oauth.secretHint": "Vault に保存され、このサーバーのサインインにのみ使われます。",
+  "connectors.oauth.secretHint": "シークレットとして保存され、このサーバーのサインインにのみ使われます。",
   "connectors.oauth.clientIdRequired": "クライアント ID を入力してください。",
   "connectors.oauth.clientSecretRequired": "クライアントシークレットを入力してください。",
   "connectors.oauth.missingSetup": "このコネクタにはまだ設定ページがないため、接続できません。",

@@ -264,8 +264,17 @@ export function AppsPane() {
       }} />}
     {settingUpOAuth && <ManualOAuthSetupModal connector={settingUpOAuth} busy={busy === settingUpOAuth.id} onClose={() => { if (busy !== settingUpOAuth.id) setSettingUpOAuth(null); }}
       onConfirm={async (input) => {
+        const name = freeName(settingUpOAuth.id, names);
         setBusy(settingUpOAuth.id);
-        try { await mcpApi.save(freeName(settingUpOAuth.id, names), input, environmentId); notifyMcpChange(); await reload(); toast(`Added ${settingUpOAuth.name}`); setSettingUpOAuth(null); }
+        try {
+          await mcpApi.save(name, input, environmentId);
+          notifyMcpChange();
+          const fresh = await mcpApi.list(environmentId).catch(() => null);
+          await reload();
+          setSettingUpOAuth(null);
+          if (fresh && gatewaySignIn(fresh, name) === "signed-out") setSigningIn(name);
+          else toast(`Added ${settingUpOAuth.name}. Your Bots ask you to sign in the first time they use it.`);
+        }
         finally { setBusy(null); }
       }} />}
     {sheet && <ExecutorAppSheet app={sheet.app} logo={sheet.logo} description={sheet.description} twin={twinLink(sheet)} onChange={(app) => { hosted.publish(app); setSheet((current) => current && current.app.id === app.id ? { ...current, app } : current); }} onClose={() => setSheet(null)} />}
