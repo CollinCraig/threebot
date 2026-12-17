@@ -4,20 +4,34 @@ import { api } from "../lib/api";
 import { hasCompletedReply } from "../lib/starReminder";
 import { rememberStatsAskedHere, statsAskedHere } from "../lib/statsReminder";
 import { useStarValueReached } from "../lib/valueSignals";
+import { quickstartDismissed, quickstartVisible } from "../lib/quickstart";
 import { optionalView } from "./optionalView";
+import { QuickstartCard } from "./QuickstartCard";
 import { StarReminder } from "./StarReminder";
 
 // Loaded only for installs that have never answered the one-time usage stats prompt.
 const StatsReminder = optionalView(() => import("./UsageStats").then((module) => module.StatsReminder));
 
 /**
- * The quiet cards at the foot of the Bot list, one at a time: the usage stats question when it was never
+ * The quiet cards at the foot of the Bot list, one at a time: the Day-1 quickstart checklist on a new install
+ * while it has steps left, then the usage stats question when it was never
  * answered, otherwise the GitHub star. The stats card waits for a Bot's first real reply; the star card
  * waits for real value (three finished turns or a routine of the user's own) and for the stats question to
  * be settled first. Once the stats card was answered, neither shows again this session, so the two never
  * follow each other.
  */
 export function SidebarReminders({ large = false, suppressed = false }: { large?: boolean; suppressed?: boolean }) {
+  // The checklist comes first. Both stay mounted: the checklist's routine dialog must outlive its last step,
+  // and the stats card's answer must outlive a wizard that hides the cards for a while.
+  const [dismissed, setDismissed] = useState(quickstartDismissed);
+  const quickstart = useApp((s) => quickstartVisible({ bots: s.bots, tasks: s.tasks, tasksLoaded: s.tasksLoaded, dismissed }));
+  return <>
+    <QuickstartCard large={large} suppressed={suppressed} dismissed={dismissed} onDismiss={() => setDismissed(true)} />
+    <ValueReminders large={large} suppressed={suppressed || quickstart} />
+  </>;
+}
+
+function ValueReminders({ large, suppressed }: { large: boolean; suppressed: boolean }) {
   // A routine can bring the star card's turn before any reply: settle the stats question first then too.
   const replied = useApp((s) => hasCompletedReply(s.bots, s.threads, s.previews));
   const valued = useStarValueReached();

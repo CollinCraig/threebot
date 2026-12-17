@@ -102,6 +102,7 @@ import { createT3Adapter } from "./t3-adapter.mts";
 import { createSharedT3Streams } from "./t3-observations.mts";
 import { createProviderAuthSessions, createT3ExtendedRpc } from "./t3-extended-rpc.mts";
 import { proxyT3, upgradeT3 } from "./t3-proxy.mts";
+import { findT3, readT3CliVersion } from "./t3-setup.mts";
 import { createSharedT3Client, T3Client } from "./t3rpc.mts";
 import { createThreadLinkResolver } from "./thread-link.mts";
 import { createThreadMeta, createThreadPreviews } from "./thread-meta.mts";
@@ -414,6 +415,10 @@ const monitors = createGatewayMonitors({
   appDir, version, remoteOnly, hasLocalToken: () => Boolean(localToken), t3rpc, environmentPool, botWorkspace,
   rooms, settingsStore, botsByEnvironment: botEnvs.botsByEnvironment, shellThreads: botEnvs.shellThreads,
   usageRoutines: botEnvs.usageRoutines, autoUpdateStatus: () => updateRoutes.autoUpdate.status(),
+  t3VersionFallbacks: [
+    async () => (await localDescriptor().catch(() => null))?.serverVersion,
+    async () => { const bin = remoteOnly ? null : findT3(); return bin ? readT3CliVersion(bin) : null; },
+  ],
 });
 monitors.startTimers();
 
@@ -863,7 +868,7 @@ function activateLocalT3(nextToken: string) {
 }
 if (!remoteOnly && localToken) { pushNotifierStarted = true; pushNotifier.start(); modelFailover.start(); }
 const setupRoutes = createSetupRoutes({
-  t3Url: cfg.t3Url, tokenFile: setupTokenFile, hasLocalToken: () => Boolean(localToken),
+  t3Url: cfg.t3Url, tokenFile: setupTokenFile, hasLocalToken: () => Boolean(localToken), localToken: () => localToken,
   remoteOnly, secondaryProfile, isLocalRequest: (req) => isLocalProfileRequest(req, profileId, cfg.port),
   activateToken: activateLocalT3, emitEvent: (data) => events.emit("setup", data), send, getLocale: settingsStore.resolveLocale,
 });

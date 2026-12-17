@@ -18,6 +18,8 @@ import { checkRoutineAdvanced, RoutineAdvancedFields, type RoutineAdvanced } fro
 import type { RoutineModelRef } from "../../../../shared/routine-advanced.mts";
 import { saveGatewayRoutineChain } from "../../lib/routineChains";
 import { RoutineFailoverLine } from "../ModelFailoverNotice";
+import { StarterRoutineDialog } from "../QuickstartCard";
+import { routineReadyBots } from "../../lib/quickstart";
 import { RoutineHandoffBadge, RoutineHandoffsSection } from "../RoutineHandoffs";
 import { useRoutineHandoffs, type RoutineHandoff } from "../../lib/routineHandoffs";
 
@@ -48,8 +50,11 @@ export function DetailsRoutinesTab({
 }) {
   // One read for every row's handoff badge; nothing is shown until a routine has handed something off.
   const handoffs = useRoutineHandoffs(tasks.length ? { bot: bot.slug } : null, tasks.map((task) => task.lastRunAt ?? "").join("|")).data?.handoffs;
+  const [starterOpen, setStarterOpen] = useState(false);
+  const starterReady = useApp((s) => routineReadyBots({ [bot.slug]: bot }, s.machines).length > 0);
   return (
     <div className={routinesOnly ? "" : "routine-section"}>
+      {starterOpen && <StarterRoutineDialog initialBot={bot.slug} title="Start a routine" onClose={() => setStarterOpen(false)} />}
       <DetailsSection
         title={routinesOnly ? "" : "Routines"}
         action={
@@ -64,8 +69,14 @@ export function DetailsRoutinesTab({
         }
       >
         {tasks.length === 0 ? (
-          <div className={clsx("rounded-2xl px-3.5 py-3 leading-relaxed text-muted", routinesOnly ? "flex min-h-[calc(100dvh-322px)] items-center justify-center text-center text-[18px]" : "bg-card text-[13px]")}>
-            Routines are recurring tasks this Bot runs on a schedule. Ask it in chat to set one up.
+          <div className={clsx("rounded-2xl px-3.5 py-3 leading-relaxed text-muted", routinesOnly ? "flex min-h-[calc(100dvh-322px)] flex-col items-center justify-center gap-4 text-center text-[18px]" : "bg-card text-[13px]")}>
+            <span>Routines are recurring tasks this Bot runs on a schedule. Ask it in chat to set one up, or start from a ready-made one.</span>
+            {starterReady && (
+              <button type="button" data-starter-routines="" onClick={() => setStarterOpen(true)}
+                className={clsx("inline-flex h-8 items-center gap-1.5 rounded-full bg-pill-soft px-3 text-[12.5px] font-medium text-fg hover:bg-active", !routinesOnly && "mt-2")}>
+                <Clock size={13} aria-hidden="true" />Pick a starter routine
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-hidden rounded-2xl bg-card">

@@ -204,6 +204,8 @@ export type SetupTaskState = {
   /** Setup saved the token, but T3 Code isn't running yet. */
   warning?: string | null;
 };
+/** `ready`, or the one thing keeping Threebot from T3 Code on this machine. */
+export type T3Health = "ready" | "needs-setup" | "not-installed" | "not-running" | "token-rejected" | "remote-only";
 export type SetupStatus = {
   needsT3: boolean;
   remoteOnly: boolean;
@@ -212,6 +214,8 @@ export type SetupStatus = {
   t3Installed: boolean;
   t3Reachable: boolean;
   t3Version: string | null;
+  /** Where the local T3 Code connection stands (older gateways leave it out). */
+  t3Health?: T3Health;
   platform: string;
   /** The Threebot machine has no graphical desktop (headless Linux, a VPS, a container). */
   headless?: boolean;
