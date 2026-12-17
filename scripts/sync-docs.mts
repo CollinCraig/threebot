@@ -9,7 +9,9 @@
 //   (one per `release-notes/vX.Y.Z.md`, newest first) and the static filter pill counts;
 // - `index.html`: the three newest releases between `<!-- sync:recent-releases:start/end -->`;
 // - every page in VERSIONED_PAGES and every `vs/<slug>/` page: the fallback version (`softwareVersion`, release badge, Windows
-//   `.exe` link and comparison column label) from `package.json`.
+//   `.exe` link and comparison column label) from `package.json`;
+// - any of those pages with `<!-- sync:install-box:start/end -->` markers: the inline install box (INSTALL_BOX_HTML), the
+//   same one every generated docs page carries.
 // A release's row comes from its notes: the first highlight's label and first sentence, or the optional
 // `<!-- headline: … -->` and `<!-- summary: … -->` comments, dated by an optional `<!-- date: YYYY-MM-DD -->`.
 //
@@ -28,7 +30,133 @@ const GENERATED_MARKER = "<!-- generated-by: scripts/sync-docs.mts -->";
 const SITE_ORIGIN = "https://threebot.dev";
 const REPO_BLOB_BASE = "https://github.com/swk-tools/threebot/blob/main";
 /** Task guides ("how do I…?") that lead with an install button, since trying them starts with a running Threebot. */
-const TASK_GUIDES: ReadonlySet<string> = new Set(["github-daily-digest", "phone-access", "remote-connections"]);
+const TASK_GUIDES: ReadonlySet<string> = new Set([
+  "github-daily-digest",
+  "phone-access",
+  "remote-connections",
+  "existing-subscriptions",
+  "home-server-routines",
+]);
+const RELEASES_LATEST = "https://github.com/swk-tools/threebot/releases/latest";
+const OG_IMAGE = `${SITE_ORIGIN}/welcome/img/og.png?v=2`;
+
+/**
+ * The inline install box: both one-line installers with Copy buttons, the latest release and the home page's install
+ * steps. Plain HTML, so crawlers and visitors without JavaScript see both commands; `img/install-box.js` turns them into
+ * tabs and reports a copy through count.js (`install_copy`), which also counts the release link (`download`) and
+ * `/#install` (`install_link`). Styles: `img/install-box.css`. One per page (its ids are fixed).
+ */
+export const INSTALL_BOX_HTML = `<aside class="ib" data-install-box aria-labelledby="ib-title">
+  <div class="ib-head">
+    <p class="ib-title" id="ib-title">Install Threebot</p>
+    <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+    <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+      <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+      <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+    </div>
+  </div>
+  <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL ${SITE_ORIGIN}/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+  <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm ${SITE_ORIGIN}/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+  <p class="ib-foot">Or <a href="${RELEASES_LATEST}" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+</aside>`;
+/** The stylesheet and script the install box needs, in the order they go in a page. */
+export const INSTALL_BOX_CSS_TAG = `<link rel="stylesheet" href="/welcome/img/install-box.css" />`;
+export const INSTALL_BOX_SCRIPT_TAG = `<script src="/welcome/img/install-box.js" defer></script>`;
+
+/** A JSON-LD block. `<` is escaped so no string in it can close the script element. */
+function jsonLdScript(data: unknown): string {
+  return `<script type="application/ld+json">\n${JSON.stringify(data, null, 2).replace(/</g, "\\u003c")}\n</script>`;
+}
+
+/** Markdown inline text as plain text: link labels, code without backticks, no emphasis markers. */
+function plainText(markdown: string): string {
+  return markdown
+    .replace(/!?\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s.,;:!?)])/g, "$1$2")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * A guide's FAQ: under a `## FAQ` (or `## Frequently asked questions`) heading, each `### Question?` and the prose
+ * under it, as plain text. Code blocks are left out of answers. No such heading gives no questions.
+ */
+export function extractFaq(markdown: string): Array<{ question: string; answer: string }> {
+  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
+  const start = lines.findIndex((line) => /^##\s+(?:FAQ|Frequently asked questions)\s*$/i.test(line.trim()));
+  if (start < 0) return [];
+  const faq: Array<{ question: string; answer: string }> = [];
+  let current: { question: string; body: string[] } | null = null;
+  let inFence = false;
+  const flush = () => {
+    if (!current) return;
+    const answer = plainText(current.body.join(" "));
+    if (current.question && answer) faq.push({ question: current.question, answer });
+    current = null;
+  };
+  for (const line of lines.slice(start + 1)) {
+    const trimmed = line.trim();
+    if (/^(`{3,}|~{3,})/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (/^#{1,2}\s+/.test(trimmed)) break;
+    const question = /^###\s+(.+)$/.exec(trimmed);
+    if (question) {
+      flush();
+      current = { question: plainText(question[1]), body: [] };
+      continue;
+    }
+    if (current && trimmed) current.body.push(trimmed.replace(/^(?:[-*+]|\d+[.)])\s+/, ""));
+  }
+  flush();
+  return faq;
+}
+
+/** Structured data for one guide page: a TechArticle about Threebot, its breadcrumb, and an FAQPage when it has an FAQ. */
+export function guideJsonLd(doc: DocDocument): Record<string, unknown> {
+  const pageUrl = `${SITE_ORIGIN}/docs/${doc.slug}/`;
+  const site = { "@type": "WebSite", name: "Threebot", url: `${SITE_ORIGIN}/` };
+  const org = { "@type": "Organization", name: "Threebot", url: `${SITE_ORIGIN}/`, sameAs: ["https://github.com/swk-tools/threebot"] };
+  const graph: Array<Record<string, unknown>> = [
+    {
+      "@type": "TechArticle",
+      "@id": `${pageUrl}#article`,
+      headline: doc.title.length > 110 ? `${doc.title.slice(0, 109).trimEnd()}…` : doc.title,
+      description: doc.summary || `${doc.title} documentation for Threebot.`,
+      url: pageUrl,
+      mainEntityOfPage: pageUrl,
+      inLanguage: "en",
+      articleSection: doc.category,
+      isAccessibleForFree: true,
+      image: OG_IMAGE,
+      author: org,
+      publisher: org,
+      isPartOf: site,
+      about: { "@id": `${SITE_ORIGIN}/#app` },
+    },
+    {
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Threebot", item: `${SITE_ORIGIN}/` },
+        { "@type": "ListItem", position: 2, name: "Docs", item: `${SITE_ORIGIN}/docs/` },
+        { "@type": "ListItem", position: 3, name: doc.title, item: pageUrl },
+      ],
+    },
+  ];
+  const faq = extractFaq(doc.content);
+  if (faq.length > 0) {
+    graph.push({
+      "@type": "FAQPage",
+      "@id": `${pageUrl}#faq`,
+      mainEntity: faq.map(({ question, answer }) => ({ "@type": "Question", name: question, acceptedAnswer: { "@type": "Answer", text: answer } })),
+    });
+  }
+  return { "@context": "https://schema.org", "@graph": graph };
+}
 
 export type SyncPaths = {
   docsDir?: string;
@@ -396,6 +524,8 @@ Threebot listens on \`http://127.0.0.1:3780\` by default.
 - [Use T3 Code from your phone with a self-hosted Bot](${SITE_ORIGIN}/docs/phone-access/): Scan the QR code from Get Threebot for mobile (Tailscale, a Cloudflare link or your own domain), add the app to your Home Screen, turn on push, then chat, approve tool calls and answer questions from your phone while the agents run on your computer.
 - [Remote connections: phone access, linked machines and node sync](${SITE_ORIGIN}/docs/remote-connections/): Compare the three ways Threebot connects to other devices (remote access over Tailscale or a Cloudflare link, T3 machine linking with direct or linked routes, and Threebot node sync & failover), with per-device walkthroughs for a phone, a Mac + Windows PC and two Threebot nodes, a glossary, and fixes for HTTP 502 and HTTPS certificate problems.
 - [Schedule a daily GitHub repo digest with a self-hosted Bot](${SITE_ORIGIN}/docs/github-daily-digest/): A copyable read-only routine prompt that lists merged pull requests, new issues, failed CI runs and releases each weekday, with an example digest, quiet \`(pass)\` days, an optional zero-token gate script, and the permissions and limits that apply.
+- [Use your existing Claude, Codex & Gemini subscriptions with self-hosted bots](${SITE_ORIGIN}/docs/existing-subscriptions/): Sign in to Claude, ChatGPT (Codex), Gemini (Antigravity) or other providers in T3 Code and run self-hosted Bots on those plans with no per-token API bill, plus backup models, Fallback Model Chains across providers, and what stays on your machine.
+- [Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS](${SITE_ORIGIN}/docs/home-server-routines/): Keep Threebot and T3 Code running as a background service on an always-on Mac mini, Linux box or TrueNAS VM, then schedule routines in their own conversation (\`freshSession\`) with Zero-Token Gate Scripts, fallback chains and phone push alerts.
 
 ## Comparisons
 
@@ -582,6 +712,12 @@ Yes. Ask any Bot for a routine in its own conversation that reads your repositor
 **Do I need another AI subscription?**
 No. Bots run on the providers you already use with T3 Code, or on local models. Threebot has no account of its own.
 
+**Can I use my existing Claude, ChatGPT (Codex) or Gemini subscription instead of an API key?**
+Yes. Sign in to each provider in T3 Code (first-run setup or **+ Add provider** in the model picker) with the account that holds your plan, and T3 Code runs that provider's own harness (Claude Code, Codex, Antigravity) with your sign-in, so there is no per-token API bill from Threebot. Plan limits still apply; a backup model and per-routine Fallback Model Chains move work to another provider when one runs out. See ${SITE_ORIGIN}/docs/existing-subscriptions/.
+
+**Can Threebot run scheduled routines 24/7 on a Mac mini, home server or TrueNAS?**
+Yes. Install it on an always-on machine (a Mac mini with sleep turned off, a Linux server with systemd linger, or a Linux VM on TrueNAS) and \`threebot up\` installs a background service. Routines run in their own conversation (\`freshSession\`), Zero-Token Gate Scripts skip quiet runs without starting a model, and per-routine push alerts reach your phone. See ${SITE_ORIGIN}/docs/home-server-routines/.
+
 **Where does my data live?**
 On your own machine or server under \`~/.threebot\`: Bot folders with Markdown memory, encrypted Vault entries, and the local SQLite database for Projects, Rooms, routine history and the audit log. Nothing is hosted by Threebot.
 
@@ -708,6 +844,14 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
   .nav .links a:not(.brand):not(.btn) { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13.5px; background: #ffffff08; box-shadow: inset 0 0 0 1px var(--line); }
 }`;
 
+/** Indent every non-empty line of `text` by `prefix`. */
+function indent(text: string, prefix: string): string {
+  return text
+    .split("\n")
+    .map((line) => (line ? prefix + line : line))
+    .join("\n");
+}
+
 function groupByCategory(docs: readonly DocDocument[]): Array<{ category: string; docs: DocDocument[] }> {
   const groups = new Map<string, DocDocument[]>();
   for (const doc of docs) {
@@ -772,6 +916,7 @@ ${GENERATED_MARKER}
   "@graph": [
     {
       "@type": "SoftwareApplication",
+      "@id": "${SITE_ORIGIN}/#app",
       "name": "Threebot",
       "applicationCategory": "ProductivityApplication",
       "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
@@ -834,6 +979,7 @@ ${GENERATED_MARKER}
 <style>
 ${SHARED_DOCS_CSS}
 </style>
+${INSTALL_BOX_CSS_TAG}
 </head>
 <body>
 <nav class="nav" aria-label="Main">
@@ -890,6 +1036,7 @@ ${tocGuides}
       <a class="btn soft" href="/llms.txt">Read llms.txt</a>
       <a class="btn soft" href="https://github.com/swk-tools/threebot" rel="noopener">View on GitHub</a>
     </div>
+${indent(INSTALL_BOX_HTML, "    ")}
 
     <section id="guides">
       <h2>All Guides</h2>
@@ -1051,6 +1198,7 @@ npm start</code></pre>
   <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+${INSTALL_BOX_SCRIPT_TAG}
 <script src="/welcome/img/count.js" defer></script>
 </body>
 </html>
@@ -1097,9 +1245,11 @@ ${GENERATED_MARKER}
 <link rel="icon" href="/welcome/img/favicon-32.png" type="image/png" sizes="32x32" />
 <link rel="apple-touch-icon" href="/welcome/img/apple-touch-icon.png" />
 <link rel="preload" href="/welcome/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin />
+${jsonLdScript(guideJsonLd(doc))}
 <style>
 ${SHARED_DOCS_CSS}
 </style>
+${INSTALL_BOX_CSS_TAG}
 </head>
 <body>
 <nav class="nav" aria-label="Main">
@@ -1139,6 +1289,7 @@ ${allGuidesNav}
       <a class="btn soft" href="${escapeHtml(sourceUrl)}" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
+${indent(INSTALL_BOX_HTML, "    ")}
 
     <div class="guide-body">
 ${html}
@@ -1150,6 +1301,7 @@ ${html}
   <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+${INSTALL_BOX_SCRIPT_TAG}
 <script src="/welcome/img/count.js" defer></script>
 </body>
 </html>
@@ -1206,6 +1358,8 @@ export const ROADMAP_PAGE = "roadmap/index.html";
 export const LANDING_PAGE = "index.html";
 export const SHIPPED_RELEASES_BLOCK = "shipped-releases";
 export const RECENT_RELEASES_BLOCK = "recent-releases";
+/** Hand-written pages (catalog, roadmap, stats) carry the inline install box between these markers. */
+export const INSTALL_BOX_BLOCK = "install-box";
 /** How many releases the landing page's "Recently shipped" column shows. */
 export const RECENT_RELEASE_COUNT = 3;
 
@@ -1414,6 +1568,8 @@ async function buildSitePage(
     }
   }
   if (relPath === ROADMAP_PAGE) html = syncRoadmapCounts(html);
+  // Only where the page has the markers: web/tests/site-count.test.mts checks every real page carries the box.
+  if (html.includes(`<!-- sync:${INSTALL_BOX_BLOCK}:start -->`)) html = replaceMarkedBlock(html, INSTALL_BOX_BLOCK, INSTALL_BOX_HTML, relPath);
   return { relPath, content: html };
 }
 

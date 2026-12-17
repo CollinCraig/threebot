@@ -4,6 +4,8 @@ Threebot runs each Bot as a T3 thread, so the provider decides how tools reach t
 Claude Code read a project MCP file directly. Pi reads one too. Antigravity needs one host-level
 stdio bridge because its ACP session only gets T3's own `t3-code` server.
 
+Each harness runs with the provider sign-in you already have, so Bots use your existing plans ([Use your existing Claude, Codex & Gemini subscriptions](existing-subscriptions.md)).
+
 This page documents the difference and the supported setup. It does not require a T3 change: T3
 already loads its Antigravity profile's MCP config, and the bridge is a Threebot script.
 

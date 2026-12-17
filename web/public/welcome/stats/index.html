@@ -191,6 +191,7 @@ footer span { max-width: 620px; }
   .btn, .switch, .switch::after { transition: none; }
 }
 </style>
+<link rel="stylesheet" href="/welcome/img/install-box.css" />
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -216,6 +217,21 @@ footer span { max-width: 620px; }
     <span class="eyebrow"><i class="live-dot" aria-hidden="true"></i>Open Telemetry · Live Public Stats</span>
     <h1>Real usage, in the open. <span class="dim">Every lab welcome.</span></h1>
     <p class="lede">Which AI labs and platforms self-hosted Threebot installs run on, from installs that opted in to anonymous usage stats. Refreshed every 4 hours at <a href="/stats/data.json"><code>threebot.dev/stats/data.json</code></a>: daily totals per AI lab and platform percentages only, never install IDs, model names, prompts or IP addresses, and no day that fewer than 3 installs reported.</p>
+    <!-- sync:install-box:start -->
+    <aside class="ib" data-install-box aria-labelledby="ib-title">
+      <div class="ib-head">
+        <p class="ib-title" id="ib-title">Install Threebot</p>
+        <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+        <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+          <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+          <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+        </div>
+      </div>
+      <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL https://threebot.dev/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm https://threebot.dev/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <p class="ib-foot">Or <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+    </aside>
+    <!-- sync:install-box:end -->
   </header>
 
   <section class="stat-section" id="labs" aria-labelledby="labs-title" data-stats-labs>
@@ -382,6 +398,7 @@ footer span { max-width: 620px; }
   S.load().then((next) => { data = next; drawLabs(); drawPlat(); });
 })();
 </script>
+<script src="/welcome/img/install-box.js" defer></script>
 <script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

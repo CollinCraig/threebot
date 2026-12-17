@@ -58,6 +58,7 @@ type DocMeta = { category: string; order: number };
 
 const KNOWN_DOCS: Readonly<Record<string, DocMeta>> = {
   "migrate-from-hermes": { category: "Getting Started", order: 5 },
+  "existing-subscriptions": { category: "Getting Started", order: 6 },
   "phone-access": { category: "Mobile", order: 9 },
   "mobile-ios": { category: "Mobile", order: 10 },
   "mobile-android": { category: "Mobile", order: 11 },
@@ -70,6 +71,7 @@ const KNOWN_DOCS: Readonly<Record<string, DocMeta>> = {
   mcp: { category: "Extensions", order: 41 },
   harnesses: { category: "Extensions", order: 42 },
   "connected-apps": { category: "Extensions", order: 43 },
+  "home-server-routines": { category: "Self-Hosting & Security", order: 49 },
   "self-hosting": { category: "Self-Hosting & Security", order: 50 },
   "cloudflare-access": { category: "Self-Hosting & Security", order: 51 },
   sandbox: { category: "Self-Hosting & Security", order: 52 },

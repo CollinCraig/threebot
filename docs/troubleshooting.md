@@ -172,7 +172,7 @@ irm https://threebot.dev/install.ps1 | iex
   threebot service install
   threebot service restart
   ```
-- **App sleeps when lid closes:** macOS suspends background services during sleep. For 24/7 routines and phone access, pair a linked always-on machine in **Settings → Machines** or keep your Mac awake when plugged in.
+- **App sleeps when lid closes:** macOS suspends background services during sleep. For 24/7 routines and phone access, pair a linked always-on machine in **Settings → Machines** or keep your Mac awake when plugged in. [Run scheduled AI routines 24/7](home-server-routines.md) covers a Mac mini, a Linux home server and TrueNAS.
 
 ---
 

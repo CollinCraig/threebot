@@ -20,6 +20,72 @@
 <link rel="icon" href="/welcome/img/favicon-32.png" type="image/png" sizes="32x32" />
 <link rel="apple-touch-icon" href="/welcome/img/apple-touch-icon.png" />
 <link rel="preload" href="/welcome/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://threebot.dev/docs/self-hosting/#article",
+      "headline": "Self-hosting",
+      "description": "Threebot is one Node process next to a T3 Code server. It keeps everything in THREEBOT_HOME (default ~/.threebot).",
+      "url": "https://threebot.dev/docs/self-hosting/",
+      "mainEntityOfPage": "https://threebot.dev/docs/self-hosting/",
+      "inLanguage": "en",
+      "articleSection": "Self-Hosting & Security",
+      "isAccessibleForFree": true,
+      "image": "https://threebot.dev/welcome/img/og.png?v=2",
+      "author": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "Threebot",
+        "url": "https://threebot.dev/"
+      },
+      "about": {
+        "@id": "https://threebot.dev/#app"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Threebot",
+          "item": "https://threebot.dev/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Docs",
+          "item": "https://threebot.dev/docs/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Self-hosting",
+          "item": "https://threebot.dev/docs/self-hosting/"
+        }
+      ]
+    }
+  ]
+}
+</script>
 <style>
 @font-face { font-family: "Rubik"; font-style: normal; font-weight: 300 900; font-display: swap; src: url("/welcome/fonts/rubik.woff2") format("woff2"); }
 :root {
@@ -130,6 +196,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
   .nav .links a:not(.brand):not(.btn) { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13.5px; background: #ffffff08; box-shadow: inset 0 0 0 1px var(--line); }
 }
 </style>
+<link rel="stylesheet" href="/welcome/img/install-box.css" />
 </head>
 <body>
 <nav class="nav" aria-label="Main">
@@ -174,6 +241,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
@@ -186,6 +254,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
     <a href="/docs/harnesses/">Harnesses</a>
     <a href="/docs/connected-apps/">Connected apps: Executor and Google OAuth setup</a>
+    <a href="/docs/home-server-routines/">Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS</a>
     <a href="/docs/self-hosting/" aria-current="page">Self-hosting</a>
     <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a>
     <a href="/docs/sandbox/">Bot Isolation &amp; Sandboxing Guide</a>
@@ -205,6 +274,19 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/self-hosting.md" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
+    <aside class="ib" data-install-box aria-labelledby="ib-title">
+      <div class="ib-head">
+        <p class="ib-title" id="ib-title">Install Threebot</p>
+        <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+        <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+          <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+          <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+        </div>
+      </div>
+      <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL https://threebot.dev/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm https://threebot.dev/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <p class="ib-foot">Or <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+    </aside>
 
     <div class="guide-body">
 <h2 id="install-run-and-update">Install, run and update</h2>
@@ -237,7 +319,7 @@ docker compose -f deploy/docker/docker-compose.yml up -d --build
 docker compose -f deploy/docker/docker-compose.yml exec threebot npm install -g @anthropic-ai/claude-code
 docker compose -f deploy/docker/docker-compose.yml exec threebot claude auth login</code></pre> AI tools installed with <code>npm install -g</code> land in the volume, so they survive rebuilds. Update Threebot by pulling and rebuilding (<code>git pull</code> and the same <code>up -d --build</code>); <code>threebot update</code> doesn&#39;t apply inside the image. Behind a reverse proxy on the host, every request reaches the container from Docker&#39;s bridge address, so the sign-in lockout counts all clients as one; use a long password.</li><li><strong>Your own domain (Caddy or nginx).</strong> Keep <code>HOST=127.0.0.1</code>, set a password with <code>threebot password</code>, and put a reverse proxy on the same server in front of <code>127.0.0.1:3780</code>. <a href="https://github.com/swk-tools/threebot/blob/main/deploy/reverse-proxy/Caddyfile" rel="noopener"><code>deploy/reverse-proxy/Caddyfile</code></a> gets a certificate automatically; <a href="https://github.com/swk-tools/threebot/blob/main/deploy/reverse-proxy/nginx.conf" rel="noopener"><code>nginx.conf</code></a> works with certbot. Both pass WebSocket upgrades, keep the original <code>Host</code> and set <code>X-Forwarded-For</code> and <code>X-Forwarded-Proto</code>. Threebot only trusts <code>X-Forwarded-For</code> from a proxy on the same machine. Set <code>APP_URL=https://your-domain</code> in <code>~/.threebot/.env</code> so the links Bots share are absolute.</li></ul>
 <h2 id="keep-a-bot-running-from-a-checkout">Keep a Bot running from a checkout</h2>
-<p>Bots only run while T3 Code and the gateway do, so run both as services on a machine that stays on. <code>node server/cli.mjs up</code> installs the same service for a checkout. Or write your own; a systemd user unit for the gateway:</p>
+<p>Bots only run while T3 Code and the gateway do, so run both as services on a machine that stays on (<a href="/docs/home-server-routines/">a Mac mini, home server or TrueNAS</a> works well). <code>node server/cli.mjs up</code> installs the same service for a checkout. Or write your own; a systemd user unit for the gateway:</p>
 <pre><code class="language-ini">[Unit]
 Description=Threebot
 
@@ -329,6 +411,7 @@ threebot service restart</code></pre>
   <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+<script src="/welcome/img/install-box.js" defer></script>
 <script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

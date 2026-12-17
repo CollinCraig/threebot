@@ -83,6 +83,11 @@
         },
         {
           "@type": "Question",
+          "name": "Can Threebot run routines 24/7 on a home server?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. Install it on an always-on Mac mini, Linux home server or a Linux VM on TrueNAS and it runs as a background service. Routines run in their own conversation, gate scripts skip quiet runs for zero tokens, and push alerts reach your phone." }
+        },
+        {
+          "@type": "Question",
           "name": "How do I install Threebot?",
           "acceptedAnswer": { "@type": "Answer", "text": "On macOS or Linux run: curl -fsSL https://threebot.dev/install.sh | sh. On Windows run irm https://threebot.dev/install.ps1 | iex in PowerShell, or download Threebot-Setup.exe from https://github.com/swk-tools/threebot/releases/latest. The installer sets up Node and T3 Code if they are missing, then opens a 1–3 step first run." }
         }
@@ -160,7 +165,7 @@
     <h2 id="pick-title">Which one <span class="dim">is for you</span></h2>
     <ul class="reasons">
       <li><h3>Pick Threebot if you live in T3 Code</h3><p>Your Bots are the same threads you already use, so nothing is a black box: read a Bot's whole tool history, open it in T3 Code, or hand it a branch to finish.</p></li>
-      <li><h3>Pick Threebot to reuse your subscriptions</h3><p>Claude, ChatGPT, Gemini, Grok and local models come straight from T3 Code. No API keys to paste into another app and no markup.</p></li>
+      <li><h3>Pick Threebot to reuse your subscriptions</h3><p>Claude, ChatGPT, Gemini, Grok and local models come straight from T3 Code. No API keys to paste into another app and no markup. <a href="/docs/existing-subscriptions/">How it works</a></p></li>
       <li><h3>Pick Threebot for a crew with a face</h3><p>One or two Bots for each part of your life, each with a live face, routines, Rooms where several Bots talk, and approvals on your phone.</p></li>
       <li><h3>Pick OpenClaw for chat-app reach</h3><p>If you want an assistant inside WhatsApp or Telegram and don't use T3 Code, OpenClaw's own runtime and channels are built for that.</p></li>
     </ul>
@@ -183,6 +188,7 @@
       <details><summary><h3>Is Threebot an OpenClaw alternative?</h3></summary><p>Yes, if you use T3 Code. Threebot is a free, MIT-licensed OpenClaw alternative that turns long-lived T3 Code threads into personal Bots with a face, Markdown memory, routines, an encrypted vault, connected apps and an installable phone app.</p></details>
       <details><summary><h3>Which models does Threebot support compared to OpenClaw?</h3></summary><p>Threebot runs on every provider and harness T3 Code runs: Claude, Codex, Cursor, Grok Build, OpenCode, Gemini via Antigravity, Pi, Hermes and other ACP agents, and local models through Ollama, using the subscriptions you already signed into, with $0 markup.</p></details>
       <details><summary><h3>Should I choose Threebot or OpenClaw?</h3></summary><p>Choose Threebot if you already work in T3 Code and want your personal agents to be the same threads you can open, inspect and take over there, with your existing subscriptions. Choose OpenClaw if you want an assistant that lives in chat apps like WhatsApp or Telegram and you don't use T3 Code.</p></details>
+      <details><summary><h3>Can Threebot run routines 24/7 on a home server?</h3></summary><p>Yes. Install it on an always-on Mac mini, Linux home server or a Linux VM on TrueNAS and it runs as a background service. Routines run in their own conversation, gate scripts skip quiet runs for zero tokens, and push alerts reach your phone. See <a href="/docs/home-server-routines/">Run scheduled AI routines 24/7</a>.</p></details>
       <details><summary><h3>How do I install Threebot?</h3></summary><p>Use the one-line installer above, or download <code>Threebot-Setup.exe</code> from <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">GitHub Releases</a> on Windows. The installer sets up Node and T3 Code if they're missing, then opens a 1&ndash;3 step first run.</p></details>
     </div>
   </section>
@@ -194,7 +200,7 @@
       <a class="btn" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener"><svg aria-hidden="true"><use href="#i-dl"/></svg>Download</a>
       <a class="btn ghost" href="https://github.com/swk-tools/threebot" rel="noopener"><svg aria-hidden="true"><use href="#i-gh"/></svg>View source on GitHub</a>
     </div>
-    <p class="see">See also <a href="/vs/grok-bot/">Threebot vs Grok Bot</a><a href="/hermes/">Threebot for Hermes</a><a href="/catalog/">Catalog</a><a href="/roadmap/">Roadmap</a><a href="/docs/">Docs</a><a href="/llms-full.txt">llms-full.txt</a></p>
+    <p class="see">See also <a href="/vs/grok-bot/">Threebot vs Grok Bot</a><a href="/hermes/">Threebot for Hermes</a><a href="/catalog/">Catalog</a><a href="/roadmap/">Roadmap</a><a href="/docs/">Docs</a><a href="/docs/existing-subscriptions/">Use your existing subscriptions</a><a href="/docs/home-server-routines/">Routines 24/7 on a home server</a><a href="/llms-full.txt">llms-full.txt</a></p>
   </div>
 </main>
 
