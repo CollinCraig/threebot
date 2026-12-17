@@ -1159,7 +1159,8 @@ test('a T3 project in a git repo becomes a Bot in place, keeps git status clean,
     assert.match(memory.body.bot.text, /App Keeper memory/);
     const saved = await fixture.request('/api/memory', 'PUT', { slug: 'app-keeper', scope: 'bot', text: '# App Keeper memory\n\n- The sample app ships on Fridays.\n', expectedRevision: memory.body.bot.revision });
     assert.equal(saved.status, 200);
-    for (let i = 0; i < 50 && !(await read('CLAUDE.local.md')).includes('ships on Fridays'); i++) await new Promise((r) => setTimeout(r, 200));
+    const hasMemory = async (file: string) => (await read(file).catch(() => '')).includes('ships on Fridays');
+    for (let i = 0; i < 50 && !((await hasMemory('CLAUDE.local.md')) && (await hasMemory('AGENTS.override.md'))); i++) await new Promise((r) => setTimeout(r, 200));
     assert.match(await read('CLAUDE.local.md'), /ships on Fridays/, 'memory reaches the instructions');
     assert.match(await read('AGENTS.override.md'), /ships on Fridays/);
     // Standing instructions: kept in .bot/, copied into both managed blocks right away, repo untouched.
