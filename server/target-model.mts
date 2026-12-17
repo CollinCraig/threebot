@@ -46,7 +46,7 @@ export function parseModelSelection(raw: unknown): ModelSelection | undefined {
   if (!instanceId) throw invalidSelection("instanceId must be a non-empty string without control characters.");
   const model = normalizedString(value.model, MAX_MODEL_ID);
   if (!model) throw invalidSelection("model must be a non-empty string without control characters.");
-  if (value.options === undefined) return { instanceId, model };
+  if (value.options === undefined || value.options === null) return { instanceId, model };
   if (!Array.isArray(value.options) || value.options.length > MAX_OPTIONS) {
     throw invalidSelection(`options must be an array of at most ${MAX_OPTIONS} entries.`);
   }
@@ -164,6 +164,14 @@ export function resolveTargetModel({
   const list = reported ? (providers as readonly T3ProviderSummary[]) : undefined;
   const where = targetLabel ?? "the target machine";
   const errorFields = { targetEnvironmentId, targetLabel };
+  const readyPick = reported ? pickReadyModel(list) : null;
+  if (reported && !readyPick) {
+    throw targetModelError({
+      code: "NO_READY_MODEL_ON_TARGET",
+      message: `No ready model is available on ${where}. Sign in to a provider or choose a model.`,
+      ...errorFields,
+    });
+  }
 
   if (requested !== undefined && requested !== null) {
     const explicit = storedSelection(requested);
@@ -192,7 +200,7 @@ export function resolveTargetModel({
   if (fallback && (!reported || isModelReadyOnProviders(fallback, list))) return fallback;
 
   if (allowReadyFallback) {
-    const picked = pickReadyModel(reported ? list : undefined);
+    const picked = readyPick;
     if (picked && (!reported || isModelReadyOnProviders(picked, list))) return picked;
     throw targetModelError({
       code: "NO_READY_MODEL_ON_TARGET",

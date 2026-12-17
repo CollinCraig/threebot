@@ -56,9 +56,6 @@ export function isFailoverModelError(error: unknown): error is FailoverModelErro
   return code === "MODEL_SELECTION_REQUIRED" || code === "MODEL_UNAVAILABLE_ON_TARGET" || code === "NO_READY_MODEL_ON_TARGET" || code === "TARGET_READ_FAILED";
 }
 
-/** @deprecated Use `isFailoverModelError`; kept for callers that only distinguish the two selection errors. */
-export type FailoverModelSelectionError = FailoverModelError;
-export const isFailoverModelSelectionError = isFailoverModelError;
 
 /** How this Threebot instance was installed. */
 export type InstallKind = "runtime" | "windows-installer" | "source";

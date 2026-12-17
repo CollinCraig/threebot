@@ -256,7 +256,6 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
     const modelSelection = resolveTargetModel({
       requested: requested ?? pending,
       existingProjectDefault: existing?.defaultModelSelection,
-      fallbackModel: bot.model,
       providers,
       allowReadyFallback: false,
       targetEnvironmentId: target.environmentId,

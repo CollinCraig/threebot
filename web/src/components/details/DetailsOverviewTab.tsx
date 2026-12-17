@@ -368,17 +368,19 @@ export function BotMachineSection({ bot }: { bot: Bot }) {
 
   const failover = async (modelSelection?: ModelSelection) => {
     const dest = modelChoice?.environmentId ?? (target || others.find((m) => m.route === "local" || m.route === "direct")?.environmentId);
-    if (!dest) return;
     setBusy(true);
     try {
-      const res = await api.failoverBot(bot.slug, { targetEnvironmentId: dest, ...(modelSelection ? { modelSelection } : {}) });
+      const res = await api.failoverBot(bot.slug, {
+        ...(dest ? { targetEnvironmentId: dest } : {}),
+        ...(modelSelection ? { modelSelection } : {}),
+      });
       setModelChoice(null);
       setModelError(null);
       toast(t("chat.failover.activeOn", { bot: bot.name, target: res.target.label }));
       await refreshBots();
     } catch (error) {
       if (isFailoverModelError(error)) {
-        const environmentId = error.targetEnvironmentId ?? dest;
+        const environmentId = error.targetEnvironmentId ?? dest ?? "";
         const label = error.targetLabel ?? others.find((m) => m.environmentId === environmentId)?.label ?? environmentId;
         if (error.code === "NO_READY_MODEL_ON_TARGET" || error.code === "TARGET_READ_FAILED") {
           setModelChoice(null);

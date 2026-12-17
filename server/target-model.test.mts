@@ -43,6 +43,7 @@ test("parseModelSelection accepts a bounded selection and normalizes options", (
     model: "claude-opus-5-5",
     options: [{ id: "effort", value: "high" }, { id: "fast", value: true }],
   });
+  assert.deepEqual(parseModelSelection({ instanceId: "codex", model: "gpt-6.1-sol", options: null }), ready, "null options is the same as absent");
   assert.equal(parseModelSelection(undefined), undefined);
   assert.equal(parseModelSelection(null), undefined);
 });
@@ -126,7 +127,7 @@ test("resolveTargetModel validates an explicit selection strictly on the target"
   );
   assert.throws(
     () => resolveTargetModel({ requested: { instanceId: "codex", model: "unknown" }, providers: [], allowReadyFallback: true, ...target }),
-    isTargetError("MODEL_UNAVAILABLE_ON_TARGET", { requestedModel: "unknown" }),
+    isTargetError("NO_READY_MODEL_ON_TARGET"),
   );
   // Old T3 without a provider report cannot prove the model unavailable: keep the explicit choice.
   assert.deepEqual(
@@ -170,6 +171,28 @@ test("resolveTargetModel prefers a ready project default, then the fallback mode
     }),
     isTargetError("MODEL_SELECTION_REQUIRED"),
   );
+});
+
+test("resolveTargetModel reports NO_READY_MODEL_ON_TARGET before requested or selection errors when the reported target has no ready model", () => {
+  const noReady = [providers[1], providers[2], providers[3]];
+  for (const list of [[], noReady]) {
+    assert.throws(
+      () => resolveTargetModel({ requested: ready, providers: list, allowReadyFallback: false, ...target }),
+      isTargetError("NO_READY_MODEL_ON_TARGET"),
+    );
+    assert.throws(
+      () => resolveTargetModel({ requested: ready, providers: list, allowReadyFallback: true, ...target }),
+      isTargetError("NO_READY_MODEL_ON_TARGET"),
+    );
+    assert.throws(
+      () => resolveTargetModel({ providers: list, allowReadyFallback: false, ...target }),
+      isTargetError("NO_READY_MODEL_ON_TARGET"),
+    );
+    assert.throws(
+      () => resolveTargetModel({ existingProjectDefault: ready, providers: list, allowReadyFallback: false, ...target }),
+      isTargetError("NO_READY_MODEL_ON_TARGET"),
+    );
+  }
 });
 
 test("resolveTargetModel never invents a model when the target has none ready", () => {

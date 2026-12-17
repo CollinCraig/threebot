@@ -110,6 +110,40 @@ test("failover requires an explicit model when the target has no known ready mod
   }
 });
 
+test("failover returns NO_READY_MODEL_ON_TARGET before selection errors when the target reports no ready providers", async () => {
+  const configs = [
+    { providers: [] },
+    { providers: [
+      { instanceId: "claude", enabled: false, status: "ready", models: [{ slug: "claude-opus-5-5" }] },
+      { instanceId: "gemini", enabled: true, status: "unavailable", models: [{ slug: "gemini-4" }] },
+      { instanceId: "empty", enabled: true, status: "ready", models: [] },
+    ] },
+  ];
+  const inputs = [
+    {},
+    { modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } },
+    { modelSelection: { instanceId: "claude", model: "claude-opus-5-5" } },
+  ];
+  for (const config of configs) {
+    for (const input of inputs) {
+      const s = await setup({ config });
+      try {
+        await assert.rejects(
+          s.cluster.handleFailoverBot("ops", { targetEnvironmentId: "env-m5", ...input }),
+          (error: any) => error.status === 409
+            && error.code === "NO_READY_MODEL_ON_TARGET"
+            && error.targetEnvironmentId === "env-m5"
+            && error.targetLabel === "This Mac",
+        );
+        assert.equal(s.calls.some((call) => call.tag === "dispatch"), false);
+        assert.equal(s.calls.some((call) => call.tag === "projects.mutate"), false);
+      } finally {
+        await s.cleanup();
+      }
+    }
+  }
+});
+
 test("failover rejects an explicit model that is not ready on the target before touching T3", async () => {
   const s = await setup();
   try {

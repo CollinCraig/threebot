@@ -27,6 +27,12 @@ async function readLocalProviders(c: T3Client): Promise<readonly T3ProviderSumma
   }
 }
 
+const MODEL_ERROR_CODES = new Set(["MODEL_SELECTION_REQUIRED", "MODEL_UNAVAILABLE_ON_TARGET", "NO_READY_MODEL_ON_TARGET", "INVALID_MODEL_SELECTION"]);
+function modelErrorCode(error: unknown): string | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && MODEL_ERROR_CODES.has(code) ? code : null;
+}
+
 /** Validate the Bot's explicit model, or pick from the project default, settings default and ready local providers. */
 function resolveBotModel({
   bot,
@@ -339,7 +345,9 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
           // A T3 that stopped answering (or went away mid-tick, a restart) would make every later Bot wait out its
           // own timeout or fail the same way: end the tick and reconnect.
           if (isT3Timeout(error) || isTransientT3Error(error)) throw error;
-          console.error(`[provisioner] ${bot.slug}:`, (error as Error).message ?? error);
+          const code = modelErrorCode(error);
+          if (code) quiet.warn(`${bot.slug}:${code}`, `[provisioner] ${bot.slug}: ${(error as Error).message ?? error}`);
+          else console.error(`[provisioner] ${bot.slug}:`, (error as Error).message ?? error);
         }
       }
     } catch (err) {
@@ -364,15 +372,22 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
     localId: string | null | undefined,
   ) {
     const existing = [...byId.values()].find((p) => p.workspaceRoot === bot.workspaceRoot);
-    const model = resolveBotModel({
-      bot,
-      projectDefault: existing?.defaultModelSelection,
-      settingsDefault: settings.defaultModel,
-      providers: await localProvidersFor(),
-      localId,
-    });
+    let model: ModelSelection | undefined;
+    const resolveModel = async () => {
+      if (!model) {
+        model = resolveBotModel({
+          bot,
+          projectDefault: existing?.defaultModelSelection,
+          settingsDefault: settings.defaultModel,
+          providers: await localProvidersFor(),
+          localId,
+        });
+      }
+      return model;
+    };
     let projectId = existing?.id;
     if (!projectId) {
+      const chosen = await resolveModel();
       projectId = randomUUID();
       await c.call("projects.mutate", {
         type: "project.create",
@@ -381,14 +396,14 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
         title: bot.name,
         workspaceRoot: bot.workspaceRoot,
         createWorkspaceRootIfMissing: true,
-        defaultModelSelection: model,
+        defaultModelSelection: chosen,
       });
       console.log(`[provisioner] created project for ${bot.slug}`);
     }
     await saveBot(bot.slug, { projectId });
     if (!bot.adopted) await syncBotProject(c, bot, { ...existing, id: projectId });
     if (!bot.mainThreadId || (bot.projectId && !byId.has(bot.projectId))) {
-      await launchMain(c, { ...bot, projectId }, settings, model, saveBot);
+      await launchMain(c, { ...bot, projectId }, settings, await resolveModel(), saveBot);
     } else if (owesBrief(bot)) {
       await deliverBrief(c, { ...bot, projectId }, saveBot);
     }

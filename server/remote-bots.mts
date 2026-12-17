@@ -214,6 +214,14 @@ export async function createRemoteBotOnEnvironment({ pool, targetEnvironmentId, 
     targetProviders(pool, targetEnvironmentId),
   ]);
   const existing = projects.filter(liveProject).find((project) => !project.archivedAt && strip(project.workspaceRoot) === strip(workspaceRoot));
+  let existingDefaultValid = false;
+  if (existing) {
+    try {
+      existingDefaultValid = parseModelSelection(existing.defaultModelSelection) !== undefined;
+    } catch {
+      existingDefaultValid = false;
+    }
+  }
   const model = resolveTargetModel({
     requested,
     existingProjectDefault: existing?.defaultModelSelection,
@@ -234,7 +242,7 @@ export async function createRemoteBotOnEnvironment({ pool, targetEnvironmentId, 
       createWorkspaceRootIfMissing: true,
       defaultModelSelection: model,
     }, CALL_TIMEOUT_MS);
-  } else if (existing && !sameTargetModel(existing.defaultModelSelection, model)) {
+  } else if (existing && (requested !== undefined || !existingDefaultValid) && !sameTargetModel(existing.defaultModelSelection, model)) {
     await pool.call(targetEnvironmentId, "projects.mutate", {
       type: "project.update",
       commandId: randomUUID(),

@@ -177,6 +177,24 @@ test("createRemoteBotOnEnvironment prefers the existing project's ready default 
   assert.equal(calls.some((c) => c.tag === "projects.mutate"), false, "an aligned existing project stays untouched");
 });
 
+test("createRemoteBotOnEnvironment aligns an existing project with a malformed default", async () => {
+  const { pool, calls } = fakePool({ "env-nas": { projects: [{ id: "existing", workspaceRoot: "/srv/bots/archivist", defaultModelSelection: { model: "broken" } }] } });
+  await createRemoteBotOnEnvironment({ pool, targetEnvironmentId: "env-nas", bot: { name: "Archivist" }, workspaceRoot: "/srv/bots/archivist" });
+  const update = calls.find((c) => c.tag === "projects.mutate");
+  assert.equal(update?.payload?.type, "project.update");
+  assert.deepEqual(update?.payload?.defaultModelSelection, { instanceId: "codex", model: "gpt-6.1-sol" });
+  assert.deepEqual(calls.find((c) => c.tag === "orchestration.launchThread")?.payload?.modelSelection, { instanceId: "codex", model: "gpt-6.1-sol" });
+});
+
+test("createRemoteBotOnEnvironment keeps a valid but temporarily unavailable project default without overwriting it", async () => {
+  const existingDefault = { instanceId: "claude", model: "claude-opus-5-5" };
+  const { pool, calls } = fakePool({ "env-nas": { projects: [{ id: "existing", workspaceRoot: "/srv/bots/archivist", defaultModelSelection: existingDefault }] } });
+  await createRemoteBotOnEnvironment({ pool, targetEnvironmentId: "env-nas", bot: { name: "Archivist" }, workspaceRoot: "/srv/bots/archivist" });
+  assert.equal(calls.some((c) => c.tag === "projects.mutate"), false, "a valid default is preserved during a transient provider outage");
+  const launch = calls.find((c) => c.tag === "orchestration.launchThread");
+  assert.deepEqual(launch?.payload?.modelSelection, { instanceId: "codex", model: "gpt-6.1-sol" });
+});
+
 test("createRemoteBotOnEnvironment aligns an existing project default with a different resolved model", async () => {
   const existingDefault = { instanceId: "codex", model: "gpt-other" };
   const chosen = { instanceId: "codex", model: "gpt-6" };

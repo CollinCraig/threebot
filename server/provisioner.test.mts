@@ -591,3 +591,74 @@ test("launchMain does not fall back to settings.defaultModel when the caller pas
   assert.equal(calls.length, 0);
   assert.deepEqual(saves, []);
 });
+
+
+test("provisioner throttles repeated model resolution errors per Bot and code", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { startProvisioner } = await import("./provisioner.mts");
+  const root = await mkdtemp(join(tmpdir(), "threebot-provisioner-"));
+  let current = bot({ workspaceRoot: root, instructions: undefined, adopted: true });
+  let clock = 1_800_000_000_000;
+  const logs: string[] = [];
+  const errors: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.map(String).join(" ")); };
+  t.after(() => { console.error = originalError; });
+  const t3 = await stubT3(() => false, { providers: [] });
+  const provisioner = startProvisioner({
+    t3Url: t3.url, token: "x", intervalMs: 60_000,
+    listBots: async () => [current],
+    saveBot: async (_slug, patch) => { current = { ...current, ...patch } as Bot; },
+    getSettings: async () => ({}),
+    log: (line) => logs.push(line),
+    now: () => clock,
+  });
+  t.after(async () => { provisioner.stop(); await t3.close(); await rm(root, { recursive: true, force: true }); });
+  for (let i = 0; i < 4; i++) {
+    await provisioner.runNow();
+    clock += 5_000;
+  }
+  const matching = () => logs.filter((line) => /No ready model is available on this machine/.test(line));
+  assert.equal(matching().length, 1, `expected one throttled line, got ${JSON.stringify(logs)}`);
+  assert.equal(errors.length, 0, "model errors go through the throttled log, not console.error directly");
+  clock += 61_000;
+  await provisioner.runNow();
+  assert.equal(matching().length, 2, "the next window reports the held repeats");
+  assert.match(matching()[1], /more since the last report/);
+});
+
+test("provisioner re-links an existing project with a main thread and delivers its pending brief without ready providers", async (t) => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { startProvisioner } = await import("./provisioner.mts");
+  const root = await mkdtemp(join(tmpdir(), "threebot-provisioner-"));
+  let current = bot({
+    workspaceRoot: root, instructions: undefined, adopted: true,
+    projectId: null, mainThreadId: "thread-existing", pendingBrief: "First task",
+  });
+  const logs: string[] = [];
+  const t3 = await stubT3(() => false, {
+    projects: [{ id: "proj-existing", workspaceRoot: root, title: "Helper" }],
+    providers: [],
+  });
+  const provisioner = startProvisioner({
+    t3Url: t3.url, token: "x", intervalMs: 60_000,
+    listBots: async () => [current],
+    saveBot: async (_slug, patch) => { current = { ...current, ...patch } as Bot; },
+    getSettings: async () => ({}),
+    log: (line) => logs.push(line),
+  });
+  t.after(async () => { provisioner.stop(); await t3.close(); await rm(root, { recursive: true, force: true }); });
+  await provisioner.runNow();
+  assert.equal(current.projectId, "proj-existing", "the existing project is linked back");
+  assert.equal(current.pendingBrief, null, "the pending brief was delivered");
+  assert.equal(t3.requests.some((r) => r.tag === "server.getConfig"), false, "model resolution is lazy for re-link/brief");
+  assert.equal(t3.requests.some((r) => r.tag === "orchestration.launchThread"), false);
+  const brief = t3.requests.find((r) => r.payload?.type === "message.dispatch");
+  assert.equal(brief?.payload?.threadId, "thread-existing");
+  assert.equal(brief?.payload?.text, "First task");
+  assert.deepEqual(logs, []);
+});

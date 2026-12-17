@@ -416,3 +416,35 @@ test("BotMachineSection shows a localized TARGET_READ_FAILED message without ope
   assert.ok(!host.querySelector(".model-trigger"), "no empty model picker is opened");
   assert.ok(host.querySelector('[role="alert"]'), "the localized error is announced");
 });
+
+
+test("ChatBanners sends the known Bot model and shows NO_READY_MODEL_ON_TARGET without opening a picker", async () => {
+  setKnownThreadModel();
+  failoverResponses = [{ status: 409, body: { error: "SERVER_RAW_NO_READY", code: "NO_READY_MODEL_ON_TARGET", targetEnvironmentId: "env-air", targetLabel: "Air M5" } }];
+  await act(async () => {
+    root.render(h(ChatBanners, { bot: BOT as any, threadId: null, data: { loaded: true } as any, isChild: false, offline: false }));
+    await flush();
+  });
+  await click(buttonByText(host, "Continue on Air M5"));
+  assert.deepEqual(failoverRequests[0].body, { targetEnvironmentId: "env-air", modelSelection: KNOWN_MODEL });
+  assert.match(host.textContent ?? "", /No ready model is available on Air M5\. Sign in to a provider there before continuing\./);
+  assert.ok(!host.querySelector(".model-trigger"), "no empty model picker is opened");
+  assert.ok(host.querySelector('[role="alert"]'));
+});
+
+test("BotMachineSection still calls failover when only linked machines are online", async () => {
+  useApp.setState({
+    machines: [
+      MACHINES[0],
+      { ...MACHINES[1], environmentId: "env-linked", label: "Linked Box", route: "linked" },
+    ],
+  } as any);
+  failoverResponses = [{ status: 409, body: { error: "No online direct machine is available for failover." } }];
+  await act(async () => {
+    root.render(h(BotMachineSection, { bot: BOT as any }));
+    await flush();
+  });
+  await click(buttonByText(host, "Continue here"));
+  assert.equal(failoverRequests.length, 1, "failover is attempted so the server error can surface as a toast");
+  assert.deepEqual(failoverRequests[0].body, {});
+});
