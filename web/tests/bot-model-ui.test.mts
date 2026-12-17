@@ -55,6 +55,8 @@ const bundle = await buildOnce({
       export { chatDraft } from ${JSON.stringify(`${src}lib/chatDrafts.ts`)};
       export { useApp, toast } from ${JSON.stringify(`${src}store.ts`)};
       export { t3, environmentT3, T3Client } from ${JSON.stringify(`${src}lib/t3.ts`)};
+      export { watchProviderDataForScope } from ${JSON.stringify(`${src}lib/providerData.ts`)};
+      export { botScopedKey } from ${JSON.stringify(`${src}lib/botThreads.ts`)};
     ` : undefined),
   }],
   ssr: { noExternal: true },
@@ -63,7 +65,7 @@ const bundle = await buildOnce({
 const directory = await mkdtemp(join(tmpdir(), "bot-model-ui-"));
 await writeFile(join(directory, "entry.mjs"), entryChunk(bundle).code);
 const runtime = await import(pathToFileURL(join(directory, "entry.mjs")).href);
-const { h, act, createRoot, ModelSection, ChatComposer, SearchDialog, setKeyboardShortcutsMode, useApp, t3, T3Client } = runtime;
+const { h, act, createRoot, ModelSection, ChatComposer, SearchDialog, setKeyboardShortcutsMode, useApp, t3, T3Client, environmentT3, watchProviderDataForScope, botScopedKey } = runtime;
 
 const providers = [
   {
@@ -99,7 +101,7 @@ const project = (defaultModelSelection: any) => ({ id: "project", title: "Projec
 const syncKey = "project";
 const partial = (requested: any, savedProject = requested, patch: Record<string, unknown> = {}) => ({
   botKey: syncKey, slug: bot.slug, busy: false, target: null,
-  partial: { requested, savedProject, retryTarget: "mainThread", error: "thread offline", uncertain: false, ...patch },
+  partial: { requested, savedProject, retryTarget: "mainThread", error: "thread offline", uncertain: false, mainAtFailure: FAST, ...patch },
 });
 
 const calls: { tag: string; payload: any }[] = [];
@@ -233,11 +235,13 @@ test("divergent rows name each picker, distinguish options-only differences, and
   assert.equal(dispatchCalls().length, 0, "copying to new threads leaves the main thread untouched");
 
   const optionsTarget = freshBot();
-  useApp.setState(baseState({
-    bots: { [optionsTarget.slug]: optionsTarget }, selected: optionsTarget.slug,
-    projects: { [syncKey]: project(FAST_HIGH) },
-    threads: { main: shell("main", FAST) },
-  }) as any);
+  await act(async () => {
+    useApp.setState(baseState({
+      bots: { [optionsTarget.slug]: optionsTarget }, selected: optionsTarget.slug,
+      projects: { [syncKey]: project(FAST_HIGH) },
+      threads: { main: shell("main", FAST) },
+    }) as any);
+  });
   await act(async () => root.render(h(ModelSection, { bot: optionsTarget, threadId: "main" })));
   const optionsText = host.textContent ?? "";
   assert.match(optionsText, /Different models are set for the main thread and new threads\./);
@@ -256,7 +260,73 @@ test("a null default for new threads is shown as Not set while divergent", async
   assert.match(host.textContent ?? "", /Different models are set for the main thread and new threads\./);
   assert.match(host.textContent ?? "", /Not set/);
   assert.ok(byAria(/^New threads: Not set/));
+  assert.equal((host.textContent ?? "").match(/Not set/g)?.length, 1, "Not set appears once in the New threads row");
   assert.equal(/Used for the main thread and new threads\./.test(host.textContent ?? ""), false);
+});
+
+test("aligning from divergent keeps both rows mounted and moves focus to Use one model for both", async () => {
+  const target = freshBot();
+  useApp.setState(baseState({
+    bots: { [target.slug]: target }, selected: target.slug,
+    projects: { [syncKey]: project(FAST) },
+    threads: { main: shell("main", DEEP) },
+  }) as any);
+  await act(async () => root.render(h(ModelSection, { bot: target, threadId: "main" })));
+  assert.ok(byAria(/^Main thread: Deep/));
+  assert.ok(byAria(/^New threads: Fast/));
+  const action = byText(/Use main thread model for new threads/);
+  assert.ok(action);
+  action!.focus();
+  await act(async () => action!.click());
+  await settle();
+  await act(async () => {
+    useApp.setState({ projects: { [syncKey]: project(DEEP) } } as any);
+  });
+  await settle();
+  assert.ok(byAria(/^Main thread: Deep/), "the main thread row stays mounted");
+  assert.ok(byAria(/^New threads: Deep/), "the new threads row stays mounted");
+  const collapse = byText(/Use one model for both/);
+  assert.ok(collapse, "the explicit collapse action appears once aligned");
+  assert.equal(document.activeElement !== document.body, true, "focus never falls back to document.body");
+  assert.equal(document.activeElement === collapse, true, "focus moves to the stable collapse action");
+});
+
+test("remote Bot labels use the remote environment providers for aria names and partial alerts", async () => {
+  const remote = freshBot({ environmentId: "peer", activeEnvironmentId: "peer" });
+  const projectKey = botScopedKey(remote, remote.projectId);
+  const mainKey = botScopedKey(remote, remote.mainThreadId);
+  const remoteFast = { instanceId: "remote-prov", model: "remote-fast", options: [] };
+  const remoteDeep = { instanceId: "remote-prov", model: "remote-deep", options: [] };
+  const remoteProviders = [{
+    instanceId: "remote-prov", driver: "codex", displayName: "Remote Provider", enabled: true, status: "ready",
+    models: [{ slug: "remote-fast", name: "Remote Fast" }, { slug: "remote-deep", name: "Remote Deep" }],
+  }];
+  const peer = environmentT3("peer");
+  const originalCall = peer.call;
+  const originalStream = peer.stream;
+  peer.call = async (tag: string) => tag === "server.getConfig" ? { providers: remoteProviders } : {};
+  peer.stream = () => ({ cancel() {}, done: Promise.resolve(), live: () => true });
+  const stop = watchProviderDataForScope(() => {}, () => {}, { threadId: mainKey, environmentId: "peer" });
+  try {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    useApp.setState(baseState({
+      bots: { [remote.slug]: remote }, selected: remote.slug,
+      projects: { [projectKey]: project(remoteDeep) },
+      threads: { [mainKey]: shell("main", remoteFast, { projectId: "project" }) },
+      botModelSync: { [projectKey]: { ...partial(remoteDeep, remoteDeep, { mainAtFailure: remoteFast }), botKey: projectKey, slug: remote.slug } },
+    }) as any);
+    await act(async () => root.render(h(ModelSection, { bot: remote, threadId: mainKey })));
+    assert.ok(byAria(/^Main thread: Remote Fast/));
+    assert.ok(byAria(/^New threads: Remote Deep/));
+    const alert = host.querySelector<HTMLElement>('[role="alert"]');
+    assert.ok(alert);
+    assert.match(alert!.textContent ?? "", /New threads: Remote Deep\. Main thread: Remote Fast\./);
+    assert.equal(/remote-deep|remote-fast/.test(alert!.textContent ?? ""), false, "raw slugs do not leak into the alert");
+  } finally {
+    stop();
+    peer.call = originalCall;
+    peer.stream = originalStream;
+  }
 });
 
 test("a partial update shows an inline alert, disables actions while retrying, and retries only the main thread", async () => {

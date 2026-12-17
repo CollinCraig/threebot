@@ -56,12 +56,12 @@ const seed = (bot: any, patch: Record<string, unknown> = {}) => {
     projects: {}, threads: {}, ...patch,
   } as any);
 };
-const seedPartial = (requested = CODEX, savedProject = CODEX, patch: Record<string, unknown> = {}) => {
+const seedPartial = (requested = CODEX, savedProject = CODEX, patch: Record<string, unknown> = {}, mainAtFailure: any = CLAUDE) => {
   const bot = MAKE_BOT();
   seed(bot, {
     projects: { [KEY]: { id: "project", defaultModelSelection: savedProject } },
     threads: { main: { id: "main", modelSelection: CLAUDE } },
-    botModelSync: { [KEY]: { botKey: KEY, slug: bot.slug, busy: false, target: null, partial: { requested, savedProject, retryTarget: "mainThread", error: "thread failed", uncertain: false } } },
+    botModelSync: { [KEY]: { botKey: KEY, slug: bot.slug, busy: false, target: null, partial: { requested, savedProject, retryTarget: "mainThread", error: "thread failed", uncertain: false, mainAtFailure } } },
     ...patch,
   });
   return bot;
@@ -121,6 +121,8 @@ test("botModelRelation stays loading without loaded data, and distinguishes alig
   assert.equal(botModelRelation({ mainThreadId: "main", mainThread: thread(CODEX), project: project(null) }), "divergent", "null default differs from a set main thread");
   assert.equal(botModelRelation({ mainThreadId: "main", mainThread: thread(null), project: project(CODEX) }), "divergent");
   assert.equal(botModelRelation({ mainThreadId: "main", mainThread: thread(undefined), project: project(CLAUDE) }), "divergent");
+  assert.equal(botModelRelation({ mainThreadId: "main", mainThread: thread(null), project: project(null) }), "aligned", "both null are not divergent");
+  assert.equal(botModelRelation({ mainThreadId: "main", mainThread: thread(undefined), project: project(null) }), "aligned", "both unset are not divergent");
 });
 
 test("setBotModel saves new threads first and then the main thread", async () => {
@@ -157,7 +159,7 @@ test("setBotModel marks an uncertain project timeout without touching the main t
 });
 
 test("setBotModel saves the project and records a partial warning when the main thread fails", async () => {
-  seed(MAKE_BOT());
+  seed(MAKE_BOT(), { threads: { main: { id: "main", modelSelection: CLAUDE } } });
   installLocal({ dispatch: async () => { throw new Error("thread offline"); } });
   const result = await setBotModel("alpha", CODEX);
   assert.equal(result.status, "partial");
@@ -167,7 +169,7 @@ test("setBotModel saves the project and records a partial warning when the main 
   assert.ok(sync);
   assert.equal(sync.busy, false);
   assert.equal(sync.target, null);
-  assert.deepEqual(sync.partial, { requested: CODEX, savedProject: CODEX, retryTarget: "mainThread", error: "thread offline", uncertain: false });
+  assert.deepEqual(sync.partial, { requested: CODEX, savedProject: CODEX, retryTarget: "mainThread", error: "thread offline", uncertain: false, mainAtFailure: CLAUDE });
 });
 
 test("setBotModel records a partial timeout as uncertain", async () => {
@@ -282,6 +284,33 @@ test("retryBotModelWrite invalidates an obsolete retry when new threads changed 
   }
 });
 
+test("retryBotModelWrite invalidates an obsolete retry when the main thread changed externally", async () => {
+  const THIRD = { instanceId: "claude", model: "claude-haiku-4", options: [] };
+  seedPartial(CODEX, CODEX, { threads: { main: { id: "main", modelSelection: THIRD } } });
+  installLocal();
+  const result = await retryBotModelWrite("alpha");
+  assert.equal(result?.status, "failed");
+  assert.equal(result?.retryTarget, null);
+  assert.match(result?.error ?? "", /main thread changed/i);
+  assert.equal(calls.length, 0);
+  assert.equal(commands.length, 0, "the third model is not overwritten");
+  assert.equal(useApp.getState().botModelSync[KEY], undefined);
+});
+
+test("retryBotModelWrite without mainAtFailure keeps the previous behavior for older partial entries", async () => {
+  const bot = MAKE_BOT();
+  seed(bot, {
+    projects: { [KEY]: { id: "project", defaultModelSelection: CODEX } },
+    threads: { main: { id: "main", modelSelection: CLAUDE } },
+    botModelSync: { [KEY]: { botKey: KEY, slug: bot.slug, busy: false, target: null, partial: { requested: CODEX, savedProject: CODEX, retryTarget: "mainThread", error: "thread failed", uncertain: false } } },
+  });
+  installLocal();
+  const result = await retryBotModelWrite("alpha");
+  assert.equal(result?.status, "saved");
+  assert.equal(commands.length, 1);
+  assert.equal(useApp.getState().botModelSync[KEY], undefined);
+});
+
 test("retryBotModelWrite keeps the warning when it fails again, including uncertain timeouts", async () => {
   seedPartial();
   installLocal({ dispatch: async () => { throw timeoutError(); } });
@@ -356,6 +385,32 @@ test("remote Bots write through their machine client and key sync state by botSc
   assert.equal(peerCalls.length, 0);
   assert.deepEqual(peerCommands.map((command) => [command.type, command.threadId]), [["thread.model-selection.set", "main"]]);
   assert.equal(useApp.getState().botModelSync[projectKey], undefined);
+});
+
+test("a queued write aborts without RPC when the Bot disappears while waiting", async () => {
+  const target = MAKE_BOT();
+  seed(target);
+  const pending: Array<() => void> = [];
+  t3.call = (tag: string, payload: any) => {
+    calls.push({ tag, payload });
+    return new Promise((resolve) => pending.push(() => resolve(tag === "orchestration.dispatchCommand" ? { sequence: 1 } : {})));
+  };
+  t3.dispatch = async (command: any) => { commands.push(command); return { sequence: 1 }; };
+  const first = setBotModel("alpha", CODEX);
+  const second = setBotModel("alpha", CLAUDE);
+  await flush();
+  assert.equal(calls.length, 1);
+  useApp.setState({ bots: {} } as any);
+  pending.shift()!();
+  await flush();
+  const [one, two] = await Promise.all([first, second]);
+  assert.equal(one.status, "saved");
+  assert.equal(two.status, "failed");
+  assert.deepEqual([two.project, two.mainThread, two.retryTarget], ["not-attempted", "not-attempted", null]);
+  assert.ok(two.error);
+  assert.equal(calls.length, 1, "the queued write never touches the missing Bot's project");
+  assert.equal(commands.length, 1, "the queued write never changes the missing Bot's main thread");
+  assert.equal(useApp.getState().botModelSync[KEY], undefined);
 });
 
 test("model writes for one Bot are serialized", async () => {
