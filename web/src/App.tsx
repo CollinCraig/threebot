@@ -4,6 +4,7 @@ import { Chat } from "./components/Chat";
 import { ComputerDock } from "./components/ComputerDock";
 import { LazyDetails, preloadDetails } from "./components/LazyDetails";
 import { Sidebar } from "./components/Sidebar";
+import { T3HealthBanner } from "./components/T3HealthBanner";
 import { StaleUpdateBanner } from "./components/StaleUpdateBanner";
 import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
@@ -300,6 +301,7 @@ function Shell() {
   }, [settings, showSetup, bot, page, noBots, waitingForProviders, wizardDismissed]);
   const content = (
     <div className="flex h-full flex-col bg-app">
+      <T3HealthBanner suppressed={wizardOpen || showSetup} />
       <StaleUpdateBanner suppressed={wizardOpen} />
       <div ref={shell} className="app-shell flex min-h-0 flex-1 bg-app">
       {/* On a phone the list stays mounted under an open screen, for the back swipe to reveal. */}

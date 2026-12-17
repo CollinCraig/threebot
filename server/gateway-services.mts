@@ -24,7 +24,7 @@ import { hasT3Receipt, isT3Refusal } from "./reviewed-actions.mts";
 import { createExecutorProxyRoutes } from "./routes/executor-proxy.mts";
 import type { SettingsStore } from "./routes/settings.mts";
 import type { T3Client } from "./t3rpc.mts";
-import { aggregateTurnUsage, createTelemetry, detectInstallType, MIN_T3_FOR_TOKENS, versionAtLeast, type PayloadInput } from "./telemetry.mts";
+import { aggregateTurnUsage, createTelemetry, detectInstallType, detectT3Version, MIN_T3_FOR_TOKENS, versionAtLeast, type PayloadInput } from "./telemetry.mts";
 import { withTimeout } from "./timeout.mts";
 import { createUsagePass, usageBotRoster } from "./usage-pass.mts";
 import type { createVault } from "./vault.mts";
@@ -246,6 +246,7 @@ export function createGatewayMonitors({
   shellThreads,
   usageRoutines,
   autoUpdateStatus,
+  t3VersionFallbacks = [],
 }: {
   appDir: string;
   version: string;
@@ -260,6 +261,8 @@ export function createGatewayMonitors({
   shellThreads: ReturnType<typeof createBotEnvironments>["shellThreads"];
   usageRoutines: ReturnType<typeof createBotEnvironments>["usageRoutines"];
   autoUpdateStatus: () => Promise<{ auto: boolean }>;
+  /** Where else to read T3 Code's version when its config can't be read (descriptor, then `t3 --version`). */
+  t3VersionFallbacks?: ReadonlyArray<() => unknown>;
 }) {
   const botMapReplay = new WeakMap<T3Client, Promise<boolean>>();
   const botMap = createBotMap({
@@ -328,7 +331,7 @@ export function createGatewayMonitors({
         quietly(usageRoutines()),
         quietly(shellThreads(false)),
       ]);
-      const t3code = typeof config?.environment?.serverVersion === "string" ? config.environment.serverVersion : null;
+      const t3code = await detectT3Version([() => config?.environment?.serverVersion, ...t3VersionFallbacks]);
       const routines = tasks?.filter((task) => projectIds.has(task.projectId) || mainThreads.has(task.threadId)) ?? null;
       let tokens: PayloadInput["tokens"] = null;
       if (threads) {

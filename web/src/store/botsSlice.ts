@@ -160,7 +160,7 @@ let taskSub: StreamHandle | null = null;
 /** This machine's routines. The ones paired machines sent stay in the list (syncRemoteTasks keeps those). */
 export function subscribeTasks() {
   taskSub?.cancel();
-  taskSub = t3.stream("scheduledTasks.subscribe", {}, (it) => set((s) => ({ tasks: mergeTasks(s.tasks, undefined, it.tasks ?? []) })));
+  taskSub = t3.stream("scheduledTasks.subscribe", {}, (it) => set((s) => ({ tasks: mergeTasks(s.tasks, undefined, it.tasks ?? []), tasksLoaded: true })));
 }
 
 type RemoteTaskSub = { handle: StreamHandle | null; cleanup: () => void };

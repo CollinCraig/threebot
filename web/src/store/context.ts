@@ -110,6 +110,8 @@ export type State = {
   providerModelPreferences: ProviderModelPreferences;
   /** Model picker favorites, kept in this browser. */
   tasks: ScheduledTask[];
+  /** True once this machine's routine list has arrived in this session (an empty list is then really empty). */
+  tasksLoaded: boolean;
   /** Per-routine ownership and alert choices, shared by every device through the gateway. */
   routineAlerts: Record<string, RoutineRecord>;
   /** Fallback chains this gateway keeps for its own machine's routines while T3 Code doesn't, by task id. */
@@ -194,6 +196,7 @@ export const useApp = create<State>(() => ({
   providersLoaded: false,
   providerModelPreferences: {},
   tasks: [],
+  tasksLoaded: false,
   routineAlerts: {},
   pendingDrafts: [],
   routineChains: {},

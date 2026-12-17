@@ -17,7 +17,7 @@ When on, the Threebot gateway (not your browser) sends at most one ping a day. I
 | `schema` | `1` | Ping format version |
 | `installId` | `3f6c2a51-…` | A random ID made on your computer. Not derived from your hostname, user or IP. **Reset** in Settings makes a new one. |
 | `threebot` | `0.1.5` | Threebot version |
-| `t3code` | `0.1.7` | T3 Code version (or `null` if T3 Code didn't answer) |
+| `t3code` | `0.1.7` | T3 Code version, from T3 Code itself or, while it isn't running, from the installed `t3` command (`null` if no T3 Code was found) |
 | `node` | `22.18.0` | Node version |
 | `os`, `arch` | `linux`, `arm64` | Operating system and processor type |
 | `installType` | `runtime` | Optional install method: `exe` (Windows installer/launcher), `runtime` (managed `~/.threebot/runtime`), or `source` (git checkout) |
