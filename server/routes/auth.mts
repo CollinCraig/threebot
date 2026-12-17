@@ -18,6 +18,8 @@ export function createAuthRoutes({
   passwordRequired,
   passwordMatches,
   authed,
+  canLogin,
+  onTailnet,
   hasAccess,
   readBody,
   send,
@@ -31,6 +33,8 @@ export function createAuthRoutes({
   passwordRequired: () => Promise<boolean>;
   passwordMatches: (password: string) => Promise<boolean>;
   authed: (req: IncomingMessage) => Promise<boolean>;
+  canLogin?: (req: IncomingMessage) => boolean;
+  onTailnet?: (req: IncomingMessage) => boolean;
   hasAccess: boolean;
   readBody: (req: IncomingMessage, limit?: number) => Promise<any>;
   send: SendFn;
@@ -67,6 +71,9 @@ export function createAuthRoutes({
   const router = createRouter();
 
   router.post("/api/login", async ({ req, res }) => {
+    if (canLogin && !canLogin(req)) {
+      return send(res, 401, { error: "login required" }, { "cache-control": "no-store" });
+    }
     const ip = clientIp(req);
     const device = deviceKey(req);
     const key = device ?? ip;
@@ -105,8 +112,8 @@ export function createAuthRoutes({
 
   router.any("/api/session", async ({ req, res }) => {
     const needsPassword = await passwordRequired();
-    // Cloudflare's login only helps requests that came through Cloudflare; on this machine or the LAN, use the password.
-    const accessLogin = hasAccess && !(needsPassword && !req.headers["cf-ray"]);
+    // Cloudflare's login only helps requests that came through Cloudflare; on the tailnet port, this machine, or the LAN, use the password.
+    const accessLogin = hasAccess && !onTailnet?.(req) && !(needsPassword && !req.headers["cf-ray"]);
     return send(res, 200, { authenticated: await authed(req), passwordRequired: needsPassword, accessLogin });
   });
 
