@@ -99,12 +99,21 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
     try {
       if (threadId && !mainThread) {
         await dispatchThread({ type: "thread.model-selection.set", threadId, modelSelection: suggested.selection });
+        toast(t("chat.vision.switched", { model: suggested.displayName }));
       } else {
-        await setBotModel(bot.slug, suggested.selection);
+        const write = await setBotModel(bot.slug, suggested.selection);
+        if (write.status === "saved") {
+          toast(write.mainThread === "not-attempted"
+            ? t("nav.commandPalette.botDefaultModelSet", { bot: bot.name, model: suggested.displayName })
+            : t("chat.vision.switched", { model: suggested.displayName }));
+        } else if (write.status === "partial") {
+          toast(t("chat.vision.switchPartial", { model: suggested.displayName }));
+        } else {
+          toast(write.error || t("chat.vision.switchError"));
+        }
       }
-      toast(`Switched to ${suggested.displayName}`);
     } catch (error) {
-      toast(error instanceof Error ? error.message : "Couldn't switch model");
+      toast(error instanceof Error ? error.message : t("chat.vision.switchError"));
     } finally {
       setSwitchingVisionModel(false);
     }

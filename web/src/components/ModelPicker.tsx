@@ -130,6 +130,9 @@ export function ModelPicker({
   triggerRef,
   triggerClassName,
   describedBy,
+  ariaLabel,
+  fallback,
+  disabled,
   title,
   note,
   confirmStep,
@@ -146,6 +149,11 @@ export function ModelPicker({
   triggerRef?: Ref<HTMLButtonElement>;
   triggerClassName?: string;
   describedBy?: string;
+  /** Accessible name for the default trigger, such as which model slot it edits. */
+  ariaLabel?: string;
+  /** Text shown instead of the default choose prompt when there is no selection. */
+  fallback?: string;
+  disabled?: boolean;
   title?: string;
   note?: string;
   /** Replaces the list with a confirmation step after a pick; `onChange` is not called. */
@@ -165,8 +173,8 @@ export function ModelPicker({
   };
   return <>
     {trigger ? trigger(open) : (
-      <button ref={triggerRef} type="button" className={clsx("model-trigger", triggerClassName)} aria-haspopup="dialog" aria-expanded={anchor !== false} aria-describedby={describedBy} onClick={open}>
-        <ModelLabel value={value} threadId={threadId} environmentId={environmentId} />
+      <button ref={triggerRef} type="button" className={clsx("model-trigger", triggerClassName)} aria-label={ariaLabel} aria-haspopup="dialog" aria-expanded={anchor !== false} aria-describedby={describedBy} disabled={disabled} onClick={(event) => { if (!disabled) open(event); }}>
+        <ModelLabel value={value} fallback={fallback} threadId={threadId} environmentId={environmentId} />
         <ChevronDown size={15} className="go" aria-hidden="true" />
       </button>
     )}
