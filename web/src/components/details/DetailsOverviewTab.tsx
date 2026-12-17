@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowRightLeft, ChevronRight, Clock, Folder, Sparkles } from "lucide-react";
-import { api, isFailoverModelSelectionError } from "../../lib/api";
+import { api, isFailoverModelError, type FailoverModelError } from "../../lib/api";
 import { ModelPicker, modelDisplayName } from "../ModelPicker";
 import { CodingWorkRows } from "../MachinesPane";
 import { BotExportDialog } from "../BotArchive";
@@ -324,11 +324,30 @@ export function BotMachineSection({ bot }: { bot: Bot }) {
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
   const [modelChoice, setModelChoice] = useState<{ environmentId: string; label: string; chosen: ModelSelection | null; error: string | null } | null>(null);
-  if (!machines || machines.length < 2) return null;
+  const [modelError, setModelError] = useState<string | null>(null);
   const activeId = bot.activeEnvironmentId ?? bot.environmentId ?? "local";
-  const current = machines.find((m) => m.environmentId === activeId || (activeId === "local" && m.local));
-  const others = machines.filter((m) => m.status === "online" && m.environmentId !== current?.environmentId && (m.route === "local" || m.route === "direct" || m.route === "linked"));
+  const current = machines?.find((m) => m.environmentId === activeId || (activeId === "local" && m.local));
+  const others = machines
+    ? machines.filter((m) => m.status === "online" && m.environmentId !== current?.environmentId && (m.route === "local" || m.route === "direct" || m.route === "linked"))
+    : [];
+  const othersKey = others.map((m) => m.environmentId).join("|");
+  const mainKey = botMainThreadKey(bot);
+  const shell = useApp((s) => (mainKey ? s.threads?.[mainKey] : undefined));
+  const project = useApp((s) => (bot.projectId ? s.projects?.[botScopedKey(bot, bot.projectId)] : undefined));
+  const currentModel = chatModelFrom(bot, shell, project);
+  useEffect(() => { setModelChoice(null); setModelError(null); }, [bot.slug, activeId, target, othersKey]);
+  if (!machines || machines.length < 2) return null;
   const offline = Boolean(current && current.status !== "online");
+  const modelErrorText = (error: FailoverModelError) => {
+    const machine = error.targetLabel ?? error.targetEnvironmentId ?? "";
+    if (error.code === "NO_READY_MODEL_ON_TARGET") return t("chat.failover.noReadyModel", { machine });
+    if (error.code === "MODEL_UNAVAILABLE_ON_TARGET") {
+      return error.requestedModel
+        ? t("chat.failover.modelUnavailable", { model: error.requestedModel, machine })
+        : t("chat.failover.modelUnavailableGeneric", { machine });
+    }
+    return t("chat.failover.modelRequired", { machine, bot: bot.name });
+  };
 
   const moveBot = async () => {
     const dest = target || others[0]?.environmentId;
@@ -353,18 +372,25 @@ export function BotMachineSection({ bot }: { bot: Bot }) {
     try {
       const res = await api.failoverBot(bot.slug, { targetEnvironmentId: dest, ...(modelSelection ? { modelSelection } : {}) });
       setModelChoice(null);
+      setModelError(null);
       toast(t("chat.failover.activeOn", { bot: bot.name, target: res.target.label }));
       await refreshBots();
     } catch (error) {
-      if (isFailoverModelSelectionError(error)) {
+      if (isFailoverModelError(error)) {
         const environmentId = error.targetEnvironmentId ?? dest;
         const label = error.targetLabel ?? others.find((m) => m.environmentId === environmentId)?.label ?? environmentId;
-        setModelChoice((previous) => ({
-          environmentId,
-          label,
-          chosen: modelSelection ?? previous?.chosen ?? null,
-          error: error.code === "MODEL_UNAVAILABLE_ON_TARGET" ? error.message : null,
-        }));
+        if (error.code === "NO_READY_MODEL_ON_TARGET") {
+          setModelChoice(null);
+          setModelError(modelErrorText(error));
+        } else {
+          setModelError(null);
+          setModelChoice({
+            environmentId,
+            label,
+            chosen: error.code === "MODEL_UNAVAILABLE_ON_TARGET" ? null : (modelSelection ?? null),
+            error: error.code === "MODEL_UNAVAILABLE_ON_TARGET" ? modelErrorText(error) : null,
+          });
+        }
       } else {
         toast(error instanceof Error ? error.message : t("bots.details.failoverError"));
       }
@@ -386,7 +412,7 @@ export function BotMachineSection({ bot }: { bot: Bot }) {
             {others.map((m) => <option key={m.environmentId} value={m.environmentId}>{m.label}</option>)}
           </select>
           {offline ? (
-            <Pill variant="soft" className="min-h-11" disabled={busy} onClick={() => void failover()}>
+            <Pill variant="soft" className="min-h-11" disabled={busy} onClick={() => void failover(currentModel ?? undefined)}>
               {busy ? t("bots.details.continuing") : t("bots.details.continueHere")}
             </Pill>
           ) : (
@@ -396,6 +422,7 @@ export function BotMachineSection({ bot }: { bot: Bot }) {
           )}
         </div>
       )}
+      {modelError && <p role="alert" className="mt-2 text-[12.5px] text-danger">{modelError}</p>}
       {modelChoice && (
         <div role="status" className="mt-3 flex min-w-0 flex-col gap-2 border-t border-line pt-3">
           <p className="text-[12.5px] text-muted">{t("chat.failover.chooseModelOnTarget", { machine: modelChoice.label, bot: bot.name })}</p>
@@ -411,7 +438,7 @@ export function BotMachineSection({ bot }: { bot: Bot }) {
               <button type="button" disabled={busy || !modelChoice.chosen} onClick={() => void failover(modelChoice.chosen ?? undefined)} className="min-h-11 rounded-full bg-pill px-3.5 text-[12.5px] font-medium text-pill-fg disabled:opacity-50">
                 {busy ? t("bots.details.continuing") : t("common.continue")}
               </button>
-              <button type="button" disabled={busy} onClick={() => setModelChoice(null)} className="min-h-11 rounded-full bg-elevated px-3.5 text-[12.5px] font-medium disabled:opacity-50">
+              <button type="button" disabled={busy} onClick={() => { setModelChoice(null); setModelError(null); }} className="min-h-11 rounded-full bg-elevated px-3.5 text-[12.5px] font-medium disabled:opacity-50">
                 {t("common.cancel")}
               </button>
             </div>

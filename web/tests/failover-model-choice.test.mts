@@ -64,7 +64,9 @@ const BOT = {
 const MACHINES = [
   { environmentId: "env-nas", label: "NAS", local: false, status: "unreachable", lastSeenAt: null, t3Version: "0.2.0", threebotVersion: null, laptop: false, route: "direct", paired: true, lastError: null },
   { environmentId: "env-air", label: "Air M5", local: false, status: "online", lastSeenAt: null, t3Version: "0.2.0", threebotVersion: null, laptop: false, route: "direct", paired: true, lastError: null },
+  { environmentId: "env-eu", label: "EU Box", local: false, status: "online", lastSeenAt: null, t3Version: "0.2.0", threebotVersion: null, laptop: false, route: "direct", paired: true, lastError: null },
 ];
+const KNOWN_MODEL = { instanceId: "local-codex", model: "old-model" };
 const REMOTE_PROVIDERS = [{
   instanceId: "remote-codex", driver: "codex", displayName: "Codex", enabled: true, status: "ready",
   models: [{ slug: "gpt-6.1-sol", name: "GPT-6.1 Sol", isDefault: true }],
@@ -114,6 +116,22 @@ const click = async (element: Element | undefined | null) => {
 };
 const buttonByText = (scope: ParentNode, text: string) =>
   [...scope.querySelectorAll<HTMLElement>("button")].find((button) => button.textContent?.trim() === text);
+const selectDestination = async (value: string) => {
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="Destination machine"]');
+  assert.ok(select, "the destination select is present");
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")?.set;
+    if (setter) setter.call(select, value);
+    else select.value = value;
+    select.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+    await flush();
+  });
+};
+const setKnownThreadModel = () => {
+  useApp.setState({
+    threads: { "environment:env-nas:thread-nas": { id: "thread-nas", modelSelection: KNOWN_MODEL } },
+  } as any);
+};
 const pickRemoteModel = async (scope: ParentNode) => {
   const trigger = scope.querySelector<HTMLElement>(".model-trigger");
   assert.ok(trigger, "the inline model picker is present");
@@ -137,6 +155,7 @@ beforeEach(() => {
     tasks: [],
     threadData: {},
     threads: {},
+    projects: {},
     dialog: null,
     toast: null,
     providers: [],
@@ -256,10 +275,11 @@ test("BotMachineSection offers the target machine's inline model picker and retr
 
 test("BotMachineSection keeps MODEL_UNAVAILABLE_ON_TARGET inline and lets the user pick another model", async () => {
   const unavailable = {
-    error: "claude-opus-5-5 isn't available on Air M5. Choose an available model.",
+    error: "SERVER_RAW_UNAVAILABLE",
     code: "MODEL_UNAVAILABLE_ON_TARGET",
     targetEnvironmentId: "env-air",
     targetLabel: "Air M5",
+    requestedModel: "claude-opus-5-5",
   };
   failoverResponses = [{ status: 409, body: unavailable }, { status: 200, body: JSON.parse(await failoverOk().text()) }];
   await act(async () => {
@@ -269,11 +289,103 @@ test("BotMachineSection keeps MODEL_UNAVAILABLE_ON_TARGET inline and lets the us
   await click(buttonByText(host, "Continue here"));
   assert.match(host.textContent ?? "", /Choose an available model on Air M5 to continue Ops\./);
   const errorText = host.querySelector<HTMLElement>('[role="alert"]');
-  assert.ok(errorText, "the server's model error is shown inline");
-  assert.match(errorText!.textContent ?? "", /claude-opus-5-5 isn't available/);
+  assert.ok(errorText, "the localized model error is shown inline");
+  assert.match(errorText!.textContent ?? "", /claude-opus-5-5 isn't available on Air M5\. Choose an available model\./);
+  assert.doesNotMatch(host.textContent ?? "", /SERVER_RAW_UNAVAILABLE/);
   await pickRemoteModel(host);
   await click(buttonByText(host, "Continue"));
   assert.equal(failoverRequests.length, 2);
   assert.deepEqual(failoverRequests[1].body.modelSelection, { instanceId: "remote-codex", model: "gpt-6.1-sol", options: [] });
   assert.doesNotMatch(host.textContent ?? "", /Choose an available model on Air M5/);
+});
+
+
+test("BotMachineSection resets a model prompt when the destination machine changes", async () => {
+  failoverResponses = [{ status: 409, body: JSON.parse(await choiceRequired().text()) }, { status: 200, body: JSON.parse(await failoverOk().text()) }];
+  await act(async () => {
+    root.render(h(BotMachineSection, { bot: BOT as any }));
+    await flush();
+  });
+  await click(buttonByText(host, "Continue here"));
+  assert.equal(failoverRequests[0].body.targetEnvironmentId, "env-air");
+  assert.match(host.textContent ?? "", /Choose an available model on Air M5/);
+  assert.ok(host.querySelector(".model-trigger"), "the prompt for the first target is shown");
+  await selectDestination("env-eu");
+  assert.doesNotMatch(host.textContent ?? "", /Choose an available model/);
+  assert.ok(!host.querySelector(".model-trigger"), "the stale prompt from the previous target is gone");
+  await click(buttonByText(host, "Continue here"));
+  assert.equal(failoverRequests.length, 2);
+  assert.deepEqual(failoverRequests[1].body, { targetEnvironmentId: "env-eu" }, "the retry targets the newly selected machine");
+});
+
+test("ChatBanners sends the Bot's known in-memory model first and opens the picker if unavailable on target", async () => {
+  setKnownThreadModel();
+  failoverResponses = [
+    { status: 409, body: { error: "SERVER_RAW_UNAVAILABLE", code: "MODEL_UNAVAILABLE_ON_TARGET", targetEnvironmentId: "env-air", targetLabel: "Air M5", requestedModel: "old-model" } },
+    { status: 200, body: JSON.parse(await failoverOk().text()) },
+  ];
+  await act(async () => {
+    root.render(h(ChatBanners, { bot: BOT as any, threadId: null, data: { loaded: true } as any, isChild: false, offline: false }));
+    await flush();
+  });
+  await click(buttonByText(host, "Continue on Air M5"));
+  assert.equal(failoverRequests.length, 1);
+  assert.deepEqual(failoverRequests[0].body, { targetEnvironmentId: "env-air", modelSelection: KNOWN_MODEL });
+  assert.match(host.textContent ?? "", /old-model isn't available on Air M5\. Choose an available model\./);
+  assert.doesNotMatch(host.textContent ?? "", /SERVER_RAW_UNAVAILABLE/);
+  assert.ok(host.querySelector(".model-trigger"), "the target picker opens instead of substituting");
+  const continueButton = buttonByText(host, "Continue");
+  assert.ok(continueButton);
+  assert.equal((continueButton as HTMLButtonElement).disabled, true, "the unavailable model is not preselected");
+  await pickRemoteModel(host);
+  await click(buttonByText(host, "Continue"));
+  assert.equal(failoverRequests.length, 2);
+  assert.deepEqual(failoverRequests[1].body, {
+    targetEnvironmentId: "env-air",
+    modelSelection: { instanceId: "remote-codex", model: "gpt-6.1-sol", options: [] },
+  });
+});
+
+test("BotMachineSection sends the Bot's known in-memory model first and opens the picker if unavailable on target", async () => {
+  setKnownThreadModel();
+  failoverResponses = [
+    { status: 409, body: { error: "SERVER_RAW_UNAVAILABLE", code: "MODEL_UNAVAILABLE_ON_TARGET", targetEnvironmentId: "env-air", targetLabel: "Air M5", requestedModel: "old-model" } },
+  ];
+  await act(async () => {
+    root.render(h(BotMachineSection, { bot: BOT as any }));
+    await flush();
+  });
+  await click(buttonByText(host, "Continue here"));
+  assert.equal(failoverRequests.length, 1);
+  assert.deepEqual(failoverRequests[0].body, { targetEnvironmentId: "env-air", modelSelection: KNOWN_MODEL });
+  assert.match(host.textContent ?? "", /old-model isn't available on Air M5\. Choose an available model\./);
+  assert.doesNotMatch(host.textContent ?? "", /SERVER_RAW_UNAVAILABLE/);
+  assert.ok(host.querySelector(".model-trigger"), "the target picker opens");
+  assert.equal((buttonByText(host, "Continue") as HTMLButtonElement).disabled, true);
+});
+
+test("ChatBanners shows a localized NO_READY_MODEL_ON_TARGET message without opening an empty picker", async () => {
+  failoverResponses = [{ status: 409, body: { error: "SERVER_RAW_NO_READY", code: "NO_READY_MODEL_ON_TARGET", targetEnvironmentId: "env-air", targetLabel: "Air M5" } }];
+  await act(async () => {
+    root.render(h(ChatBanners, { bot: BOT as any, threadId: null, data: { loaded: true } as any, isChild: false, offline: false }));
+    await flush();
+  });
+  await click(buttonByText(host, "Continue on Air M5"));
+  assert.match(host.textContent ?? "", /No ready model is available on Air M5\. Sign in to a provider there before continuing\./);
+  assert.doesNotMatch(host.textContent ?? "", /SERVER_RAW_NO_READY/);
+  assert.ok(!host.querySelector(".model-trigger"), "no empty model picker is opened");
+  assert.ok(host.querySelector('[role="alert"]'), "the localized error is announced");
+});
+
+test("BotMachineSection shows a localized NO_READY_MODEL_ON_TARGET message without opening an empty picker", async () => {
+  failoverResponses = [{ status: 409, body: { error: "SERVER_RAW_NO_READY", code: "NO_READY_MODEL_ON_TARGET", targetEnvironmentId: "env-air", targetLabel: "Air M5" } }];
+  await act(async () => {
+    root.render(h(BotMachineSection, { bot: BOT as any }));
+    await flush();
+  });
+  await click(buttonByText(host, "Continue here"));
+  assert.match(host.textContent ?? "", /No ready model is available on Air M5\. Sign in to a provider there before continuing\./);
+  assert.doesNotMatch(host.textContent ?? "", /SERVER_RAW_NO_READY/);
+  assert.ok(!host.querySelector(".model-trigger"), "no empty model picker is opened");
+  assert.ok(host.querySelector('[role="alert"]'), "the localized error is announced");
 });

@@ -34,23 +34,31 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...(typeof body.code === "string" ? { code: body.code } : {}),
     ...(typeof body.targetEnvironmentId === "string" ? { targetEnvironmentId: body.targetEnvironmentId } : {}),
     ...(typeof body.targetLabel === "string" ? { targetLabel: body.targetLabel } : {}),
+    ...(typeof body.requestedModel === "string" ? { requestedModel: body.requestedModel } : {}),
   });
   return body as T;
 }
 
-export type FailoverModelSelectionError = Error & {
+export type FailoverModelErrorCode = "MODEL_SELECTION_REQUIRED" | "MODEL_UNAVAILABLE_ON_TARGET" | "NO_READY_MODEL_ON_TARGET";
+
+export type FailoverModelError = Error & {
   status?: number;
-  code: "MODEL_SELECTION_REQUIRED" | "MODEL_UNAVAILABLE_ON_TARGET";
+  code: FailoverModelErrorCode;
   targetEnvironmentId?: string;
   targetLabel?: string;
+  requestedModel?: string;
 };
 
-/** True when failover needs an explicit model choice that is available on the target machine. */
-export function isFailoverModelSelectionError(error: unknown): error is FailoverModelSelectionError {
+/** True when failover returned a structured model error from the target machine. */
+export function isFailoverModelError(error: unknown): error is FailoverModelError {
   if (!(error instanceof Error)) return false;
   const code = (error as { code?: unknown }).code;
-  return code === "MODEL_SELECTION_REQUIRED" || code === "MODEL_UNAVAILABLE_ON_TARGET";
+  return code === "MODEL_SELECTION_REQUIRED" || code === "MODEL_UNAVAILABLE_ON_TARGET" || code === "NO_READY_MODEL_ON_TARGET";
 }
+
+/** @deprecated Use `isFailoverModelError`; kept for callers that only distinguish the two selection errors. */
+export type FailoverModelSelectionError = FailoverModelError;
+export const isFailoverModelSelectionError = isFailoverModelError;
 
 /** How this Threebot instance was installed. */
 export type InstallKind = "runtime" | "windows-installer" | "source";
