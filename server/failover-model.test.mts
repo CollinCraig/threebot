@@ -263,7 +263,11 @@ test("failover fails closed with 502 when the target config or project snapshot 
     try {
       await assert.rejects(
         s.cluster.handleFailoverBot("ops", { targetEnvironmentId: "env-m5" }),
-        (error: any) => error.status === 502 && error.message === "Couldn't read models or projects from This Mac.",
+        (error: any) => error.status === 502
+          && error.code === "TARGET_READ_FAILED"
+          && error.targetEnvironmentId === "env-m5"
+          && error.targetLabel === "This Mac"
+          && error.message === "Couldn't read models or projects from This Mac.",
       );
       assert.equal(s.calls.some((call) => call.tag === "dispatch"), false);
       assert.equal(s.calls.some((call) => call.tag === "projects.mutate"), false);
@@ -323,4 +327,15 @@ test("gateway error bodies serialize the model error code and target machine", (
     requestedModel: "claude-opus-5-5",
   });
   assert.deepEqual(errorBody(Object.assign(new Error("bad input"), { status: 400 })), { error: "bad input" });
+  assert.deepEqual(errorBody(Object.assign(new Error("Couldn't read models or projects from Air M5."), {
+    status: 502,
+    code: "TARGET_READ_FAILED",
+    targetEnvironmentId: "env-air",
+    targetLabel: "Air M5",
+  })), {
+    error: "Couldn't read models or projects from Air M5.",
+    code: "TARGET_READ_FAILED",
+    targetEnvironmentId: "env-air",
+    targetLabel: "Air M5",
+  });
 });

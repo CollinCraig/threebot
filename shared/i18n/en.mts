@@ -617,6 +617,7 @@ export const en = {
   "chat.failover.modelUnavailable": "{model} isn't available on {machine}. Choose an available model.",
   "chat.failover.modelUnavailableGeneric": "That model isn't available on {machine}. Choose an available model.",
   "chat.failover.noReadyModel": "No ready model is available on {machine}. Sign in to a provider there before continuing.",
+  "chat.failover.targetReadFailed": "Couldn't read models or projects from {machine}.",
   "chat.offline.notOnDeviceTitle": "Not on this device yet",
   "chat.offline.notOnDeviceBody": "It will load when the gateway is reachable.",
   "chat.library.search": "Search library",

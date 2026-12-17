@@ -39,7 +39,7 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
-export type FailoverModelErrorCode = "MODEL_SELECTION_REQUIRED" | "MODEL_UNAVAILABLE_ON_TARGET" | "NO_READY_MODEL_ON_TARGET";
+export type FailoverModelErrorCode = "MODEL_SELECTION_REQUIRED" | "MODEL_UNAVAILABLE_ON_TARGET" | "NO_READY_MODEL_ON_TARGET" | "TARGET_READ_FAILED";
 
 export type FailoverModelError = Error & {
   status?: number;
@@ -53,7 +53,7 @@ export type FailoverModelError = Error & {
 export function isFailoverModelError(error: unknown): error is FailoverModelError {
   if (!(error instanceof Error)) return false;
   const code = (error as { code?: unknown }).code;
-  return code === "MODEL_SELECTION_REQUIRED" || code === "MODEL_UNAVAILABLE_ON_TARGET" || code === "NO_READY_MODEL_ON_TARGET";
+  return code === "MODEL_SELECTION_REQUIRED" || code === "MODEL_UNAVAILABLE_ON_TARGET" || code === "NO_READY_MODEL_ON_TARGET" || code === "TARGET_READ_FAILED";
 }
 
 /** @deprecated Use `isFailoverModelError`; kept for callers that only distinguish the two selection errors. */

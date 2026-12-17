@@ -234,7 +234,13 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
       targetAdapter.call<{ providers?: T3ProviderSummary[] }>("server.getConfig", {}),
       targetAdapter.getShellSnapshot(false),
     ]).catch((cause) => {
-      throw Object.assign(new Error(`Couldn't read models or projects from ${target.label}.`), { status: 502, cause });
+      throw Object.assign(new Error(`Couldn't read models or projects from ${target.label}.`), {
+        status: 502,
+        code: "TARGET_READ_FAILED",
+        targetEnvironmentId: target.environmentId,
+        targetLabel: target.label,
+        cause,
+      });
     });
     const providers = hasProviderReport(cfg) ? cfg.providers : undefined;
     const existing = (snap.projects ?? []).find((p) => p.workspaceRoot === bot.workspaceRoot && !p.archivedAt);

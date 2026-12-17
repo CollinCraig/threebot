@@ -341,6 +341,7 @@ export function BotMachineSection({ bot }: { bot: Bot }) {
   const modelErrorText = (error: FailoverModelError) => {
     const machine = error.targetLabel ?? error.targetEnvironmentId ?? "";
     if (error.code === "NO_READY_MODEL_ON_TARGET") return t("chat.failover.noReadyModel", { machine });
+    if (error.code === "TARGET_READ_FAILED") return t("chat.failover.targetReadFailed", { machine });
     if (error.code === "MODEL_UNAVAILABLE_ON_TARGET") {
       return error.requestedModel
         ? t("chat.failover.modelUnavailable", { model: error.requestedModel, machine })
@@ -379,7 +380,7 @@ export function BotMachineSection({ bot }: { bot: Bot }) {
       if (isFailoverModelError(error)) {
         const environmentId = error.targetEnvironmentId ?? dest;
         const label = error.targetLabel ?? others.find((m) => m.environmentId === environmentId)?.label ?? environmentId;
-        if (error.code === "NO_READY_MODEL_ON_TARGET") {
+        if (error.code === "NO_READY_MODEL_ON_TARGET" || error.code === "TARGET_READ_FAILED") {
           setModelChoice(null);
           setModelError(modelErrorText(error));
         } else {

@@ -389,3 +389,30 @@ test("BotMachineSection shows a localized NO_READY_MODEL_ON_TARGET message witho
   assert.ok(!host.querySelector(".model-trigger"), "no empty model picker is opened");
   assert.ok(host.querySelector('[role="alert"]'), "the localized error is announced");
 });
+
+
+test("ChatBanners shows a localized TARGET_READ_FAILED message without opening an empty picker", async () => {
+  failoverResponses = [{ status: 502, body: { error: "SERVER_RAW_READ_FAILED", code: "TARGET_READ_FAILED", targetEnvironmentId: "env-air", targetLabel: "Air M5" } }];
+  await act(async () => {
+    root.render(h(ChatBanners, { bot: BOT as any, threadId: null, data: { loaded: true } as any, isChild: false, offline: false }));
+    await flush();
+  });
+  await click(buttonByText(host, "Continue on Air M5"));
+  assert.match(host.textContent ?? "", /Couldn't read models or projects from Air M5\./);
+  assert.doesNotMatch(host.textContent ?? "", /SERVER_RAW_READ_FAILED/);
+  assert.ok(!host.querySelector(".model-trigger"), "no empty model picker is opened");
+  assert.ok(host.querySelector('[role="alert"]'), "the localized error is announced");
+});
+
+test("BotMachineSection shows a localized TARGET_READ_FAILED message without opening an empty picker", async () => {
+  failoverResponses = [{ status: 502, body: { error: "SERVER_RAW_READ_FAILED", code: "TARGET_READ_FAILED", targetEnvironmentId: "env-air", targetLabel: "Air M5" } }];
+  await act(async () => {
+    root.render(h(BotMachineSection, { bot: BOT as any }));
+    await flush();
+  });
+  await click(buttonByText(host, "Continue here"));
+  assert.match(host.textContent ?? "", /Couldn't read models or projects from Air M5\./);
+  assert.doesNotMatch(host.textContent ?? "", /SERVER_RAW_READ_FAILED/);
+  assert.ok(!host.querySelector(".model-trigger"), "no empty model picker is opened");
+  assert.ok(host.querySelector('[role="alert"]'), "the localized error is announced");
+});

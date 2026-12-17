@@ -617,6 +617,7 @@ export const catalog: MessageCatalog = {
   "chat.failover.modelUnavailable": "{model} は {machine} で利用できません。利用可能なモデルを選んでください。",
   "chat.failover.modelUnavailableGeneric": "そのモデルは {machine} で利用できません。利用可能なモデルを選んでください。",
   "chat.failover.noReadyModel": "{machine} に利用可能なモデルがありません。続けるには、そこでプロバイダーにサインインしてください。",
+  "chat.failover.targetReadFailed": "{machine} のモデルまたはプロジェクトを読み取れませんでした。",
   "chat.offline.notOnDeviceTitle": "まだこのデバイスに保存されていません",
   "chat.offline.notOnDeviceBody": "ゲートウェイに接続できると自動的に読み込まれます。",
   "chat.library.search": "ライブラリを検索",

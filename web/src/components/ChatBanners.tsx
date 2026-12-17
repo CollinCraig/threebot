@@ -37,6 +37,7 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
   const modelErrorText = (error: FailoverModelError) => {
     const machine = error.targetLabel ?? error.targetEnvironmentId ?? "";
     if (error.code === "NO_READY_MODEL_ON_TARGET") return t("chat.failover.noReadyModel", { machine });
+    if (error.code === "TARGET_READ_FAILED") return t("chat.failover.targetReadFailed", { machine });
     if (error.code === "MODEL_UNAVAILABLE_ON_TARGET") {
       return error.requestedModel
         ? t("chat.failover.modelUnavailable", { model: error.requestedModel, machine })
@@ -58,7 +59,7 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
       if (isFailoverModelError(e)) {
         const environmentId = e.targetEnvironmentId ?? targetEnvironmentId;
         const label = e.targetLabel ?? machines?.find((m) => m.environmentId === environmentId)?.label ?? failoverCandidate.label;
-        if (e.code === "NO_READY_MODEL_ON_TARGET") {
+        if (e.code === "NO_READY_MODEL_ON_TARGET" || e.code === "TARGET_READ_FAILED") {
           setModelChoice(null);
           setModelError(modelErrorText(e));
         } else {

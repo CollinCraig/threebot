@@ -617,6 +617,7 @@ export const catalog: MessageCatalog = {
   "chat.failover.modelUnavailable": "{model} ist auf {machine} nicht verfügbar. Wähle ein verfügbares Modell.",
   "chat.failover.modelUnavailableGeneric": "Dieses Modell ist auf {machine} nicht verfügbar. Wähle ein verfügbares Modell.",
   "chat.failover.noReadyModel": "Auf {machine} ist kein bereites Modell verfügbar. Melde dich dort zuerst bei einem Anbieter an.",
+  "chat.failover.targetReadFailed": "Modelle oder Projekte auf {machine} konnten nicht gelesen werden.",
   "chat.offline.notOnDeviceTitle": "Noch nicht auf diesem Gerät",
   "chat.offline.notOnDeviceBody": "Wird geladen, sobald das Gateway wieder erreichbar ist.",
   "chat.library.search": "Bibliothek durchsuchen",
