@@ -477,7 +477,8 @@ const launchDefaults = async () => {
 const authRoutes = createAuthRoutes({
   cookieName: auth.cookieName, makeSession: auth.makeSession, sign: auth.sign,
   passwordRequired: auth.passwordRequired, passwordMatches: auth.passwordMatches,
-  authed: auth.authed, hasAccess: auth.hasAccess, readBody, send, isHttps,
+  authed: auth.authed, canLogin: auth.canLogin, onTailnet: auth.isOnTailnet,
+  hasAccess: auth.hasAccess, readBody, send, isHttps,
   limiter: auth.loginLimiter, getLocale: settingsStore.resolveLocale,
 });
 const webhookRoutes = createWebhookRoutes({

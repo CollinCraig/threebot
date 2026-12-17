@@ -112,7 +112,7 @@ The password set in the app is stored as an scrypt hash in `access.json`; `BOT_P
 
 Five wrong passwords lock that client out of signing in for 15 minutes. The client is the address that connected, or, when the connection comes from this machine (`cloudflared`, `tailscale serve`, or another proxy on the same host), the last address in its `X-Forwarded-For` header. A proxy on another machine is not trusted, so everyone behind it shares one lockout; run the proxy on the same host, or have it add `X-Forwarded-For` and connect from loopback. A browser that has signed in before keeps a `bot_device` cookie, and its attempts are counted on its own, so someone sharing its address cannot lock it out.
 
-The default is `HOST=127.0.0.1` with no sign-in, which is only safe on your own machine. Anyone who reaches an unprotected gateway can drive your agents. Pick one before exposing it:
+The default is `HOST=127.0.0.1` with no sign-in, which is only safe on your own machine. Anyone who reaches an unprotected gateway can drive your agents. Without a password it answers only to IP addresses, `localhost` and this machine's own name, so a website can't reach it by pointing its own domain at `127.0.0.1` (DNS rebinding). If you open it without a password under another name, list that name in `ALLOWED_HOSTS`. Pick one before exposing it:
 
 - **A private network.** Serve it over Tailscale or similar, so only your devices can reach it.
 - **Cloudflare Access, for example with Google sign-in.** Put a Cloudflare Tunnel in front, and set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` and `CF_ACCESS_EMAILS`. The gateway checks the Access token on every request. [Sign in with Google through Cloudflare](cloudflare-access.md) walks through it.
@@ -192,7 +192,7 @@ TAILNET_USERS=you@example.com
 tailscale serve --bg --https=8443 http://127.0.0.1:3781
 ```
 
-Only `tailscale serve` should reach that port, so the gateway always binds it to `127.0.0.1`, whatever `HOST` says. It sets the signed-in user on each request, and the gateway accepts no other login there. Then open `https://<machine>.<tailnet>.ts.net:8443`.
+Only `tailscale serve` should reach that port, so the gateway always binds it to `127.0.0.1`, whatever `HOST` says. It sets the signed-in user on each request, and the gateway accepts no other login there — and only for requests addressed to an IP address, `localhost` or a `*.ts.net` name with a non-local `X-Forwarded-For` peer (and on Linux, a loopback socket owned by `tailscaled`'s UID, default `0`, overridable via `TAILNET_PROXY_UID`). If a Threebot password is set (`BOT_PASSWORD` or in Settings), the Tailscale listener also requires a signed-in password session so no local process can bypass the password. Then open `https://<machine>.<tailnet>.ts.net:8443`.
 
 If a public host also points at the gateway, `PUBLIC_LANDING_ONLY=true` reduces that port to the landing page. Bots keep their local tool server.
 

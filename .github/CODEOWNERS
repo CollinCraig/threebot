@@ -17,6 +17,7 @@
 /scripts/release-notes.mts          @n1stal
 /scripts/check.mts                  @n1stal
 /scripts/catalog-svg.mts            @n1stal
+/scripts/sync-docs.mts              @n1stal
 /server/cli.mjs                     @n1stal
 /server/cli.mts                     @n1stal
 /server/gateway.mjs                 @n1stal
@@ -41,7 +42,9 @@
 /server/auth-limiter.mts            @n1stal
 /server/gateway-auth.mts            @n1stal
 /server/access.mts                  @n1stal
+/server/request-host.mts            @n1stal
 /server/request-origin.mts          @n1stal
+/server/tailnet-peer.mts            @n1stal
 /server/safe-equal.mts              @n1stal
 /server/bot-token.mts               @n1stal
 /server/mcp-token-broker.mts        @n1stal
@@ -53,3 +56,8 @@
 /telemetry/                         @n1stal
 /web/src/landing/                   @n1stal
 /web/public/welcome/                @n1stal
+# Auto-generated docs synced from docs/ by scripts/sync-docs.mts (verified by CI) can be reviewed by Write collaborators.
+/web/public/welcome/docs/
+/web/public/welcome/llms.txt
+/web/public/welcome/llms-full.txt
+/web/public/welcome/sitemap.xml
