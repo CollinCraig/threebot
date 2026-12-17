@@ -1,5 +1,5 @@
 import type { CloudTranscription, CloudTranscriptionPatch } from "./cloudSpeech";
-import type { AdoptableProject, Bot, GithubFeedbackMode, Machine, Settings, ThreadMeta, ThreadPreview } from "./types";
+import type { AdoptableProject, Bot, GithubFeedbackMode, Machine, ModelSelection, Settings, ThreadMeta, ThreadPreview } from "./types";
 import type { FeedbackClientContext, FeedbackRuntimeContext } from "../../../shared/feedback-context.mts";
 
 type Session = { authenticated: boolean; passwordRequired: boolean; accessLogin: boolean };
@@ -29,9 +29,33 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers: init.body ? { "content-type": "application/json", ...(init.headers ?? {}) } : init.headers,
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(body.error ?? `HTTP ${res.status}`), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(body.error ?? `HTTP ${res.status}`), {
+    status: res.status,
+    ...(typeof body.code === "string" ? { code: body.code } : {}),
+    ...(typeof body.targetEnvironmentId === "string" ? { targetEnvironmentId: body.targetEnvironmentId } : {}),
+    ...(typeof body.targetLabel === "string" ? { targetLabel: body.targetLabel } : {}),
+    ...(typeof body.requestedModel === "string" ? { requestedModel: body.requestedModel } : {}),
+  });
   return body as T;
 }
+
+export type FailoverModelErrorCode = "MODEL_SELECTION_REQUIRED" | "MODEL_UNAVAILABLE_ON_TARGET" | "NO_READY_MODEL_ON_TARGET" | "TARGET_READ_FAILED";
+
+export type FailoverModelError = Error & {
+  status?: number;
+  code: FailoverModelErrorCode;
+  targetEnvironmentId?: string;
+  targetLabel?: string;
+  requestedModel?: string;
+};
+
+/** True when failover returned a structured model error from the target machine. */
+export function isFailoverModelError(error: unknown): error is FailoverModelError {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  return code === "MODEL_SELECTION_REQUIRED" || code === "MODEL_UNAVAILABLE_ON_TARGET" || code === "NO_READY_MODEL_ON_TARGET" || code === "TARGET_READ_FAILED";
+}
+
 
 /** How this Threebot instance was installed. */
 export type InstallKind = "runtime" | "windows-installer" | "source";
@@ -319,7 +343,7 @@ export const api = {
     req("/api/handoff/cancel", { method: "POST", body: JSON.stringify(input) }),
   handoffAdopt: (input: { environmentId?: string; threadId: string }) =>
     req("/api/handoff/adopt", { method: "POST", body: JSON.stringify(input) }),
-  failoverBot: (slug: string, input: { targetEnvironmentId?: string; userMessage?: string } = {}) =>
+  failoverBot: (slug: string, input: { targetEnvironmentId?: string; userMessage?: string; modelSelection?: ModelSelection } = {}) =>
     req<{ bot: Bot; threadId: string; projectId: string; target: { environmentId: string; label: string } }>(`/api/bots/${encodeURIComponent(slug)}/failover`, { method: "POST", body: JSON.stringify(input) }),
   snapshotBot: (slug: string) =>
     req<{ ok: boolean; bytes?: number; reason?: string }>(`/api/bots/${encodeURIComponent(slug)}/snapshot`, { method: "POST", body: "{}" }),

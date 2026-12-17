@@ -934,7 +934,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           pool: environmentPool,
           targetEnvironmentId: targetEnv,
           bot: { name: bot.name },
-          modelSelection: bot.model ?? settings.defaultModel,
+          modelSelection: bot.model,
           runtimeMode,
           workspaceRoot: dir,
           machines: list,
@@ -1021,7 +1021,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
         name: typeof input.name === "string" ? input.name : undefined,
         machines: list,
         existingAdopted: takenProjects(bots, localId),
-        modelSelection: input.model ?? settings.defaultModel,
+        modelSelection: input.model,
         runtimeMode,
         register: async (adoption) => {
           const slug = await freeSlug(adoption.project.title);

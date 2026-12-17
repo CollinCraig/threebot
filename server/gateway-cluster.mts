@@ -21,7 +21,8 @@ import type { TailscalePeer } from "./remote-access.mts";
 import type { EventStream } from "./routes/events.mts";
 import type { T3Adapter } from "./t3-adapter.mts";
 import { createT3Mcp } from "./t3-mcp.mts";
-import { pickReadyModel, type T3ProviderSummary } from "./t3-setup.mts";
+import { hasProviderReport, parseModelSelection, resolveTargetModel, sameTargetModel, type ModelSelection } from "./target-model.mts";
+import type { T3ProviderSummary } from "./t3-setup.mts";
 import type { readRoutes } from "./machines.mts";
 
 export interface ClusterNodeSyncDeps {
@@ -213,10 +214,11 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
     return { ok: true, bytes: content.length };
   }
 
-  async function handleFailoverBot(slug: string, input: { targetEnvironmentId?: string; userMessage?: string }) {
+  async function handleFailoverBot(slug: string, input: { targetEnvironmentId?: string; userMessage?: string; modelSelection?: unknown }) {
     const bot = await getBot(slug);
     if (!bot) throw Object.assign(new Error("Bot not found"), { status: 404 });
     if (bot.adopted) throw Object.assign(new Error("Adopted project Bots are pinned to their host machine."), { status: 409 });
+    const requested = parseModelSelection(input.modelSelection);
     const localId = await localEnvironmentId().catch(() => null);
     const { machines: allMachines } = await machines.list({ maxAge: 5_000 });
     const target = input.targetEnvironmentId
@@ -227,12 +229,48 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
     const prevLabel = allMachines.find((m) => m.environmentId === prevEnvId)?.label ?? prevEnvId;
     const settings = await settingsOrDefaults();
     const targetAdapter = environmentPool.adapter(target.local ? "local" : target.environmentId);
-    const discoveredModel = (!bot.model && !settings.defaultModel)
-      ? await targetAdapter.call<{ providers?: T3ProviderSummary[] }>("server.getConfig", {}).then((c) => pickReadyModel(c?.providers)).catch(() => null)
-      : null;
-    const modelSelection = bot.model ?? settings.defaultModel ?? discoveredModel ?? { instanceId: "claudeAgent", model: "claude-opus-5-5", options: [{ id: "effort", value: "medium" }] };
+    // Read the target's config and projects before creating or launching anything.
+    const [cfg, snap] = await Promise.all([
+      targetAdapter.call<{ providers?: T3ProviderSummary[] }>("server.getConfig", {}),
+      targetAdapter.getShellSnapshot(false),
+    ]).catch((cause) => {
+      throw Object.assign(new Error(`Couldn't read models or projects from ${target.label}.`), {
+        status: 502,
+        code: "TARGET_READ_FAILED",
+        targetEnvironmentId: target.environmentId,
+        targetLabel: target.label,
+        cause,
+      });
+    });
+    const providers = hasProviderReport(cfg) ? cfg.providers : undefined;
+    const existing = (snap.projects ?? []).find((p) => p.workspaceRoot === bot.workspaceRoot && !p.archivedAt);
+    // A pending Bot model (not launched yet) is the user's latest explicit choice and outranks an old project default.
+    let pending: ModelSelection | undefined;
+    if (!requested && bot.model !== undefined && bot.model !== null) {
+      try {
+        pending = parseModelSelection(bot.model);
+      } catch {
+        pending = undefined;
+      }
+    }
+    const modelSelection = resolveTargetModel({
+      requested: requested ?? pending,
+      existingProjectDefault: existing?.defaultModelSelection,
+      providers,
+      allowReadyFallback: false,
+      targetEnvironmentId: target.environmentId,
+      targetLabel: target.label,
+    });
     const runtimeMode = settings.autoReview === false ? "full-access" : "auto";
     await ensureBotGitRepo(bot.workspaceRoot).catch(() => {});
+    if (existing && !sameTargetModel(existing.defaultModelSelection, modelSelection)) {
+      await targetAdapter.call("projects.mutate", {
+        type: "project.update",
+        commandId: randomUUID(),
+        projectId: existing.id,
+        defaultModelSelection: modelSelection,
+      });
+    }
     const result = await executeBotFailover({
       bot,
       targetEnvironmentId: target.environmentId,
@@ -244,8 +282,6 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
       localId,
       dispatchOnTarget: (cmd) => targetAdapter.dispatch(cmd),
       findOrCreateProject: async (workspaceRoot, title) => {
-        const snap = await targetAdapter.getShellSnapshot(false).catch(() => ({ projects: [] }));
-        const existing = (snap.projects ?? []).find((p) => p.workspaceRoot === workspaceRoot && !p.archivedAt);
         if (existing) return existing.id;
         const projectId = randomUUID();
         await targetAdapter.call("projects.mutate", {
