@@ -1,4 +1,5 @@
 import type { AvatarMaterialName } from "../../../shared/avatar-material.mts";
+import type { IosStatusBarStyle } from "../../../shared/ios-status-bar.mts";
 import type { BuiltinPaletteId } from "../../../shared/theme-preferences.mts";
 
 export type DetailsTab = "details" | "instructions" | "library" | "computer" | "memory";
@@ -116,6 +117,8 @@ export type Settings = {
   githubFeedback?: GithubFeedbackMode;
   /** Settings → Appearance: show grouped tool/command activity rows in Bot chats (default false). */
   showToolActivity?: boolean;
+  /** Settings → Appearance: `apple-mobile-web-app-status-bar-style` for the iPhone Home Screen app. */
+  iosStatusBarStyle?: IosStatusBarStyle;
 };
 
 export type ProviderOptionSelection = { id: string; value: string | boolean };

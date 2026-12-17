@@ -270,7 +270,11 @@ test("Appearance is one calm pane: a single mode and color-theme picker, no wall
     // Seeded from the account until this device saves its own preferences.
     assert.equal(labeled("Theme").querySelector('[aria-checked="true"]').textContent, "Light");
     assert.equal(labeled<HTMLSelectElement>("Color theme").value, "palette:ember");
-    assert.deepEqual([...dialog.querySelectorAll(".settings-group > div:first-child:not(.settings-card)")].map((el) => el.textContent), ["Chat", "This device", "Typography", "Advanced"]);
+    assert.deepEqual([...dialog.querySelectorAll(".settings-group > div:first-child:not(.settings-card)")].map((el) => el.textContent), ["Chat", "This device", "iPhone Home Screen", "Typography", "Advanced"]);
+    assert.equal(labeled<HTMLSelectElement>("Status bar style").value, "default");
+    await select("Status bar style", "black-translucent");
+    assert.equal(settings.iosStatusBarStyle, "black-translucent");
+    assert.equal(labeled<HTMLSelectElement>("Status bar style").value, "black-translucent");
     await select("Color theme", "palette:ocean");
     assert.equal(settings.palette, "ocean");
     assert.equal(JSON.parse(localStorage.getItem("threebot.themePreferences.v1")).activeThemeId, "ocean");

@@ -254,6 +254,19 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     });
     assert.equal(badLocale.status, 400);
 
+    const badStatusBar = await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ iosStatusBarStyle: "translucent-ish" }),
+    });
+    assert.equal(badStatusBar.status, 400);
+    assert.equal((await api("/api/settings")).json.iosStatusBarStyle, "default");
+    const statusBar = await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ iosStatusBarStyle: "black-translucent" }),
+    });
+    assert.equal(statusBar.status, 200);
+    assert.equal(statusBar.json.iosStatusBarStyle, "black-translucent");
+
     // Restore locale to "en"
     await api("/api/settings", { method: "PUT", body: JSON.stringify({ locale: "en" }) });
 

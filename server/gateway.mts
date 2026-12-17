@@ -7,6 +7,8 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isAvatarColor } from "../shared/avatar-color.mts";
+import { normalizeIosStatusBarStyle } from "../shared/ios-status-bar.mts";
+import { iosStatusBarHtml, iosStatusBarWorker } from "./ios-status-bar.mts";
 import { readAdopted } from "./adopted-bots.mts";
 import { AVATAR_BODY_LIMIT, readAvatarImage } from "./avatar-images.mts";
 import { readAvatarAnimation } from "./avatar-animation.mts";
@@ -472,7 +474,11 @@ const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices
   settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, threadLineage, feedbackTools, draftTools: reviewTools(actions), recordAudit,
 });
 
-const serveStatic = createStaticServer(cfg.staticDir);
+const iosStatusBarStyle = async () => normalizeIosStatusBarStyle((await settingsStore.settingsOrDefaults()).iosStatusBarStyle);
+const serveStatic = createStaticServer(cfg.staticDir, {
+  indexHtml: async (html) => iosStatusBarHtml(html, await iosStatusBarStyle()),
+  serviceWorker: async (source) => iosStatusBarWorker(source, await iosStatusBarStyle()),
+});
 const checkOrigin = (req: http.IncomingMessage) => sameOriginRequest(req, auth.originPolicy);
 const launchDefaults = async () => {
   const settings = await settingsStore.settingsOrDefaults();

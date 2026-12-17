@@ -9,6 +9,7 @@ import { after, before, test } from "node:test";
 import { build } from "vite";
 import { gzipSync } from "node:zlib";
 import { pwaPrecache } from "../plugins/pwaPrecache.ts";
+import { iosStatusBarHtml, iosStatusBarWorker } from "../../server/ios-status-bar.mts";
 import { isShareId, readShare, shareBase, shareMessage } from "../src/lib/shareTarget.ts";
 import { fileURLToPath } from "node:url";
 
@@ -35,6 +36,14 @@ function produced(directory, files) {
   const source = files.get("sw.js").toString();
   const manifest = JSON.parse(source.match(/^const BUILD = (\{.+\});$/m)[1]);
   return { directory, files, source, manifest };
+}
+/** The gateway rewriting the shell and worker for one iOS status bar style, as it does when serving them. */
+function withStatusBar(build, style) {
+  const files = new Map(build.files);
+  files.set("index.html", Buffer.from(iosStatusBarHtml(files.get("index.html").toString(), style)));
+  const source = iosStatusBarWorker(build.source, style);
+  const manifest = JSON.parse(source.match(/^const BUILD = (\{.+\});$/m)[1]);
+  return { ...build, files, source, manifest };
 }
 async function fixtureBuild(base, revision, lazy = revision) {
   const root = path.join(temporary, revision);
@@ -419,6 +428,34 @@ test("an update after a rollback retains the last active shell", async () => {
     await runtime.lifecycle("install"); await runtime.lifecycle("activate");
   }
   assert.deepEqual(seen.filter((url) => url !== "/"), [], "the rollback reuses every entry of the last active build");
+});
+
+test("changing the iOS status bar style replaces the precached shell, and switching back replaces it again", async () => {
+  const translucent = withStatusBar(app, "black-translucent");
+  assert.notEqual(translucent.manifest.revision, app.manifest.revision);
+  const indexMarkers = (build) => build.manifest.entries.find((entry) => entry.url.endsWith("/index.html")).markers;
+  assert.ok(indexMarkers(app).includes('name="apple-mobile-web-app-status-bar-style" content="default"'), "the built shell requires the default marker");
+  assert.ok(indexMarkers(translucent).includes('name="apple-mobile-web-app-status-bar-style" content="black-translucent"'), "the rewritten worker requires the translucent marker");
+  const caches = cacheStorage();
+  serve(app);
+  const first = worker(app, caches);
+  await first.lifecycle("install"); await first.lifecycle("activate");
+  offline = true;
+  assert.match(await (await first.request("/", { navigate: true })).text(), /content="default"/);
+  offline = false;
+  // A different style cannot reuse the old cached index.html: the markers do not match, so it fetches the rewritten page.
+  serve(translucent);
+  const second = worker(translucent, caches);
+  await second.lifecycle("install"); await second.lifecycle("activate");
+  offline = true;
+  assert.match(await (await second.request("/", { navigate: true })).text(), /content="black-translucent"/);
+  offline = false;
+  // Returning to default needs the same refresh in reverse.
+  serve(app);
+  const third = worker(app, caches);
+  await third.lifecycle("install"); await third.lifecycle("activate");
+  offline = true;
+  assert.match(await (await third.request("/", { navigate: true })).text(), /content="default"/);
 });
 
 test("non-root base emits scoped manifest, cache and offline navigation without intercepting sibling apps", async () => {

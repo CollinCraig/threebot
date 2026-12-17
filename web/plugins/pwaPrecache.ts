@@ -25,10 +25,16 @@ export function pwaPrecache(): Plugin {
       const base = config.base.endsWith("/") ? config.base : config.base + "/";
       const files = new Map<string, string | Uint8Array>();
       let pageMarker: string | undefined;
+      // The gateway rewrites this meta per request (Settings → Appearance → iPhone Home Screen):
+      // the shell marker alone would let an installed PWA reuse an old index.html across style changes.
+      let statusBarMarker: string | undefined;
       for (const item of Object.values(bundle)) {
         if (item.type === "asset" && item.fileName === "index.html") {
+          const html = Buffer.from(item.source).toString();
+          const statusBar = /<meta\s+name="apple-mobile-web-app-status-bar-style"\s+content="([^"]*)"/i.exec(html);
+          if (statusBar) statusBarMarker = `name="apple-mobile-web-app-status-bar-style" content="${statusBar[1]}"`;
           pageMarker = `<meta name="threebot-shell" content="${hash(item.source)}">`;
-          item.source = Buffer.from(item.source).toString().replace("</head>", `${pageMarker}\n</head>`);
+          item.source = html.replace("</head>", `${pageMarker}\n</head>`);
         }
         if (item.fileName === "index.html" || item.fileName.startsWith("assets/")) {
           if (!item.fileName.endsWith(".map")) files.set(item.fileName, item.type === "chunk" ? item.code : item.source);
@@ -93,7 +99,7 @@ export function pwaPrecache(): Plugin {
         sha256: hash(source),
         ...(coreFiles.has(name) ? {} : { optional: true }),
         // Edge proxies can inject HTML. Identify the page itself as well as its entry scripts.
-        ...(name === "index.html" ? { markers: [shellMarker, ...initialAssets] } : {}),
+        ...(name === "index.html" ? { markers: [shellMarker, ...(statusBarMarker ? [statusBarMarker] : []), ...initialAssets] } : {}),
       })).sort((a, b) => a.url.localeCompare(b.url));
       // The worker is a classic script with no imports, so stripping its types is the whole build.
       const { code: template } = await transformWithOxc(await readFile(WORKER, "utf8"), WORKER, { lang: "ts" });
