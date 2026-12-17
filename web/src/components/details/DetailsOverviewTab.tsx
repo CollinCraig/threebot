@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowRightLeft, ChevronRight, Clock, Folder, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
@@ -19,11 +19,12 @@ import { BotHandoffsActivity } from "../RoutineHandoffs";
 import { AvatarEditorDialog } from "../AvatarEditor";
 import { ShareTemplateModal } from "../TemplateStore";
 import { Pill, Switch } from "../ui";
-import { botMainThreadKey, dismissBotModelSync, openDialog, refreshBots, retryBotModelWrite, selectThread, setBotDefaultModel, setBotMainThreadModel, setBotModel, toast, updateBot, useApp } from "../../store";
+import { botMainThreadKey, botModelKey, dismissBotModelSync, openDialog, refreshBots, retryBotModelWrite, selectThread, setBotDefaultModel, setBotMainThreadModel, setBotModel, toast, updateBot, useApp } from "../../store";
 import { sharedObjects } from "../../lib/objectAvatars";
 import { useAvatarDrawing } from "../useAvatarDrawing";
 import type { Bot, ModelSelection, Provider, ScheduledTask } from "../../lib/types";
 import { botModelRelation, modelSelectionsEqual, type BotModelWriteResult } from "../../lib/botModel";
+import { useScopedModelLabelData } from "../../lib/useModelPickerData";
 import { buildTraitsTriggerDisplay, getSelectedTraits } from "../../lib/modelTraits";
 import { formatTokens, readBotUsage, totalIn } from "../../lib/usageApi";
 import { pushDeviceStatus, type PushDeviceStatus } from "../../lib/push";
@@ -141,13 +142,24 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
   const key = isMainView ? main : threadId;
   const shell = useApp((s) => (key ? s.threads[key] : undefined));
   const project = useApp((s) => (bot.projectId ? s.projects[botScopedKey(bot, bot.projectId)] : undefined));
-  const sync = useApp((s) => (bot.projectId ? s.botModelSync[botScopedKey(bot, bot.projectId)] : undefined));
-  const providers = useApp((s) => s.providers);
+  const sync = useApp((s) => s.botModelSync[botModelKey(bot)]);
+  const environmentId = bot.activeEnvironmentId ?? bot.environmentId;
+  const { providers } = useScopedModelLabelData({ threadId: key, environmentId });
   const [separate, setSeparate] = useState(false);
-  useEffect(() => { setSeparate(false); }, [bot.slug]);
+  const useOneRef = useRef<HTMLButtonElement>(null);
+  const focusUseOneRef = useRef(false);
   const busy = sync?.busy === true;
   const partial = sync?.partial ?? null;
-  const environmentId = bot.activeEnvironmentId ?? bot.environmentId;
+  const relation = isMainView ? botModelRelation({ mainThreadId: bot.mainThreadId, mainThread: shell, project }) : null;
+  useEffect(() => { setSeparate(false); }, [bot.slug]);
+  useEffect(() => {
+    if (isMainView && (relation === "divergent" || partial)) setSeparate(true);
+  }, [isMainView, relation, partial]);
+  useLayoutEffect(() => {
+    if (!isMainView || partial || relation !== "aligned" || !separate || !focusUseOneRef.current) return;
+    focusUseOneRef.current = false;
+    useOneRef.current?.focus();
+  }, [isMainView, partial, relation, separate]);
   const notSet = t("bots.details.modelNotSet");
   const triggerClass = "min-h-11 w-full min-w-0 rounded-xl bg-elevated px-3 py-1.5 hover:bg-hover disabled:opacity-50";
 
@@ -183,12 +195,25 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
     </DetailsSection></div>;
   }
 
-  const relation = botModelRelation({ mainThreadId: bot.mainThreadId, mainThread: shell, project });
   const mainSelection = shell?.modelSelection ?? null;
   const defaultSelection = project?.defaultModelSelection ?? null;
   const changeAll = (selection: ModelSelection) => void report(setBotModel(bot.slug, selection));
-  const changeDefault = (selection: ModelSelection) => void report(setBotDefaultModel(bot.slug, selection));
-  const changeMain = (selection: ModelSelection) => void report(setBotMainThreadModel(bot.slug, selection));
+  const changeDefault = (selection: ModelSelection) => { setSeparate(true); void report(setBotDefaultModel(bot.slug, selection)); };
+  const changeMain = (selection: ModelSelection) => { setSeparate(true); void report(setBotMainThreadModel(bot.slug, selection)); };
+  const useMainForNew = async (selection: ModelSelection) => {
+    setSeparate(true);
+    focusUseOneRef.current = true;
+    try {
+      const result = await setBotDefaultModel(bot.slug, selection);
+      if (result.status !== "saved") {
+        focusUseOneRef.current = false;
+        if (result.status === "failed" || result.status === "uncertain") toast(result.error || t("bots.details.changeModelError"));
+      }
+    } catch (error) {
+      focusUseOneRef.current = false;
+      toast(error instanceof Error ? error.message : t("bots.details.changeModelError"));
+    }
+  };
   const retryMain = async () => {
     try {
       const result = await retryBotModelWrite(bot.slug);
@@ -256,7 +281,6 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
         <div className="min-w-0">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="text-[13px] font-medium">{t("bots.details.newThreads")}</span>
-            {project !== undefined && defaultSelection === null && <span className="text-[12px] text-muted">{notSet}</span>}
             {defaultDetail && <span className="text-[12px] text-muted">{defaultDetail}</span>}
           </div>
           <ModelPicker threadId={main} environmentId={environmentId} value={defaultSelection} fallback={notSet} onChange={changeDefault} disabled={busy}
@@ -279,13 +303,13 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
         <div className="mt-3 min-w-0">
           <p className="break-words text-[12.5px] text-muted">{t("bots.details.modelDivergentNote")}</p>
           {mainSelection && (
-            <button type="button" disabled={busy} onClick={() => void report(setBotDefaultModel(bot.slug, mainSelection))} className="mt-0.5 min-h-11 rounded-xl px-2 text-left text-[12.5px] font-medium text-fg hover:bg-hover disabled:opacity-50">{t("bots.details.useMainThreadForNew")}</button>
+            <button type="button" disabled={busy} onClick={() => void useMainForNew(mainSelection)} className="mt-0.5 min-h-11 max-w-full rounded-xl px-2 text-left text-[12.5px] font-medium break-words text-fg hover:bg-hover disabled:opacity-50">{t("bots.details.useMainThreadForNew")}</button>
           )}
         </div>
       )}
       {!partial && separate && relation === "aligned" && (
         <div className="mt-3 min-w-0">
-          <button type="button" disabled={busy} onClick={() => setSeparate(false)} className="min-h-11 rounded-xl px-2 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.useOneModelForBoth")}</button>
+          <button ref={useOneRef} type="button" disabled={busy} onClick={() => setSeparate(false)} className="min-h-11 rounded-xl px-2 text-[12.5px] text-muted hover:text-fg disabled:opacity-50">{t("bots.details.useOneModelForBoth")}</button>
         </div>
       )}
     </div>
