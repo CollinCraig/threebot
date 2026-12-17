@@ -7,7 +7,7 @@ import type { T3Adapter } from "./t3-adapter.mts";
 import type { Machine } from "./machines.mts";
 import type { BotPatch } from "./main-bot.mts";
 import type { BotPlacement, BotPolicy } from "./bot-placement.mts";
-import { hasProviderReport, parseModelSelection, resolveTargetModel, type ModelSelection } from "./target-model.mts";
+import { hasProviderReport, parseModelSelection, resolveTargetModel, sameTargetModel, type ModelSelection } from "./target-model.mts";
 import type { T3ProviderSummary } from "./t3-setup.mts";
 
 /** The part of the environment pool this needs (EnvironmentPool satisfies it). */
@@ -232,6 +232,13 @@ export async function createRemoteBotOnEnvironment({ pool, targetEnvironmentId, 
       title: name,
       workspaceRoot,
       createWorkspaceRootIfMissing: true,
+      defaultModelSelection: model,
+    }, CALL_TIMEOUT_MS);
+  } else if (existing && !sameTargetModel(existing.defaultModelSelection, model)) {
+    await pool.call(targetEnvironmentId, "projects.mutate", {
+      type: "project.update",
+      commandId: randomUUID(),
+      projectId: existing.id,
       defaultModelSelection: model,
     }, CALL_TIMEOUT_MS);
   }

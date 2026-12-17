@@ -5,6 +5,7 @@ import {
   isModelReadyOnProviders,
   parseModelSelection,
   resolveTargetModel,
+  sameTargetModel,
   targetModelError,
   type TargetModelError,
 } from "./target-model.mts";
@@ -189,4 +190,15 @@ test("resolveTargetModel never invents a model when the target has none ready", 
     () => resolveTargetModel({ providers, allowReadyFallback: false, ...target }),
     isTargetError("MODEL_SELECTION_REQUIRED"),
   );
+});
+
+
+test("sameTargetModel compares normalized selections and treats malformed stored values as different", () => {
+  const base = { instanceId: "codex", model: "gpt-6.1-sol", options: [{ id: "effort", value: "high" }, { id: "fast", value: true }] };
+  assert.equal(sameTargetModel({ ...base, options: [{ id: "fast", value: true }, { id: "effort", value: "high" }] }, base), true);
+  assert.equal(sameTargetModel({ instanceId: "codex", model: "gpt-other" }, base), false);
+  assert.equal(sameTargetModel({ instanceId: "codex", model: "gpt-6.1-sol" }, base), false, "different options differ");
+  assert.equal(sameTargetModel({ model: "gpt-6.1-sol" }, base), false, "missing instanceId is malformed");
+  assert.equal(sameTargetModel(undefined, base), false);
+  assert.equal(sameTargetModel(null, base), false);
 });

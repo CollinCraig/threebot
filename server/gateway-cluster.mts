@@ -21,7 +21,7 @@ import type { TailscalePeer } from "./remote-access.mts";
 import type { EventStream } from "./routes/events.mts";
 import type { T3Adapter } from "./t3-adapter.mts";
 import { createT3Mcp } from "./t3-mcp.mts";
-import { hasProviderReport, parseModelSelection, resolveTargetModel, type ModelSelection } from "./target-model.mts";
+import { hasProviderReport, parseModelSelection, resolveTargetModel, sameTargetModel, type ModelSelection } from "./target-model.mts";
 import type { T3ProviderSummary } from "./t3-setup.mts";
 import type { readRoutes } from "./machines.mts";
 
@@ -84,26 +84,6 @@ export function primaryNodeAddress(access: NodeRemoteAccess, appUrl: string) {
     (sharedName && host.endsWith(".ts.net") && host.split(".")[0] === sharedName);
   return shared ? null : configuredUrl;
 }
-
-const canonicalSelection = (selection: ModelSelection | null | undefined) => selection
-  ? JSON.stringify({
-      instanceId: selection.instanceId,
-      model: selection.model,
-      options: [...(selection.options ?? [])]
-        .map((option) => [option.id, option.value] as const)
-        .sort(([a], [b]) => a.localeCompare(b)),
-    })
-  : "";
-
-const sameTargetModel = (stored: unknown, chosen: ModelSelection) => {
-  let parsed: ModelSelection | undefined;
-  try {
-    parsed = parseModelSelection(stored);
-  } catch {
-    parsed = undefined;
-  }
-  return Boolean(parsed) && canonicalSelection(parsed) === canonicalSelection(chosen);
-};
 
 export function createGatewayNodeSync(deps: ClusterNodeSyncDeps) {
   const nodeSync: NodeSync = createNodeSync({
@@ -253,11 +233,22 @@ export function createGatewayCluster(deps: GatewayClusterDeps) {
     const [cfg, snap] = await Promise.all([
       targetAdapter.call<{ providers?: T3ProviderSummary[] }>("server.getConfig", {}),
       targetAdapter.getShellSnapshot(false),
-    ]);
+    ]).catch((cause) => {
+      throw Object.assign(new Error(`Couldn't read models or projects from ${target.label}.`), { status: 502, cause });
+    });
     const providers = hasProviderReport(cfg) ? cfg.providers : undefined;
     const existing = (snap.projects ?? []).find((p) => p.workspaceRoot === bot.workspaceRoot && !p.archivedAt);
+    // A pending Bot model (not launched yet) is the user's latest explicit choice and outranks an old project default.
+    let pending: ModelSelection | undefined;
+    if (!requested && bot.model !== undefined && bot.model !== null) {
+      try {
+        pending = parseModelSelection(bot.model);
+      } catch {
+        pending = undefined;
+      }
+    }
     const modelSelection = resolveTargetModel({
-      requested,
+      requested: requested ?? pending,
       existingProjectDefault: existing?.defaultModelSelection,
       fallbackModel: bot.model,
       providers,

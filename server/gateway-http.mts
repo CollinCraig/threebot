@@ -36,13 +36,14 @@ export function send(res: ServerResponse, status: number, body: unknown, headers
 }
 
 /** The JSON body an HTTP error becomes: message, optional code, and the target machine of a model error. */
-export function errorBody(err: unknown): { error: string; code?: string; targetEnvironmentId?: string; targetLabel?: string } {
+export function errorBody(err: unknown): { error: string; code?: string; targetEnvironmentId?: string; targetLabel?: string; requestedModel?: string } {
   const error = err as HttpError;
   return {
     error: String(error?.message ?? err),
     ...(error?.status && error.code ? { code: error.code } : {}),
     ...(typeof error?.targetEnvironmentId === "string" ? { targetEnvironmentId: error.targetEnvironmentId } : {}),
     ...(typeof error?.targetLabel === "string" ? { targetLabel: error.targetLabel } : {}),
+    ...(typeof error?.requestedModel === "string" ? { requestedModel: error.requestedModel } : {}),
   };
 }
 

@@ -26,7 +26,7 @@ const baseBot = (workspaceRoot: string, extra: Partial<Bot> = {}): Bot => ({
 
 type Call = { tag: string; payload?: any };
 
-async function setup({ projectList = [] as Array<Record<string, unknown>>, config = { providers } as unknown, bot: botExtra = {} as Partial<Bot> } = {}) {
+async function setup({ projectList = [] as Array<Record<string, unknown>>, config = { providers } as unknown, shellError = null as Error | null, bot: botExtra = {} as Partial<Bot> } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "bot-failover-model-"));
   const calls: Call[] = [];
   const audits: any[] = [];
@@ -43,6 +43,7 @@ async function setup({ projectList = [] as Array<Record<string, unknown>>, confi
     },
     getShellSnapshot: async () => {
       calls.push({ tag: "getShellSnapshot" });
+      if (shellError) throw shellError;
       return { projects: projectList, threads: [] };
     },
     dispatch: async (command: any) => {
@@ -202,12 +203,12 @@ test("failover uses the Bot's own ready model on the target and creates the proj
   }
 });
 
-test("failover ignores an unavailable Bot model and asks the user instead of substituting", async () => {
+test("failover rejects an unavailable pending Bot model instead of substituting the project default", async () => {
   const s = await setup({ bot: { model: { instanceId: "codex", model: "gone" } } });
   try {
     await assert.rejects(
       s.cluster.handleFailoverBot("ops", { targetEnvironmentId: "env-m5" }),
-      (error: any) => error.status === 409 && error.code === "MODEL_SELECTION_REQUIRED",
+      (error: any) => error.status === 409 && error.code === "MODEL_UNAVAILABLE_ON_TARGET" && error.requestedModel === "gone",
     );
     assert.equal(s.calls.some((call) => call.tag === "dispatch"), false);
   } finally {
@@ -215,14 +216,60 @@ test("failover ignores an unavailable Bot model and asks the user instead of sub
   }
 });
 
-test("failover reads the target config and projects before creating anything when config fails", async () => {
-  const s = await setup({ config: new Error("target offline") });
+test("failover prefers the pending Bot model over an existing project default when both are ready", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "bot-failover-pending-"));
+  const pending = { instanceId: "codex", model: "gpt-6.1-sol" };
+  const projectDefault = { instanceId: "codex", model: "gpt-other" };
+  const s = await setup({
+    bot: { workspaceRoot: dir, model: pending },
+    projectList: [{ id: "proj-target", workspaceRoot: dir, defaultModelSelection: projectDefault }],
+  });
   try {
-    await assert.rejects(s.cluster.handleFailoverBot("ops", { targetEnvironmentId: "env-m5" }), /target offline/);
-    assert.equal(s.calls.some((call) => call.tag === "dispatch"), false);
-    assert.equal(s.calls.some((call) => call.tag === "projects.mutate"), false);
+    await s.cluster.handleFailoverBot("ops", { targetEnvironmentId: "env-m5" });
+    const update = s.calls.find((call) => call.tag === "projects.mutate");
+    assert.equal(update?.payload?.type, "project.update");
+    assert.deepEqual(update?.payload?.defaultModelSelection, pending);
+    const launch = s.calls.find((call) => call.tag === "dispatch" && call.payload?.type === "thread.launch");
+    assert.deepEqual(launch?.payload?.modelSelection, pending, "pending Bot model beats existing project default");
   } finally {
     await s.cleanup();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("failover prefers an explicit request over the pending Bot model and existing project default", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "bot-failover-explicit-"));
+  const pending = { instanceId: "codex", model: "gpt-6.1-sol" };
+  const explicit = { instanceId: "codex", model: "gpt-other" };
+  const s = await setup({
+    bot: { workspaceRoot: dir, model: pending },
+    projectList: [{ id: "proj-target", workspaceRoot: dir, defaultModelSelection: { instanceId: "codex", model: "gpt-6.1-sol" } }],
+  });
+  try {
+    await s.cluster.handleFailoverBot("ops", { targetEnvironmentId: "env-m5", modelSelection: explicit });
+    const update = s.calls.find((call) => call.tag === "projects.mutate");
+    assert.deepEqual(update?.payload?.defaultModelSelection, explicit);
+    const launch = s.calls.find((call) => call.tag === "dispatch" && call.payload?.type === "thread.launch");
+    assert.deepEqual(launch?.payload?.modelSelection, explicit);
+  } finally {
+    await s.cleanup();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("failover fails closed with 502 when the target config or project snapshot cannot be read", async () => {
+  for (const options of [{ config: new Error("target offline") }, { shellError: new Error("snapshot failed") }]) {
+    const s = await setup(options);
+    try {
+      await assert.rejects(
+        s.cluster.handleFailoverBot("ops", { targetEnvironmentId: "env-m5" }),
+        (error: any) => error.status === 502 && error.message === "Couldn't read models or projects from This Mac.",
+      );
+      assert.equal(s.calls.some((call) => call.tag === "dispatch"), false);
+      assert.equal(s.calls.some((call) => call.tag === "projects.mutate"), false);
+    } finally {
+      await s.cleanup();
+    }
   }
 });
 
@@ -273,6 +320,7 @@ test("gateway error bodies serialize the model error code and target machine", (
     code: "MODEL_UNAVAILABLE_ON_TARGET",
     targetEnvironmentId: "env-air",
     targetLabel: "Air M5",
+    requestedModel: "claude-opus-5-5",
   });
   assert.deepEqual(errorBody(Object.assign(new Error("bad input"), { status: 400 })), { error: "bad input" });
 });

@@ -75,6 +75,20 @@ function storedSelection(raw: unknown): ModelSelection | null {
   }
 }
 
+const canonicalSelection = (selection: ModelSelection) => JSON.stringify({
+  instanceId: selection.instanceId,
+  model: selection.model,
+  options: [...(selection.options ?? [])]
+    .map((option) => [option.id, option.value] as const)
+    .sort(([a], [b]) => a.localeCompare(b)),
+});
+
+/** True when a stored project default already matches the resolved selection (and is well-formed). */
+export function sameTargetModel(stored: unknown, chosen: ModelSelection): boolean {
+  const parsed = storedSelection(stored);
+  return Boolean(parsed) && canonicalSelection(parsed!) === canonicalSelection(chosen);
+}
+
 /** True when T3 reported a provider list (even an empty one). An old T3 or a minimal mock may omit it. */
 export function hasProviderReport(cfg: unknown): boolean {
   return Boolean(cfg && typeof cfg === "object" && !Array.isArray(cfg) && Array.isArray((cfg as { providers?: unknown }).providers));

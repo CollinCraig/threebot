@@ -160,7 +160,7 @@ async function checkMainThread(c: T3Client, bot: Bot, operation: MainOperation, 
 }
 
 export async function launchMain(c: T3Client, bot: Bot, settings: ProvisionerSettings, model: unknown, saveBot: SeedDeps["saveBot"], clock: () => number = Date.now) {
-  const modelSelection = model ?? settings.defaultModel;
+  const modelSelection = model;
   if (!modelSelection) {
     throw targetModelError({
       code: "NO_READY_MODEL_ON_TARGET",

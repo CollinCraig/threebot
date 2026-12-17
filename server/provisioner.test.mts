@@ -573,3 +573,21 @@ test("provisioner keeps an explicit model on an old T3 that does not report prov
   const launch = t3.requests.find((r) => r.tag === "orchestration.launchThread");
   assert.deepEqual(launch?.payload.modelSelection, explicit);
 });
+
+
+test("launchMain does not fall back to settings.defaultModel when the caller passes no validated model", async () => {
+  const calls: Array<{ tag: string; payload: any }> = [];
+  const client = {
+    call: async (tag: string, payload: any) => { calls.push({ tag, payload }); },
+    dispatch: async () => {},
+  } as any;
+  let current = bot({ projectId: "project-1" });
+  const saves: any[] = [];
+  const saveBot = async (_slug: string, patch: any) => { saves.push(patch); current = { ...current, ...patch }; };
+  await assert.rejects(
+    launchMain(client, current, { defaultModel: TEST_MODEL }, undefined, saveBot),
+    (error: any) => error.status === 409 && error.code === "NO_READY_MODEL_ON_TARGET",
+  );
+  assert.equal(calls.length, 0);
+  assert.deepEqual(saves, []);
+});

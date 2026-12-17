@@ -162,7 +162,10 @@ test("createRemoteBotOnEnvironment reuses a project already at that folder", asy
   const result = await createRemoteBotOnEnvironment({ pool, targetEnvironmentId: "env-nas", bot: { name: "Archivist" }, workspaceRoot: "/srv/bots/archivist" });
   assert.equal(result.projectId, "existing");
   assert.equal(result.createdProject, false);
-  assert.equal(calls.some((c) => c.tag === "projects.mutate"), false);
+  const update = calls.find((c) => c.tag === "projects.mutate");
+  assert.equal(update?.payload?.type, "project.update", "an existing project without a valid default is aligned");
+  assert.deepEqual(update?.payload?.defaultModelSelection, { instanceId: "codex", model: "gpt-6.1-sol" });
+  assert.equal(calls.some((c) => c.tag === "projects.mutate" && c.payload?.type === "project.create"), false);
   assert.equal(calls.find((c) => c.tag === "orchestration.launchThread")!.payload.projectId, "existing");
 });
 
@@ -171,6 +174,22 @@ test("createRemoteBotOnEnvironment prefers the existing project's ready default 
   const { pool, calls } = fakePool({ "env-nas": { projects: [{ id: "existing", workspaceRoot: "/srv/bots/archivist", defaultModelSelection: existingDefault }] } });
   await createRemoteBotOnEnvironment({ pool, targetEnvironmentId: "env-nas", bot: { name: "Archivist" }, workspaceRoot: "/srv/bots/archivist" });
   assert.deepEqual(calls.find((c) => c.tag === "orchestration.launchThread")!.payload.modelSelection, existingDefault);
+  assert.equal(calls.some((c) => c.tag === "projects.mutate"), false, "an aligned existing project stays untouched");
+});
+
+test("createRemoteBotOnEnvironment aligns an existing project default with a different resolved model", async () => {
+  const existingDefault = { instanceId: "codex", model: "gpt-other" };
+  const chosen = { instanceId: "codex", model: "gpt-6" };
+  const { pool, calls } = fakePool({ "env-nas": { projects: [{ id: "existing", workspaceRoot: "/srv/bots/archivist", defaultModelSelection: existingDefault }] } });
+  await createRemoteBotOnEnvironment({ pool, targetEnvironmentId: "env-nas", bot: { name: "Archivist" }, workspaceRoot: "/srv/bots/archivist", modelSelection: chosen });
+  const updateIndex = calls.findIndex((c) => c.tag === "projects.mutate");
+  const launchIndex = calls.findIndex((c) => c.tag === "orchestration.launchThread");
+  assert.ok(updateIndex >= 0, "the existing project default is updated");
+  assert.equal(calls[updateIndex].payload.type, "project.update");
+  assert.equal(calls[updateIndex].payload.projectId, "existing");
+  assert.deepEqual(calls[updateIndex].payload.defaultModelSelection, chosen);
+  assert.ok(updateIndex < launchIndex, "project.update runs before launching the main thread");
+  assert.deepEqual(calls[launchIndex].payload.modelSelection, chosen);
 });
 
 test("createRemoteBotOnEnvironment rejects an explicit model unavailable on the target and never uses a hardcoded fallback", async () => {
