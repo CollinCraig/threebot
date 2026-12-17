@@ -1026,15 +1026,15 @@ Automate recurring Bot work on top of T3 Code's scheduler — with natural-langu
 
 #### How Routines Work
 
-Every routine is a real **T3 Code scheduled task**, run in one of three places:
+Every routine is a **T3 Code scheduled task**, run in one of three places:
 
-- **In the Bot's main chat:** Posts directly in the main conversation and uses the Bot's normal notification settings.
-- **In its own dedicated conversation (`freshSession`):** Runs in a separate T3 thread so routine noise never clutters your main chat; the main chat shows a single concise report line (`Completed`, `Passed quietly`, `Failed`, `Needs attention`, or `Running…`) with an **Open** button.
-- **In a fresh thread per run (`new_thread`):** Starts a brand-new thread each execution while still reporting back to the owning Bot.
+- **In the Bot's main chat:** Posts in the main conversation with the Bot's normal notification settings.
+- **In its own conversation (`freshSession`):** Runs in a separate T3 thread so routine noise stays out of your main chat, which shows a single concise report line (`Completed`, `Passed quietly`, `Failed`, `Needs attention`, or `Running…`) with an **Open** button.
+- **In a fresh thread per run (`new_thread`):** Starts a new thread each run, still reporting back to the owning Bot.
 
 #### Natural-Language Schedules
 
-Ask any Bot in chat, for example:
+Ask any Bot in chat:
 
 - *"Check my GitHub notifications every weekday at 8:30am and summarize anything blocking a release."*
 - *"Every 2 hours during business hours, scan the support queue and alert me only if a P0 ticket arrives."*
@@ -1067,7 +1067,7 @@ Nothing new in the inbox since 08:00. (pass)
 - When a turn in a Bot's chat fails on capacity (the same rules as above), the gateway continues it on the backup model once and says so in the chat: which model took over, why, whether it finished, and a **Switch back** button. A failover it declined (the backup is the same model or account, also out of usage, or the turn had already run tools) says why too.
 - Sending with a model makes T3 keep it, so the Bot stays on the backup until you switch back.
 - Before sending, the app also checks T3's usage windows: if the conversation's account is used up and the backup's isn't, the message goes straight to the backup.
-- **Consecutive failure recovery:** If a routine accumulates three or more consecutive observed failures (`consecutiveObservedFailures`), **Bot Details → Routines** shows a recovery card with the latest error and quick actions: **Try another model** (updates the model without triggering an immediate run), **View history**, **Open conversation**, and **Run now**.
+- **Consecutive failure recovery:** After three or more consecutive observed failures (`consecutiveObservedFailures`), **Bot Details → Routines** shows a recovery card with the latest error and **Try another model** (no immediate run), **View history**, **Open conversation** and **Run now**.
 
 #### Zero-Token Gate Scripts
 
@@ -1089,7 +1089,7 @@ test -n "$(git status --porcelain)"
 
 ##### Example: Stateful Release / API Change Gate
 
-T3 does not export a special state-file environment variable — if a gate needs to remember a cursor between runs, store it in a local file inside the Bot or project folder (for example `.bot/gate-release-etag`):
+To remember a cursor between runs, store it in a local file in the Bot or project folder (T3 exports no state-file variable):
 
 ```sh
 set -eu
@@ -1110,19 +1110,19 @@ printf '%s\n' "$NEW_ETAG" > "$STATE_FILE"
 exit 0
 ```
 
-Keep gate scripts fast (well under 60 seconds), read-only toward external systems, and free of hardcoded credentials.
+Keep gate scripts fast, read-only toward external systems, and free of hardcoded credentials.
 
 #### Progress Notes
 
-Because routines commonly start in fresh sessions (`freshSession`), multi-part workflows keep one compact progress note per routine in the Bot's folder (`.bot/routines/<safe-id>.md`):
+Routines often start in fresh sessions, so multi-part workflows keep one compact progress note per routine (`.bot/routines/<safe-id>.md`):
 
 - **Bot tools (`bot` MCP server):**
-  - `routine_progress_read` — read the current checkpoint at the start of a run.
-  - `routine_progress_save` — replace the entire note with the updated position (passing `""` clears it).
-  - Both take the routine's id, which is in T3's `list_scheduled_tasks`.
-- **Guardrails:** Capped at **8 KB** (~2,000 tokens), stripped/rejected if it contains control characters or secrets (passwords, keys, tokens belong in the Vault), and strictly scoped to the owning Bot's folder.
-- **Best practice:** Store a position (*"Triaged issues up to #264; #261 waiting on CI"*), not a log: every run's report already stays in chat and routine history.
-- **Inspect & clear in the UI:** View or clear a routine's progress note directly in **Bot Details → Routines** (backed by `GET` and `DELETE /api/bots/<slug>/routines/<id>/progress`, with optimistic conflict protection if a run just updated it).
+  - `routine_progress_read` (`threadId`, `routineId`): read the checkpoint at the start of a run.
+  - `routine_progress_save` (`threadId`, `routineId`, `content`): replace the whole note (`""` clears it).
+  - Both require `threadId` (the Bot's main thread) and `routineId` (from T3's `list_scheduled_tasks`).
+- **Guardrails:** Capped at **8 KB** (~2,000 tokens), rejected if it holds control characters or secrets (passwords, keys, tokens belong in the Vault), and scoped to the owning Bot's folder.
+- **Best practice:** Store a position (*"Triaged issues up to #264; #261 waiting on CI"*), not a log: run reports already stay in chat and history.
+- **Inspect & clear in the UI:** **Bot Details → Routines** shows and clears it (`GET` / `DELETE /api/bots/<slug>/routines/<id>/progress`, with conflict protection if a run just updated it).
 
 #### Bot Handoffs Across Runs
 
@@ -2494,7 +2494,7 @@ For a login saved with `apiToken: true`:
 2. Read that file inside the command that needs it, for example:
 
    ```sh
-   TOKEN="$(cat <file>)" curl -H "Authorization: Bearer $TOKEN" https://api.example.com/…
+   TOKEN="$(cat <file>)" && curl -H "Authorization: Bearer $TOKEN" https://api.example.com/…
    ```
 
 3. Never print the token. The file is deleted after an hour, so call `vault_secret_file` again whenever the token is needed, and remember the login id (not the file's path).
@@ -2512,7 +2512,7 @@ When nothing saved fits, the Bot saves a new login. This is the only way it asks
 
 ##### If you paste a secret into chat
 
-The Bot doesn't ask again. It calls `request_secret` with `value` set to exactly what you pasted (no card is shown), saves the file it returns with `vault_save_login` as in step 3, and suggests you change the secret if it was sensitive. It never repeats it in a reply.
+The Bot doesn't ask again. It calls `request_secret` with `value` set to exactly what you pasted and `delivery: "file"` (no card is shown), saves the file it returns with `vault_save_login` as in step 3, and suggests you change the secret if it was sensitive. It never repeats it in a reply.
 
 #### Contact info
 

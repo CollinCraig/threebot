@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { renderAgentsMd, mergeManaged, codingWorkSection, MANAGED_START, MANAGED_END, RULES_END } from "./bot-template.mts";
 import { OBJECT_AVATAR_IDS } from "./object-avatars.mts";
 import { NAMED_COLORS } from "../shared/avatar-color.mts";
+import avatarConfig from "../shared/avatar-config.json" with { type: "json" };
 
 const render = (settings = {}) => renderAgentsMd({ bot: { name: "Roka", slug: "roka", projectId: "p", mainThreadId: "t" }, settings, botsRoot: "/bots" });
 /** A bundled guide, as `threebot_docs` serves it. */
@@ -21,7 +22,16 @@ test("helper Bots get a standing role and a first task, not one for the other", 
   assert.match(doc, /"brief": "its first task"/);
   assert.doesNotMatch(doc, /"brief": "its first instructions"/);
   assert.match(doc, /"color": "<a colour name, or #rrggbb>"/);
-  assert.match(doc, /"shape": "<sphere\|blob\|squircle\|sparkle\|clover\|flower\|pebble\|egg\|wedge\|hexagon\|cloud\|star\|heart\|drop>"/);
+  // The helper example offers the same basic shapes as the `shape` field line, and each one is a shape this version draws.
+  const example = doc.match(/"shape": "<([a-z|]+)>"/u);
+  assert.ok(example, "the helper example has a shape placeholder");
+  const exampleShapes = example[1].split("|");
+  const shapeLine = doc.split("\n").find((line) => line.startsWith("- **`shape`**"));
+  assert.ok(shapeLine, "the guide has a `shape` field line");
+  const listedShapes = [...shapeLine.slice(shapeLine.indexOf("("), shapeLine.indexOf("object:")).matchAll(/`([a-z]+)`/gu)].map((match) => match[1]);
+  assert.deepEqual(exampleShapes, listedShapes);
+  const known = new Set([...avatarConfig.shapes, ...Object.keys(avatarConfig.shapeAliases)]);
+  for (const shape of exampleShapes) assert.ok(known.has(shape), `unknown shape in the guide: ${shape}`);
   assert.match(doc, /gives it those instructions, and delivers the brief as its first message/);
 });
 
@@ -60,7 +70,7 @@ test("routines can end a quiet run with (pass) and keep one progress note betwee
   assert.match(text, /keeps one progress note: `routine_progress_read` first, `routine_progress_save` to replace it \(a position, never secrets\)/);
   // The note's location, id lookup and size cap live in the bundled routines guide.
   const doc = guide("routines");
-  for (const detail of ["`.bot/routines/<safe-id>.md`", "`list_scheduled_tasks`", "**8 KB** (~2,000 tokens)", "secrets (passwords, keys, tokens belong in the Vault)", "**Passed quietly**", "**No push notification**", "`- lint (pass)`"]) assert.ok(doc.includes(detail), detail);
+  for (const detail of ["`.bot/routines/<safe-id>.md`", "`list_scheduled_tasks`", "Both require `threadId` (the Bot's main thread) and `routineId`", "**8 KB** (~2,000 tokens)", "secrets (passwords, keys, tokens belong in the Vault)", "**Passed quietly**", "**No push notification**", "`- lint (pass)`"]) assert.ok(doc.includes(detail), detail);
 });
 
 test("a Bot searches its memory instead of reading every file", () => {
@@ -74,7 +84,7 @@ test("Bots track multi-step work in open tasks so topic changes pause instead of
   assert.match(text, /Track multi-step work with `open_tasks_save` on the `bot` MCP server \(`title`, `lastVerified`, `nextStep`; threadId t\)/);
   assert.ok(!text.includes("open-tasks.json"), "AGENTS.md must not direct Bots to edit an open-tasks.json file");
   assert.match(text, /On a topic switch, first mark the task `paused` with its last verified result and next step/);
-  assert.match(text, /After the detour, check `open_tasks_list` and offer to resume `paused` tasks from `nextStep`, unless Sam cancelled, replaced or held them/);
+  assert.match(text, /After the detour, check `open_tasks_list` and resume or offer to continue `paused` tasks from `nextStep`, unless Sam cancelled, replaced or held them/);
   assert.match(text, /Mark tasks `done` or `cancelled`/);
   assert.match(text, /don't reopen one Sam closed unless they ask \(`reopen: true`\)/);
 });
@@ -96,7 +106,7 @@ test("a memory snapshot is rendered as data, and the Bot edits the file itself",
   assert.match(text, /Timezone: Europe\/Madrid/);
   assert.match(text, /Prefers short answers/);
   assert.match(text, /<\/memory>/);
-  assert.match(text, /plain Markdown file you edit like any other file/);
+  assert.match(text, /a Markdown file you edit directly/);
   assert.doesNotMatch(text, /memory_edit|sourceQuote/);
 });
 
@@ -249,7 +259,7 @@ test("the long walkthroughs moved to the bundled docs, and the rules stayed", ()
     "never read that file yourself", "don't ask again in chat or another way", "set to exactly what they pasted", "Never repeat it", "`threebot_docs` slug `vault`",
   ]) assert.ok(self.includes(rule), rule);
   const vault = guide("vault");
-  for (const step of ['TOKEN="$(cat <file>)"', "deleted after an hour", "remember the login id (not the file's path)", "If you paste a secret into chat", "`value` set to exactly what you pasted", "`vault_save_contact`", "never reads the secret's file itself"]) assert.ok(vault.includes(step), `vault guide: ${step}`);
+  for (const step of ['TOKEN="$(cat <file>)" && curl', 'with `value` set to exactly what you pasted and `delivery: "file"`', "deleted after an hour", "remember the login id (not the file's path)", "If you paste a secret into chat", "`value` set to exactly what you pasted", "`vault_save_contact`", "never reads the secret's file itself"]) assert.ok(vault.includes(step), `vault guide: ${step}`);
   const cloud = renderAgentsMd({ bot: { name: "Roka", slug: "roka" }, settings: {}, botsRoot: "/bots", executor: { kind: "cloud", organization: "acme", skippedApps: ["Slack", "Notion"] } });
   for (const rule of [
     "organization acme", "`search` and `describe`", "`call` or `execute`", "appAccounts.userConnect", "appAccounts.appConnect", "accounts.connection", "**returned direct connection URL**",
