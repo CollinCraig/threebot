@@ -1,7 +1,7 @@
 // Lightweight composable HTTP router for the Bot gateway.
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 
-export type HttpError = Error & { status?: number; code?: string };
+export type HttpError = Error & { status?: number; code?: string; targetEnvironmentId?: string; targetLabel?: string; requestedModel?: string };
 
 export type RouteContext = {
   req: IncomingMessage;

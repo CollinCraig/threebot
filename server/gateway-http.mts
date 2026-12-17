@@ -35,6 +35,17 @@ export function send(res: ServerResponse, status: number, body: unknown, headers
   res.end(body);
 }
 
+/** The JSON body an HTTP error becomes: message, optional code, and the target machine of a model error. */
+export function errorBody(err: unknown): { error: string; code?: string; targetEnvironmentId?: string; targetLabel?: string } {
+  const error = err as HttpError;
+  return {
+    error: String(error?.message ?? err),
+    ...(error?.status && error.code ? { code: error.code } : {}),
+    ...(typeof error?.targetEnvironmentId === "string" ? { targetEnvironmentId: error.targetEnvironmentId } : {}),
+    ...(typeof error?.targetLabel === "string" ? { targetLabel: error.targetLabel } : {}),
+  };
+}
+
 /** A Bot's notification image: its PNG, or 404 when a photo has no monochrome badge. */
 export async function sendBotImage(res: ServerResponse, image: Promise<Buffer | { png: Buffer; fallback: boolean }>) {
   try {
