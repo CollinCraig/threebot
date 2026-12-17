@@ -31,7 +31,7 @@ function fakeNotification(permission: NotificationPermission, answer: Notificati
   return { permission, requestPermission: async () => answer };
 }
 
-const { disablePushNotifications, enablePushNotifications, ensurePushSubscription, pushDeviceStatus, pushTurnedOff } = await import("../src/lib/push.ts");
+const { disablePushNotifications, enablePushNotifications, ensurePushSubscription, pushDeviceStatus, pushSubscriptionActive, pushTurnedOff } = await import("../src/lib/push.ts");
 
 test("granted permission counts as enabled when the Push API is missing", async () => {
   globals.window = {};
@@ -60,6 +60,15 @@ test("with the Push API, enabling still needs a working subscription", async () 
   const result = await enablePushNotifications();
   assert.equal(result.ok, false);
   assert.match(result.reason ?? "", /cannot receive push/i);
+});
+
+test("a device knows when a live push subscription already delivers its notices", async () => {
+  const browser = pushBrowser(() => Response.json({}));
+  assert.equal(await pushSubscriptionActive(), true);
+  await browser.subscription?.unsubscribe();
+  assert.equal(await pushSubscriptionActive(), false);
+  define("navigator", {});
+  assert.equal(await pushSubscriptionActive(), false, "a browser without service workers or push has no subscription");
 });
 
 test("pushDeviceStatus reflects current browser permission and subscription support", async () => {

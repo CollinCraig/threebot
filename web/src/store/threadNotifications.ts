@@ -1,6 +1,6 @@
 import { botBadge, notificationContent, notificationTarget, threadRoute, waitingThread } from "../lib/notification";
 import { appRouteUrl } from "../../../shared/deep-link.mts";
-import { enablePushNotifications, pushTurnedOff } from "../lib/push";
+import { enablePushNotifications, pushSubscriptionActive, pushTurnedOff } from "../lib/push";
 import { effectiveAlerts, routineOwner, routinePlace, routineTag } from "../lib/routineAlerts";
 import { isSideChat } from "../lib/sideChats";
 import { pendingCardFor, shellWithCard, withPendingCard } from "../lib/t3Cards";
@@ -183,6 +183,9 @@ async function showNotice(bot: Bot, threadId: string, kind: "finished" | "waitin
     return kind === "waiting" && ((!thread?.pendingRuntimeRequest && !waitsOnCard(threadId)) || !!thread?.archivedAt);
   };
   const registration = await navigator.serviceWorker?.getRegistration();
+  // A live push subscription means the gateway notifies this device through the worker. A page
+  // notice here would be a second copy on browsers that ignore the tag (iOS Safari stacks both).
+  if (await pushSubscriptionActive(registration)) return;
   if (registration) {
     await registration.showNotification(shownTitle, options);
     if (stale()) void closeNotifications((tag) => tag === target.tag);

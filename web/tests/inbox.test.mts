@@ -77,6 +77,20 @@ test('completion notifications never repeat a user prompt or stale prior-run rep
  await completionNotification(thread);assert.equal(notifications.at(-1),'Current answer');
 });
 
+test('a device with a push subscription leaves its notices to the service worker instead of stacking them',async()=>{
+ const notifications=[];const previousNotification=globalThis.Notification;
+ const prior=Object.getOwnPropertyDescriptor(globalThis.navigator,'serviceWorker');
+ globalThis.Notification=class {static permission='granted';constructor(title,options){notifications.push({title,...options})}close(){}} as unknown as typeof Notification;
+ Object.defineProperty(globalThis.navigator,'serviceWorker',{configurable:true,value:{async getRegistration(){return{pushManager:{async getSubscription(){return{endpoint:'https://web.push.apple.com/device'}}}};}}});
+ try{
+  await completionNotification(thread);
+  assert.deepEqual(notifications,[],'the gateway push is the only notice on a subscribed device');
+ }finally{
+  if(prior)Object.defineProperty(globalThis.navigator,'serviceWorker',prior);else delete (globalThis.navigator as unknown as Record<string,unknown>).serviceWorker;
+  globalThis.Notification=previousNotification;
+ }
+});
+
 test('a new-thread routine names itself from its own projection, not the Bot chat previews',async()=>{
  const notifications=[];const previousNotification=globalThis.Notification;const previousPreviews=api.threadPreviews;
  globalThis.Notification=class {static permission='granted';constructor(title,options){notifications.push({title,...options})}close(){}} as unknown as typeof Notification;

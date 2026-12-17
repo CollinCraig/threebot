@@ -127,6 +127,19 @@ export async function pushDeviceStatus(): Promise<PushDeviceStatus> {
 }
 
 /**
+ * Whether this device has a live push subscription the gateway notifies through the service worker.
+ * While it does, the page's own notifications stay quiet: both would show the same notice, and
+ * browsers that ignore the notification tag (iOS Safari) stack the two instead of replacing one.
+ */
+export async function pushSubscriptionActive(registration?: ServiceWorkerRegistration | null): Promise<boolean> {
+  if (pushTurnedOff()) return false;
+  try {
+    const target = registration ?? await navigator.serviceWorker?.getRegistration?.();
+    return Boolean(await target?.pushManager?.getSubscription?.());
+  } catch { return false; }
+}
+
+/**
  * Turn push off on this device. The gateway forgets the endpoint first: if that fails, the browser
  * keeps its subscription, so a retry can still name it. Only then does the browser drop it.
  */
