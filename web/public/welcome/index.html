@@ -7,6 +7,8 @@
 <meta name="description" content="Threebot is an open-source, self-hosted personal AI agents app built on T3 Code. Think Grok Bot, on your own machine and the AI subscriptions you already pay for." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
+<meta name="google-site-verification" content="Kn0xrl7pFbAYy3NZLUPVzDrbXQvQJNoNC6C_GlqFyYA" />
+<meta name="msvalidate.01" content="425AE3493216E58E9ABF371E92E89836" />
 <link rel="canonical" href="https://threebot.dev/" />
 <link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
 <link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
@@ -93,7 +95,7 @@
           "name": "Do I need another subscription?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. Your Bots run on the provider you already use with T3 Code, or on your own local models. Threebot has no account of its own."
+            "text": "No. Your Bots run on the Claude, ChatGPT (Codex), Gemini or other subscriptions you already use with T3 Code, so there's no per-token API bill, or on your own local models. Threebot has no account of its own."
           }
         },
         {
@@ -118,6 +120,14 @@
           "acceptedAnswer": {
             "@type": "Answer",
             "text": "Yes. Ask a Bot for a routine that reads your repository each weekday and lists merged pull requests, new issues, failed CI runs and releases. It only reads, uses your own GitHub sign-in, and ends quiet days with (pass) so you get no notification. Guide: https://threebot.dev/docs/github-daily-digest/"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can Bots run scheduled routines 24/7 on a Mac mini or home server?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Install Threebot on an always-on Mac mini, Linux home server or a Linux VM on TrueNAS, and it runs as a background service. Routines run in their own conversation, a gate script skips quiet runs for zero tokens, and push alerts reach your phone only when there's news."
           }
         }
       ]
@@ -1259,11 +1269,12 @@ footer span { max-width: 620px; }
         <details open><summary><h3>Is Threebot a Grok Bot alternative?</h3></summary><p>Think Grok Bot, except you self-host Threebot on your own machine or server, own all your Markdown memory and files locally, and use the AI subscriptions or local models you already have in T3 Code (Claude, Codex, Cursor, Grok Build, OpenCode, Antigravity, Pi, Ollama, and more). Threebot is free, MIT-licensed open source, and an alternative to Grok Bot and hosted personal AI assistants. <a href="https://threebot.dev/vs/grok-bot/">Threebot vs Grok Bot &rarr;</a></p></details>
         <details><summary><h3>Is Threebot an OpenClaw alternative?</h3></summary><p>Both are open-source personal AI agents you host yourself. OpenClaw runs its own gateway and agent runtime; Threebot has none of its own: every Bot is a real T3 Code thread, so it uses T3 Code's providers, subagents, browser, secure requests and linked machines, and you can open any Bot in T3 Code and keep going. <a href="https://threebot.dev/vs/openclaw/">Threebot vs OpenClaw &rarr;</a></p></details>
         <details><summary><h3>How is it different from T3 Code?</h3></summary><p>T3 Code is where threads run. Threebot sits on top of it and keeps things small: one or two Bots for each part of your life, each with its own thread, running the others.</p></details>
-        <details><summary><h3>Do I need another subscription?</h3></summary><p>No. Your Bots run on the provider you already use with T3 Code, or on your own local models. Threebot has no account of its own.</p></details>
+        <details><summary><h3>Do I need another subscription?</h3></summary><p>No. Your Bots run on the Claude, ChatGPT (Codex), Gemini or other subscriptions you already use with T3 Code, so there's no per-token API bill, or on your own local models. Threebot has no account of its own. <a href="https://threebot.dev/docs/existing-subscriptions/">How it works &rarr;</a></p></details>
         <details><summary><h3>Where does it run?</h3></summary><p>On your own machine or server. Your Bots, their memory and your saved logins all stay there. Nothing is hosted for you.</p></details>
         <details><summary><h3>How do I install Threebot?</h3></summary><p>On macOS or Linux run <code>curl -fsSL https://threebot.dev/install.sh | sh</code>. On Windows, download <a href="https://github.com/swk-tools/threebot/releases/download/v0.1.58/Threebot-Setup-0.1.58.exe" rel="noopener" data-exe-link>Threebot-Setup.exe</a> or run <code>irm https://threebot.dev/install.ps1 | iex</code> in PowerShell. The installer fetches Node.js and T3 Code if they're missing, starts Threebot and opens it in your browser.</p></details>
         <details><summary><h3>Can I use T3 Code from my phone?</h3></summary><p>Yes. Threebot runs next to T3 Code on your computer and serves a phone app for your Bots over Tailscale, a Cloudflare link or your own domain. Scan the QR code from <b>Get Threebot for mobile</b>, add it to your Home Screen and turn on push notifications. <a href="https://threebot.dev/docs/phone-access/">Phone guide &rarr;</a></p></details>
         <details><summary><h3>Can a Bot send me a daily GitHub repo digest?</h3></summary><p>Yes. Ask a Bot for a routine that reads your repository each weekday and lists merged pull requests, new issues, failed CI runs and releases. It only reads, uses your own GitHub sign-in, and ends quiet days with <code>(pass)</code> so you get no notification. <a href="https://threebot.dev/docs/github-daily-digest/">Copy the prompt &rarr;</a></p></details>
+        <details><summary><h3>Can Bots run scheduled routines 24/7 on a Mac mini or home server?</h3></summary><p>Yes. Install Threebot on an always-on Mac mini, Linux home server or a Linux VM on TrueNAS, and it runs as a background service. Routines run in their own conversation, a gate script skips quiet runs for zero tokens, and push alerts reach your phone only when there's news. <a href="https://threebot.dev/docs/home-server-routines/">Set it up &rarr;</a></p></details>
         <details><summary><h3>Can I use it?</h3></summary><p>Yes, if you run T3 Code. It's free and open source: install it with the one-line installer at the top of this page, or from the <a href="https://github.com/swk-tools/threebot" rel="noopener">repository</a>. Settings then gets it onto your phone through Tailscale or a Cloudflare link in one click.</p></details>
         <details><summary><h3>Is this made by the T3 Code team?</h3></summary><p>No. Threebot is an independent project built on T3 Code. It isn't affiliated with or endorsed by its team.</p></details>
       </div>

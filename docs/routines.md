@@ -127,3 +127,5 @@ A routine in a fresh session can't remember asking another Bot the same thing an
 ## Worked example
 
 [Schedule a daily GitHub repo digest](github-daily-digest.md) puts these pieces together: a copyable read-only prompt, a routine in its own conversation, `(pass)` on quiet days, a progress note, and an optional gate script.
+
+Run them [24/7 on a home server](home-server-routines.md), on [your existing subscriptions](existing-subscriptions.md).

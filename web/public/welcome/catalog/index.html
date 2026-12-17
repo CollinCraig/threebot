@@ -475,6 +475,7 @@ legend { padding: 0; margin-bottom: 10px; font: 500 11px/1 var(--mono); letter-s
   .loading .card { animation: none; }
 }
 </style>
+<link rel="stylesheet" href="/welcome/img/install-box.css" />
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -527,6 +528,21 @@ legend { padding: 0; margin-bottom: 10px; font: 500 11px/1 var(--mono); letter-s
         <a class="btn sm violet" href="#submit" data-open-submit><svg aria-hidden="true"><use href="#i-plus"/></svg>Submit to Catalog</a>
       </div>
     </div>
+    <!-- sync:install-box:start -->
+    <aside class="ib" data-install-box aria-labelledby="ib-title">
+      <div class="ib-head">
+        <p class="ib-title" id="ib-title">Install Threebot</p>
+        <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+        <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+          <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+          <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+        </div>
+      </div>
+      <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL https://threebot.dev/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm https://threebot.dev/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <p class="ib-foot">Or <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+    </aside>
+    <!-- sync:install-box:end -->
   </header>
 
   <section aria-label="Catalog directory">
@@ -1498,6 +1514,7 @@ legend { padding: 0; margin-bottom: 10px; font: 500 11px/1 var(--mono); letter-s
   window.__catalog = { openSubmit, setKind, state, render: () => render() };
 })();
 </script>
+<script src="/welcome/img/install-box.js" defer></script>
 <script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

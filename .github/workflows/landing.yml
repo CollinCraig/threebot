@@ -67,6 +67,9 @@ jobs:
           cp web/public/welcome/sitemap.xml _site/sitemap.xml
           # IndexNow ownership proof (a deliberately public value, not a secret), at threebot.dev/indexnow.txt.
           cp web/public/welcome/indexnow.txt _site/indexnow.txt
+          # Search Console and Bing Webmaster Tools ownership proofs (public by design), at the site root.
+          cp web/public/welcome/googledb55644e5764a378.html _site/googledb55644e5764a378.html
+          cp web/public/welcome/BingSiteAuth.xml _site/BingSiteAuth.xml
           cp web/public/welcome/img/favicon-32.png _site/favicon.ico
           # The one-line installers: curl -fsSL https://threebot.dev/install.sh | sh, irm https://threebot.dev/install.ps1 | iex
           cp install.sh _site/install.sh

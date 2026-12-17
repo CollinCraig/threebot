@@ -329,7 +329,7 @@ test('the catalog page browses connectors and templates and submits through GitH
   const html = read('catalog/index.html');
   // Data: relative ./index.json so it works at /catalog/ and /welcome/catalog/, and nothing from a CDN.
   has(html, /new URL\("index\.json", location\.href\)/, 'loads ./index.json');
-  lacks(html, /<script[^>]+src="(?!\/welcome\/img\/count\.js")|<link[^>]+stylesheet[^>]+https?:/, 'no external runtime dependencies');
+  lacks(html, /<script[^>]+src="(?!\/welcome\/img\/(?:count|install-box)\.js")|<link[^>]+stylesheet[^>]+https?:/, 'no external runtime dependencies');
   has(html, /`icons\/\$\{c\.id\}\.svg`/, 'renders bundled brand icons');
   has(html, /referrerpolicy: "no-referrer"/, 'icons load without a referrer');
   // Browse: tabs with counts, search, category and trust filters, shareable URLs.
@@ -522,4 +522,76 @@ test('the task guides answer "daily GitHub digest" and "T3 Code from your phone"
     assert.ok(readFileSync(repo + 'docs/' + guide, 'utf8').includes('(phone-access.md)'), `${guide} points to the phone guide`);
   }
   assert.ok(readFileSync(repo + 'docs/routines.md', 'utf8').includes('(github-daily-digest.md)'), 'routines.md points to the digest');
+});
+
+test('the subscriptions and 24/7 routines guides answer their questions directly and are linked from every entry point', () => {
+  const guides = {
+    'existing-subscriptions': { title: 'Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots', llms: 'Use your existing Claude, Codex & Gemini subscriptions with self-hosted bots' },
+    'home-server-routines': { title: 'Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS', llms: 'Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS' },
+  } as const;
+  const landing = read('index.html');
+  const openclaw = read('vs/openclaw/index.html');
+  const hub = read('docs/index.html');
+  const llms = read('llms.txt');
+  const full = read('llms-full.txt');
+  const sitemap = read('sitemap.xml');
+  for (const [slug, { title, llms: llmsTitle }] of Object.entries(guides)) {
+    const url = `https://threebot.dev/docs/${slug}/`;
+    const page = read(`docs/${slug}/index.html`);
+    has(page, new RegExp(`<title>${title} — Threebot Docs</title>`), `${slug} title`);
+    has(page, new RegExp(`<link rel="canonical" href="${url.replace(/[.]/g, '\\.')}" />`), `${slug} canonical`);
+    has(page, /<meta name="description" content="[^"…]{60,200}[.!?]"/, `${slug} description is one short complete sentence`);
+    has(page, /<h2 id="short-answer">Short answer<\/h2>/, `${slug} leads with a short answer`);
+    has(page, /<a class="btn" href="\/#install">Install Threebot<\/a>/, `${slug} offers the install as the first step`);
+    lacks(page, /<meta name="robots"[^>]*noindex/, `${slug} is indexable`);
+    has(sitemap, new RegExp(`<loc>${url.replace(/[.]/g, '\\.')}</loc>`), `sitemap lists ${slug}`);
+    assert.ok(landing.includes(`href="${url}"`), `the landing FAQ links ${slug}`);
+    assert.ok(openclaw.includes(`href="/docs/${slug}/"`), `/vs/openclaw/ links ${slug}`);
+    assert.ok(hub.includes(`href="/docs/${slug}/"`), `the docs hub links ${slug}`);
+    assert.ok(llms.includes(`[${llmsTitle}](${url})`), `llms.txt lists ${slug}`);
+    assert.ok(full.includes(`- Web URL: ${url}`) && full.includes(`See ${url}`), `llms-full.txt carries and answers ${slug}`);
+    assert.ok(existsSync(`${repo}docs/${slug}.md`), `docs/${slug}.md is the canonical source`);
+    // A TechArticle, its breadcrumb and an FAQPage whose questions are the ones on the page.
+    const graph = jsonLd(page).flatMap((doc) => doc['@graph'] ?? [doc]);
+    const article = graph.find((node) => node['@type'] === 'TechArticle');
+    assert.equal(article.url, url);
+    assert.equal(article.mainEntityOfPage, url);
+    assert.ok(article.headline.length <= 110 && article.description.length >= 60, `${slug} article headline and description`);
+    assert.ok(graph.some((node) => node['@type'] === 'BreadcrumbList'), `${slug} breadcrumb`);
+    const faq = graph.find((node) => node['@type'] === 'FAQPage');
+    assert.ok(faq?.mainEntity.length >= 4, `${slug} FAQPage`);
+    for (const { name, acceptedAnswer } of faq.mainEntity) {
+      assert.ok(page.includes(`>${name.replace(/&/g, '&amp;').replace(/'/g, '&#39;')}</h3>`), `${slug} shows "${name}" on the page`);
+      assert.ok(acceptedAnswer.text.length > 40 && !/[`*[\]]/.test(acceptedAnswer.text), `${slug} answer is plain text`);
+    }
+  }
+  const subs = readFileSync(repo + 'docs/existing-subscriptions.md', 'utf8');
+  for (const word of ['Claude Code', 'Codex', 'Antigravity', 'Backup model', 'Fallback Model Chain', '~/.threebot', 'terms']) assert.ok(subs.includes(word), `subscriptions guide covers ${word}`);
+  const home = readFileSync(repo + 'docs/home-server-routines.md', 'utf8');
+  for (const word of ['Mac mini', 'linger', 'TrueNAS', 'freshSession', 'Zero-Token Gate Script', 'Push notifications', '(pass)']) assert.ok(home.includes(word), `24/7 guide covers ${word}`);
+  // Each guide's FAQ is the same on the landing page, in its visible list and its FAQPage data.
+  const landingFaq = jsonLd(landing).flatMap((doc) => doc['@graph'] ?? [doc]).find((node: { '@type': string }) => node['@type'] === 'FAQPage');
+  for (const { name } of landingFaq.mainEntity) assert.ok(landing.includes(`<h3>${name}</h3>`), `the visible FAQ has "${name}"`);
+  assert.ok(!/kinbot/i.test(sitemap + llms + full + hub), 'no Kinbot page comes back');
+});
+
+test('every docs guide carries a TechArticle and breadcrumb, and the landing page a clean SoftwareApplication', () => {
+  for (const entry of readdirSync(site + 'docs', { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const html = read(`docs/${entry.name}/index.html`);
+    const graph = jsonLd(html).flatMap((doc) => doc['@graph'] ?? [doc]);
+    const url = `https://threebot.dev/docs/${entry.name}/`;
+    assert.equal(graph.find((node) => node['@type'] === 'TechArticle')?.url, url, `${entry.name} TechArticle`);
+    const crumbs = graph.find((node) => node['@type'] === 'BreadcrumbList')?.itemListElement ?? [];
+    assert.deepEqual(crumbs.map((item: { item: string }) => item.item), ['https://threebot.dev/', 'https://threebot.dev/docs/', url], `${entry.name} breadcrumb`);
+    has(html, new RegExp(`<link rel="canonical" href="${url.replace(/[.]/g, '\\.')}" />`), `${entry.name} canonical`);
+    assert.ok(html.lastIndexOf('<script type="application/ld+json">') < html.indexOf('</head>'), `${entry.name} JSON-LD stays in the head`);
+  }
+  const app = jsonLd(read('index.html')).flatMap((doc) => doc['@graph'] ?? [doc]).find((node) => [node['@type']].flat().includes('SoftwareApplication'));
+  assert.equal(app['@id'], 'https://threebot.dev/#app');
+  assert.equal(app.license, 'https://opensource.org/licenses/MIT');
+  assert.equal(app.isAccessibleForFree, true);
+  assert.deepEqual(app.offers, { '@type': 'Offer', price: '0', priceCurrency: 'USD' });
+  for (const os of ['macOS', 'Linux', 'Windows']) assert.ok(app.operatingSystem.includes(os), `operatingSystem lists ${os}`);
+  assert.equal(app.downloadUrl, RELEASES);
 });

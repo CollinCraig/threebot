@@ -83,7 +83,7 @@ threebot doctor          # checks the server and prints a fix for anything wrong
 
 ## Keep a Bot running from a checkout
 
-Bots only run while T3 Code and the gateway do, so run both as services on a machine that stays on. `node server/cli.mjs up` installs the same service for a checkout. Or write your own; a systemd user unit for the gateway:
+Bots only run while T3 Code and the gateway do, so run both as services on a machine that stays on ([a Mac mini, home server or TrueNAS](home-server-routines.md) works well). `node server/cli.mjs up` installs the same service for a checkout. Or write your own; a systemd user unit for the gateway:
 
 ```ini
 [Unit]

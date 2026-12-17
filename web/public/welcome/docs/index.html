@@ -26,6 +26,7 @@
   "@graph": [
     {
       "@type": "SoftwareApplication",
+      "@id": "https://threebot.dev/#app",
       "name": "Threebot",
       "applicationCategory": "ProductivityApplication",
       "operatingSystem": "macOS, Linux, Windows, iOS (PWA), Android (PWA)",
@@ -195,6 +196,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
   .nav .links a:not(.brand):not(.btn) { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13.5px; background: #ffffff08; box-shadow: inset 0 0 0 1px var(--line); }
 }
 </style>
+<link rel="stylesheet" href="/welcome/img/install-box.css" />
 </head>
 <body>
 <nav class="nav" aria-label="Main">
@@ -230,6 +232,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="toc-sep"></div>
     <div class="toc-title">Guides</div>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
@@ -242,6 +245,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
     <a href="/docs/harnesses/">Harnesses</a>
     <a href="/docs/connected-apps/">Connected apps: Executor and Google OAuth setup</a>
+    <a href="/docs/home-server-routines/">Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS</a>
     <a href="/docs/self-hosting/">Self-hosting</a>
     <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a>
     <a href="/docs/sandbox/">Bot Isolation &amp; Sandboxing Guide</a>
@@ -271,6 +275,19 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a class="btn soft" href="/llms.txt">Read llms.txt</a>
       <a class="btn soft" href="https://github.com/swk-tools/threebot" rel="noopener">View on GitHub</a>
     </div>
+    <aside class="ib" data-install-box aria-labelledby="ib-title">
+      <div class="ib-head">
+        <p class="ib-title" id="ib-title">Install Threebot</p>
+        <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+        <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+          <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+          <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+        </div>
+      </div>
+      <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL https://threebot.dev/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm https://threebot.dev/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <p class="ib-foot">Or <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+    </aside>
 
     <section id="guides">
       <h2>All Guides</h2>
@@ -282,6 +299,11 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
             <span class="guide-card-title">Migrate from Hermes Agent</span>
             <span class="guide-card-summary">Move a Hermes Agent setup (~/.hermes and every ~/.hermes/profiles/&lt;name&gt; profile) into Threebot without losing its soul, memory or skills, while leaving secret files behind. Written so a person, a Threebot Bot, your existing Hermes agent, or Claude / Codex can run it end to end.</span>
             <span class="guide-card-slug">/docs/migrate-from-hermes/</span>
+          </a>
+          <a class="guide-card" href="/docs/existing-subscriptions/">
+            <span class="guide-card-title">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</span>
+            <span class="guide-card-summary">Run self-hosted AI Bots on the Claude, ChatGPT (Codex) and Gemini plans you already pay for, through T3 Code, with no per-token API bill and no Threebot account.</span>
+            <span class="guide-card-slug">/docs/existing-subscriptions/</span>
           </a>
         </div>
       </div>
@@ -368,6 +390,11 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <div class="guide-group">
         <div class="guide-group-title">Self-Hosting &amp; Security</div>
         <div class="guide-grid">
+          <a class="guide-card" href="/docs/home-server-routines/">
+            <span class="guide-card-title">Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS</span>
+            <span class="guide-card-summary">Keep self-hosted AI Bots and their scheduled routines running around the clock on a Mac mini, a Linux home server or a TrueNAS box, with push alerts on your phone.</span>
+            <span class="guide-card-slug">/docs/home-server-routines/</span>
+          </a>
           <a class="guide-card" href="/docs/self-hosting/">
             <span class="guide-card-title">Self-hosting</span>
             <span class="guide-card-summary">Threebot is one Node process next to a T3 Code server. It keeps everything in THREEBOT_HOME (default ~/.threebot).</span>
@@ -581,6 +608,7 @@ npm start</code></pre>
   <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+<script src="/welcome/img/install-box.js" defer></script>
 <script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

@@ -20,6 +20,72 @@
 <link rel="icon" href="/welcome/img/favicon-32.png" type="image/png" sizes="32x32" />
 <link rel="apple-touch-icon" href="/welcome/img/apple-touch-icon.png" />
 <link rel="preload" href="/welcome/fonts/rubik.woff2" as="font" type="font/woff2" crossorigin />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      "@id": "https://threebot.dev/docs/troubleshooting/#article",
+      "headline": "Troubleshooting",
+      "description": "Step-by-step diagnostics and fixes for Node.js 22/24, T3 Code setup, headless Linux/VPS servers, Windows and macOS services, remote access, push notifications, MCP OAuth sign-in, and updates/rollbacks.",
+      "url": "https://threebot.dev/docs/troubleshooting/",
+      "mainEntityOfPage": "https://threebot.dev/docs/troubleshooting/",
+      "inLanguage": "en",
+      "articleSection": "Operations",
+      "isAccessibleForFree": true,
+      "image": "https://threebot.dev/welcome/img/og.png?v=2",
+      "author": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "Threebot",
+        "url": "https://threebot.dev/",
+        "sameAs": [
+          "https://github.com/swk-tools/threebot"
+        ]
+      },
+      "isPartOf": {
+        "@type": "WebSite",
+        "name": "Threebot",
+        "url": "https://threebot.dev/"
+      },
+      "about": {
+        "@id": "https://threebot.dev/#app"
+      }
+    },
+    {
+      "@type": "BreadcrumbList",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Threebot",
+          "item": "https://threebot.dev/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Docs",
+          "item": "https://threebot.dev/docs/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 3,
+          "name": "Troubleshooting",
+          "item": "https://threebot.dev/docs/troubleshooting/"
+        }
+      ]
+    }
+  ]
+}
+</script>
 <style>
 @font-face { font-family: "Rubik"; font-style: normal; font-weight: 300 900; font-display: swap; src: url("/welcome/fonts/rubik.woff2") format("woff2"); }
 :root {
@@ -130,6 +196,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
   .nav .links a:not(.brand):not(.btn) { flex: none; padding: 6px 12px; border-radius: 999px; font-size: 13.5px; background: #ffffff08; box-shadow: inset 0 0 0 1px var(--line); }
 }
 </style>
+<link rel="stylesheet" href="/welcome/img/install-box.css" />
 </head>
 <body>
 <nav class="nav" aria-label="Main">
@@ -187,6 +254,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
+    <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
@@ -199,6 +267,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="/docs/mcp/">MCP servers: the T3 Code contract</a>
     <a href="/docs/harnesses/">Harnesses</a>
     <a href="/docs/connected-apps/">Connected apps: Executor and Google OAuth setup</a>
+    <a href="/docs/home-server-routines/">Run scheduled AI routines 24/7 on a Mac mini, home server, or TrueNAS</a>
     <a href="/docs/self-hosting/">Self-hosting</a>
     <a href="/docs/cloudflare-access/">Sign in with Google through Cloudflare</a>
     <a href="/docs/sandbox/">Bot Isolation &amp; Sandboxing Guide</a>
@@ -218,6 +287,19 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/troubleshooting.md" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
+    <aside class="ib" data-install-box aria-labelledby="ib-title">
+      <div class="ib-head">
+        <p class="ib-title" id="ib-title">Install Threebot</p>
+        <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
+        <div class="ib-tabs" role="tablist" aria-label="Your system" data-ib-tabs hidden>
+          <button type="button" role="tab" id="ib-tab-unix" aria-controls="ib-unix" aria-selected="true" data-ib-tab="unix">macOS / Linux</button>
+          <button type="button" role="tab" id="ib-tab-win" aria-controls="ib-win" aria-selected="false" data-ib-tab="win">Windows</button>
+        </div>
+      </div>
+      <div class="ib-cmd" id="ib-unix" data-ib-pane="unix"><small>macOS and Linux</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">$</span><code>curl -fsSL https://threebot.dev/install.sh | sh</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <div class="ib-cmd" id="ib-win" data-ib-pane="win"><small>Windows (PowerShell)</small><div class="ib-line"><span class="ib-ps" aria-hidden="true">PS&gt;</span><code>irm https://threebot.dev/install.ps1 | iex</code><button type="button" class="ib-copy" data-ib-copy hidden>Copy</button></div></div>
+      <p class="ib-foot">Or <a href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">download the latest release</a> (Windows installer included) &middot; <a href="/#install">All install options</a></p>
+    </aside>
 
     <div class="guide-body">
 <h2 id="quick-diagnostics-checklist">Quick Diagnostics Checklist</h2>
@@ -284,7 +366,7 @@ irm https://threebot.dev/install.ps1 | iex</code></pre>
 <ul><li>Service plist: <code>~/Library/LaunchAgents/tools.threebot.gateway.plist</code> (label <code>tools.threebot.gateway</code>).</li><li>Inspect state and logs:<pre><code>threebot service status
 launchctl print &quot;gui/$(id -u)/tools.threebot.gateway&quot;
 tail -n 100 ~/.threebot/logs/gateway.log</code></pre></li><li>Reinstall or restart:<pre><code>threebot service install
-threebot service restart</code></pre></li><li><strong>App sleeps when lid closes:</strong> macOS suspends background services during sleep. For 24/7 routines and phone access, pair a linked always-on machine in <strong>Settings → Machines</strong> or keep your Mac awake when plugged in.</li></ul>
+threebot service restart</code></pre></li><li><strong>App sleeps when lid closes:</strong> macOS suspends background services during sleep. For 24/7 routines and phone access, pair a linked always-on machine in <strong>Settings → Machines</strong> or keep your Mac awake when plugged in. <a href="/docs/home-server-routines/">Run scheduled AI routines 24/7</a> covers a Mac mini, a Linux home server and TrueNAS.</li></ul>
 <hr />
 <h2 id="6-tailscale-cloudflare-remote-access">6. Tailscale &amp; Cloudflare Remote Access</h2>
 <p>For gateway HTTP 502 errors between machines, node join codes and private vs. relay addresses, see <a href="/docs/remote-connections/#troubleshooting">Remote connections → Troubleshooting</a>.</p>
@@ -322,6 +404,7 @@ threebot update --check          # check without installing</code></pre></li><li
   <span>Threebot is an independent MIT-licensed project built on <a href="https://t3.codes/" rel="noopener">T3 Code</a> (<a href="https://github.com/pingdotgg/t3code" rel="noopener">GitHub</a>). Apps through <a href="https://executor.sh/" rel="noopener">Executor</a>. This site counts anonymous visits, with no cookies (<a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#the-threebotdev-website" rel="noopener">privacy</a>).</span>
   <span><a href="/">Home</a> · <a href="/catalog/">Catalog</a> · <a href="/stats/">Stats</a> · <a href="/roadmap/">Roadmap</a> · <a href="/docs/">Docs</a> · <a href="/vs/grok-bot/">vs Grok Bot</a> · <a href="/vs/openclaw/">vs OpenClaw</a> · <a href="/hermes/">For Hermes</a> · <a href="/llms.txt">llms.txt</a> · <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a></span>
 </footer>
+<script src="/welcome/img/install-box.js" defer></script>
 <script src="/welcome/img/count.js" defer></script>
 </body>
 </html>

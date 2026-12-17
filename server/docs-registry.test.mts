@@ -18,10 +18,14 @@ import { createDocsRoutes } from "./routes/docs.mts";
 import { createBotTools } from "./vault-mcp.mts";
 import {
   checkDocsSync,
+  extractFaq,
   firstSentence,
+  guideJsonLd,
+  INSTALL_BOX_HTML,
   formatReleaseDate,
   parseReleaseNotes,
   readReleaseEntries,
+  renderDocPageHtml,
   renderRecentReleaseItems,
   renderShippedReleaseRows,
   replaceMarkedBlock,
@@ -621,4 +625,44 @@ test("the guides AGENTS.md points to for avatars, the Vault and connected apps a
     assert.ok(doc.content.includes(needle), `${slug} has the details AGENTS.md no longer carries`);
     assert.equal((await registry.search(query))[0]?.slug, slug, `"${query}" finds ${slug} first`);
   }
+});
+
+test("guide FAQs become plain-text FAQPage data, JSON-LD can't close its script, and the install box syncs only where marked", () => {
+  const markdown = [
+    "# Guide",
+    "",
+    "Intro.",
+    "",
+    "## FAQ",
+    "",
+    "### Does it use `freshSession`?",
+    "",
+    "Yes, see [Routines](routines.md). It **never** waits.",
+    "",
+    "```sh",
+    "echo skipped",
+    "```",
+    "",
+    "### Empty?",
+    "",
+    "## After",
+    "",
+    "### Not a question here",
+    "",
+    "Ignored.",
+  ].join("\n");
+  assert.deepEqual(extractFaq(markdown), [{ question: "Does it use freshSession?", answer: "Yes, see Routines. It never waits." }]);
+  assert.deepEqual(extractFaq("# No FAQ\n\n### Q?\n\nA."), []);
+  const doc = { slug: "x", title: "T </script><b>", summary: "S.", category: "C", headings: [], content: markdown, sourceFile: "docs/x.md", bytes: 1 };
+  const data = guideJsonLd(doc) as { "@graph": Array<Record<string, unknown>> };
+  assert.deepEqual(data["@graph"].map((node) => node["@type"]), ["TechArticle", "BreadcrumbList", "FAQPage"]);
+  assert.equal(data["@graph"][0].url, "https://threebot.dev/docs/x/");
+  const html = renderDocPageHtml(doc, [doc]);
+  const ld = html.slice(html.indexOf('<script type="application/ld+json">'), html.indexOf("</script>") + 9);
+  assert.ok(ld.includes("T \\u003c/script>\\u003cb>") && !ld.slice(0, -9).includes("</script>"), "a title can't end the JSON-LD block");
+  assert.equal(JSON.parse(ld.slice(ld.indexOf("\n") + 1, -10))["@graph"][0].headline, "T </script><b>");
+  const page = "<header>\n    <!-- sync:install-box:start -->\n    stale\n    <!-- sync:install-box:end -->\n</header>";
+  const synced = replaceMarkedBlock(page, "install-box", INSTALL_BOX_HTML);
+  assert.ok(synced.includes('    <aside class="ib" data-install-box') && !synced.includes("stale"));
+  assert.ok(INSTALL_BOX_HTML.includes('href="https://github.com/swk-tools/threebot/releases/latest"') && INSTALL_BOX_HTML.includes('href="/#install"'));
 });
