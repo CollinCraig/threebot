@@ -11,6 +11,7 @@ import { ConnectorLogo } from "./ConnectorLogo";
 import { McpGatewayBanner } from "./McpGatewayBanner";
 import { ImportWorkspaceDialog } from "./ImportWorkspaceDialog";
 import { StdioSecurityReviewModal } from "./StdioSecurityReviewModal";
+import { ManualOAuthSetupModal } from "./ManualOAuthSetupModal";
 import { ExecutorAppSheet } from "./ExecutorAppSheet";
 import { useMcpIcons } from "./McpServerIcon";
 import { CopyFromMachine, GatewaySignInDialog, MachineSwitcher, ServerEditor, ServerRow, SignInBanners, Unsupported, exceptions, useMcpList, useMcpMachines, useSignInNotices } from "./McpServers";
@@ -20,7 +21,7 @@ import { openImportedBot, openSettingsPane, refreshBots, saveSettings, toast, us
 import { useT } from "../i18n";
 import { threadKey } from "../lib/t3";
 import { asInput, botsOnMachine, gatewaySignIn, mcpApi, notifyMcpChange, serverSummary, type McpServer, type McpSignInNotice } from "../lib/mcp";
-import { connectorToMcpInput, fetchCatalog, offlineCatalogResponse, type CatalogConnector, type CatalogStdioConnector } from "../lib/catalog";
+import { connectorToMcpInput, fetchCatalog, needsManualOAuthSetup, offlineCatalogResponse, type CatalogConnector, type CatalogHttpConnector, type CatalogStdioConnector } from "../lib/catalog";
 import { executorApi, type CatalogEntry, type ExecutorApp, type ExecutorStatus } from "../lib/executor";
 import { connectedApps, mergeCatalog, sameApp, type AppSource, type MergedApp } from "../lib/apps";
 import { freeName } from "../../../shared/suggested-mcp-servers.mts";
@@ -103,6 +104,7 @@ export function AppsPane() {
   const returnMoreFocus = useRef(false);
   const [copying, setCopying] = useState(false);
   const [reviewing, setReviewing] = useState<CatalogStdioConnector | null>(null);
+  const [settingUpOAuth, setSettingUpOAuth] = useState<CatalogHttpConnector | null>(null);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const adding = useRef(false); // A second click before the first add settles is ignored.
@@ -126,7 +128,7 @@ export function AppsPane() {
     return resolved.known ? resolved.driver : undefined;
   };
   // An open sheet belongs to the machine it was opened for, whether it was switched away from or went offline.
-  useEffect(() => { setEditing(null); setSigningIn(null); setReviewing(null); }, [environmentId]);
+  useEffect(() => { setEditing(null); setSigningIn(null); setReviewing(null); setSettingUpOAuth(null); }, [environmentId]);
   const hostedApps = hosted.ready ? hosted.status?.connections ?? [] : [];
   // A T3 Code that can't manage MCP servers still has the hosted apps, when Executor is set up here.
   const hostedHere = executorConfigured && !remote;
@@ -168,9 +170,10 @@ export function AppsPane() {
     } catch (e) { toast(errorText(e, "Couldn't sync your apps")); }
     finally { setSyncing(false); }
   };
-  /** An MCP connector: a local command is reviewed first; one that needs a client opens the form; any other is saved and signed in. */
+  /** An MCP connector: a local command is reviewed first, one whose OAuth client only the user can register asks for it; one that needs a client opens the form; any other is saved and signed in. */
   const connectMcp = async (connector: CatalogConnector, key: string, note: string | null) => {
     if (connector.transport === "stdio") { setReviewing(connector); return; }
+    if (needsManualOAuthSetup(connector)) { setSettingUpOAuth(connector); return; }
     const name = freeName(connector.id, names);
     if (note) { setEditing({ name: null, copy: { name, server: { enabled: true, url: connector.url } }, note }); return; }
     if (adding.current) return;
@@ -257,6 +260,21 @@ export function AppsPane() {
       onConfirm={async (input) => {
         setBusy(reviewing.id);
         try { await mcpApi.save(freeName(reviewing.id, names), input, environmentId); notifyMcpChange(); await reload(); toast(`Added ${reviewing.name}`); setReviewing(null); }
+        finally { setBusy(null); }
+      }} />}
+    {settingUpOAuth && <ManualOAuthSetupModal connector={settingUpOAuth} busy={busy === settingUpOAuth.id} onClose={() => { if (busy !== settingUpOAuth.id) setSettingUpOAuth(null); }}
+      onConfirm={async (input) => {
+        const name = freeName(settingUpOAuth.id, names);
+        setBusy(settingUpOAuth.id);
+        try {
+          await mcpApi.save(name, input, environmentId);
+          notifyMcpChange();
+          const fresh = await mcpApi.list(environmentId).catch(() => null);
+          await reload();
+          setSettingUpOAuth(null);
+          if (fresh && gatewaySignIn(fresh, name) === "signed-out") setSigningIn(name);
+          else toast(`Added ${settingUpOAuth.name}. Your Bots ask you to sign in the first time they use it.`);
+        }
         finally { setBusy(null); }
       }} />}
     {sheet && <ExecutorAppSheet app={sheet.app} logo={sheet.logo} description={sheet.description} twin={twinLink(sheet)} onChange={(app) => { hosted.publish(app); setSheet((current) => current && current.app.id === app.id ? { ...current, app } : current); }} onClose={() => setSheet(null)} />}

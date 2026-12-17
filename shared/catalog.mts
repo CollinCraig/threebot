@@ -80,9 +80,18 @@ export type CatalogVariableDecl = {
   placeholder?: string;
 };
 
+/** How an HTTP connector gets its OAuth client: Threebot's own dynamic registration, or one the user creates. */
+export type CatalogClientRegistration = "dynamic" | "manual";
+
 export type CatalogHttpAuth = {
   type: "oauth" | "bearer" | "none";
   note?: string;
+  /** Omitted means `"dynamic"`: Threebot registers itself with the vendor. */
+  clientRegistration?: CatalogClientRegistration;
+  /** `manual` only: the vendor also needs a client secret next to the client ID. */
+  clientSecretRequired?: boolean;
+  /** `manual` only: the vendor's page for creating an OAuth app. */
+  setupUrl?: string;
 };
 
 type CatalogConnectorBase = {
@@ -366,6 +375,29 @@ function parseTags(raw: unknown, field: string, minItems: number): string[] {
   return out;
 }
 
+/**
+ * The `auth` block of an HTTP connector. The optional client-registration fields are hints for the install
+ * modal, so a malformed one is dropped (the connector stays listed as dynamic registration) instead of
+ * rejecting the whole catalog, the same way a bad icon is.
+ */
+function parseCatalogHttpAuth(raw: Record<string, unknown>, ctx: string): CatalogHttpAuth {
+  if (raw.type !== "oauth" && raw.type !== "bearer" && raw.type !== "none") {
+    throw new Error(`${ctx}: invalid auth configuration.`);
+  }
+  if (raw.note !== undefined && (typeof raw.note !== "string" || raw.note.length > 240)) {
+    throw new Error(`${ctx}: invalid auth.note.`);
+  }
+  const auth: CatalogHttpAuth = {
+    type: raw.type,
+    ...(typeof raw.note === "string" && raw.note.trim() ? { note: raw.note.trim() } : {}),
+  };
+  if (raw.type !== "oauth" || raw.clientRegistration !== "manual") return auth;
+  auth.clientRegistration = "manual";
+  if (raw.clientSecretRequired === true) auth.clientSecretRequired = true;
+  if (isSafeCatalogHttpsUrl(raw.setupUrl)) auth.setupUrl = raw.setupUrl;
+  return auth;
+}
+
 export function parseCatalogConnector(raw: unknown): CatalogConnector {
   if (!isRecord(raw)) throw new Error("Connector must be a JSON object.");
   if (raw.schemaVersion !== CATALOG_CONNECTOR_SCHEMA_VERSION) {
@@ -416,12 +448,8 @@ export function parseCatalogConnector(raw: unknown): CatalogConnector {
       throw new Error(`${ctx}: HTTP connector must not include stdio fields.`);
     }
     const url = assertSafeCatalogHttpsUrl(raw.url, `${ctx}.url`);
-    if (!isRecord(raw.auth) || (raw.auth.type !== "oauth" && raw.auth.type !== "bearer" && raw.auth.type !== "none")) {
-      throw new Error(`${ctx}: invalid auth configuration.`);
-    }
-    if (raw.auth.note !== undefined && (typeof raw.auth.note !== "string" || raw.auth.note.length > 240)) {
-      throw new Error(`${ctx}: invalid auth.note.`);
-    }
+    if (!isRecord(raw.auth)) throw new Error(`${ctx}: invalid auth configuration.`);
+    const auth = parseCatalogHttpAuth(raw.auth, ctx);
     const headers = raw.headers !== undefined ? parseVariableDeclList(raw.headers, `${ctx}.headers`) : undefined;
     return {
       ...base,
@@ -429,10 +457,7 @@ export function parseCatalogConnector(raw: unknown): CatalogConnector {
       transport: "http",
       requiresReview: false,
       url,
-      auth: {
-        type: raw.auth.type,
-        ...(typeof raw.auth.note === "string" && raw.auth.note.trim() ? { note: raw.auth.note.trim() } : {}),
-      },
+      auth,
       ...(headers ? { headers } : {}),
     };
   }
