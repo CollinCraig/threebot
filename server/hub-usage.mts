@@ -33,8 +33,19 @@ export function hubRowId(sourceId: unknown, driver: string, accountId: string): 
   return `${ROW_PREFIX}${createHash("sha256").update(key).digest("hex").slice(0, 16)}`;
 }
 
+/** T3's driver ids as the app spells them (the same names as `web/src/lib/skillsApi.ts`). */
+const DRIVER_LABELS: Record<string, string> = {
+  codex: "Codex",
+  claudeAgent: "Claude",
+  claude: "Claude",
+  cursor: "Cursor",
+  pi: "Pi",
+  antigravity: "Antigravity",
+  gemini: "Gemini",
+};
+
 function driverLabel(driver: string): string {
-  return driver.charAt(0).toUpperCase() + driver.slice(1);
+  return DRIVER_LABELS[driver] ?? driver.charAt(0).toUpperCase() + driver.slice(1);
 }
 
 /**
@@ -54,6 +65,11 @@ export function hubAccountRows(
     noted = true;
     onSourceFailed?.();
   };
+  const hubs = (Array.isArray(sources) ? sources : [])
+    .filter((source) => isRecord(source) && source.kind === "cliproxy" && !(typeof source.error === "string" && source.error.trim()));
+  // Two hubs, or two accounts on one hub, can read exactly the same; the source's own label is the
+  // only non-identifying hint when there is more than one hub to tell apart.
+  const showSourceLabel = hubs.length > 1;
 
   for (const source of Array.isArray(sources) ? sources : []) {
     if (!isRecord(source) || source.kind !== "cliproxy") continue;
@@ -62,6 +78,7 @@ export function hubAccountRows(
       noteFailedSource();
       continue;
     }
+    const sourceLabel = showSourceLabel && typeof source.label === "string" ? source.label.trim() : "";
     const accounts = Array.isArray(source.accounts) ? source.accounts : [];
     for (const account of accounts) {
       if (!isRecord(account)) continue;
@@ -74,15 +91,32 @@ export function hubAccountRows(
       seen.add(id);
       const checkedAt = typeof limits.checkedAt === "string" ? limits.checkedAt : source.checkedAt;
       const plan = typeof account.plan === "string" ? account.plan.trim() : "";
+      // T3 publishes no external usage page for hub accounts, and its own link must not be forwarded.
+      const { externalUsage: _external, ...hubLimits } = limits;
       rows.push({
         instanceId: id,
         driver,
-        displayName: ["CLIProxyAPI", driverLabel(driver), plan].filter(Boolean).join(" · "),
+        displayName: ["CLIProxyAPI", sourceLabel, driverLabel(driver), plan].filter(Boolean).join(" · "),
         // T3 wants `{ sourceId, accountId, creditId }` to spend one; show the count, not a button.
         resetCreditReadOnly: true,
-        usageLimits: { ...limits, ...(typeof checkedAt === "string" ? { checkedAt } : {}) },
+        usageLimits: { ...hubLimits, ...(typeof checkedAt === "string" ? { checkedAt } : {}) },
       });
     }
+  }
+
+  // Rows the dashboard can't tell apart would collapse into one card, so number only the ones that repeat.
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const name = String(row.displayName);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const used = new Map<string, number>();
+  for (const row of rows) {
+    const name = String(row.displayName);
+    if ((counts.get(name) ?? 0) < 2) continue;
+    const next = (used.get(name) ?? 0) + 1;
+    used.set(name, next);
+    row.displayName = `${name} ${next}`;
   }
   return rows;
 }

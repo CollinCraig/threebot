@@ -437,7 +437,7 @@ export function hubUsageSources() {
             { id: 'weekly', label: 'Weekly', usedPercent: 61, resetsAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString() },
           ], resetCredits: { availableCount: 2 } },
         },
-        { id: 'acct-sample-claude', driver: 'claude', plan: 'max', usageLimits: { unavailable: { reason: 'probeFailed' } } },
+        { id: 'acct-sample-claude', driver: 'claudeAgent', plan: 'max', usageLimits: { unavailable: { reason: 'probeFailed' } } },
       ],
     },
     { id: 'hub-offline', kind: 'cliproxy', label: 'Offline hub', error: 'connect ECONNREFUSED https://hub.example.test', accounts: [] },

@@ -1106,9 +1106,13 @@ test('usage dashboard shows CLIProxyAPI hub accounts as read-only rows from the 
     const hubRows = dashboard.body.providers.filter((p: Json) => String(p.id).startsWith('hub-'));
     assert.equal(hubRows.length, 2, 'each hub account is its own row');
     const codex = hubRows.find((p: Json) => p.name.includes('Codex'))!;
+    assert.equal(codex.name, 'CLIProxyAPI · Codex · plus');
     assert.deepEqual(codex.windows.map((w: Json) => w.label), ['Session', 'Weekly']);
     assert.deepEqual([codex.resetCredits, codex.resetCreditReadOnly], [2, true], 'the count shows, the button does not');
-    assert.equal(hubRows.find((p: Json) => p.name.includes('Claude'))!.unavailable, true, 'a failed probe keeps the no-limits-reported state');
+    const claude = hubRows.find((p: Json) => p.name.includes('Claude'))!;
+    assert.equal(claude.name, 'CLIProxyAPI · Claude · max', 'the claudeAgent driver reads as Claude, not ClaudeAgent');
+    assert.equal(claude.unavailable, true, 'a failed probe keeps the no-limits-reported state');
+    assert.equal(codex.externalUrl, null, 'no hub usage page is forwarded');
     assert.ok(dashboard.body.providers.some((p: Json) => p.id === 'fixture'), 'native rows stay');
     // The offline hub and every account identifier stay on the server.
     const payload = JSON.stringify(dashboard.body);

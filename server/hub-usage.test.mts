@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { hubAccountRows, hubRowId, readConfigWithHubLimits } from "./hub-usage.mts";
+import { groupProviderLimits } from "../shared/usage.mts";
 import { parseProviderUsageLimits } from "./usage-dashboard.mts";
 
 // Everything here is invented: a fake T3 config stream, no hub, no provider.
@@ -16,6 +17,7 @@ const ACCOUNT = {
     checkedAt: "2026-12-18T09:00:00.000Z",
     windows: [{ id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 42, resetsAt: "2026-12-21T09:00:00.000Z" }],
     resetCredits: { availableCount: 2 },
+    externalUsage: { label: "Manage usage", url: "https://hub.internal.test/me" },
   },
 };
 const SOURCES = [
@@ -24,7 +26,7 @@ const SOURCES = [
     kind: "cliproxy",
     label: "Local hub",
     checkedAt: "2026-12-18T09:00:00.000Z",
-    accounts: [ACCOUNT, { ...ACCOUNT, id: "account-private-2", driver: "claude" }],
+    accounts: [ACCOUNT, { ...ACCOUNT, id: "account-private-2", driver: "claudeAgent", plan: "max" }],
   },
 ];
 
@@ -87,7 +89,7 @@ test("a follow-up usageLimitSourcesUpdated frame is used when the snapshot omits
   const providers = config?.providers as Array<Record<string, unknown>>;
   assert.equal(providers.length, 3);
   assert.equal(providers[1].driver, "codex");
-  assert.equal(providers[2].driver, "claude");
+  assert.equal(providers[2].driver, "claudeAgent");
 });
 
 test("a stream that never sends the sources falls back to the snapshot and never throws", async () => {
@@ -134,10 +136,11 @@ test("hub rows carry a hashed id, the plan, and reset credits marked read-only",
   assert.match(String(rows[0].instanceId), /^hub-[0-9a-f]{16}$/);
   assert.equal(rows[0].instanceId, hubAccountRows(SOURCES)[0].instanceId, "the id is stable across reads");
   assert.equal(rows[0].displayName, "CLIProxyAPI · Codex · plus");
-  assert.equal(rows[1].displayName, "CLIProxyAPI · Claude · plus");
+  assert.equal(rows[1].displayName, "CLIProxyAPI · Claude · max", "claudeAgent reads as Claude");
   assert.equal(rows[0].resetCreditReadOnly, true);
   assert.ok(!JSON.stringify(rows).includes("person@example.test"));
   assert.ok(!JSON.stringify(rows).includes("workspace-private"));
+  assert.ok(!JSON.stringify(rows).includes("hub.internal.test"), "a hub's own usage page is not forwarded");
 
   const parsed = parseProviderUsageLimits({ providers: rows });
   assert.equal(parsed.length, 2);
@@ -146,6 +149,33 @@ test("hub rows carry a hashed id, the plan, and reset credits marked read-only",
   assert.equal(parsed[0].windows[0].usedPercent, 42);
   assert.equal(parsed[0].checkedAt, "2026-12-18T09:00:00.000Z");
   assert.equal(parsed[0].lab, "openai");
+});
+
+test("two accounts with the same driver and plan stay separate rows and separate cards", () => {
+  const twins = hubAccountRows([
+    { id: "hub-local", kind: "cliproxy", label: "Local hub", accounts: [
+      { ...ACCOUNT, id: "account-private-a" },
+      { ...ACCOUNT, id: "account-private-b" },
+    ] },
+  ]);
+  assert.equal(twins.length, 2);
+  assert.notEqual(twins[0].instanceId, twins[1].instanceId);
+  assert.deepEqual(twins.map((row) => row.displayName), ["CLIProxyAPI · Codex · plus 1", "CLIProxyAPI · Codex · plus 2"]);
+
+  // Names the dashboard can't tell apart would merge into one provider card.
+  const parsed = parseProviderUsageLimits({ providers: twins.map((row) => ({ ...row, usageLimits: { ...row.usageLimits as object, windows: [{ id: "daily", label: "Daily", usedPercent: 10 }] } })) });
+  const cards = groupProviderLimits(parsed);
+  assert.equal(cards.length, 2);
+  assert.deepEqual(cards.map((card) => card.providerName), ["CLIProxyAPI · Codex · plus 1", "CLIProxyAPI · Codex · plus 2"]);
+});
+
+test("two hubs keep their own labels so their identical accounts stay apart", () => {
+  const rows = hubAccountRows([
+    { id: "hub-a", kind: "cliproxy", label: "Work hub", accounts: [ACCOUNT] },
+    { id: "hub-b", kind: "cliproxy", label: "Home hub", accounts: [ACCOUNT] },
+  ]);
+  assert.deepEqual(rows.map((row) => row.displayName), ["CLIProxyAPI · Work hub · Codex · plus", "CLIProxyAPI · Home hub · Codex · plus"]);
+  assert.notEqual(rows[0].instanceId, rows[1].instanceId);
 });
 
 test("an account whose probe failed lands on the existing no-limits-reported state", () => {
