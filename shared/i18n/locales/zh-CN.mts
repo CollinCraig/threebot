@@ -331,6 +331,7 @@ export const catalog: MessageCatalog = {
   "chat.composer.pickerSkippedBudget": "{count, plural, other {为遵守附件上限，已跳过 # 个项目}}",
   "chat.composer.pickerSkippedFailed": "{count, plural, other {无法加载选中的 # 个项目}}",
   "chat.composer.cameraUnavailable": "此设备无法使用相机",
+  "chat.composer.cameraDenied": "相机访问已关闭。请在“设置”中开启后拍摄照片或视频",
   "chat.composer.pickerFailed": "无法打开附件选择器",
   "chat.composer.teach": "教授任务",
   "chat.composer.teachPrompt": "我想教你一项任务：",

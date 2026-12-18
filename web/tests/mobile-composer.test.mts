@@ -1540,6 +1540,74 @@ test("native iOS attachment picker opens Files, Camera, and Photo Library direct
       for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0));
     });
     assert.match(runtime.useApp.getState().toast ?? "", /camera/i);
+
+    // 4. Camera permission denied shows its own Settings hint, not the unavailable copy
+    runtime.useApp.setState({ toast: null });
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((el) => /take photo or video/i.test(el.textContent ?? "")));
+    await runtime.act(async () => {
+      pendingPick.reject(new Error("camera_denied"));
+      for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.match(runtime.useApp.getState().toast ?? "", /Camera access is off\. Turn it on in Settings/);
+    assert.doesNotMatch(runtime.useApp.getState().toast ?? "", /isn't available/);
+
+    // 5. picker_busy (a sheet still opening or closing) stays silent, and the next pick still works
+    runtime.useApp.setState({ toast: null });
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((el) => /photo library/i.test(el.textContent ?? "")));
+    await runtime.act(async () => {
+      pendingPick.reject(new Error("picker_busy"));
+      for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(runtime.useApp.getState().toast, null);
+    // Settle the earlier uploads so the retry's upload is not queued behind them.
+    for (let index = 0; index < uploads.length; index += 1) await finishUpload(index);
+    const uploadsBeforeRetry = uploads.length;
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((el) => /photo library/i.test(el.textContent ?? "")));
+    assert.deepEqual(calls.at(-1), { kind: "photos", multiple: true });
+    await runtime.act(async () => {
+      pendingPick.resolve({
+        files: [{ name: "IMG_9002.jpg", type: "image/jpeg", data: Buffer.from("retry-bytes").toString("base64") }],
+        skipped: 0,
+      });
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(uploads.length, uploadsBeforeRetry + 1);
+    assert.equal(uploads.at(-1)?.url, "/t3/upload/IMG_9002.jpg");
+
+    // 6. Items past the 25 MB total budget and a timed-out (load_failed) item are each reported
+    runtime.useApp.setState({ toast: null });
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((el) => /photo library/i.test(el.textContent ?? "")));
+    await runtime.act(async () => {
+      pendingPick.resolve({
+        files: [],
+        skipped: 3,
+        skippedByReason: { budget: 2, load_failed: 1 },
+      });
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.match(runtime.useApp.getState().toast ?? "", /2 items were skipped to stay within the attachment limit/);
+    assert.match(runtime.useApp.getState().toast ?? "", /Couldn't load 1 selected item/);
+
+    // 7. A request cancelled by navigation answers an empty result: no upload, no toast
+    runtime.useApp.setState({ toast: null });
+    const uploadsBeforeCancel = uploads.length;
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((el) => /choose files/i.test(el.textContent ?? "")));
+    await runtime.act(async () => {
+      pendingPick.resolve({ files: [], skipped: 0 });
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(uploads.length, uploadsBeforeCancel);
+    assert.equal(runtime.useApp.getState().toast, null);
   } finally {
     delete wkWindow.webkit;
   }

@@ -241,7 +241,12 @@ export function ComposerActions({ mobile, onFiles, actions = [], triggerRef, res
       if (parts.length) toast(parts.join(". "));
     }).catch((err: unknown) => {
       const detail = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+      // picker_busy: a picker or sheet is already open or mid-transition; the tap simply does nothing.
       if (detail.includes("picker_busy")) return;
+      if (detail.includes("camera_denied")) {
+        toast(t("chat.composer.cameraDenied"));
+        return;
+      }
       if (detail.includes("camera_unavailable")) {
         toast(t("chat.composer.cameraUnavailable"));
         return;

@@ -331,6 +331,7 @@ export const catalog: MessageCatalog = {
   "chat.composer.pickerSkippedBudget": "{count, plural, other {添付上限に収めるため#件の項目をスキップしました}}",
   "chat.composer.pickerSkippedFailed": "{count, plural, other {選択した#件の項目を読み込めませんでした}}",
   "chat.composer.cameraUnavailable": "このデバイスではカメラを利用できません",
+  "chat.composer.cameraDenied": "カメラへのアクセスがオフになっています。写真やビデオを撮るには「設定」でオンにしてください",
   "chat.composer.pickerFailed": "添付ピッカーを開けませんでした",
   "chat.composer.teach": "タスクを教える",
   "chat.composer.teachPrompt": "次のタスクを教えます。",

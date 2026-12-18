@@ -331,6 +331,7 @@ export const catalog: MessageCatalog = {
   "chat.composer.pickerSkippedBudget": "{count, plural, one {# élément a été ignoré pour respecter la limite de pièces jointes} other {# éléments ont été ignorés pour respecter la limite de pièces jointes}}",
   "chat.composer.pickerSkippedFailed": "{count, plural, one {Impossible de charger # élément sélectionné} other {Impossible de charger # éléments sélectionnés}}",
   "chat.composer.cameraUnavailable": "L'appareil photo n'est pas disponible sur cet appareil",
+  "chat.composer.cameraDenied": "L'accès à l'appareil photo est désactivé. Activez-le dans Réglages pour prendre une photo ou une vidéo",
   "chat.composer.pickerFailed": "Impossible d'ouvrir le sélecteur de pièces jointes",
   "chat.composer.teach": "Enseigner une tâche",
   "chat.composer.teachPrompt": "Je veux t’apprendre une tâche :",

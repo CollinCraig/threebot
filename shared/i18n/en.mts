@@ -331,6 +331,7 @@ export const en = {
   "chat.composer.pickerSkippedBudget": "{count, plural, one {# item was skipped to stay within the attachment limit} other {# items were skipped to stay within the attachment limit}}",
   "chat.composer.pickerSkippedFailed": "{count, plural, one {Couldn't load # selected item} other {Couldn't load # selected items}}",
   "chat.composer.cameraUnavailable": "Camera isn't available on this device",
+  "chat.composer.cameraDenied": "Camera access is off. Turn it on in Settings to take a photo or video",
   "chat.composer.pickerFailed": "Couldn't open the attachment picker",
   "chat.composer.teach": "Teach a task",
   "chat.composer.teachPrompt": "Teach you a task:",

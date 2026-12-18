@@ -154,6 +154,13 @@ final class WebController: NSObject {
 
     var topPresenter: UIViewController? { presenter }
 
+    /// Ends the page's attachment picker bridge before this controller is replaced or dropped: an
+    /// open picker request is cancelled and answered, and the script message handlers are removed.
+    func detach() {
+        photoPickerBridge?.cancelActiveRequest()
+        webView.configuration.userContentController.removeAllScriptMessageHandlers()
+    }
+
     func allowsNativePhotoPicker(for frame: WKFrameInfo, in view: WKWebView?) -> Bool {
         guard let view else { return false }
         return allowsDialogs(frame, in: view)
@@ -222,7 +229,10 @@ extension WebController: WKNavigationDelegate {
     }
 
     func webView(_ view: WKWebView, didCommit navigation: WKNavigation!) {
-        if view === webView { failure = nil }
+        guard view === webView else { return }
+        failure = nil
+        // The page that asked for attachments is gone: cancel its picker request and loads.
+        photoPickerBridge?.cancelActiveRequest()
     }
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
@@ -244,7 +254,9 @@ extension WebController: WKNavigationDelegate {
 
     /// iOS may end the page's process under memory pressure, which leaves a blank view: load it again.
     func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
-        if view === webView { retry() } else { closePopup(view) }
+        guard view === webView else { closePopup(view); return }
+        photoPickerBridge?.cancelActiveRequest()
+        retry()
     }
 
     func webView(_ view: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }

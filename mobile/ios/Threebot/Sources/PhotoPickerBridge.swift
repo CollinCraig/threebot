@@ -1,3 +1,4 @@
+import AVFoundation
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
@@ -18,11 +19,15 @@ final class PhotoPickerBridge: NSObject,
     static let photoHandlerName = "threebotPhotoPicker"
     static let attachmentHandlerName = "threebotAttachmentPicker"
 
-    /// Per-file and aggregate raw-byte ceilings so base64 IPC stays within iPhone memory budgets.
+    /// Per-file and aggregate raw-byte ceilings. The total matches the 25 MB per-message attachment
+    /// cap in `server/rooms.mts` and keeps base64 IPC (Swift, WebKit and JS copies) small on older iPhones.
     private nonisolated static let maxFileBytes = 25 * 1024 * 1024
-    private nonisolated static let maxTotalBytes = 48 * 1024 * 1024
+    private nonisolated static let maxTotalBytes = 25 * 1024 * 1024
     private nonisolated static let maxSelectionCount = 10
     private nonisolated static let maxCameraVideoSeconds: TimeInterval = 60
+    /// A picked item that has not loaded by then (a stalled iCloud photo, video or file) is cancelled
+    /// and reported as failed, so one item can never hold the picker busy.
+    private nonisolated static let itemLoadTimeout: TimeInterval = 30
 
     private struct EncodedAttachment: Sendable {
         let name: String
@@ -95,14 +100,15 @@ final class PhotoPickerBridge: NSObject,
     /// Thread-safe one-shot reply guard so a JS promise can never resolve twice or hang on teardown.
     private final class OnceReply {
         private let lock = NSLock()
-        private var handler: ((Any?, String?) -> Void)?
+        private var handler: (@MainActor @Sendable (Any?, String?) -> Void)?
         let structured: Bool
 
-        init(structured: Bool, handler: @escaping (Any?, String?) -> Void) {
+        init(structured: Bool, handler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
             self.structured = structured
             self.handler = handler
         }
 
+        @MainActor
         func resolve(payload: Any?, error: String?) {
             lock.lock()
             let current = handler
@@ -111,21 +117,110 @@ final class PhotoPickerBridge: NSObject,
             current?(payload, error)
         }
 
+        @MainActor
         func resolve(_ batch: LoadBatchResult) {
             resolve(payload: batch.payload(structured: structured), error: nil)
         }
 
         deinit {
-            resolve(payload: structured ? ["files": [], "skipped": 0] : [], error: nil)
+            lock.lock()
+            let current = handler
+            handler = nil
+            lock.unlock()
+            guard let current else { return }
+            let structured = self.structured
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    current(structured ? ["files": [], "skipped": 0] : [], nil)
+                }
+            } else {
+                Task { @MainActor in
+                    current(structured ? ["files": [], "skipped": 0] : [], nil)
+                }
+            }
         }
     }
 
+    /// One deadline-bound load: the first of completion, timeout or task cancellation resolves the
+    /// continuation exactly once, and a timeout or cancellation also cancels the underlying work
+    /// (the item provider's `Progress` or the file coordinator).
+    private final class OneShotLoad: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<EncodeAttempt, Never>?
+        private var cancelWork: (@Sendable () -> Void)?
+        private var resolved = false
+        private var abandoned = false
+
+        /// Returns false (and resolves `.failed` at once) when the load was cancelled before it began.
+        func begin(_ continuation: CheckedContinuation<EncodeAttempt, Never>) -> Bool {
+            lock.lock()
+            guard !resolved else {
+                lock.unlock()
+                continuation.resume(returning: .failed)
+                return false
+            }
+            self.continuation = continuation
+            lock.unlock()
+            return true
+        }
+
+        func onAbandon(_ cancel: @escaping @Sendable () -> Void) {
+            lock.lock()
+            if abandoned {
+                lock.unlock()
+                cancel()
+                return
+            }
+            if !resolved { cancelWork = cancel }
+            lock.unlock()
+        }
+
+        func complete(_ result: EncodeAttempt) {
+            resolve(result, abandon: false)
+        }
+
+        func abandon() {
+            resolve(.failed, abandon: true)
+        }
+
+        var isAbandoned: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return abandoned
+        }
+
+        private func resolve(_ result: EncodeAttempt, abandon: Bool) {
+            lock.lock()
+            guard !resolved else {
+                lock.unlock()
+                return
+            }
+            resolved = true
+            abandoned = abandon
+            let pending = continuation
+            let cancel = abandon ? cancelWork : nil
+            continuation = nil
+            cancelWork = nil
+            lock.unlock()
+            cancel?()
+            pending?.resume(returning: result)
+        }
+    }
+
+    /// Carries a thread-safe Foundation object (`Progress`, `NSFileCoordinator`) into a cancel handler.
+    private struct UncheckedSendable<Value>: @unchecked Sendable {
+        let value: Value
+    }
+
+    @MainActor
     private final class ActiveRequest {
         let id = UUID()
         let pickerId: ObjectIdentifier
         weak var picker: UIViewController?
         let reply: OnceReply
         var finishing = false
+        var cancelled = false
+        var loadTask: Task<Void, Never>?
 
         init(pickerId: ObjectIdentifier, picker: UIViewController, reply: OnceReply) {
             self.pickerId = pickerId
@@ -141,11 +236,28 @@ final class PhotoPickerBridge: NSObject,
         self.controller = controller
     }
 
-    func handle(message: WKScriptMessage, replyHandler: @escaping (Any?, String?) -> Void) {
+    /// Ends any open request when the page goes away (navigation, web content process exit or
+    /// teardown): cancels in-flight loads, dismisses a picker still on screen, and answers the
+    /// pending reply with an empty result so the request can never strand the bridge as busy.
+    func cancelActiveRequest() {
+        guard let request = activeRequest else { return }
+        activeRequest = nil
+        request.cancelled = true
+        request.finishing = true
+        request.loadTask?.cancel()
+        request.loadTask = nil
+        if let picker = request.picker, picker.presentingViewController != nil, !picker.isBeingDismissed {
+            picker.dismiss(animated: false)
+        }
+        request.reply.resolve(LoadBatchResult(files: []))
+    }
+
+    func handle(message: WKScriptMessage, replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
         let structured = message.name == Self.attachmentHandlerName
         guard let controller,
               controller.allowsNativePhotoPicker(for: message.frameInfo, in: message.webView),
-              let presenter = controller.topPresenter else {
+              let presenter = controller.topPresenter,
+              presenter.viewIfLoaded?.window != nil else {
             replyHandler(nil, "picker_unavailable")
             return
         }
@@ -159,9 +271,18 @@ final class PhotoPickerBridge: NSObject,
             replyHandler(nil, "picker_busy")
             return
         }
+        // UIKit drops a presentation (without calling its completion) while the presenter is
+        // mid-transition or already presenting, which would strand the JS promise.
+        guard presenter.presentedViewController == nil,
+              !presenter.isBeingDismissed,
+              !presenter.isBeingPresented else {
+            replyHandler(nil, "picker_busy")
+            return
+        }
         // Resolve any stale request whose picker was torn down unexpectedly without a callback.
         if let stale = activeRequest {
             activeRequest = nil
+            stale.loadTask?.cancel()
             stale.reply.resolve(LoadBatchResult(files: []))
         }
 
@@ -172,7 +293,9 @@ final class PhotoPickerBridge: NSObject,
         let picker: UIViewController
         switch kind {
         case "files":
-            let docPicker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+            // Open in place (no up-front copy into the sandbox) so oversized files are rejected from
+            // their metadata before any bytes are read. The originals are never moved or deleted.
+            let docPicker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
             docPicker.allowsMultipleSelection = allowMultiple
             docPicker.delegate = self
             docPicker.modalPresentationStyle = .automatic
@@ -183,6 +306,15 @@ final class PhotoPickerBridge: NSObject,
             guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
                 replyHandler(nil, "camera_unavailable")
                 return
+            }
+            // A denied or restricted camera would open a black capture screen: say so instead.
+            // `.notDetermined` falls through so the picker shows the system prompt.
+            switch AVCaptureDevice.authorizationStatus(for: .video) {
+            case .denied, .restricted:
+                replyHandler(nil, "camera_denied")
+                return
+            default:
+                break
             }
             let camPicker = UIImagePickerController()
             camPicker.sourceType = .camera
@@ -246,7 +378,8 @@ final class PhotoPickerBridge: NSObject,
                 self.finish(request, batch: LoadBatchResult(files: []))
                 return
             }
-            Task { @MainActor in
+            guard !request.cancelled else { return }
+            request.loadTask = Task { @MainActor in
                 let batch = await Self.loadProvidersSequentially(providers: providers)
                 self.finish(request, batch: batch)
             }
@@ -256,17 +389,15 @@ final class PhotoPickerBridge: NSObject,
     // MARK: UIDocumentPickerDelegate
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        guard let request = beginFinishing(for: controller) else {
-            Self.cleanupURLs(urls)
-            return
-        }
+        // Opened in place (`asCopy: false`): these URLs are the person's own files, never delete them.
+        guard let request = beginFinishing(for: controller) else { return }
         guard !urls.isEmpty else {
             finish(request, batch: LoadBatchResult(files: []))
             return
         }
 
-        Task { @MainActor in
-            let batch = await Self.loadCopiedFilesSequentially(urls: urls)
+        request.loadTask = Task { @MainActor in
+            let batch = await Self.loadPickedFilesSequentially(urls: urls)
             self.finish(request, batch: batch)
         }
     }
@@ -295,15 +426,19 @@ final class PhotoPickerBridge: NSObject,
                 if let mediaURL { try? FileManager.default.removeItem(at: mediaURL) }
                 return
             }
+            if request.cancelled {
+                if let mediaURL { try? FileManager.default.removeItem(at: mediaURL) }
+                return
+            }
             if let mediaURL {
-                Task { @MainActor in
+                request.loadTask = Task { @MainActor in
                     let batch = await Self.loadCameraMovie(at: mediaURL)
                     self.finish(request, batch: batch)
                 }
                 return
             }
             if let image {
-                Task { @MainActor in
+                request.loadTask = Task { @MainActor in
                     let batch = await Self.encodeCapturedPhoto(image)
                     self.finish(request, batch: batch)
                 }
@@ -349,6 +484,7 @@ final class PhotoPickerBridge: NSObject,
         if activeRequest?.id == request.id {
             activeRequest = nil
         }
+        request.loadTask = nil
         request.reply.resolve(batch)
     }
 
@@ -356,21 +492,33 @@ final class PhotoPickerBridge: NSObject,
         if activeRequest?.id == request.id {
             activeRequest = nil
         }
+        request.loadTask = nil
         request.reply.resolve(payload: payload, error: error)
     }
 
     // MARK: Bounded sequential loading
 
-    private nonisolated static func cleanupURLs(_ urls: [URL]) {
-        for url in urls {
-            try? FileManager.default.removeItem(at: url)
+    /// Runs one load against `itemLoadTimeout` and task cancellation; `start` kicks off the work
+    /// and reports through `load.complete`, and registers how to cancel it with `load.onAbandon`.
+    private nonisolated static func withItemDeadline(_ start: (OneShotLoad) -> Void) async -> EncodeAttempt {
+        let load = OneShotLoad()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard load.begin(continuation) else { return }
+                start(load)
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + itemLoadTimeout) {
+                    load.abandon()
+                }
+            }
+        } onCancel: {
+            load.abandon()
         }
     }
 
     private nonisolated static func loadCameraMovie(at mediaURL: URL) async -> LoadBatchResult {
         await Task.detached(priority: .userInitiated) {
             defer { try? FileManager.default.removeItem(at: mediaURL) }
-            switch encodeFile(at: mediaURL, fallbackBase: "video", fallbackType: .quickTimeMovie, remainingBudget: maxTotalBytes) {
+            switch encodeFile(at: mediaURL, fallbackBase: "video", fallbackType: .quickTimeMovie, remainingBudget: maxTotalBytes, isAbandoned: { Task.isCancelled }) {
             case .ok(let item):
                 return LoadBatchResult(files: [item], skipped: 0, reason: nil)
             case .tooLarge:
@@ -400,63 +548,133 @@ final class PhotoPickerBridge: NSObject,
         }.value
     }
 
-    private nonisolated static func loadCopiedFilesSequentially(urls: [URL]) async -> LoadBatchResult {
-        await Task.detached(priority: .userInitiated) {
-            var loaded: [EncodedAttachment] = []
-            var usedBytes = 0
-            var skippedByReason: [SkipReason: Int] = [:]
+    private nonisolated static func loadPickedFilesSequentially(urls: [URL]) async -> LoadBatchResult {
+        var loaded: [EncodedAttachment] = []
+        var usedBytes = 0
+        var skippedByReason: [SkipReason: Int] = [:]
 
-            for (index, url) in urls.enumerated() {
-                defer { try? FileManager.default.removeItem(at: url) }
-                if loaded.count >= maxSelectionCount || usedBytes >= maxTotalBytes {
-                    skippedByReason[.budget, default: 0] += 1
-                    continue
-                }
-                let remaining = maxTotalBytes - usedBytes
-                switch encodeFile(at: url, fallbackBase: "file-\(index + 1)", fallbackType: .data, remainingBudget: remaining) {
-                case .ok(let item):
-                    loaded.append(item)
-                    usedBytes += item.rawBytes
-                case .tooLarge:
-                    let reason: SkipReason = remaining < maxFileBytes ? .budget : .tooLarge
-                    skippedByReason[reason, default: 0] += 1
-                case .failed:
-                    skippedByReason[.loadFailed, default: 0] += 1
-                }
+        for (index, url) in urls.enumerated() {
+            if Task.isCancelled { break }
+            if index >= maxSelectionCount || loaded.count >= maxSelectionCount || usedBytes >= maxTotalBytes {
+                skippedByReason[.budget, default: 0] += 1
+                continue
             }
-            return LoadBatchResult(files: loaded, skippedByReason: skippedByReason)
-        }.value
+            let remaining = maxTotalBytes - usedBytes
+            switch await loadOpenedFile(at: url, fallbackBase: "file-\(index + 1)", remainingBudget: remaining) {
+            case .ok(let item):
+                loaded.append(item)
+                usedBytes += item.rawBytes
+            case .tooLarge:
+                let reason: SkipReason = remaining < maxFileBytes ? .budget : .tooLarge
+                skippedByReason[reason, default: 0] += 1
+            case .failed:
+                skippedByReason[.loadFailed, default: 0] += 1
+            }
+        }
+        return LoadBatchResult(files: loaded, skippedByReason: skippedByReason)
     }
 
-    private nonisolated static func encodeFile(at url: URL, fallbackBase: String, fallbackType: UTType, remainingBudget: Int) -> EncodeAttempt {
+    /// Reads one file opened in place from the Files picker: inside its security scope, rejects it
+    /// from metadata when it is too large, then reads it under file coordination (which also brings
+    /// down an iCloud file that is not on the device yet), bounded by `itemLoadTimeout`.
+    private nonisolated static func loadOpenedFile(at url: URL, fallbackBase: String, remainingBudget: Int) async -> EncodeAttempt {
         let ceiling = min(maxFileBytes, remainingBudget)
         guard ceiling > 0 else { return .tooLarge }
-        do {
-            let values = try url.resourceValues(forKeys: [.fileSizeKey])
-            if let size = values.fileSize, size > ceiling { return .tooLarge }
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
-            guard !data.isEmpty else { return .failed }
-            guard data.count <= ceiling else { return .tooLarge }
-            let resolvedType = UTType(filenameExtension: url.pathExtension) ?? fallbackType
-            let mime = resolvedType.preferredMIMEType ?? "application/octet-stream"
-            let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
-            let name: String
-            if !rawName.isEmpty {
-                name = rawName
-            } else if let ext = resolvedType.preferredFilenameExtension {
-                name = "\(fallbackBase).\(ext)"
-            } else {
-                name = fallbackBase
+        return await withItemDeadline { load in
+            let coordinator = UncheckedSendable(value: NSFileCoordinator(filePresenter: nil))
+            load.onAbandon { coordinator.value.cancel() }
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard !load.isAbandoned else { return }
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                guard !load.isAbandoned else { return }
+                if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > ceiling {
+                    load.complete(.tooLarge)
+                    return
+                }
+                guard !load.isAbandoned else { return }
+                var result: EncodeAttempt = .failed
+                var coordinationError: NSError?
+                coordinator.value.coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { readURL in
+                    guard !load.isAbandoned else { return }
+                    result = encodeFile(at: readURL, fallbackBase: fallbackBase, fallbackType: .data, remainingBudget: ceiling, isAbandoned: { load.isAbandoned })
+                }
+                load.complete(coordinationError == nil && !load.isAbandoned ? result : .failed)
             }
-            return .ok(EncodedAttachment(
-                name: name,
-                type: mime,
-                data: data.base64EncodedString(),
-                rawBytes: data.count
-            ))
+        }
+    }
+
+    private enum BoundedRead {
+        case ok(Data)
+        case tooLarge
+        case failed
+    }
+
+    /// Reads at most `ceiling` bytes in chunks via `FileHandle`, stopping immediately if the file
+    /// exceeds `ceiling` (even when `fileSizeKey` is absent) or if `isAbandoned()` turns true.
+    private nonisolated static func readBoundedData(
+        at url: URL,
+        ceiling: Int,
+        isAbandoned: () -> Bool
+    ) -> BoundedRead {
+        guard ceiling > 0 else { return .tooLarge }
+        if isAbandoned() { return .failed }
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+        if let size = values?.fileSize, size > ceiling { return .tooLarge }
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            var data = Data()
+            if let size = values?.fileSize, size > 0 {
+                data.reserveCapacity(min(size, ceiling))
+            }
+            let chunkSize = 256 * 1024
+            while true {
+                if isAbandoned() { return .failed }
+                let maxChunk = min(chunkSize, ceiling - data.count + 1)
+                guard let chunk = try handle.read(upToCount: maxChunk), !chunk.isEmpty else { break }
+                data.append(chunk)
+                if data.count > ceiling { return .tooLarge }
+            }
+            return data.isEmpty ? .failed : .ok(data)
         } catch {
             return .failed
         }
+    }
+
+    private nonisolated static func encodeFile(
+        at url: URL,
+        fallbackBase: String,
+        fallbackType: UTType,
+        remainingBudget: Int,
+        isAbandoned: () -> Bool
+    ) -> EncodeAttempt {
+        let ceiling = min(maxFileBytes, remainingBudget)
+        guard ceiling > 0 else { return .tooLarge }
+        let data: Data
+        switch readBoundedData(at: url, ceiling: ceiling, isAbandoned: isAbandoned) {
+        case .ok(let bytes): data = bytes
+        case .tooLarge: return .tooLarge
+        case .failed: return .failed
+        }
+        guard !isAbandoned() else { return .failed }
+        let resolvedType = UTType(filenameExtension: url.pathExtension) ?? fallbackType
+        let mime = resolvedType.preferredMIMEType ?? "application/octet-stream"
+        let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name: String
+        if !rawName.isEmpty {
+            name = rawName
+        } else if let ext = resolvedType.preferredFilenameExtension {
+            name = "\(fallbackBase).\(ext)"
+        } else {
+            name = fallbackBase
+        }
+        return .ok(EncodedAttachment(
+            name: name,
+            type: mime,
+            data: data.base64EncodedString(),
+            rawBytes: data.count
+        ))
     }
 
     private nonisolated static func loadProvidersSequentially(providers: [NSItemProvider]) async -> LoadBatchResult {
@@ -465,7 +683,8 @@ final class PhotoPickerBridge: NSObject,
         var skippedByReason: [SkipReason: Int] = [:]
 
         for (index, provider) in providers.enumerated() {
-            if loaded.count >= maxSelectionCount || usedBytes >= maxTotalBytes {
+            if Task.isCancelled { break }
+            if index >= maxSelectionCount || loaded.count >= maxSelectionCount || usedBytes >= maxTotalBytes {
                 skippedByReason[.budget, default: 0] += 1
                 continue
             }
@@ -489,51 +708,54 @@ final class PhotoPickerBridge: NSObject,
         guard ceiling > 0 else { return .tooLarge }
         guard let type = preferredUTType(for: provider) else { return .failed }
         let suggestedName = provider.suggestedName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return await withCheckedContinuation { continuation in
-            provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
-                guard let url else {
-                    continuation.resume(returning: .failed)
+        return await withItemDeadline { load in
+            let progress = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+                guard !load.isAbandoned, let url else {
+                    load.complete(.failed)
                     return
                 }
-                do {
-                    let values = try url.resourceValues(forKeys: [.fileSizeKey])
-                    if let size = values.fileSize, size > ceiling {
-                        continuation.resume(returning: .tooLarge)
-                        return
-                    }
-                    let data = try Data(contentsOf: url, options: .mappedIfSafe)
-                    guard !data.isEmpty else {
-                        continuation.resume(returning: .failed)
-                        return
-                    }
-                    guard data.count <= ceiling else {
-                        continuation.resume(returning: .tooLarge)
-                        return
-                    }
-                    let resolvedType = UTType(filenameExtension: url.pathExtension) ?? type
-                    let mime = resolvedType.preferredMIMEType ?? (resolvedType.conforms(to: .movie) ? "video/mp4" : "image/jpeg")
-                    let ext = resolvedType.preferredFilenameExtension ?? (resolvedType.conforms(to: .movie) ? "mp4" : "jpg")
-                    let baseName = suggestedName.flatMap { $0.isEmpty ? nil : $0 }
-                        ?? (resolvedType.conforms(to: .movie) ? "video-\(index + 1)" : "photo-\(index + 1)")
-                    let stem = (baseName as NSString).deletingPathExtension
-                    let rawExt = (baseName as NSString).pathExtension.lowercased()
-                    let filename: String
-                    if rawExt.isEmpty || (rawExt != ext.lowercased() && (rawExt == "heic" || rawExt == "heif")) {
-                        filename = "\(stem.isEmpty ? baseName : stem).\(ext)"
-                    } else {
-                        filename = baseName
-                    }
-                    continuation.resume(returning: .ok(EncodedAttachment(
-                        name: filename,
-                        type: mime,
-                        data: data.base64EncodedString(),
-                        rawBytes: data.count
-                    )))
-                } catch {
-                    continuation.resume(returning: .failed)
-                }
+                // The file only exists until this handler returns: read it now.
+                load.complete(encodeProviderFile(at: url, type: type, suggestedName: suggestedName, index: index, ceiling: ceiling, isAbandoned: { load.isAbandoned }))
             }
+            let handle = UncheckedSendable(value: progress)
+            load.onAbandon { handle.value.cancel() }
         }
+    }
+
+    private nonisolated static func encodeProviderFile(
+        at url: URL,
+        type: UTType,
+        suggestedName: String?,
+        index: Int,
+        ceiling: Int,
+        isAbandoned: () -> Bool
+    ) -> EncodeAttempt {
+        let data: Data
+        switch readBoundedData(at: url, ceiling: ceiling, isAbandoned: isAbandoned) {
+        case .ok(let bytes): data = bytes
+        case .tooLarge: return .tooLarge
+        case .failed: return .failed
+        }
+        guard !isAbandoned() else { return .failed }
+        let resolvedType = UTType(filenameExtension: url.pathExtension) ?? type
+        let mime = resolvedType.preferredMIMEType ?? (resolvedType.conforms(to: .movie) ? "video/mp4" : "image/jpeg")
+        let ext = resolvedType.preferredFilenameExtension ?? (resolvedType.conforms(to: .movie) ? "mp4" : "jpg")
+        let baseName = suggestedName.flatMap { $0.isEmpty ? nil : $0 }
+            ?? (resolvedType.conforms(to: .movie) ? "video-\(index + 1)" : "photo-\(index + 1)")
+        let stem = (baseName as NSString).deletingPathExtension
+        let rawExt = (baseName as NSString).pathExtension.lowercased()
+        let filename: String
+        if rawExt.isEmpty || (rawExt != ext.lowercased() && (rawExt == "heic" || rawExt == "heif")) {
+            filename = "\(stem.isEmpty ? baseName : stem).\(ext)"
+        } else {
+            filename = baseName
+        }
+        return .ok(EncodedAttachment(
+            name: filename,
+            type: mime,
+            data: data.base64EncodedString(),
+            rawBytes: data.count
+        ))
     }
 
     private nonisolated static func preferredUTType(for provider: NSItemProvider) -> UTType? {
@@ -552,6 +774,7 @@ final class PhotoPickerBridge: NSObject,
 }
 
 /// Weak proxy so `WKUserContentController` does not create a retain cycle with `WebController`.
+@MainActor
 final class WeakScriptMessageReplyProxy: NSObject, WKScriptMessageHandlerWithReply {
     private weak var bridge: PhotoPickerBridge?
 
@@ -561,13 +784,11 @@ final class WeakScriptMessageReplyProxy: NSObject, WKScriptMessageHandlerWithRep
 
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage,
-                               replyHandler: @escaping (Any?, String?) -> Void) {
-        Task { @MainActor [weak self] in
-            guard let bridge = self?.bridge else {
-                replyHandler(nil, "picker_unavailable")
-                return
-            }
-            bridge.handle(message: message, replyHandler: replyHandler)
+                               replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        guard let bridge else {
+            replyHandler(nil, "picker_unavailable")
+            return
         }
+        bridge.handle(message: message, replyHandler: replyHandler)
     }
 }
