@@ -171,7 +171,7 @@ export function ProviderUsageLimits({
   const currentNow = now();
 
   const creditControl = (provider: ParsedProviderLimit) =>
-    resetCreditUnsupported ? (
+    resetCreditUnsupported || provider.resetCreditReadOnly ? (
       <span>{t("settings.usage.resetCredits", { count: provider.resetCredits ?? 0 })}</span>
     ) : (
       <Pill
