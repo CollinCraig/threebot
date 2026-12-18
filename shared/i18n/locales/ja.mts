@@ -954,6 +954,7 @@ export const catalog: MessageCatalog = {
   "threadFamily.openRemoteThread": "{machine} で {title} を開く",
   "threadFamily.statusRolledBack": "ロールバック済み",
   "threadFamily.statusUnknown": "不明",
+  "threadFamily.anotherMachine": "別のマシン",
   "bots.instructions.title": "指示",
   "bots.instructions.write": "入力",
   "bots.instructions.intro": "{bot} の動き方をあなたの言葉で指定します。新しいセッションのたびに読み込まれます。",

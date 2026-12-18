@@ -954,6 +954,7 @@ export const catalog: MessageCatalog = {
   "threadFamily.openRemoteThread": "{machine}에서 {title} 열기",
   "threadFamily.statusRolledBack": "롤백됨",
   "threadFamily.statusUnknown": "알 수 없음",
+  "threadFamily.anotherMachine": "다른 머신",
   "bots.instructions.title": "지침",
   "bots.instructions.write": "작성",
   "bots.instructions.intro": "{bot}의 작업 방식을 원하는 대로 적어 주세요. 모든 새 세션에서 이 지침을 읽어요.",

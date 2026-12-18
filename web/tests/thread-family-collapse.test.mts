@@ -28,6 +28,9 @@ const bundle = await buildOnce({
     load: (id) => id === "\0lineage-collapse-tests" ? `
 export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client';
 export { ThreadFamily, SubagentRow } from ${JSON.stringify(src + "components/ThreadFamily.tsx")};
+export { Details } from ${JSON.stringify(src + "components/Details.tsx")};
+export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
+import esCatalog from ${JSON.stringify(fileURLToPath(new URL("../../shared/i18n/locales/es.mts", import.meta.url)))}; export { esCatalog };
 export { useApp } from ${JSON.stringify(src + "store.ts")}; export { t3 } from ${JSON.stringify(src + "lib/t3.ts")};` : undefined }],
   ssr: { noExternal: true },
   build: { ssr: "virtual:lineage-collapse-tests", write: false, rollupOptions: { output: { codeSplitting: false } } },
@@ -35,7 +38,7 @@ export { useApp } from ${JSON.stringify(src + "store.ts")}; export { t3 } from $
 const dir = await mkdtemp(join(tmpdir(), "lineage-collapse-tests-"));
 const filename = join(dir, "entry.mjs");
 await writeFile(filename, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, ThreadFamily, SubagentRow, useApp, t3 } = await import(pathToFileURL(filename).href);
+const { createElement: h, act, createRoot, ThreadFamily, SubagentRow, Details, I18nProvider, esCatalog, useApp, t3 } = await import(pathToFileURL(filename).href);
 after(async () => { for (const c of channels) { c.port1.close(); c.port2.close(); } await window.happyDOM.close(); await rm(dir, { recursive: true }); });
 
 const bot = { slug: "lab", name: "Lab", mainThreadId: "root", workspaceRoot: "/generic/lab", color: "teal", shape: "blob", projectId: "project" };
@@ -169,8 +172,8 @@ test("descendants dedupe against the effective target from a newer update, not t
 });
 
 test("a newer remote update frees the stale local descendant to show on its own", async () => {
-  const child = shell("child-x", { title: "Child X chat", lineage: { parentThreadId: "root", relationshipToParent: "subagent", rootThreadId: "root" } });
-  const item = subItem(1, { title: "Remote task", childThreadId: "child-x", status: "running" });
+  const child = shell("child-x", { title: "Child X chat", status: "idle", settledOverride: "settled", settledAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", lineage: { parentThreadId: "root", relationshipToParent: "subagent", rootThreadId: "root" } });
+  const item = subItem(1, { title: "Remote task", childThreadId: "child-x", status: "running", updatedAt: "2026-01-02T00:00:00Z" });
   await render(ThreadFamily, { bot, threadId: "root" });
   await setParentData(
     { items: { "row-1": item }, subagents: { "task-1": { id: "task-1", title: "Remote task", status: "running", childThreadId: null, remoteChild: { environmentId: "mac", threadId: "remote-1", label: "Air M5" }, result: null, startedAt: "2026-01-01T00:00:00Z", completedAt: null, updatedAt: "2026-01-03T00:00:00Z" } } },
@@ -178,6 +181,9 @@ test("a newer remote update frees the stale local descendant to show on its own"
   );
   assert.match(host.textContent, /Remote task/);
   assert.match(host.textContent, /Child X chat/, "the local thread is no longer represented by the task, so it shows as a descendant");
+  const freed = rows().find((row) => row.textContent.includes("Child X chat"));
+  assert.equal(freed?.getAttribute("data-subagent-status"), "completed", "the freed descendant resolves from its settled shell, not the stale running item (ARGUS-05)");
+  assert.match(freed?.textContent ?? "", /Done/);
 });
 
 test("pure descendants follow the same history limit through their live conversation status", async () => {
@@ -241,16 +247,15 @@ test("a hovered row that finishes stays visible until the pointer leaves while h
   await setParentData({ items: { ...completedSet(4).items, "row-runner": runner }, subagents: {} });
   const row = rows().find((candidate) => candidate.textContent.includes("Hovered runner"));
   assert.ok(row, "the running row renders");
-  const wrapper = row.parentElement;
   await act(async () => {
-    wrapper.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
-    wrapper.dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: true }));
+    row.dispatchEvent(new window.PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
   });
   await setParentData({ items: { ...completedSet(4).items, "row-runner": { ...runner, status: "completed", completedAt: "2026-01-01T12:00:00Z", updatedAt: "2026-01-06T00:00:00Z" } }, subagents: {} });
-  assert.match(host.textContent, /Hovered runner/, "the row under the pointer is retained");
+  assert.match(host.textContent, /Hovered runner/, "the row under the mouse pointer is retained");
+  assert.ok(toggleButton(), "the disclosure stays mounted while the hovered row is retained (ARGUS-06)");
+  const retainedRow = rows().find((candidate) => candidate.textContent.includes("Hovered runner")) ?? row;
   await act(async () => {
-    wrapper.dispatchEvent(new window.MouseEvent("mouseout", { bubbles: true }));
-    wrapper.dispatchEvent(new window.MouseEvent("mouseleave", { bubbles: true }));
+    retainedRow.dispatchEvent(new window.PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: document.body }));
   });
   await settle();
   assert.doesNotMatch(host.textContent, /Hovered runner/, "pointer leave releases the retained row");
@@ -290,6 +295,117 @@ test("focus moves to the row link when the focused Stop control disappears on co
   assert.ok(document.activeElement === link, "focus recovers to the stable row link instead of the body");
 });
 
+test("a touch sequence does not stick hover retention on the row (ARGUS-02)", async () => {
+  const runner = subItem("runner", { title: "Touched runner", status: "running", startedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", completedAt: null, runId: "run-runner" });
+  await render(ThreadFamily, { bot, threadId: "root" });
+  await setParentData({ items: { ...completedSet(4).items, "row-runner": runner }, subagents: {} });
+  const row = rows().find((candidate) => candidate.textContent.includes("Touched runner"));
+  assert.ok(row);
+  await act(async () => {
+    row.dispatchEvent(new window.PointerEvent("pointerover", { bubbles: true, pointerType: "touch" }));
+    row.dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true }));
+    row.dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: true }));
+  });
+  await setParentData({ items: { ...completedSet(4).items, "row-runner": { ...runner, status: "completed", completedAt: "2026-01-01T12:00:00Z", updatedAt: "2026-01-06T00:00:00Z" } }, subagents: {} });
+  assert.doesNotMatch(host.textContent, /Touched runner/, "touch compatibility mouse events must not retain the finished row");
+  assert.ok(toggleButton(), "the disclosure remains after the touch sequence");
+  assert.equal(toggleButton()?.textContent?.trim(), "Show 2 more");
+});
+
+test("returning to a thread does not steal focus back to a previously focused row (ARGUS-01)", async () => {
+  const runnerChild = shell("runner-child", { title: "Runner child", lineage: { parentThreadId: "root", relationshipToParent: "subagent", rootThreadId: "root" } });
+  const runner = subItem("runner", { title: "Live runner", status: "running", childThreadId: "runner-child", startedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", completedAt: null, runId: "run-runner" });
+  await render(ThreadFamily, { bot, threadId: "root" });
+  await setParentData({ items: { "row-runner": runner }, subagents: {} }, { "runner-child": runnerChild });
+  const link = host.querySelector('a[data-thread-id="runner-child"]');
+  assert.ok(link);
+  await act(async () => link.focus());
+  assert.ok(document.activeElement === link);
+  await act(async () => root.render(h(ThreadFamily, { bot, threadId: "runner-child" })));
+  await settle();
+  assert.ok(document.activeElement !== link, "switching threads drops the old focus target");
+  await act(async () => root.render(h(ThreadFamily, { bot, threadId: "root" })));
+  await settle();
+  const backAgain = host.querySelector('a[data-thread-id="runner-child"]');
+  assert.ok(backAgain && document.activeElement !== backAgain, "returning to the thread must not resurrect the old focus");
+});
+
+test("a section reappearing from null does not steal focus to the disclosure (ARGUS-01)", async () => {
+  const runner = subItem("runner", { title: "Vanishing runner", status: "running", startedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", completedAt: null, runId: "run-runner" });
+  await render(ThreadFamily, { bot, threadId: "root" });
+  await setParentData({ items: { "row-runner": runner }, subagents: {} });
+  const stop = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop task");
+  assert.ok(stop);
+  await act(async () => stop.focus());
+  assert.ok(document.activeElement === stop);
+  await setParentData({ items: {}, subagents: {} });
+  assert.ok(!host.querySelector("section"), "the section hides while relations are gone");
+  await setParentData(completedSet(4));
+  const toggle = toggleButton();
+  assert.ok(toggle, "the section reappears with its disclosure");
+  assert.ok(document.activeElement !== toggle, "reappearance must not move focus to a never-focused disclosure");
+});
+
+test("a child declaring a parent stays visible while the parent shell is missing (ARGUS-03)", async () => {
+  const child = shell("child", { title: "Child chat", lineage: { parentThreadId: "root", relationshipToParent: "subagent", rootThreadId: "root" } });
+  await act(async () => useApp.setState({ threads: { child } }));
+  await render(ThreadFamily, { bot, threadId: "child" });
+  assert.ok(host.querySelector("section"), "a declared parent is a known relation even before its shell loads");
+  assert.match(host.textContent, /Child chat/);
+  await act(async () => useApp.setState((s) => ({ threads: { ...s.threads, root: shell("root", { title: "Lab" }) } })));
+  assert.match(host.textContent, /Lab/, "the parent row appears once its shell arrives");
+});
+
+test("the disclosure stays mounted with four history entries while the fourth is focus-retained (ARGUS-06)", async () => {
+  const runnerChild = shell("runner-child", { title: "Runner child", lineage: { parentThreadId: "root", relationshipToParent: "subagent", rootThreadId: "root" } });
+  const runner = subItem("runner", { title: "Live runner", status: "running", childThreadId: "runner-child", startedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", completedAt: null, runId: "run-runner" });
+  const done3 = { items: { "row-1": subItem(1, { title: "Done task 1", completedAt: "2026-01-11T00:00:00Z", updatedAt: "2026-01-11T00:00:00Z" }), "row-2": subItem(2, { title: "Done task 2", completedAt: "2026-01-12T00:00:00Z", updatedAt: "2026-01-12T00:00:00Z" }), "row-3": subItem(3, { title: "Done task 3", completedAt: "2026-01-13T00:00:00Z", updatedAt: "2026-01-13T00:00:00Z" }) }, subagents: {} };
+  await render(ThreadFamily, { bot, threadId: "root" });
+  await setParentData({ items: { ...done3.items, "row-runner": runner }, subagents: {} }, { "runner-child": runnerChild });
+  const link = host.querySelector('a[data-thread-id="runner-child"]');
+  assert.ok(link);
+  await act(async () => link.focus());
+  await setParentData({ items: { ...done3.items, "row-runner": { ...runner, status: "completed", completedAt: "2026-01-10T00:00:00Z", updatedAt: "2026-01-14T00:00:00Z" } }, subagents: {} }, { "runner-child": runnerChild });
+  assert.match(host.textContent, /Live runner/, "the focused fourth history row is retained");
+  const toggle = toggleButton();
+  assert.ok(toggle, "the disclosure does not unmount while every history row is visible through retention");
+  assert.equal(toggle?.textContent?.trim(), "Show 1 more", "the count never reads Show 0 more");
+  await act(async () => link.blur());
+  await settle();
+  assert.doesNotMatch(host.textContent, /Live runner/);
+  assert.ok(toggleButton(), "the disclosure is still there after the retention ends");
+});
+
+test("Spanish render localizes fallbacks and the Details header status (ARGUS-07)", async () => {
+  globalThis.fetch = (async () => new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } })) as typeof fetch;
+  const loaders = { es: async () => esCatalog };
+  const untitled = shell("untitled", { title: "", lineage: { parentThreadId: "root", relationshipToParent: "subagent", rootThreadId: "root" } });
+  const remote = subItem("remote", { title: "Remote job", status: "running", startedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", completedAt: null, remoteChild: { environmentId: "mac", threadId: "remote-9" } });
+  const renderEs = async (node) => {
+    await act(async () => root.render(h(I18nProvider, { initialLocale: "es", loaders, persist: false, syncDocument: false }, node)));
+    for (let i = 0; i < 20 && !host.textContent.includes("Linaje"); i++) await settle();
+  };
+  await renderEs(h(ThreadFamily, { bot, threadId: "root" }));
+  await setParentData({ items: { "row-remote": remote }, subagents: {} }, { untitled });
+  for (let i = 0; i < 20 && !host.textContent.includes("Subagente"); i++) await settle();
+  assert.match(host.textContent, /Linaje/);
+  assert.match(host.textContent, /Subagente/, "an untitled descendant falls back to the localized Subagent label");
+  assert.doesNotMatch(host.textContent, /Another machine/);
+  const remoteRow = rows().find((row) => row.textContent.includes("Remote job"));
+  assert.equal(remoteRow?.tagName, "A");
+  assert.match(remoteRow?.getAttribute("title") ?? "", /Otra máquina/, "a remote target without label uses the localized another-machine fallback");
+  assert.match(host.textContent, /Trabajando/);
+  assert.doesNotMatch(host.textContent, /Working/);
+  // Details header status uses the same localized keys.
+  await act(async () => useApp.setState({ threads: { root: shell("root", { title: "Lab", status: "idle", settledOverride: "settled", settledAt: "2026-01-01T00:00:00Z" }) } }));
+  await renderEs(h(Details, { bot, threadId: "root" }));
+  for (let i = 0; i < 20 && !host.textContent.includes("Listo"); i++) await settle();
+  const header = [...host.querySelectorAll("p")].find((p) => p.textContent.includes("Listo") || p.textContent.includes("Done"));
+  assert.ok(header, "the Details header shows a status line");
+  assert.match(header.textContent ?? "", /Listo/, "the Details header status is localized like the lineage rows");
+  assert.doesNotMatch(header.textContent ?? "", /\bDone\b/);
+});
+
 test("stop buttons carry the task title for assistive technology and keep the visible label", async () => {
   const one = subItem(1, { title: "Alpha task", status: "running", startedAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", completedAt: null });
   const two = subItem(2, { title: "Beta task", status: "running", startedAt: "2026-01-02T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z", completedAt: null });
@@ -299,7 +415,8 @@ test("stop buttons carry the task title for assistive technology and keep the vi
   assert.equal(stops.length, 2);
   assert.match(stops[0].getAttribute("aria-label") ?? "", /Alpha task/);
   assert.match(stops[1].getAttribute("aria-label") ?? "", /Beta task/);
-  assert.match(stops[0].className, /min-h-11/);
+  assert.match(stops[0].className, /min-h-9/);
+  assert.match(stops[0].className, /max-sm:min-h-11/, "desktop avoids the tall gap while small screens keep the 44px touch target");
 });
 
 test("inline SubagentRow keeps remote navigation, stop and result behaviour", async () => {

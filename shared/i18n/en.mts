@@ -954,6 +954,7 @@ export const en = {
   "threadFamily.openRemoteThread": "Open {title} on {machine}",
   "threadFamily.statusRolledBack": "Rolled back",
   "threadFamily.statusUnknown": "Unknown",
+  "threadFamily.anotherMachine": "Another machine",
   "bots.instructions.title": "Instructions",
   "bots.instructions.write": "Write",
   "bots.instructions.intro": "How {bot} should work, in your words. Every new session reads this.",

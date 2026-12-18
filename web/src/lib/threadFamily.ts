@@ -130,8 +130,8 @@ export function effectiveSubagentRecord(item: TurnItem, update?: Subagent | null
 }
 
 /** The status a row shows for an effective record against its child's shell (already card-overlaid). */
-export function effectiveSubagentStatus(agent: Pick<TurnItem, "status" | "updatedAt">, thread?: ThreadShell): string {
-  return agentStatus({ thread, fallback: agent.status, updatedAt: agent.updatedAt });
+export function effectiveSubagentStatus(agent: Pick<TurnItem, "status" | "updatedAt"> | undefined, thread?: ThreadShell): string {
+  return agentStatus({ thread, fallback: agent?.status, updatedAt: agent?.updatedAt });
 }
 
 /** Stable React/sort identity for a task, scoped to its parent so a real row and its supplemented record share one key. */
@@ -158,8 +158,9 @@ const validTime = (value?: string | null): number | null => {
 const compareKey = (a: SubagentOrderEntry, b: SubagentOrderEntry) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 
 function compareActive(a: SubagentOrderEntry, b: SubagentOrderEntry): number {
-  const at = validTime(a.startedAt) ?? validTime(a.updatedAt);
-  const bt = validTime(b.startedAt) ?? validTime(b.updatedAt);
+  // Never updatedAt: a progress event must not reorder rows that have no valid start.
+  const at = validTime(a.startedAt);
+  const bt = validTime(b.startedAt);
   if (at !== null && bt !== null && at !== bt) return at - bt;
   if (at !== null && bt === null) return -1;
   if (at === null && bt !== null) return 1;

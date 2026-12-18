@@ -954,6 +954,7 @@ export const catalog: MessageCatalog = {
   "threadFamily.openRemoteThread": "在{machine}上打开{title}",
   "threadFamily.statusRolledBack": "已回滚",
   "threadFamily.statusUnknown": "未知",
+  "threadFamily.anotherMachine": "另一台机器",
   "bots.instructions.title": "指令",
   "bots.instructions.write": "编写",
   "bots.instructions.intro": "用你自己的话描述 {bot} 应该如何工作。每次新会话都会读取这里的内容。",

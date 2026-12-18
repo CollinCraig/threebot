@@ -154,6 +154,7 @@ test('effective status and target follow the merged record, not the stale item',
   assert.equal(effectiveSubagentStatus(agent, undefined), 'completed', 'without a local shell the merged status stands');
   const staleAgent = effectiveSubagentRecord(item, { ...update, updatedAt: '2025-12-31T00:00:00Z' });
   assert.deepEqual(subagentTarget(staleAgent), { kind: 'local', threadId: 'stale-child' }, 'dedupe against the stale item would claim the wrong descendant');
+  assert.equal(effectiveSubagentStatus(undefined, shell), 'completed', 'a descendant with no effective claimant resolves from its own settled shell');
 });
 
 test('ordering partitions history, keeps actives by start, and history most-recent-first without mutating input', () => {
@@ -174,12 +175,12 @@ test('ordering partitions history, keeps actives by start, and history most-rece
   const { active, history } = orderSubagentEntries(entries);
   assert.deepEqual(active.map(e => e.key), [
     'root:early-start',
-    'root:no-start',
     'root:failed',
     'root:late-start',
     'root:parked-idle',
     'root:future',
-  ], 'actives by startedAt (updatedAt fallback), progress updates do not reorder, failed/idle/unknown stay visible');
+    'root:no-start',
+  ], 'actives by startedAt, then ordinal and identity key; never by updatedAt, so failed/idle/unknown stay visible without progress reordering');
   assert.deepEqual(history.map(e => e.key), [
     'root:h-newest',
     'root:h-middle',
@@ -197,6 +198,19 @@ test('active ties fall back to ordinal then identity key', () => {
     { key: 'p:z-no-time', status: 'queued', startedAt: null, updatedAt: null },
   ]);
   assert.deepEqual(active.map(e => e.key), ['p:c', 'p:a', 'p:b', 'p:z-no-time']);
+});
+
+test('active entries without startedAt keep their order when only updatedAt progresses (ARGUS-04)', () => {
+  const a = { key: 'root:a-no-start', status: 'pending', startedAt: null, completedAt: null, updatedAt: '2026-01-02T00:00:00Z' };
+  const b = { key: 'root:b-no-start', status: 'preparing', startedAt: 'not-a-date', completedAt: null, updatedAt: '2026-01-03T00:00:00Z' };
+  assert.deepEqual(orderSubagentEntries([a, b]).active.map(e => e.key), ['root:a-no-start', 'root:b-no-start']);
+  const progressed = { ...a, updatedAt: '2026-01-09T00:00:00Z' };
+  assert.deepEqual(orderSubagentEntries([progressed, b]).active.map(e => e.key), ['root:a-no-start', 'root:b-no-start'], 'a progress-only update must not reorder active rows');
+  const withOrdinal = [
+    { key: 'root:z-ordinal-2', status: 'queued', startedAt: null, updatedAt: '2026-01-01T00:00:00Z', ordinal: 2 },
+    { key: 'root:y-ordinal-1', status: 'queued', startedAt: null, updatedAt: '2026-01-08T00:00:00Z', ordinal: 1 },
+  ];
+  assert.deepEqual(orderSubagentEntries(withOrdinal).active.map(e => e.key), ['root:y-ordinal-1', 'root:z-ordinal-2'], 'without startedAt, ordinal beats a newer updatedAt');
 });
 
 test('status keys mirror subagentStatus labels without changing them', () => {

@@ -1,11 +1,11 @@
-import { memo, useEffect, useId, useRef, useState, type FocusEvent as ReactFocusEvent } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent } from "react";
 import { ChevronRight } from "lucide-react";
 import { MachineBadge } from "./MachineBadge";
 import { threadKey } from "../lib/t3";
 import clsx from "clsx";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { isSideChat } from "../lib/sideChats";
-import { botReferenceKey, botThreadStatus, conversationStatus, loadThreadFamily, selectThread, useApp } from "../store";
+import { botReferenceKey, botThreadStatus, loadThreadFamily, selectThread, useApp } from "../store";
 import { effectiveSubagentRecord, effectiveSubagentStatus, HISTORY_LIMIT, localAncestors, orderSubagentEntries, sameTaskBot, subagentDisplayStatus, subagentStatusKey, subagentTarget, subagentTaskKey, supplementSubagents, threadIdentity, threadLink, variantShape, type SubagentOrderEntry, type ThreadTarget } from "../lib/threadFamily";
 import type { Bot, ThreadShell, TurnItem } from "../lib/types";
 import { useWorkCommand } from "../lib/runtimeApi";
@@ -39,7 +39,7 @@ export const SubagentRow = memo(function SubagentRow({ bot, parentThreadId, item
   // Only a thread's own identity carries the Bot's look; a variant row just gets its shape and colour.
   const look = "avatarImage" in identity ? { avatarImage: identity.avatarImage, avatarPetdex: identity.avatarPetdex, avatarAnimation: identity.avatarAnimation } : {};
   return <div><ThreadRow bot={bot} target={target} shape={identity.shape} color={identity.color} {...look} title={displayTitle} status={status} parked={agent.parked === true} description={description} />
-    {cancellable && stopTarget && <div className="px-3 pb-1.5 text-[12px] text-muted"><button type="button" aria-label={t("threadFamily.stopTaskAria", { title: displayTitle })} disabled={action.disabled} onClick={() => void action.send({ type: "subagent.stop", threadId: parentThreadId, ...stopTarget })} className="-mx-2 min-h-11 rounded-md px-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50">{t("threadFamily.stopTask")}</button></div>}
+    {cancellable && stopTarget && <div className="px-3 pb-1.5 text-[12px] text-muted"><button type="button" aria-label={t("threadFamily.stopTaskAria", { title: displayTitle })} disabled={action.disabled} onClick={() => void action.send({ type: "subagent.stop", threadId: parentThreadId, ...stopTarget })} className="-mx-2 min-h-9 rounded-md px-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 max-sm:min-h-11">{t("threadFamily.stopTask")}</button></div>}
     {!target && result && <details className="px-3 pb-1.5 text-[12px] text-muted"><summary className="-mx-1 flex min-h-11 cursor-pointer items-center rounded-md px-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">{t("threadFamily.taskResult")}</summary><p className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{result}</p></details>}
     <div className="px-3 pb-1"><WorkFeedback action={action} /></div>
   </div>;
@@ -52,13 +52,15 @@ function ThreadRow({ bot, target, shape, color, avatarImage, avatarPetdex, avata
   const displayStatus = subagentDisplayStatus(status, parked);
   const working = ["pending", "preparing", "starting", "running", "queued"].includes(status);
   const machine = useApp((s) => target?.kind === "remote" ? s.machines?.find((candidate) => candidate.environmentId === target.environmentId) : undefined);
+  // The library default label stays untranslated in its contract; localize it at render.
+  const machineLabel = target?.kind === "remote" ? (target.label === "Another machine" ? t("threadFamily.anotherMachine") : target.label) : "";
   const content = <>
     <ActivityAvatar threadId={target?.kind === "local" ? target.threadId : null} status={status} shape={shape} color={color} picture={avatarImage} petdex={avatarPetdex} animation={avatarAnimation} size={24} />
     <span className="min-w-0 flex-1">
       <span className="block truncate text-[14px] leading-5" title={title}>{title}</span>
       {description && <span className="block truncate text-[12px] leading-4 text-muted" title={description}>{description}</span>}
     </span>
-    {target?.kind === "remote" && <MachineBadge environmentId={target.environmentId} fallback={target.label} />}
+    {target?.kind === "remote" && <MachineBadge environmentId={target.environmentId} fallback={machineLabel} />}
     <span className={clsx("inline-flex shrink-0 items-center gap-1.5 text-[12px]", status === "completed" ? "text-success" : status === "failed" ? "text-danger" : status === "waiting" ? "text-attention" : "text-muted")}><span aria-hidden="true" className={clsx("size-1.5 shrink-0 rounded-full bg-current", working && "animate-pulse")} />{t(subagentStatusKey(displayStatus))}</span>
     {target && <ChevronRight size={14} className="shrink-0 text-muted" />}
   </>;
@@ -70,7 +72,7 @@ function ThreadRow({ bot, target, shape, color, avatarImage, avatarPetdex, avata
     : target && inApp ? `?bot=${encodeURIComponent(botReferenceKey(bot))}&environment=${encodeURIComponent(target.environmentId)}&thread=${encodeURIComponent(target.threadId)}` : target ? threadLink(target) : undefined;
   return target ? <a className={className} href={href} target={inApp ? undefined : "_blank"} rel={inApp ? undefined : "noreferrer"} aria-current={current ? "page" : undefined} onClick={(e) => {
     if (inApp && key && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) { e.preventDefault(); selectThread(bot, key); }
-  }} title={target.kind === "remote" ? t("threadFamily.openRemoteThread", { title, machine: target.label }) : t("threadFamily.openThread", { title })} data-thread-id={target.threadId} data-subagent-status={displayStatus} data-avatar-shape={shape} data-avatar-color={color}>{content}</a>
+  }} title={target.kind === "remote" ? t("threadFamily.openRemoteThread", { title, machine: machineLabel }) : t("threadFamily.openThread", { title })} data-thread-id={target.threadId} data-subagent-status={displayStatus} data-avatar-shape={shape} data-avatar-color={color}>{content}</a>
     : <div className={className} data-subagent-status={displayStatus} data-avatar-shape={shape} data-avatar-color={color}>{content}</div>;
 }
 
@@ -90,14 +92,33 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
   const [hovered, setHovered] = useState<{ threadId: string; key: string } | null>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const wrapperRefs = useRef(new Map<string, HTMLDivElement>());
-  // A focused control can unmount without a blur (Stop disappears when its task completes):
-  // move focus to the row's stable control, or the disclosure, instead of losing it to the body.
-  useEffect(() => {
-    if (!focused || focused.threadId !== threadId || typeof document === "undefined") return;
-    if (!document.activeElement || document.activeElement !== document.body) return;
+  const refCallbacks = useRef(new Map<string, (el: HTMLDivElement | null) => void>());
+  const focusedElementRef = useRef<HTMLElement | null>(null);
+  const [prevThreadId, setPrevThreadId] = useState(threadId);
+  if (prevThreadId !== threadId) {
+    // A new thread starts with clean interaction state, in the same render: no stale
+    // focus/hover can resurrect when the user returns, and no effect needs to chase it.
+    setPrevThreadId(threadId);
+    setFocused(null);
+    setHovered(null);
+    focusedElementRef.current = null;
+  }
+  // Focus recovery only at the instant the focused control itself disappears (Stop
+  // unmounts on completion without a blur): the tracked element must be disconnected
+  // while its row stays mounted in this thread. Anything else leaves focus alone.
+  useLayoutEffect(() => {
+    if (!focused || focused.threadId !== threadId) return;
+    const gone = focusedElementRef.current;
+    if (!gone || gone.isConnected) return;
+    focusedElementRef.current = null;
+    if (typeof document === "undefined" || !document.activeElement || document.activeElement !== document.body) return;
     const control = wrapperRefs.current.get(focused.key)?.querySelector<HTMLElement>("a[href], button:not([disabled]), summary");
-    (control ?? toggleRef.current)?.focus();
-  });
+    if (control) control.focus();
+    else {
+      toggleRef.current?.focus();
+      setFocused((prev) => prev?.threadId === threadId && prev.key === focused.key ? null : prev);
+    }
+  }, [focused, threadId, threads, data, previews]);
   const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const headingId = `${rawId}-lineage-heading`;
   const subagentsId = `${rawId}-lineage-subagents`;
@@ -114,12 +135,17 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
   const parentData = data[threadId];
   const items = supplementSubagents(Object.values(parentData?.items ?? {}), Object.values(parentData?.subagents ?? {}), threadId).filter((i) => i.type === "subagent");
   const snapshot = { threads, threadData: data, previews };
-  const represented = new Set<string>();
+  // Effective claimants by local target: a stale item whose newer update moved its
+  // destination no longer claims that child (for dedupe or for the child's status).
+  const effectiveByLocalThread = new Map<string, TurnItem>();
   const entries: LineageEntry[] = [];
   for (const item of items) {
     const agent = effectiveSubagentRecord(item, parentData?.subagents?.[item.subagentId]);
     const target = subagentTarget(agent);
-    if (target?.kind === "local") represented.add(target.threadId);
+    if (target?.kind === "local") {
+      const claimed = effectiveByLocalThread.get(target.threadId);
+      if (!claimed || agent.updatedAt >= claimed.updatedAt) effectiveByLocalThread.set(target.threadId, agent);
+    }
     entries.push({
       kind: "item", item,
       key: subagentTaskKey(threadId, item),
@@ -132,18 +158,22 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
   }
   const descendants = Object.values(threads).filter((t) => t.lineage.parentThreadId === threadId && !isSideChat(t));
   for (const thread of descendants) {
-    if (represented.has(thread.id)) continue;
+    if (effectiveByLocalThread.has(thread.id)) continue;
     entries.push({
       kind: "descendant", thread,
       key: `thread:${thread.id}`,
-      status: conversationStatus(thread.id),
+      // Pure descendants have no effective claimant by construction, so their status
+      // resolves from their own live shell; a stale item must not lend them its status.
+      status: effectiveSubagentStatus(effectiveByLocalThread.get(thread.id), shellWithCard(snapshot, thread.id)),
       startedAt: thread.latestRunStartedAt ?? thread.activityRunStartedAt ?? thread.createdAt ?? null,
       completedAt: thread.latestRunCompletedAt ?? thread.settledAt ?? null,
       updatedAt: thread.updatedAt,
     });
   }
 
-  const hasRelations = parents.length > 0 || !!fallbackThread || items.length > 0 || descendants.length > 0;
+  // A parent the thread itself declares is a known relation even while its shell is
+  // still loading (or the family load failed): never hide on incomplete knowledge.
+  const hasRelations = parents.length > 0 || Boolean(current?.lineage.parentThreadId) || !!fallbackThread || items.length > 0 || descendants.length > 0;
   if (!hasRelations) return null;
 
   const { active, history } = orderSubagentEntries(entries);
@@ -152,28 +182,52 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
   if (hovered?.threadId === threadId) retainedKeys.add(hovered.key);
   const visibleHistory = expanded ? history : history.filter((entry, index) => index < HISTORY_LIMIT || retainedKeys.has(entry.key));
   const hiddenCount = history.length - visibleHistory.length;
-  const showToggle = history.length > HISTORY_LIMIT && (expanded || hiddenCount > 0);
+  const showToggle = history.length > HISTORY_LIMIT;
+  const toggleCount = hiddenCount > 0 ? hiddenCount : history.length - HISTORY_LIMIT;
 
-  const trackFocus = (key: string) => setFocused((prev) => prev?.threadId === threadId && prev.key === key ? prev : { threadId, key });
+  const trackFocus = (key: string, element: EventTarget | null) => {
+    if (element instanceof HTMLElement) focusedElementRef.current = element;
+    setFocused((prev) => prev?.threadId === threadId && prev.key === key ? prev : { threadId, key });
+  };
   const trackBlur = (key: string) => (event: ReactFocusEvent<HTMLDivElement>) => {
     if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+    focusedElementRef.current = null;
     setFocused((prev) => prev?.threadId === threadId && prev.key === key ? null : prev);
   };
   const trackHover = (key: string) => setHovered((prev) => prev?.threadId === threadId && prev.key === key ? prev : { threadId, key });
   const trackLeave = (key: string) => setHovered((prev) => prev?.threadId === threadId && prev.key === key ? null : prev);
+  // Pointer only, mouse only: touch compatibility mouse events stick in some browsers
+  // and must never pin hover retention (same filter as BotMap/Sidebar).
   const wrapHandlers = (key: string) => ({
-    onFocusCapture: () => trackFocus(key),
+    onFocusCapture: (event: ReactFocusEvent<HTMLDivElement>) => trackFocus(key, event.target),
     onBlurCapture: trackBlur(key),
-    onPointerEnter: () => trackHover(key),
-    onPointerLeave: () => trackLeave(key),
-    onMouseEnter: () => trackHover(key),
-    onMouseLeave: () => trackLeave(key),
+    onPointerEnter: (event: React.PointerEvent<HTMLDivElement>) => { if (event.pointerType === "mouse") trackHover(key); },
+    onPointerLeave: (event: React.PointerEvent<HTMLDivElement>) => { if (event.pointerType === "mouse") trackLeave(key); },
   });
+  // Stable callback identity per row: detach only fires for a real unmount, where the
+  // sticky focus/hover for that row is cleared instead of resurrecting later.
+  const wrapperRefFor = (key: string) => {
+    let callback = refCallbacks.current.get(key);
+    if (!callback) {
+      callback = (el) => {
+        if (el) wrapperRefs.current.set(key, el);
+        else {
+          wrapperRefs.current.delete(key);
+          refCallbacks.current.delete(key);
+          setFocused((prev) => prev?.key === key ? null : prev);
+          setHovered((prev) => prev?.key === key ? null : prev);
+          if (focusedElementRef.current && !focusedElementRef.current.isConnected) focusedElementRef.current = null;
+        }
+      };
+      refCallbacks.current.set(key, callback);
+    }
+    return callback;
+  };
 
   const renderEntry = (entry: LineageEntry) => {
     if (entry.kind === "item") return <SubagentRow bot={bot} parentThreadId={threadId} item={entry.item} />;
     const identity = threadIdentity(bot, entry.thread.id, threads);
-    return <ThreadRow bot={bot} target={{ kind: "local", threadId: entry.thread.id }} {...identity} title={identity.name} status={entry.status} />;
+    return <ThreadRow bot={bot} target={{ kind: "local", threadId: entry.thread.id }} {...identity} title={entry.thread.title || t("threadFamily.subagent")} status={entry.status} />;
   };
   const toggleHistory = () => {
     if (expanded) {
@@ -196,9 +250,9 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
       {entries.length > 0 && <div className="px-3 pt-3 pb-1 text-[12px] text-muted">{t("threadFamily.subagents")}</div>}
       {/* One list for both groups: a row crossing from active to history keeps its DOM node (and focus) under the same key. */}
       {entries.length > 0 && <div id={subagentsId}>
-        {[...active, ...visibleHistory].map((entry) => <div key={entry.key} ref={(el) => { if (el) wrapperRefs.current.set(entry.key, el); else wrapperRefs.current.delete(entry.key); }} {...wrapHandlers(entry.key)}>{renderEntry(entry)}</div>)}
+        {[...active, ...visibleHistory].map((entry) => <div key={entry.key} ref={wrapperRefFor(entry.key)} {...wrapHandlers(entry.key)}>{renderEntry(entry)}</div>)}
       </div>}
-      {showToggle && <div className="px-1 pb-1"><button ref={toggleRef} type="button" aria-expanded={expanded} aria-controls={subagentsId} onClick={toggleHistory} className="min-h-11 w-full rounded-[12px] px-2.5 text-left text-[12.5px] text-muted hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">{expanded ? t("threadFamily.showLess") : t("threadFamily.showMore", { count: hiddenCount })}</button></div>}
+      {showToggle && <div className="px-1 pb-1"><button ref={toggleRef} type="button" aria-expanded={expanded} aria-controls={subagentsId} onClick={toggleHistory} className="min-h-11 w-full rounded-[12px] px-2.5 text-left text-[12.5px] text-muted hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">{expanded ? t("threadFamily.showLess") : t("threadFamily.showMore", { count: toggleCount })}</button></div>}
     </div>
   </section>;
 }
