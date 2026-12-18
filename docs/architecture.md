@@ -361,6 +361,14 @@ Notifications** (Details links to that pane); the pane shows permission, subscri
 count, a test notification and the exact failure reason, and the test reaches only the device that
 asks. Each Bot keeps its own Notifications switch in Details.
 
+The native iPhone app gets the same pushes through APNs (`server/apns.mts`) when `APNS_KEY_FILE`,
+`APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_BUNDLE_ID` are set. Its device tokens live in `push.json`
+beside the Web Push subscriptions, under the same device cap, masking and presence rules, and
+`pushStore.send()` fans out to both. The tag, shortened as for Web Push, becomes `apns-collapse-id`,
+and a "resolved" push goes as a silent background push the app uses to remove the notice. Both stay
+within Apple's 4 KB and carry the `originHash` the app registered with. Apple's `410 Unregistered` and
+`400 BadDeviceToken` remove a token. See `mobile/ios/README.md`.
+
 ## Keeping up with T3 Code
 
 Threebot reads live conversations from `orchestration.subscribeShell` and uses `orchestration.getArchivedShellSnapshot` for archived threads. A machine and a thread ID together identify a conversation. Attachments, downloads, goals and retries follow that identity. T3 owns command receipts. When the connection drops before a receipt arrives, a retry carries the same command ID.

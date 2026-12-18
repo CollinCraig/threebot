@@ -40,6 +40,7 @@ final class WebController: NSObject {
     @ObservationIgnored private var userNavigation = false
     /// The page went to Cloudflare Access's sign-in and has not come back to the gateway yet.
     @ObservationIgnored private var signingIn = false
+    private var cookieStore: WKHTTPCookieStore { webView.configuration.websiteDataStore.httpCookieStore }
 
     init(origin: GatewayOrigin) {
         self.origin = origin
@@ -102,6 +103,25 @@ final class WebController: NSObject {
         guard origin.matches(url) else { return }
         failure = nil
         webView.load(URLRequest(url: url))
+    }
+
+    /// The `Cookie` header the page would send to this gateway path, for the app's own requests.
+    func cookieHeader(for path: String) async -> String? {
+        guard let url = URL(string: path, relativeTo: origin.url)?.absoluteURL else { return nil }
+        return GatewayCookies.header(for: url, from: await cookieStore.allCookies())
+    }
+
+    /// Removes what the page kept for the gateway: every cookie it sends there (its session and
+    /// Cloudflare Access's) and the site's storage, where the web app keeps its offline copy of
+    /// conversations (what the page's own sign-out clears with forgetDeviceCopy).
+    func removeGatewayData() async {
+        for cookie in await cookieStore.allCookies() where GatewayCookies.belongs(cookie, to: origin.url) {
+            await cookieStore.deleteCookie(cookie)
+        }
+        let store = webView.configuration.websiteDataStore
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        let records = await store.dataRecords(ofTypes: types).filter { GatewayCookies.siteRecord(named: $0.displayName, matches: origin.url) }
+        await store.removeData(ofTypes: types, for: records)
     }
 
     func open(bot slug: String) {
@@ -214,7 +234,12 @@ extension WebController: WKNavigationDelegate {
     func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         if response.isForMainFrame, let url = response.response.url {
             if view === webView {
-                if origin.matches(url) { signingIn = false } else if policy.isSignInPage(url) { signingIn = true }
+                if origin.matches(url) {
+                    if signingIn { bots.resetSignOutCooldown() }
+                    signingIn = false
+                } else if policy.isSignInPage(url) {
+                    signingIn = true
+                }
             }
             let decision = policy.decideResponse(url: url, userInitiated: userNavigation, inSignInFlow: view === webView && signingIn)
             guard decision == .allow else {
@@ -236,7 +261,17 @@ extension WebController: WKNavigationDelegate {
     }
 
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
-        if view === webView { userNavigation = false }
+        guard view === webView else { return }
+        userNavigation = false
+        // Back on the gateway, perhaps just signed in: native push can register now, and warm the
+        // shared Bot avatar cache for Communication Notifications without hammering signed-out pages.
+        if let url = view.url, origin.matches(url) {
+            PushController.shared.pageLoaded()
+            let cooledDown = bots.lastSignedOutAt.map { Date().timeIntervalSince($0) > 15 } ?? true
+            if bots.bots.isEmpty && bots.state != .loading && (bots.state != .signedOut || cooledDown) {
+                Task { await bots.refresh() }
+            }
+        }
     }
 
     func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(view, error) }

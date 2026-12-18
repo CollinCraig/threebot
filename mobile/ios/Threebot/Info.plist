@@ -51,6 +51,19 @@
 	<string>Threebot turns what you say into text when you use voice input with your Bots.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Threebot saves images you download to your photo library when you choose Save Image.</string>
+	<!-- A "resolved" push wakes the app in the background to remove a notice that was answered. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
+	<!-- Required for iOS Communication Notifications (per-Bot avatar icons via INSendMessageIntent). -->
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+	</array>
+	<!-- The aps-environment entitlement's value, so the app knows which APNs host its token is for. -->
+	<key>ThreebotAPSEnvironment</key>
+	<string>$(APS_ENVIRONMENT)</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
