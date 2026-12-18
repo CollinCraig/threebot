@@ -281,8 +281,41 @@ test("legacy-only drawings transition in-place idle -> drowsy -> sleeping -> idl
       if (size >= 56 && !still) assert.match(woke.html, /data-avatar-scene/, "returning to idle restores live legacy scene");
       else assert.equal(woke.html, idle.html, "returning to idle restores awake legacy SVG");
     } finally {
-      await act(async () => { root.unmount(); });
-      assert.equal(host.innerHTML, "", "unmount cleans up cleanly");
+      const origGlobalRaf = globalThis.requestAnimationFrame;
+      const origWinRaf = win.requestAnimationFrame;
+      const origGlobalCaf = globalThis.cancelAnimationFrame;
+      const origWinCaf = win.cancelAnimationFrame;
+      const pending = new Map<number, FrameRequestCallback>();
+      let nextId = 1, cancelled = 0, unmounted = false, scheduledAfterUnmount = 0;
+      const trackRaf = ((cb: FrameRequestCallback) => {
+        if (unmounted) scheduledAfterUnmount++;
+        const id = nextId++;
+        pending.set(id, cb);
+        return id;
+      }) as typeof requestAnimationFrame;
+      const trackCaf = ((id: number) => {
+        cancelled++;
+        pending.delete(id);
+        origGlobalCaf(id);
+      }) as typeof cancelAnimationFrame;
+      globalThis.requestAnimationFrame = trackRaf;
+      win.requestAnimationFrame = trackRaf;
+      globalThis.cancelAnimationFrame = trackCaf;
+      win.cancelAnimationFrame = trackCaf;
+      try {
+        await act(async () => { root.unmount(); });
+        unmounted = true;
+        assert.equal(host.innerHTML, "", "unmount cleans up cleanly");
+        if (size >= 56 && !still) assert.ok(cancelled > 0, "unmounting live awake legacy avatar cancels its animation frame");
+        // Fire any leftover pending callback to confirm no new rAF loop restarts after unmount.
+        for (const cb of [...pending.values()]) cb(performance.now());
+        assert.equal(scheduledAfterUnmount, 0, `legacy ${size}px still=${still} schedules no rAF after unmount`);
+      } finally {
+        globalThis.requestAnimationFrame = origGlobalRaf;
+        win.requestAnimationFrame = origWinRaf;
+        globalThis.cancelAnimationFrame = origGlobalCaf;
+        win.cancelAnimationFrame = origWinCaf;
+      }
       host.remove();
     }
   }
