@@ -84,7 +84,7 @@ export const INTERACTION_IDS = {
 export const SECRET_FIELDS = [{ name: 'email', label: 'Email', placeholder: 'Generic email', secret: false }, { name: 'password', label: 'Password' }];
 
 export function validateScenario(scenario: string) {
-  if (!['basic', 'interactions', 'executor', 'library', 'landing', 'latest-t3', 'avatars', 'activity', 'adopt', 'release-notes', 'rooms', 'work', 'mcp', 'revert'].includes(scenario)) throw new Error('Scenario must be basic, interactions, executor, library, landing, latest-t3, avatars, activity, adopt, release-notes, rooms, work, mcp or revert.');
+  if (!['basic', 'interactions', 'executor', 'library', 'landing', 'latest-t3', 'avatars', 'activity', 'adopt', 'release-notes', 'rooms', 'work', 'mcp', 'revert', 'hub'].includes(scenario)) throw new Error('Scenario must be basic, interactions, executor, library, landing, latest-t3, avatars, activity, adopt, release-notes, rooms, work, mcp, revert or hub.');
 }
 
 // A believable personal setup for product screenshots. Everything here is invented;
@@ -410,6 +410,39 @@ export function seedThreadGroupPeer(peer: ThreadGroupPeer, base: FixtureThread, 
 export const LATEST_T3_IDS = { childApproval: 'fixture-child-approval', stuckRun: 'fixture-run-stuck', once: 'fixture-routine-once', blocked: 'fixture-routine-blocked', signInSecret: 'fixture-secret-signin',
   cardsThread: 'thread-t3-cards', moveThread: 'thread-t3-move', link: 'fixture-link-request', feedback: 'fixture-feedback-request', future: 'fixture-future-request', move: 'fixture-move-request' };
 /** Machines a link card can use as they are (`peerLinks.list`) and the ones a move card offers (`threadHandoff.options`). */
+/** The native provider's own windows in the `hub` scenario, so hub rows sit beside today's ones. */
+export function hubNativeLimits() {
+  const at = new Date().toISOString();
+  return { checkedAt: at, windows: [
+    { id: 'five-hour', label: 'Session', usedPercent: 34, resetsAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString() },
+    { id: 'weekly', label: 'Weekly', usedPercent: 86, resetsAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString() },
+  ], resetCredits: { availableCount: 1 }, externalUsage: { url: 'https://example.com/usage' } };
+}
+
+/**
+ * Settings › Usage: a CLIProxyAPI hub as T3 publishes it on the config stream (`usageLimitSources`).
+ * Two accounts — one with weekly windows and reset credits, one whose probe failed — plus a hub that
+ * could not be read at all, which Threebot must drop instead of echoing its error.
+ */
+export function hubUsageSources() {
+  const at = new Date().toISOString();
+  return [
+    {
+      id: 'hub-sample', kind: 'cliproxy', label: 'Sample hub', origin: 'https://hub.example.test', checkedAt: at,
+      accounts: [
+        {
+          id: 'acct-sample-codex', driver: 'codex', plan: 'plus', email: 'sample@example.test',
+          usageLimits: { checkedAt: at, windows: [
+            { id: 'five-hour', label: 'Session', usedPercent: 28, resetsAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString() },
+            { id: 'weekly', label: 'Weekly', usedPercent: 61, resetsAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString() },
+          ], resetCredits: { availableCount: 2 } },
+        },
+        { id: 'acct-sample-claude', driver: 'claude', plan: 'max', usageLimits: { unavailable: { reason: 'probeFailed' } } },
+      ],
+    },
+    { id: 'hub-offline', kind: 'cliproxy', label: 'Offline hub', error: 'connect ECONNREFUSED https://hub.example.test', accounts: [] },
+  ];
+}
 export const LATEST_T3_LINKS = [{ environmentId: 'fixture-build-box', label: 'Sample build box', status: 'reachable', access: 'auto', urls: [], linkedAt: '2026-01-01T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z', lastReachedAt: null, lastError: null }];
 export const LATEST_T3_MOVES = [
   { environmentId: 'fixture-studio', label: 'Sample studio', projectId: 'project-studio', reason: null },

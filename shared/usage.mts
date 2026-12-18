@@ -146,6 +146,8 @@ export type ParsedProviderLimit = {
   unavailable: boolean;
   unavailableReason?: string | null;
   resetCredits: number | null;
+  /** Show the credit count without offering the reset button (hub accounts T3 can't consume for). */
+  resetCreditReadOnly?: boolean;
   externalUrl: string | null;
 };
 
@@ -571,6 +573,8 @@ function parseProviderRecordList(rawProviders: readonly Record<string, unknown>[
       const externalUrl = readExternalUrl(provider);
       const checkedAt = validIso(provider.checkedAt);
 
+      const readOnlyCredits = provider.resetCreditReadOnly === true;
+
       let grouped = flatByInstance.get(id);
       if (!grouped) {
         grouped = {
@@ -582,6 +586,7 @@ function parseProviderRecordList(rawProviders: readonly Record<string, unknown>[
           checkedAt,
           unavailable: false,
           resetCredits,
+          ...(readOnlyCredits ? { resetCreditReadOnly: true } : {}),
           externalUrl,
         };
         flatByInstance.set(id, grouped);
@@ -589,6 +594,7 @@ function parseProviderRecordList(rawProviders: readonly Record<string, unknown>[
       } else {
         if (!grouped.driver && driver) grouped.driver = driver;
         if (!grouped.checkedAt && checkedAt) grouped.checkedAt = checkedAt;
+        if (readOnlyCredits) grouped.resetCreditReadOnly = true;
         if (!grouped.externalUrl && externalUrl) grouped.externalUrl = externalUrl;
         if (resetCredits !== null && (grouped.resetCredits === null || resetCredits > grouped.resetCredits)) {
           grouped.resetCredits = resetCredits;
@@ -670,6 +676,7 @@ function parseProviderRecordList(rawProviders: readonly Record<string, unknown>[
         : "";
     const externalUrl = readExternalUrl(limits) ?? readExternalUrl(provider);
     const resetCredits = readResetCredits(limits) ?? readResetCredits(provider);
+    const resetCreditReadOnly = provider.resetCreditReadOnly === true || limits.resetCreditReadOnly === true;
     const unavailableInfo = readUnavailable(limits);
 
     parsed.push({
@@ -682,6 +689,7 @@ function parseProviderRecordList(rawProviders: readonly Record<string, unknown>[
       unavailable: unavailableInfo.unavailable,
       ...(unavailableInfo.reason ? { unavailableReason: unavailableInfo.reason } : {}),
       resetCredits,
+      ...(resetCreditReadOnly ? { resetCreditReadOnly: true } : {}),
       externalUrl,
     });
   }
@@ -803,6 +811,7 @@ export function mergeProviderUsageLimits(
       unavailable: windows.length > 0 ? false : (p.unavailable || meta.unavailable),
       ...(meta.unavailableReason && windows.length === 0 ? { unavailableReason: meta.unavailableReason } : {}),
       resetCredits,
+      ...(p.resetCreditReadOnly === true || meta.resetCreditReadOnly === true ? { resetCreditReadOnly: true } : {}),
       externalUrl: p.externalUrl ?? meta.externalUrl,
     });
   }
