@@ -1,6 +1,7 @@
-// Web Push for the installed PWA: VAPID keys and browser subscriptions live in one JSON file,
-// and the gateway watches T3's thread shell for finished or waiting Bots. A push only says which
-// Bot and a short preview; the actual conversation stays in T3.
+// Web Push for the installed PWA and APNs for the native iPhone app: VAPID keys, browser
+// subscriptions and iPhone device tokens live in one JSON file, and the gateway watches T3's thread
+// shell for finished or waiting Bots. A push only says which Bot and a short preview; the actual
+// conversation stays in T3.
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -15,6 +16,7 @@ import { appRouteUrl } from "../shared/deep-link.mts";
 import { draftRecipient, draftTag, type ReviewedAction } from "../shared/reviewed-actions.mts";
 import { createThrottledLog } from "./t3-transient.mts";
 import { singleFlight } from "./single-flight.mts";
+import { apnsTokenGone, validApnsToken, type ApnsDevice, type ApnsEnvironment, type ApnsRequest, type ApnsResult } from "./apns.mts";
 
 const MAX_SUBSCRIPTIONS = 20;
 const MAX_ENDPOINT = 2_048;
@@ -29,9 +31,19 @@ export type PushSubscriptionRecord = {
   createdAt: string;
 };
 
+/** An iPhone running the native app, registered with its APNs device token. */
+export type ApnsDeviceRecord = {
+  token: string;
+  /** Which APNs host the token belongs to: Debug builds get sandbox tokens. */
+  environment: ApnsEnvironment;
+  createdAt: string;
+};
+
 type PushState = {
   vapid: { publicKey: string; privateKey: string };
   subscriptions: PushSubscriptionRecord[];
+  /** Left out of the file while empty, so a Web Push-only gateway writes what it always wrote. */
+  apns?: ApnsDeviceRecord[];
   /** The app's own address, learned from the browser that subscribed. Signs pushes when nothing is configured. */
   origin?: string;
 };
@@ -99,6 +111,17 @@ function record(value: unknown): PushSubscriptionRecord | null {
   return { endpoint: candidate.endpoint, keys: { p256dh: candidate.keys.p256dh, auth: candidate.keys.auth }, createdAt: "" };
 }
 
+function apnsRecord(value: unknown): ApnsDeviceRecord | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as { token?: unknown; environment?: unknown; createdAt?: unknown };
+  if (!validApnsToken(candidate.token)) return null;
+  if (candidate.environment !== "production" && candidate.environment !== "sandbox") return null;
+  return { token: candidate.token, environment: candidate.environment, createdAt: typeof candidate.createdAt === "string" ? candidate.createdAt : "" };
+}
+
+/** Presence and the send loop key every device the same way: a Web Push endpoint, or `apns:<token>`. */
+const apnsKey = (token: string) => `apns:${token}`;
+
 /**
  * A contact a push service will accept: a mailto: or https: address on a real domain. Apple answers
  * 403 BadJwtToken to localhost, .local and bare host names, so those are not usable.
@@ -160,6 +183,55 @@ function mustShow(endpoint: string): boolean {
   try { return /(^|\.)push\.services\.mozilla\.com$/u.test(new URL(endpoint).hostname); } catch { return false; }
 }
 
+// APNs refuses a payload over 4 KB. Only text and routing go to the iPhone; the app has its own icon.
+const MAX_APNS_PAYLOAD = 4_096;
+const APNS_TTL_S = 3_600;
+
+/**
+ * The APNs request for a push. A notice is an alert that replaces the earlier one with the same
+ * tag (apns-collapse-id, the Web Push topic). "resolved" has nothing to show: iOS can't take back a
+ * delivered notice from an alert push, and an empty alert would show a blank banner. So it goes as a
+ * background push that wakes the app, which then removes the notice with that tag. iOS may delay or
+ * drop background pushes (and never delivers them after a force quit), so a stale notice can stay
+ * until the app opens, as on Safari.
+ */
+export function apnsRequest(payload: PushPayload, nowMs = Date.now()): ApnsRequest {
+  const expiration = String(Math.floor(nowMs / 1000) + APNS_TTL_S);
+  const route = {
+    ...(payload.bot ? { bot: payload.bot } : {}),
+    ...(payload.room ? { room: payload.room } : {}),
+    ...(payload.thread ? { thread: payload.thread } : {}),
+    tag: payload.tag,
+  };
+  if (payload.kind === "resolved") {
+    // `sentAt`: iOS may hold a background push for a while. The app removes only notices delivered
+    // before this, so a late resolution never takes back a newer request in the same conversation.
+    return {
+      headers: { "apns-push-type": "background", "apns-priority": "5", "apns-expiration": expiration },
+      body: JSON.stringify({ aps: { "content-available": 1 }, ...route, kind: "resolved", sentAt: nowMs }),
+    };
+  }
+  const threadId = payload.room ? `room:${payload.room}` : payload.bot ? `bot:${payload.bot}` : undefined;
+  const body = (title: string, text: string) => JSON.stringify({
+    aps: { alert: { title, body: text }, sound: "default", ...(threadId ? { "thread-id": threadId } : {}) },
+    url: payload.url,
+    ...route,
+    ...(payload.kind ? { kind: payload.kind } : {}),
+  });
+  let json = body(payload.title, payload.body);
+  for (const length of [80, 24]) {
+    if (Buffer.byteLength(json) <= MAX_APNS_PAYLOAD) break;
+    json = body(clipText(payload.title, length), clipText(payload.body, length));
+  }
+  return {
+    headers: { "apns-push-type": "alert", "apns-priority": "10", "apns-expiration": expiration, "apns-collapse-id": pushTopic(payload.tag) },
+    body: json,
+  };
+}
+
+/** What the push store needs from APNs: the app it sends for, and a sender (createApnsClient's). */
+export type ApnsSender = { bundleId: string; send: (device: ApnsDevice, request: ApnsRequest) => Promise<ApnsResult> };
+
 /** VAPID keys and push subscriptions. The private key never leaves this file or the server. */
 export function createPushStore({
   file,
@@ -170,6 +242,7 @@ export function createPushStore({
   now = () => new Date(),
   maskText,
   locale,
+  apns = null,
 }: {
   file: string;
   /** VAPID_SUBJECT. Used as given when set; otherwise the app's own address signs the push. */
@@ -182,6 +255,8 @@ export function createPushStore({
   maskText?: (text: string) => string;
   /** Optional locale resolver for translated error notices (defaults to `"en"`). */
   locale?: () => string | null | undefined | Promise<string | null | undefined>;
+  /** APNs for the native iPhone app; null (the default) when it is not configured. */
+  apns?: ApnsSender | null;
 }) {
   let state: PushState | null = null;
   let writes = Promise.resolve();
@@ -203,7 +278,11 @@ export function createPushStore({
       ? parsed.subscriptions.map(record).filter((item): item is PushSubscriptionRecord => item !== null).map((item) => ({ ...item, createdAt: item.createdAt || now().toISOString() })).slice(0, MAX_SUBSCRIPTIONS)
       : [];
     const origin = usableSubject(parsed?.origin);
-    state = { vapid: keys, subscriptions, ...(origin ? { origin } : {}) };
+    // Kept even while APNs is unconfigured, so a gateway restarted without its key forgets no iPhone.
+    const devices = Array.isArray(parsed?.apns)
+      ? parsed.apns.map(apnsRecord).filter((item): item is ApnsDeviceRecord => item !== null).map((item) => ({ ...item, createdAt: item.createdAt || now().toISOString() })).slice(0, MAX_SUBSCRIPTIONS)
+      : [];
+    state = { vapid: keys, subscriptions, ...(origin ? { origin } : {}), ...(devices.length ? { apns: devices } : {}) };
     await save();
     return state;
   }
@@ -211,7 +290,8 @@ export function createPushStore({
   function save(): Promise<void> {
     writes = writes.catch(() => {}).then(async () => {
       await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(`${file}.tmp`, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+      const snapshot = state && !state.apns?.length ? (({ apns: _empty, ...rest }) => rest)(state) : state;
+      await fs.writeFile(`${file}.tmp`, `${JSON.stringify(snapshot, null, 2)}\n`, { mode: 0o600 });
       await fs.rename(`${file}.tmp`, file);
     });
     return writes;
@@ -284,60 +364,187 @@ export function createPushStore({
       return { ok: true, watching: true };
     },
 
-    async send(message: PushPayload, options?: { endpoint?: string }): Promise<{ sent: number; removed: number; watching: number }> {
+    /** Whether this gateway can send to the iPhone app (APNS_* are set and the key loaded). */
+    apnsConfigured(): boolean {
+      return apns !== null;
+    },
+
+    /** How many iPhones have registered the native app. */
+    async apnsDevices(): Promise<number> {
+      return (await load()).apns?.length ?? 0;
+    },
+
+    async hasApns(token: unknown): Promise<boolean> {
+      return validApnsToken(token) && !!(await load()).apns?.some((device) => device.token === token);
+    },
+
+    /**
+     * The iPhone app registers its device token. The app names its bundle ID so a build signed for
+     * another app ID is refused with a clear reason instead of failing at Apple (DeviceTokenNotForTopic).
+     */
+    async registerApns(value: unknown): Promise<{ ok: true; devices: number } | { ok: false; message: string; unconfigured?: true }> {
+      const loc = await resolveLocale();
+      if (!apns) return { ok: false, message: tr(loc, "gateway.error.apnsUnconfigured"), unconfigured: true };
+      const body = (value && typeof value === "object" ? value : {}) as { token?: unknown; environment?: unknown; bundleId?: unknown };
+      const item = apnsRecord({ token: typeof body.token === "string" ? body.token.toLowerCase() : body.token, environment: body.environment });
+      if (!item) return { ok: false, message: tr(loc, "gateway.error.apnsInvalidToken") };
+      if (body.bundleId !== undefined && body.bundleId !== apns.bundleId) {
+        return { ok: false, message: tr(loc, "gateway.error.apnsWrongApp", { bundleId: apns.bundleId }) };
+      }
+      const current = await load();
+      const others = (current.apns ?? []).filter((device) => device.token !== item.token);
+      if (others.length >= MAX_SUBSCRIPTIONS) return { ok: false, message: tr(loc, "gateway.error.pushMaxDevices") };
+      current.apns = [...others, { ...item, createdAt: now().toISOString() }];
+      await save();
+      return { ok: true, devices: current.apns.length };
+    },
+
+    async unregisterApns(token: unknown): Promise<{ ok: true; devices: number }> {
+      const current = await load();
+      if (typeof token === "string") {
+        const lower = token.toLowerCase();
+        current.apns = (current.apns ?? []).filter((device) => device.token !== lower);
+        watching.delete(apnsKey(lower));
+      }
+      await save();
+      return { ok: true, devices: current.apns?.length ?? 0 };
+    },
+
+    /** The iPhone app's presence report: the same rule as a browser's, keyed by its device token. */
+    async apnsPresence(token: unknown, bot: unknown, room: unknown = null, thread: unknown = null): Promise<{ ok: true; watching: boolean } | { ok: false; message: string }> {
+      const view = viewKey(bot, room, thread);
+      if (view === undefined) return { ok: false, message: tr(await resolveLocale(), "gateway.error.pushInvalidPresence") };
+      const lower = typeof token === "string" ? token.toLowerCase() : token;
+      if (!validApnsToken(lower) || !(await load()).apns?.some((device) => device.token === lower)) return { ok: true, watching: false };
+      if (!view) {
+        watching.delete(apnsKey(lower));
+        return { ok: true, watching: false };
+      }
+      watching.set(apnsKey(lower), { view, until: now().getTime() + WATCHING_MS });
+      return { ok: true, watching: true };
+    },
+
+    /**
+     * Fans a push out to every Web Push subscription and every iPhone. `endpoint` or `apnsToken`
+     * names the one device a Settings test is for; nothing else is sent then. `error` carries the
+     * first failure reason (such as APNs's BadDeviceToken) so the test can show it.
+     */
+    async send(message: PushPayload, options?: { endpoint?: string; apnsToken?: string }): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
       const masked: PushPayload = maskText
         ? { ...message, title: maskText(message.title), body: maskText(message.body) }
         : message;
       const payload = fitPayload(masked);
       const current = await load();
-      if (!current.subscriptions.length) return { sent: 0, removed: 0, watching: 0 };
-      // The app's own address when nothing is configured: Apple refuses a localhost contact.
-      const vapidDetails = { subject: subject?.trim() || usableSubject(appUrl) || current.origin || FALLBACK_SUBJECT, publicKey: current.vapid.publicKey, privateKey: current.vapid.privateKey };
-      let sent = 0;
-      let skipped = 0;
-      // Sends await the network: the live list may change meanwhile (an unsubscribe, a new device),
-      // so iterate a copy, skip what was removed, and prune only the endpoints that are gone.
-      const gone = new Set<PushSubscriptionRecord>();
-      const time = now().getTime();
-      // A push is about one thing: a room, a conversation, or a Bot. With none there is nothing to hold back.
-      const target = payload.room ? `room:${payload.room}` : payload.thread ? `thread:${payload.thread}` : payload.bot ? `bot:${payload.bot}` : null;
-      for (const { endpoint } of [...current.subscriptions]) {
-        // The record as it is now: removed meanwhile (skip it), or replaced by a fresh registration.
-        const subscription = current.subscriptions.find((record) => record.endpoint === endpoint);
-        if (!subscription) continue;
-        // The Settings test names the device that asked; every other subscription stays untouched.
-        if (options?.endpoint && subscription.endpoint !== options.endpoint) continue;
-        if (payload.kind === "resolved" && !quietClose(subscription.endpoint)) continue;
-        const seen = watching.get(subscription.endpoint);
-        if (seen && seen.until <= time) watching.delete(subscription.endpoint);
-        // A resolution is not held back: a device that just looked away may still show the notice.
-        else if (target && seen?.view === target && payload.kind !== "resolved") {
-          skipped += 1;
-          continue;
-        }
-        try {
-          // The same topic as the "waiting" push it answers: a device that was offline gets only this one.
-          await sender(subscription as unknown as PushSubscription, JSON.stringify(payload.kind === "resolved" && mustShow(subscription.endpoint) ? { ...payload, show: true } : payload), { TTL: 3_600, urgency: payload.kind === "resolved" ? "normal" : "high", vapidDetails, topic: pushTopic(payload.tag) });
-          sent += 1;
-        } catch (error) {
-          const status = error instanceof WebPushError ? error.statusCode : 0;
-          if (status === 404 || status === 410) {
-            gone.add(subscription);
-          } else {
-            console.error("push: send failed", status || (error as Error).message);
-          }
-        }
-      }
-      if (gone.size > 0) {
-        // Only the records that failed: a registration made since then is a new, working one.
-        current.subscriptions = current.subscriptions.filter((subscription) => !gone.has(subscription));
-        // Presence goes with the endpoint, unless the device registered it again meanwhile.
-        for (const { endpoint } of gone) if (!current.subscriptions.some((record) => record.endpoint === endpoint)) watching.delete(endpoint);
-        await save();
-      }
-      return { sent, removed: gone.size, watching: skipped };
+      const none: { sent: number; removed: number; watching: number; error?: string } = { sent: 0, removed: 0, watching: 0 };
+      // Side by side: a browser push service that stalls must not hold back the iPhones, or the reverse.
+      const [web, iphone] = await Promise.all([
+        options?.apnsToken ? none : sendWeb(current, payload, options?.endpoint),
+        options?.endpoint ? none : sendApns(current, masked, options?.apnsToken),
+      ]);
+      const error = web.error ?? iphone.error;
+      return { sent: web.sent + iphone.sent, removed: web.removed + iphone.removed, watching: web.watching + iphone.watching, ...(error ? { error } : {}) };
     },
   };
+
+  /** Whether a device has this push's room, conversation or Bot on screen; a lapsed claim is dropped. */
+  function onScreen(key: string, payload: PushPayload, time: number): boolean {
+    // A push is about one thing: a room, a conversation, or a Bot. With none there is nothing to hold back.
+    const target = payload.room ? `room:${payload.room}` : payload.thread ? `thread:${payload.thread}` : payload.bot ? `bot:${payload.bot}` : null;
+    const seen = watching.get(key);
+    if (seen && seen.until <= time) {
+      watching.delete(key);
+      return false;
+    }
+    // A resolution is not held back: a device that just looked away may still show the notice.
+    return !!target && seen?.view === target && payload.kind !== "resolved";
+  }
+
+  async function sendWeb(current: PushState, payload: PushPayload, onlyEndpoint?: string): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
+    if (!current.subscriptions.length) return { sent: 0, removed: 0, watching: 0 };
+    // The app's own address when nothing is configured: Apple refuses a localhost contact.
+    const vapidDetails = { subject: subject?.trim() || usableSubject(appUrl) || current.origin || FALLBACK_SUBJECT, publicKey: current.vapid.publicKey, privateKey: current.vapid.privateKey };
+    let sent = 0;
+    let skipped = 0;
+    let error: string | undefined;
+    // Sends await the network: the live list may change meanwhile (an unsubscribe, a new device),
+    // so iterate a copy, skip what was removed, and prune only the endpoints that are gone.
+    const gone = new Set<PushSubscriptionRecord>();
+    const time = now().getTime();
+    for (const { endpoint } of [...current.subscriptions]) {
+      // The record as it is now: removed meanwhile (skip it), or replaced by a fresh registration.
+      const subscription = current.subscriptions.find((record) => record.endpoint === endpoint);
+      if (!subscription) continue;
+      // The Settings test names the device that asked; every other subscription stays untouched.
+      if (onlyEndpoint && subscription.endpoint !== onlyEndpoint) continue;
+      if (payload.kind === "resolved" && !quietClose(subscription.endpoint)) continue;
+      if (onScreen(subscription.endpoint, payload, time)) {
+        skipped += 1;
+        continue;
+      }
+      try {
+        // The same topic as the "waiting" push it answers: a device that was offline gets only this one.
+        await sender(subscription as unknown as PushSubscription, JSON.stringify(payload.kind === "resolved" && mustShow(subscription.endpoint) ? { ...payload, show: true } : payload), { TTL: 3_600, urgency: payload.kind === "resolved" ? "normal" : "high", vapidDetails, topic: pushTopic(payload.tag) });
+        sent += 1;
+      } catch (failure) {
+        const status = failure instanceof WebPushError ? failure.statusCode : 0;
+        if (status === 404 || status === 410) {
+          gone.add(subscription);
+        } else {
+          error ??= status ? `HTTP ${status}` : (failure as Error).message;
+          console.error("push: send failed", status || (failure as Error).message);
+        }
+      }
+    }
+    if (gone.size > 0) {
+      // Only the records that failed: a registration made since then is a new, working one.
+      current.subscriptions = current.subscriptions.filter((subscription) => !gone.has(subscription));
+      // Presence goes with the endpoint, unless the device registered it again meanwhile.
+      for (const { endpoint } of gone) if (!current.subscriptions.some((record) => record.endpoint === endpoint)) watching.delete(endpoint);
+      await save();
+    }
+    return { sent, removed: gone.size, watching: skipped, ...(error ? { error } : {}) };
+  }
+
+  /** The same loop for iPhones: Apple's 410 Unregistered or 400 BadDeviceToken forgets the token. */
+  async function sendApns(current: PushState, payload: PushPayload, onlyToken?: string): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
+    if (!apns || !current.apns?.length) return { sent: 0, removed: 0, watching: 0 };
+    const request = apnsRequest(payload, now().getTime());
+    const time = now().getTime();
+    const gone = new Set<ApnsDeviceRecord>();
+    let sent = 0;
+    let skipped = 0;
+    let error: string | undefined;
+    for (const { token } of [...current.apns]) {
+      const device = current.apns?.find((record) => record.token === token);
+      if (!device) continue;
+      if (onlyToken && device.token !== onlyToken.toLowerCase()) continue;
+      if (onScreen(apnsKey(device.token), payload, time)) {
+        skipped += 1;
+        continue;
+      }
+      try {
+        const result = await apns.send(device, request);
+        if (result.status === 200) sent += 1;
+        else if (apnsTokenGone(result)) {
+          // Forgotten, and the reason kept: a Settings test then says why nothing arrived.
+          gone.add(device);
+          error ??= result.reason ?? `HTTP ${result.status}`;
+        } else {
+          error ??= result.reason ?? `HTTP ${result.status}`;
+          console.error("push: APNs refused", result.status, result.reason ?? "");
+        }
+      } catch (failure) {
+        error ??= (failure as Error).message;
+        console.error("push: APNs send failed", (failure as Error).message);
+      }
+    }
+    if (gone.size > 0) {
+      current.apns = (current.apns ?? []).filter((device) => !gone.has(device));
+      for (const { token } of gone) if (!current.apns.some((record) => record.token === token)) watching.delete(apnsKey(token));
+      await save();
+    }
+    return { sent, removed: gone.size, watching: skipped, ...(error ? { error } : {}) };
+  }
 }
 
 type ShellThread = {

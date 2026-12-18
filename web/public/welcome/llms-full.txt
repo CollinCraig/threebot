@@ -623,16 +623,34 @@ The beta app opens your Threebot gateway in its own window, with the same Bots a
 - **Switch Bots.** Tap or swipe the slim handle on the right edge to open the Bot list. It uses your existing sign-in. Your main and pinned Bots come first, and search also finds hidden Bots. Share or copy a Bot's link from the list, or touch and hold its row.
 - **App links.** `threebot://open` opens your gateway and `threebot://open?bot=<slug>` opens a Bot's chat, which is handy in Apple Shortcuts.
 - **Files and media.** **`+`** uses the iOS photo, camera and file pickers. Downloads open the iOS share sheet so you can Save to Files, Save Image or AirDrop. Original files open in a viewer inside the app. Voice input asks for microphone access once, and the camera asks each time.
+- **Notifications.** When the gateway has an APNs key (see [Native push notifications](#native-push-notifications)), the app asks once for permission and gets notified when a Bot finishes or needs you. Tapping a notification opens that conversation. **Settings → Notifications** shows the permission, whether the server is set up and whether this iPhone is registered, and has **Send Test Notification**. **Sign Out** and **Change Server…** stop that gateway's notifications on the iPhone.
 - **Stays inside Threebot.** Only your gateway and its sign-in pages open in the app. Other links open in Safari, Mail or Phone. If iOS closes the page to free memory, it reloads by itself.
 
 ##### What the Home Screen PWA Still Covers (and Fallback)
 
 Keep the Home Screen web app installed next to the beta app. Both use the same gateway and Bots, and the web app still handles the following.
 
-- **Push notifications.** iOS doesn't allow web notifications inside apps like this one, and the beta has no push service of its own. **Settings → Notifications** in the app explains this and has an **Open in Safari** button.
+- **Push notifications without an APNs key.** iOS doesn't allow web notifications inside apps like this one. If the gateway has no APNs key, **Settings → Notifications** in the app says so and has an **Open in Safari** button for the Home Screen web app.
 - **iPad and sharing from other apps.** The beta is iPhone only and doesn't appear in the iOS Share Sheet. Use the Home Screen web app on iPad and the Shortcut from [Section 5](#5-pwa-share-target-on-ios) to share. Widgets and Home Screen quick actions aren't available either.
 - **Google sign-in.** Google and some other providers block sign-in inside apps like this one, for example behind Cloudflare Access. Use Tailscale, a Cloudflare Access one-time PIN, GitHub or a compatible work login, or switch to Safari. Connect Apps sign-ins open in Safari. If one doesn't finish, complete it in Safari or the Home Screen web app.
 - **Quick switch.** Open the right-edge handle, tap the gear icon, then **Open in Safari**.
+
+##### Native push notifications
+
+The native app gets notifications through Apple Push Notification service (APNs). The gateway sends them itself over HTTP/2 with a token-signed (ES256) key, so no extra service or package is involved. It needs an Apple Developer account and four settings in `~/.threebot/.env`:
+
+```sh
+APNS_KEY_FILE=/path/to/AuthKey_ABC123DEFG.p8   # Keys → Apple Push Notifications service (APNs)
+APNS_KEY_ID=ABC123DEFG                          # the key's 10-character ID
+APNS_TEAM_ID=ABCDE12345                         # your team ID
+APNS_BUNDLE_ID=com.example.threebot             # the app's bundle ID (THREEBOT_BUNDLE_ID below)
+```
+
+Restart the gateway. The log says `apns: sending to the iPhone app <bundle id>`. If a value is missing or the key doesn't load, the log says which, and the gateway keeps sending Web Push only. `GET /api/push` reports `apnsConfigured`.
+
+Build the app with the same bundle ID and team: copy `mobile/ios/Config/Local.xcconfig.example` to `Local.xcconfig` (git-ignored) and set `THREEBOT_BUNDLE_ID` and `THREEBOT_DEVELOPMENT_TEAM`. Enable the Push Notifications capability for that App ID in the developer account. Debug builds are signed with `aps-environment` `development` and get sandbox tokens. Release builds use `production`. The app tells the gateway which one it has, and the gateway picks `api.sandbox.push.apple.com` or `api.push.apple.com` to match.
+
+Notifications follow the same rules as Web Push: one per Bot for completions, one per conversation for waiting requests, nothing for what the iPhone has on screen, and secrets are masked. When a waiting request is answered elsewhere, the gateway sends a silent background push and the app removes that notice. iOS can delay those or skip them after the app is force-quit, so an answered notice may stay until you open the app. A token that Apple reports as `Unregistered` or `BadDeviceToken` is removed.
 
 ##### Build, Test, and Try on macOS
 
@@ -3167,6 +3185,13 @@ known. The app asks for permission when the user sends a message or turns on **S
 Notifications** (Details links to that pane); the pane shows permission, subscription, the device
 count, a test notification and the exact failure reason, and the test reaches only the device that
 asks. Each Bot keeps its own Notifications switch in Details.
+
+The native iPhone app gets the same pushes through APNs (`server/apns.mts`) when `APNS_KEY_FILE`,
+`APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_BUNDLE_ID` are set. Its device tokens live in `push.json`
+beside the Web Push subscriptions, under the same device cap, masking and presence rules, and
+`pushStore.send()` fans out to both. The tag becomes `apns-collapse-id`, and a "resolved" push goes
+as a silent background push the app uses to remove the notice. Apple's `410 Unregistered` and
+`400 BadDeviceToken` remove a token. See `mobile/ios/README.md`.
 
 #### Keeping up with T3 Code
 

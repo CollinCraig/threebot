@@ -51,6 +51,7 @@ import { createProfileT3Guard, isLocalProfileRequest } from "./profiles.mts";
 import { createProjects } from "./projects.mts";
 import { createProjectRoutes } from "./projects-routes.mts";
 import { startProvisioner } from "./provisioner.mts";
+import { apnsConfigFromEnv, createApnsClient } from "./apns.mts";
 import { createPushNotifier, createPushStore, type PushPayload } from "./push.mts";
 import { channelFor, currentVersion, installedRuntime } from "./release.mts";
 import { listRemoteAdoptableProjects, takenProjects } from "./remote-bots.mts";
@@ -355,7 +356,14 @@ const routinePrefs = createRoutinePrefs({ file: path.join(appDir, "routine-alert
 // Fallback chains T3 Code doesn't store yet, and the record of every failover (see model-failover.mts).
 const routineFallbacks = createRoutineFallbacks({ file: path.join(appDir, "routine-fallbacks.json") });
 const failoverStore = createFailoverStore({ file: path.join(appDir, "model-failover.json") });
-const pushStore = createPushStore({ file: path.join(appDir, "push.json"), maskText: secretMasker.maskText, locale: () => settingsStore.resolveLocale() });
+// Native iPhone push is on only when all four APNS_* variables are set and the key loads.
+const apnsConfig = apnsConfigFromEnv();
+const apnsClient = apnsConfig ? createApnsClient(apnsConfig) : null;
+if (apnsConfig) console.log(`apns: sending to the iPhone app ${apnsConfig.bundleId}`);
+const pushStore = createPushStore({
+  file: path.join(appDir, "push.json"), maskText: secretMasker.maskText, locale: () => settingsStore.resolveLocale(),
+  apns: apnsConfig && apnsClient ? { bundleId: apnsConfig.bundleId, send: apnsClient.send } : null,
+});
 
 // ---------- executor, bot workspaces, environments & cluster ----------
 async function executorLabOn(): Promise<boolean> {

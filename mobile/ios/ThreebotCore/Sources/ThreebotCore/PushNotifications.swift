@@ -1,0 +1,219 @@
+import Foundation
+
+/// Which APNs host a device token belongs to. It follows the app's `aps-environment` entitlement:
+/// a development-signed build gets sandbox tokens, which `api.push.apple.com` refuses.
+public enum APNsEnvironment: String, Sendable, Equatable {
+    case production
+    case sandbox
+
+    /// From the entitlement's value (`development` or `production`), as the app's Info.plist copies it.
+    public init?(apsEnvironment value: String?) {
+        switch value?.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "production": self = .production
+        case "development": self = .sandbox
+        default: return nil
+        }
+    }
+}
+
+/// The device token as the gateway stores it: lowercase hex, two characters per byte.
+public enum DeviceToken {
+    public static func hex(_ token: Data) -> String {
+        token.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// What a notification is about, and where tapping it goes. The gateway sends `url` (an app route
+/// such as `/?bot=<slug>&thread=<id>`) and the parts it was built from (`bot`, `room`, `thread`),
+/// plus `tag` and `kind`. A notification is external input: every field is checked, and the app
+/// only ever opens a page on the gateway it already has.
+public enum NotificationLink {
+    // The same patterns as shared/deep-link.mts and server/push.mts.
+    private static let room = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{1,64}$")
+    private static let thread = try! NSRegularExpression(pattern: "^[\\w:.-]{1,256}$")
+
+    /// The page a tapped notification opens: its `url` when that is a path on this gateway, else
+    /// the route its `room`, or `bot` and `thread`, name. nil when nothing valid is left.
+    public static func target(for userInfo: [AnyHashable: Any], on origin: GatewayOrigin) -> URL? {
+        if let path = userInfo["url"] as? String, let url = sameOriginPath(path, on: origin) { return url }
+        return route(bot: userInfo["bot"] as? String, room: userInfo["room"] as? String, thread: userInfo["thread"] as? String, on: origin)
+    }
+
+    /// `/?room=<id>` or `/?bot=<reference>[&thread=<id>]`, built as `appRouteUrl` builds it.
+    public static func route(bot: String?, room: String?, thread: String?, on origin: GatewayOrigin) -> URL? {
+        var components = URLComponents(url: origin.url, resolvingAgainstBaseURL: false)!
+        if let room, matches(room, Self.room) {
+            components.queryItems = [URLQueryItem(name: "room", value: room)]
+        } else if let bot, BotLink.isValidReference(bot) {
+            var items = [URLQueryItem(name: "bot", value: bot)]
+            if let thread, matches(thread, Self.thread) { items.append(URLQueryItem(name: "thread", value: thread)) }
+            components.queryItems = items
+        } else {
+            return nil
+        }
+        return components.url
+    }
+
+    /// The notification's tag, which a later "resolved" push names to take it back.
+    public static func tag(in userInfo: [AnyHashable: Any]) -> String? {
+        guard let tag = userInfo["tag"] as? String, !tag.isEmpty, tag.count <= 512 else { return nil }
+        return tag
+    }
+
+    /// A background push that says a waiting request was answered: remove the notice with its tag.
+    public static func isResolution(_ userInfo: [AnyHashable: Any]) -> Bool {
+        userInfo["kind"] as? String == "resolved" && tag(in: userInfo) != nil
+    }
+
+    /// When the gateway sent a resolution (`sentAt`, milliseconds since 1970), or nil.
+    public static func sentAt(in userInfo: [AnyHashable: Any]) -> Date? {
+        guard let value = userInfo["sentAt"] as? NSNumber, value.doubleValue > 0 else { return nil }
+        return Date(timeIntervalSince1970: value.doubleValue / 1_000)
+    }
+
+    /// Whether a resolution takes back this delivered notice: the same tag, delivered before the
+    /// resolution was sent. iOS may hold a background push for a while, so a late one must not
+    /// remove a newer request in the same conversation (same tag, delivered after `sentAt`).
+    public static func resolution(_ resolution: [AnyHashable: Any], removes delivered: [AnyHashable: Any], deliveredAt: Date) -> Bool {
+        guard isResolution(resolution), let tag = tag(in: resolution), self.tag(in: delivered) == tag else { return false }
+        guard let sentAt = sentAt(in: resolution) else { return true }
+        return deliveredAt <= sentAt
+    }
+
+    /// A gateway path (`/...`, never `//host`) resolved on the origin, or nil.
+    static func sameOriginPath(_ path: String, on origin: GatewayOrigin) -> URL? {
+        guard path.hasPrefix("/"), !path.hasPrefix("//"), !path.contains("\\"), path.count <= 2_048,
+              let url = URL(string: path, relativeTo: origin.url)?.absoluteURL, origin.matches(url) else { return nil }
+        return url
+    }
+
+    static func matches(_ value: String, _ pattern: NSRegularExpression) -> Bool {
+        pattern.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
+    }
+}
+
+/// What the app has on screen, in the gateway's presence terms: a room, a conversation, or a Bot's
+/// chat. The gateway holds back a push about what this iPhone is showing; the app also uses it to
+/// keep a notice for the open conversation from showing while the app is in front.
+public struct PushView: Equatable, Sendable {
+    // ROOM_VIEW and THREAD_VIEW in server/push.mts: what a presence report may name.
+    private static let roomView = try! NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    private static let threadView = try! NSRegularExpression(pattern: "^[A-Za-z0-9][A-Za-z0-9:_.%-]{0,299}$")
+
+    public var bot: String?
+    public var room: String?
+    public var thread: String?
+
+    public init(bot: String? = nil, room: String? = nil, thread: String? = nil) {
+        self.bot = bot
+        self.room = room
+        self.thread = thread
+    }
+
+    /// From the page's address: its `room`, `bot` and `thread` parameters, when valid. The page
+    /// keeps them in the address while a room or Bot is open (shared/deep-link.mts).
+    public static func current(page url: URL?, on origin: GatewayOrigin) -> PushView? {
+        guard let url, origin.matches(url) else { return nil }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let value = { (name: String) in items.first { $0.name == name }?.value }
+        let room = value("room").flatMap { NotificationLink.matches($0, roomView) ? $0 : nil }
+        let bot = value("bot").flatMap { BotLink.isValidReference($0) ? $0 : nil }
+        let thread = value("thread").flatMap { NotificationLink.matches($0, threadView) ? $0 : nil }
+        if room == nil && bot == nil { return nil }
+        return PushView(bot: room == nil ? bot : nil, room: room, thread: room == nil && bot != nil ? thread : nil)
+    }
+
+    /// The gateway's key for this view: a room wins over a thread, and a thread over the Bot.
+    public var key: String? {
+        if let room { return "room:\(room)" }
+        if let thread { return "thread:\(thread)" }
+        if let bot { return "bot:\(bot)" }
+        return nil
+    }
+
+    /// Whether a notification is about exactly what this view shows, by the gateway's own rule.
+    public func shows(_ userInfo: [AnyHashable: Any]) -> Bool {
+        let room = userInfo["room"] as? String, thread = userInfo["thread"] as? String, bot = userInfo["bot"] as? String
+        let target: String? = room.map { "room:\($0)" } ?? thread.map { "thread:\($0)" } ?? bot.map { "bot:\($0)" }
+        return target != nil && target == key && userInfo["kind"] as? String != "resolved"
+    }
+}
+
+/// The Notifications section's state, gathered from iOS, the gateway and the last request.
+public struct PushStatus: Equatable, Sendable {
+    public enum Permission: Equatable, Sendable { case notDetermined, denied, allowed }
+    public enum Gateway: Equatable, Sendable {
+        case unknown
+        /// The gateway has no APNs key (`apnsConfigured: false`): only the Home Screen web app gets notices.
+        case unsupported
+        case supported
+    }
+
+    public var permission: Permission
+    public var gateway: Gateway
+    /// This iPhone's APNs token, once iOS has handed it over.
+    public var token: String?
+    /// Whether the gateway holds that token.
+    public var registered: Bool
+    /// The last thing that went wrong, in words for Settings.
+    public var failure: String?
+    /// The person signed out of this gateway (or turned its notifications off): the app registers
+    /// again only when they turn notifications back on, not because a page loaded signed in.
+    public var paused: Bool
+
+    public init(permission: Permission = .notDetermined, gateway: Gateway = .unknown, token: String? = nil, registered: Bool = false,
+                failure: String? = nil, paused: Bool = false) {
+        self.permission = permission
+        self.gateway = gateway
+        self.token = token
+        self.registered = registered
+        self.failure = failure
+        self.paused = paused
+    }
+
+    /// The app should send its token to the gateway: allowed, supported, a token, not yet held there.
+    public var needsRegistration: Bool { !paused && permission == .allowed && gateway == .supported && token != nil && !registered }
+    /// The app may ask iOS for permission: only for a gateway that can send to it, and only once.
+    public var shouldAskPermission: Bool { !paused && permission == .notDetermined && gateway == .supported }
+    public var canSendTest: Bool { permission == .allowed && registered }
+    /// Settings points to the Home Screen web app only when the gateway can't send to this app.
+    public var showsWebAppFallback: Bool { gateway == .unsupported }
+
+    /// One line for Settings.
+    public var summary: String {
+        if let failure { return failure }
+        switch (gateway, permission) {
+        case (.unsupported, _): return "This server isn’t set up to send to the iPhone app."
+        case (_, _) where paused && !registered: return "Off for this server since you signed out. Turn them on to get notifications again."
+        case (_, .denied): return "Notifications are off for Threebot in iOS Settings."
+        case (.unknown, _): return "Checking the server…"
+        case (.supported, .notDetermined): return "Turn on notifications to hear when a Bot finishes or needs you."
+        case (.supported, .allowed): return registered ? "On. This iPhone gets notifications from this server." : "Registering this iPhone…"
+        }
+    }
+}
+
+/// Gateways the person signed out of, kept between launches: the app does not register with them
+/// again on its own (a Tailscale gateway is signed in again as soon as the page loads).
+public struct PushPauses {
+    static let key = "pushPausedOrigins"
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public func isPaused(_ origin: GatewayOrigin) -> Bool {
+        stored.contains(origin.url.absoluteString)
+    }
+
+    public func pause(_ origin: GatewayOrigin) {
+        defaults.set(Array(Set(stored).union([origin.url.absoluteString])).sorted(), forKey: PushPauses.key)
+    }
+
+    public func resume(_ origin: GatewayOrigin) {
+        defaults.set(stored.filter { $0 != origin.url.absoluteString }, forKey: PushPauses.key)
+    }
+
+    private var stored: [String] { defaults.stringArray(forKey: PushPauses.key) ?? [] }
+}

@@ -17,12 +17,15 @@ public final class GatewayClient: @unchecked Sendable {
         case http(Int)
         /// No answer: offline, wrong address, TLS failure, timeout.
         case unreachable(String)
+        /// The gateway refused the request and said why (a 400 with `{"error": ...}`).
+        case refused(String)
 
         public var message: String {
             switch self {
             case .signedOut: return "Sign in on the Threebot page first."
             case .notThreebot: return "That address answered, but it is not a Threebot gateway."
             case .http(let status): return "The gateway answered with HTTP \(status)."
+            case .refused(let reason): return reason
             case .unreachable(let reason): return "Could not reach the gateway. \(reason)"
             }
         }
@@ -84,6 +87,71 @@ public final class GatewayClient: @unchecked Sendable {
         return data
     }
 
+    /// What `GET /api/push` says about native push: whether the gateway has an APNs key, and
+    /// whether it holds this iPhone's token.
+    public struct PushSupport: Equatable, Sendable {
+        public let apnsConfigured: Bool
+        public let apnsRegistered: Bool
+    }
+
+    public func pushSupport(token: String?, cookieHeader: String?) async throws -> PushSupport {
+        var path = "/api/push"
+        if let token, token.allSatisfy(\.isHexDigit) { path += "?apnsToken=\(token)" }
+        let (data, response) = try await get(path, cookieHeader: cookieHeader, accept: "application/json")
+        try check(response)
+        struct Body: Decodable { let apnsConfigured: Bool?; let apnsRegistered: Bool? }
+        guard let body = try? JSONDecoder().decode(Body.self, from: data) else { throw Failure.notThreebot }
+        // A gateway from before native push has no apnsConfigured field: it can't send to the app.
+        return PushSupport(apnsConfigured: body.apnsConfigured ?? false, apnsRegistered: body.apnsRegistered ?? false)
+    }
+
+    public enum PushRegistration: Equatable, Sendable {
+        case registered
+        /// The gateway has no APNs key (409): only the Home Screen web app can get notices from it.
+        case unsupported
+    }
+
+    /// `POST /api/push/apns/register`. The gateway refuses a bundle ID it doesn't send for.
+    public func registerPush(token: String, environment: APNsEnvironment, bundleId: String?, cookieHeader: String?) async throws -> PushRegistration {
+        var body: [String: String] = ["token": token, "environment": environment.rawValue]
+        if let bundleId { body["bundleId"] = bundleId }
+        let (data, response) = try await post("/api/push/apns/register", body: body, cookieHeader: cookieHeader)
+        if response.statusCode == 409 { return .unsupported }
+        try check(response, data: data)
+        return .registered
+    }
+
+    /// `POST /api/push/apns/unregister`: this iPhone stops getting this gateway's notices.
+    public func unregisterPush(token: String, cookieHeader: String?) async throws {
+        let (data, response) = try await post("/api/push/apns/unregister", body: ["token": token], cookieHeader: cookieHeader)
+        try check(response, data: data)
+    }
+
+    /// `POST /api/push/apns/presence`: what this iPhone shows, or nil when the app is not in front.
+    public func reportPresence(token: String, view: PushView?, cookieHeader: String?) async throws {
+        let body: [String: String?] = ["token": token, "bot": view?.bot, "room": view?.room, "thread": view?.thread]
+        let (data, response) = try await post("/api/push/apns/presence", body: body.compactMapValues { $0 }, cookieHeader: cookieHeader)
+        try check(response, data: data)
+    }
+
+    /// `POST /api/push/apns/test`. Returns how many notices went out and Apple's reason when none did.
+    public func sendTestPush(token: String, cookieHeader: String?) async throws -> (sent: Int, error: String?) {
+        let (data, response) = try await post("/api/push/apns/test", body: ["token": token], cookieHeader: cookieHeader)
+        try check(response, data: data)
+        struct Body: Decodable { let sent: Int; let error: String? }
+        guard let body = try? JSONDecoder().decode(Body.self, from: data) else { throw Failure.notThreebot }
+        return (body.sent, body.error)
+    }
+
+    /// Like `check`, but a 400 carries the gateway's own reason (`{"error": "..."}`).
+    private func check(_ response: HTTPURLResponse, data: Data) throws {
+        if response.statusCode == 400 || response.statusCode == 415,
+           let reason = (try? JSONDecoder().decode([String: String].self, from: data))?["error"] {
+            throw Failure.refused(reason)
+        }
+        try check(response)
+    }
+
     private func check(_ response: HTTPURLResponse) throws {
         switch response.statusCode {
         case 200..<300: return
@@ -97,6 +165,23 @@ public final class GatewayClient: @unchecked Sendable {
         var request = URLRequest(url: url)
         request.setValue(accept, forHTTPHeaderField: "Accept")
         if let cookieHeader, !cookieHeader.isEmpty { request.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
+        return try await perform(request)
+    }
+
+    /// A JSON POST, signed in as the page is. No Origin header: the gateway's cross-site check lets a
+    /// request without one through, and it still needs the session cookie.
+    private func post(_ path: String, body: [String: String], cookieHeader: String?) async throws -> (Data, HTTPURLResponse) {
+        guard let url = URL(string: path, relativeTo: origin.url)?.absoluteURL, origin.matches(url) else { throw Failure.notThreebot }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let cookieHeader, !cookieHeader.isEmpty { request.setValue(cookieHeader, forHTTPHeaderField: "Cookie") }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        return try await perform(request)
+    }
+
+    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await withCheckedThrowingContinuation { continuation in

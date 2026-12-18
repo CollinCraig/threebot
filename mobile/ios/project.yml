@@ -29,11 +29,18 @@ targets:
       - path: Threebot
     dependencies:
       - package: ThreebotCore
+    # Bundle ID and team come from Config/Threebot.xcconfig, which a git-ignored Local.xcconfig can
+    # override (see README.md › Push notifications), so personal signing never lands in this file.
+    configFiles:
+      Debug: Config/Threebot.xcconfig
+      Release: Config/Threebot.xcconfig
     settings:
       base:
         PRODUCT_NAME: Threebot
-        PRODUCT_BUNDLE_IDENTIFIER: dev.threebot.mobile
+        PRODUCT_BUNDLE_IDENTIFIER: $(THREEBOT_BUNDLE_ID)
+        DEVELOPMENT_TEAM: $(THREEBOT_DEVELOPMENT_TEAM)
         INFOPLIST_FILE: Threebot/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Threebot/Threebot.entitlements
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTS_MACCATALYST: NO
@@ -41,6 +48,12 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         ENABLE_USER_SCRIPT_SANDBOXING: YES
+      # APNs: development-signed builds get sandbox tokens, distribution builds production ones.
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+        Release:
+          APS_ENVIRONMENT: production
 
 schemes:
   Threebot:

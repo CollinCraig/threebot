@@ -130,6 +130,17 @@ struct SettingsView: View {
     /// Closes the whole panel; this view's own `dismiss` would only go back to the Bot list.
     let closePanel: () -> Void
     @Environment(AppModel.self) private var model
+    @State private var confirmingSignOut = false
+    /// Why the gateway couldn't be told to stop notifications, while asking whether to sign out anyway.
+    @State private var signOutProblem: String?
+
+    private func signOut(anyway: Bool) async {
+        if let problem = await model.signOut(anyway: anyway) {
+            signOutProblem = problem
+        } else {
+            closePanel()
+        }
+    }
 
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -146,16 +157,11 @@ struct SettingsView: View {
                 }
                 Button("Change Server…") { model.changeServer() }
             }
+            NotificationsSection(web: web, push: PushController.shared)
             Section {
-                Link(destination: web.origin.url) { Label("Open in Safari", systemImage: "safari") }
-            } header: {
-                Text("Notifications")
+                Button("Sign Out", role: .destructive) { confirmingSignOut = true }
             } footer: {
-                Text("""
-                iOS delivers Threebot’s notifications only to its Home Screen web app, not to apps that show web pages. \
-                To be notified when this app is closed, open Threebot in Safari, tap Share › Add to Home Screen, open it \
-                from the Home Screen, sign in and turn on notifications in its settings. Both show the same Bots.
-                """)
+                Text("Signs this app out of \(web.origin.displayName) and stops its notifications on this iPhone.")
             }
             Section("About") {
                 LabeledContent("Version", value: version)
@@ -163,5 +169,87 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("Sign out of Threebot?", isPresented: $confirmingSignOut, titleVisibility: .visible) {
+            Button("Sign Out", role: .destructive) { Task { await signOut(anyway: false) } }
+        }
+        .alert("Notifications may continue", isPresented: Binding(get: { signOutProblem != nil }, set: { if !$0 { signOutProblem = nil } })) {
+            Button("Sign Out Anyway", role: .destructive) { Task { await signOut(anyway: true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The server couldn’t be told to stop sending notifications to this iPhone. \(signOutProblem ?? "") If you sign out now, it may keep sending them until it is reachable and you sign in and out again.")
+        }
+    }
+}
+
+/// Settings › Notifications: native notifications when the gateway has an APNs key, else the Home
+/// Screen web app, which gets Web Push.
+@MainActor
+struct NotificationsSection: View {
+    let web: WebController
+    let push: PushController
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let status = push.status
+        Section {
+            if status.showsWebAppFallback {
+                Link(destination: web.origin.url) { Label("Open in Safari", systemImage: "safari") }
+            } else {
+                LabeledContent("Permission", value: permission(status.permission))
+                LabeledContent("Server", value: gateway(status.gateway))
+                LabeledContent("This iPhone", value: status.registered ? "Registered" : "Not registered")
+                switch status.permission {
+                case .notDetermined:
+                    Button("Turn On Notifications") { Task { await push.enable() } }
+                case .denied:
+                    Button("Open iOS Settings") {
+                        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                    }
+                case .allowed where status.paused && !status.registered:
+                    Button("Turn On Notifications") { Task { await push.enable() } }
+                case .allowed:
+                    Button {
+                        Task { await push.sendTest() }
+                    } label: {
+                        HStack {
+                            Text("Send Test Notification")
+                            if push.isTesting { Spacer(); ProgressView() }
+                        }
+                    }
+                    .disabled(!status.canSendTest || push.isTesting)
+                }
+                if let result = push.testResult {
+                    Text(result).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("Notifications")
+        } footer: {
+            if status.showsWebAppFallback {
+                Text("""
+                This server isn’t set up to send notifications to the iPhone app. Its Home Screen web app can still \
+                get them: open Threebot in Safari, tap Share › Add to Home Screen, open it from the Home Screen, sign in \
+                and turn on notifications in its settings. Both show the same Bots.
+                """)
+            } else {
+                Text(status.summary)
+            }
+        }
+    }
+
+    private func permission(_ value: PushStatus.Permission) -> String {
+        switch value {
+        case .notDetermined: return "Not asked"
+        case .denied: return "Denied"
+        case .allowed: return "Allowed"
+        }
+    }
+
+    private func gateway(_ value: PushStatus.Gateway) -> String {
+        switch value {
+        case .unknown: return "Checking…"
+        case .unsupported: return "Not set up"
+        case .supported: return "Ready"
+        }
     }
 }

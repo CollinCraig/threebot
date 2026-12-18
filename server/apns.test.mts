@@ -1,0 +1,460 @@
+// APNs: provider token, request mapping, host selection and token pruning against a local HTTP/2
+// server standing in for Apple, plus the /api/push/apns/* routes.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { generateKeyPairSync, verify, type KeyObject } from "node:crypto";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import http from "node:http";
+import http2 from "node:http2";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { AddressInfo } from "node:net";
+import { apnsConfigFromEnv, createApnsClient, loadApnsKey, validApnsToken, type ApnsConfig, type ApnsEnvironment } from "./apns.mts";
+import { apnsRequest, createPushStore, pushTopic } from "./push.mts";
+import { createPushRoutes } from "./routes/push.mts";
+import { readBody, requireJson, send } from "./gateway-http.mts";
+
+const TOKEN_A = "a".repeat(64);
+const TOKEN_B = "b".repeat(64);
+const TOKEN_C = "c".repeat(64);
+const BUNDLE = "dev.threebot.mobile";
+
+const p256 = () => generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+const pair = p256();
+const config: ApnsConfig = { key: pair.privateKey, keyId: "KEY1234567", teamId: "TEAM123456", bundleId: BUNDLE };
+const tempDir = () => mkdtemp(path.join(tmpdir(), "threebot-apns-"));
+const decode = (part: string) => JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as Record<string, unknown>;
+
+/** Whether an ES256 JWT is signed by this public key. */
+function signedBy(jwt: string, publicKey: KeyObject): boolean {
+  const [header, claims, signature] = jwt.split(".");
+  return verify("sha256", Buffer.from(`${header}.${claims}`), { key: publicKey, dsaEncoding: "ieee-p1363" }, Buffer.from(signature!, "base64url"));
+}
+
+type Seen = { host: ApnsEnvironment; headers: http2.IncomingHttpHeaders; body: Record<string, any> };
+type Reply = { status: number; reason?: string };
+
+/**
+ * A stand-in for api.push.apple.com and api.sandbox.push.apple.com: one HTTP/2 server per host,
+ * over TLS with a throwaway certificate when openssl is available, else cleartext HTTP/2.
+ */
+async function mockApple(reply: (seen: Seen) => Reply = () => ({ status: 200 })) {
+  const dir = await tempDir();
+  const keyFile = path.join(dir, "tls-key.pem");
+  const certFile = path.join(dir, "tls-cert.pem");
+  const made = spawnSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+    "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", keyFile, "-out", certFile], { stdio: "ignore" });
+  const tls = made.status === 0 ? { key: await readFile(keyFile), cert: await readFile(certFile) } : null;
+  const seen: Seen[] = [];
+  const servers: http2.Http2Server[] = [];
+  const hosts = {} as Record<ApnsEnvironment, string>;
+  for (const host of ["production", "sandbox"] as const) {
+    const server = tls ? http2.createSecureServer(tls) : http2.createServer();
+    server.on("stream", (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders) => {
+      const chunks: Buffer[] = [];
+      stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+      stream.on("end", () => {
+        const entry = { host, headers, body: JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") };
+        seen.push(entry);
+        const answer = reply(entry);
+        stream.respond({ ":status": answer.status, "apns-id": `id-${seen.length}` });
+        stream.end(answer.reason ? JSON.stringify({ reason: answer.reason }) : undefined);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    servers.push(server);
+    hosts[host] = `${tls ? "https" : "http"}://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }
+  return {
+    seen,
+    hosts,
+    tls: !!tls,
+    connectOptions: tls ? { ca: tls.cert } : {},
+    close: () => Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve)))),
+  };
+}
+
+test("device tokens are lowercase hex of 32 to 100 bytes", () => {
+  assert.equal(validApnsToken(TOKEN_A), true);
+  assert.equal(validApnsToken("ab".repeat(100)), true);
+  assert.equal(validApnsToken("A".repeat(64)), false);
+  assert.equal(validApnsToken("a".repeat(63)), false);
+  assert.equal(validApnsToken("a".repeat(65)), false);
+  assert.equal(validApnsToken("g".repeat(64)), false);
+  assert.equal(validApnsToken(42), false);
+});
+
+test("the provider token is an ES256 JWT for the team and key, reused for 50 minutes", () => {
+  let now = Date.parse("2026-12-01T00:00:00Z");
+  const client = createApnsClient(config, { now: () => now });
+  const first = client.providerToken();
+  const [header, claims] = first.split(".");
+  assert.deepEqual(decode(header!), { alg: "ES256", kid: "KEY1234567" });
+  assert.deepEqual(decode(claims!), { iss: "TEAM123456", iat: Math.floor(now / 1000) });
+  assert.equal(signedBy(first, pair.publicKey), true);
+  // A raw r||s signature: 64 bytes for P-256, not DER.
+  assert.equal(Buffer.from(first.split(".")[2]!, "base64url").length, 64);
+
+  now += 49 * 60_000;
+  assert.equal(client.providerToken(), first);
+  now += 2 * 60_000;
+  const second = client.providerToken();
+  assert.notEqual(second, first);
+  assert.equal(decode(second.split(".")[1]!).iat, Math.floor(now / 1000));
+  assert.equal(signedBy(second, pair.publicKey), true);
+});
+
+test("only a P-256 private key loads, and the environment turns APNs on only when complete", async () => {
+  assert.throws(() => loadApnsKey(generateKeyPairSync("ec", { namedCurve: "secp384r1" }).privateKey.export({ type: "pkcs8", format: "pem" })), /P-256/u);
+  assert.throws(() => loadApnsKey(generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" })), /P-256/u);
+
+  const dir = await tempDir();
+  const keyFile = path.join(dir, "AuthKey_KEY1234567.p8");
+  const pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+  await writeFile(keyFile, pem);
+  const logs: string[] = [];
+  const log = (line: string) => logs.push(line);
+
+  assert.equal(apnsConfigFromEnv({}, log), null);
+  assert.equal(logs.length, 0, "unconfigured is not an error");
+  assert.equal(apnsConfigFromEnv({ APNS_KEY_FILE: keyFile, APNS_KEY_ID: "KEY1234567" }, log), null);
+  assert.match(logs.pop()!, /set all of/u);
+  assert.equal(apnsConfigFromEnv({ APNS_KEY_FILE: keyFile, APNS_KEY_ID: "short", APNS_TEAM_ID: "TEAM123456", APNS_BUNDLE_ID: BUNDLE }, log), null);
+  assert.match(logs.pop()!, /10 letters/u);
+  assert.equal(apnsConfigFromEnv({ APNS_KEY_FILE: keyFile, APNS_KEY_ID: "KEY1234567", APNS_TEAM_ID: "TEAM123456", APNS_BUNDLE_ID: "nodots" }, log), null);
+  assert.match(logs.pop()!, /bundle ID/u);
+  assert.equal(apnsConfigFromEnv({ APNS_KEY_FILE: path.join(dir, "missing.p8"), APNS_KEY_ID: "KEY1234567", APNS_TEAM_ID: "TEAM123456", APNS_BUNDLE_ID: BUNDLE }, log), null);
+  assert.match(logs.pop()!, /ENOENT/u);
+  const broken = path.join(dir, "broken.p8");
+  await writeFile(broken, "-----BEGIN PRIVATE KEY-----\nnot a key\n-----END PRIVATE KEY-----\n");
+  assert.equal(apnsConfigFromEnv({ APNS_KEY_FILE: broken, APNS_KEY_ID: "KEY1234567", APNS_TEAM_ID: "TEAM123456", APNS_BUNDLE_ID: BUNDLE }, log), null);
+  assert.doesNotMatch(logs.pop()!, /not a key/u, "a log line never quotes the key file");
+
+  const loaded = apnsConfigFromEnv({ APNS_KEY_FILE: keyFile, APNS_KEY_ID: "KEY1234567", APNS_TEAM_ID: "TEAM123456", APNS_BUNDLE_ID: BUNDLE }, log);
+  assert.ok(loaded);
+  assert.equal(loaded.bundleId, BUNDLE);
+  assert.equal(loaded.key.asymmetricKeyDetails?.namedCurve, "prime256v1");
+  for (const line of logs) assert.ok(!line.includes(pem.split("\n")[1]!), "no log line carries key material");
+});
+
+test("an alert maps title, body, collapse id, thread id and routing fields", () => {
+  const now = Date.parse("2026-12-01T00:00:00Z");
+  const request = apnsRequest({ title: "Ada", body: "Done", tag: "waiting:ada:thread-1", url: "/?bot=ada&thread=thread-1", bot: "ada", thread: "thread-1", kind: "waiting", icon: "/x.png", iconData: "data:image/png;base64,AAAA" }, now);
+  assert.deepEqual(request.headers, {
+    "apns-push-type": "alert",
+    "apns-priority": "10",
+    "apns-expiration": String(now / 1000 + 3600),
+    "apns-collapse-id": pushTopic("waiting:ada:thread-1"),
+  });
+  assert.deepEqual(JSON.parse(request.body), {
+    aps: { alert: { title: "Ada", body: "Done" }, sound: "default", "thread-id": "bot:ada" },
+    url: "/?bot=ada&thread=thread-1",
+    bot: "ada",
+    thread: "thread-1",
+    tag: "waiting:ada:thread-1",
+    kind: "waiting",
+  });
+  // A room groups by room; images never go to APNs.
+  const room = JSON.parse(apnsRequest({ title: "Room", body: "Hi", tag: "room:r1", url: "/?room=r1", room: "r1" }).body);
+  assert.equal(room.aps["thread-id"], "room:r1");
+  assert.equal(room.room, "r1");
+  assert.equal("icon" in room || "iconData" in room, false);
+});
+
+test("a resolution is a background push with no alert, and a long text is clipped under 4 KB", () => {
+  const resolved = apnsRequest({ title: "Ada", body: "Answered", tag: "waiting:ada:t", url: "/?bot=ada", bot: "ada", kind: "resolved" });
+  assert.equal(resolved.headers["apns-push-type"], "background");
+  assert.equal(resolved.headers["apns-priority"], "5");
+  assert.equal(resolved.headers["apns-collapse-id"], undefined);
+  const body = JSON.parse(resolved.body);
+  assert.equal(typeof body.sentAt, "number");
+  assert.deepEqual({ ...body, sentAt: 0 }, { aps: { "content-available": 1 }, bot: "ada", tag: "waiting:ada:t", kind: "resolved", sentAt: 0 });
+  assert.equal(JSON.parse(apnsRequest({ title: "A", body: "B", tag: "t", url: "/", kind: "resolved" }, 1234).body).sentAt, 1234);
+
+  const long = apnsRequest({ title: "T".repeat(3000), body: "B".repeat(3000), tag: "ada", url: "/", bot: "ada" });
+  assert.ok(Buffer.byteLength(long.body) <= 4096);
+  assert.equal([...JSON.parse(long.body).aps.alert.title].length, 80);
+});
+
+test("the client picks the host by environment and sends Apple's headers", async (t) => {
+  const apple = await mockApple();
+  t.after(() => apple.close());
+  const client = createApnsClient(config, { hosts: apple.hosts, connectOptions: apple.connectOptions });
+  t.after(() => client.close());
+  const request = apnsRequest({ title: "Ada", body: "Done", tag: "ada", url: "/?bot=ada", bot: "ada" });
+
+  assert.deepEqual(await client.send({ token: TOKEN_A, environment: "production" }, request), { status: 200, apnsId: "id-1" });
+  assert.equal((await client.send({ token: TOKEN_B, environment: "sandbox" }, request)).status, 200);
+  assert.deepEqual(apple.seen.map((entry) => entry.host), ["production", "sandbox"]);
+  const [first] = apple.seen;
+  assert.equal(first!.headers[":method"], "POST");
+  assert.equal(first!.headers[":path"], `/3/device/${TOKEN_A}`);
+  assert.equal(first!.headers["apns-topic"], BUNDLE);
+  assert.equal(first!.headers["apns-push-type"], "alert");
+  assert.equal(first!.headers["apns-priority"], "10");
+  assert.equal(first!.headers["apns-collapse-id"], "ada");
+  const bearer = String(first!.headers.authorization);
+  assert.match(bearer, /^bearer [\w-]+\.[\w-]+\.[\w-]+$/u);
+  assert.equal(signedBy(bearer.slice("bearer ".length), pair.publicKey), true);
+  // One connection and one token serve both pushes on a host.
+  assert.equal(apple.seen[1]!.headers.authorization, first!.headers.authorization);
+  assert.equal(first!.body.aps.alert.body, "Done");
+  if (!apple.tls) t.diagnostic("openssl not found: the mock ran over cleartext HTTP/2");
+});
+
+test("an expired provider token is signed again and the push retried once", async (t) => {
+  let calls = 0;
+  const apple = await mockApple(() => (++calls === 1 ? { status: 403, reason: "ExpiredProviderToken" } : { status: 200 }));
+  t.after(() => apple.close());
+  let now = Date.parse("2026-12-01T00:00:00Z");
+  const client = createApnsClient(config, { hosts: apple.hosts, connectOptions: apple.connectOptions, now: () => (now += 1_000) });
+  t.after(() => client.close());
+  const result = await client.send({ token: TOKEN_A, environment: "production" }, apnsRequest({ title: "A", body: "B", tag: "a", url: "/" }));
+  assert.equal(result.status, 200);
+  assert.equal(apple.seen.length, 2);
+  assert.notEqual(apple.seen[0]!.headers.authorization, apple.seen[1]!.headers.authorization);
+});
+
+test("pushes refused together as expired share one new provider token", async (t) => {
+  const seenTokens = new Set<string>();
+  let first: string | undefined;
+  // Apple calls the first token expired; any newer one is fine.
+  const apple = await mockApple((seen) => {
+    const jwt = String(seen.headers.authorization);
+    seenTokens.add(jwt);
+    first ??= jwt;
+    return jwt === first ? { status: 403, reason: "ExpiredProviderToken" } : { status: 200 };
+  });
+  t.after(() => apple.close());
+  let now = Date.parse("2026-12-01T00:00:00Z");
+  const client = createApnsClient(config, { hosts: apple.hosts, connectOptions: apple.connectOptions, now: () => (now += 1_000) });
+  t.after(() => client.close());
+  const request = apnsRequest({ title: "A", body: "B", tag: "a", url: "/" });
+  const results = await Promise.all([TOKEN_A, TOKEN_B, TOKEN_C].map((token) => client.send({ token, environment: "production" }, request)));
+  assert.deepEqual(results.map((result) => result.status), [200, 200, 200]);
+  assert.equal(seenTokens.size, 2, "one expired token, one replacement for all three retries");
+});
+
+test("a connection that stops answering is dropped, and the next push opens a new one", async (t) => {
+  let stall = true;
+  const streams: http2.ServerHttp2Stream[] = [];
+  const server = http2.createServer();
+  let connections = 0;
+  server.on("session", () => { connections += 1; });
+  server.on("stream", (stream: http2.ServerHttp2Stream) => {
+    streams.push(stream);
+    stream.on("error", () => {});
+    stream.resume();
+    if (stall) return;
+    stream.on("end", () => { stream.respond({ ":status": 200 }); stream.end(); });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const client = createApnsClient(config, { hosts: { production: origin, sandbox: origin }, timeoutMs: 200 });
+  t.after(() => client.close());
+  const request = apnsRequest({ title: "A", body: "B", tag: "a", url: "/" });
+  await assert.rejects(client.send({ token: TOKEN_A, environment: "production" }, request), /did not answer/u);
+  stall = false;
+  assert.equal((await client.send({ token: TOKEN_A, environment: "production" }, request)).status, 200);
+  assert.equal(connections, 2);
+});
+
+test("a stalled Web Push service does not hold back the iPhones", async () => {
+  const file = path.join(await tempDir(), "push.json");
+  let releaseWeb!: () => void;
+  const webDone = new Promise<void>((resolve) => { releaseWeb = resolve; });
+  let apnsAt = 0;
+  const store = createPushStore({
+    file,
+    sender: async () => { await webDone; },
+    apns: { bundleId: BUNDLE, send: async () => { apnsAt = Date.now(); return { status: 200 }; } },
+  });
+  await store.subscribe({ endpoint: "https://push.example/sub/1", keys: { p256dh: "p256dh-value-1234567890", auth: "auth-value-1234" } });
+  await store.registerApns({ token: TOKEN_A, environment: "production" });
+  const sending = store.send({ title: "A", body: "B", tag: "a", url: "/", bot: "ada" });
+  for (let i = 0; i < 100 && !apnsAt; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.ok(apnsAt, "APNs went out while Web Push was still waiting");
+  releaseWeb();
+  assert.equal((await sending).sent, 2);
+});
+
+/** A push store wired to the mock Apple with a real client. */
+async function storeWithApple(t: test.TestContext, reply?: (seen: Seen) => Reply, extra: { maskText?: (text: string) => string; now?: () => Date } = {}) {
+  const apple = await mockApple(reply);
+  t.after(() => apple.close());
+  const client = createApnsClient(config, { hosts: apple.hosts, connectOptions: apple.connectOptions });
+  t.after(() => client.close());
+  const file = path.join(await tempDir(), "push.json");
+  const webSent: string[] = [];
+  const store = createPushStore({
+    file,
+    sender: async (_subscription, payload) => { webSent.push(payload); },
+    apns: { bundleId: BUNDLE, send: client.send },
+    ...extra,
+  });
+  return { apple, store, file, webSent };
+}
+
+test("a push fans out to Web Push and every iPhone, masked, and a test reaches only the iPhone that asked", async (t) => {
+  const { apple, store, webSent } = await storeWithApple(t, undefined, { maskText: (text) => text.replaceAll("sk-secret", "[redacted]") });
+  await store.subscribe({ endpoint: "https://push.example/sub/1", keys: { p256dh: "p256dh-value-1234567890", auth: "auth-value-1234" } });
+  assert.deepEqual(await store.registerApns({ token: TOKEN_A, environment: "production", bundleId: BUNDLE }), { ok: true, devices: 1 });
+  // Uppercase hex from an older client is the same token.
+  assert.deepEqual(await store.registerApns({ token: TOKEN_B.toUpperCase(), environment: "sandbox" }), { ok: true, devices: 2 });
+  assert.equal(await store.apnsDevices(), 2);
+
+  const result = await store.send({ title: "Ada sk-secret", body: "key sk-secret", tag: "ada", url: "/?bot=ada", bot: "ada", kind: "finished" });
+  assert.deepEqual(result, { sent: 3, removed: 0, watching: 0 });
+  assert.equal(webSent.length, 1);
+  assert.deepEqual(apple.seen.map((entry) => entry.host).sort(), ["production", "sandbox"]);
+  for (const { body } of apple.seen) {
+    assert.deepEqual(body.aps.alert, { title: "Ada [redacted]", body: "key [redacted]" });
+    assert.equal(body.kind, "finished");
+  }
+  assert.doesNotMatch(webSent[0]!, /sk-secret/u);
+
+  apple.seen.length = 0;
+  const test = await store.send({ title: "Threebot", body: "Test", tag: "test:notification", url: "/" }, { apnsToken: TOKEN_B });
+  assert.equal(test.sent, 1);
+  assert.equal(webSent.length, 1, "a test for an iPhone sends no Web Push");
+  assert.deepEqual(apple.seen.map((entry) => entry.headers[":path"]), [`/3/device/${TOKEN_B}`]);
+  apple.seen.length = 0;
+  await store.send({ title: "Threebot", body: "Test", tag: "test:notification", url: "/" }, { endpoint: "https://push.example/sub/1" });
+  assert.equal(apple.seen.length, 0, "a browser test sends nothing to iPhones");
+});
+
+test("Apple's 410 Unregistered and 400 BadDeviceToken forget the token; other refusals keep it", async (t) => {
+  const answers: Record<string, Reply> = {
+    [TOKEN_A]: { status: 410, reason: "Unregistered" },
+    [TOKEN_B]: { status: 400, reason: "BadDeviceToken" },
+    [TOKEN_C]: { status: 429, reason: "TooManyRequests" },
+  };
+  const { store, file } = await storeWithApple(t, (seen) => answers[String(seen.headers[":path"]).split("/").pop()!]!);
+  for (const token of [TOKEN_A, TOKEN_B, TOKEN_C]) await store.registerApns({ token, environment: "production" });
+  const result = await store.send({ title: "Ada", body: "Done", tag: "ada", url: "/", bot: "ada" });
+  // The first reason wins; a pruned token's reason counts, so a test can say why nothing arrived.
+  assert.deepEqual(result, { sent: 0, removed: 2, watching: 0, error: "Unregistered" });
+  assert.equal(await store.hasApns(TOKEN_A), false);
+  assert.equal(await store.hasApns(TOKEN_B), false);
+  assert.equal(await store.hasApns(TOKEN_C), true);
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  assert.deepEqual(saved.apns.map((device: { token: string }) => device.token), [TOKEN_C]);
+});
+
+test("an iPhone that reports a Bot on screen is not sent that Bot's push until the claim lapses", async (t) => {
+  let now = Date.parse("2026-12-01T00:00:00Z");
+  const { apple, store } = await storeWithApple(t, undefined, { now: () => new Date(now) });
+  await store.registerApns({ token: TOKEN_A, environment: "production" });
+  await store.registerApns({ token: TOKEN_B, environment: "production" });
+  assert.deepEqual(await store.apnsPresence(TOKEN_A, "ada"), { ok: true, watching: true });
+  assert.equal((await store.apnsPresence(TOKEN_A, "bad bot!")).ok, false);
+  assert.deepEqual(await store.apnsPresence(TOKEN_C, "ada"), { ok: true, watching: false }, "an unknown token claims nothing");
+
+  const first = await store.send({ title: "Ada", body: "Done", tag: "ada", url: "/", bot: "ada" });
+  assert.deepEqual(first, { sent: 1, removed: 0, watching: 1 });
+  assert.deepEqual(apple.seen.map((entry) => entry.headers[":path"]), [`/3/device/${TOKEN_B}`]);
+  // Another Bot still arrives; a resolution is never held back.
+  assert.equal((await store.send({ title: "Bob", body: "Done", tag: "bob", url: "/", bot: "bob" })).sent, 2);
+  assert.equal((await store.send({ title: "Ada", body: "Answered", tag: "waiting:ada:t", url: "/", bot: "ada", kind: "resolved" })).sent, 2);
+
+  now += 31_000;
+  assert.equal((await store.send({ title: "Ada", body: "Done", tag: "ada", url: "/", bot: "ada" })).sent, 2, "the claim lapsed");
+  await store.apnsPresence(TOKEN_A, "ada");
+  await store.apnsPresence(TOKEN_A, null);
+  assert.equal((await store.send({ title: "Ada", body: "Done", tag: "ada", url: "/", bot: "ada" })).sent, 2, "looking away clears it");
+});
+
+test("without APNs configured, registration is refused and saved iPhones are kept but not sent to", async () => {
+  const file = path.join(await tempDir(), "push.json");
+  const store = createPushStore({ file, sender: async () => {} });
+  assert.equal(store.apnsConfigured(), false);
+  const refused = await store.registerApns({ token: TOKEN_A, environment: "production" });
+  assert.equal(refused.ok, false);
+  assert.equal("unconfigured" in refused && refused.unconfigured, true);
+  await store.publicKey();
+  assert.equal("apns" in JSON.parse(await readFile(file, "utf8")), false, "a Web Push-only gateway writes what it always wrote");
+
+  // A gateway that had APNs and restarted without its key forgets no iPhone.
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  await writeFile(file, JSON.stringify({ ...saved, apns: [{ token: TOKEN_A, environment: "sandbox", createdAt: "2026-12-01T00:00:00.000Z" }, { token: "nope", environment: "sandbox" }] }));
+  let calls = 0;
+  const restarted = createPushStore({ file, sender: async () => {} });
+  assert.equal(await restarted.apnsDevices(), 1);
+  assert.deepEqual(await restarted.send({ title: "A", body: "B", tag: "a", url: "/" }), { sent: 0, removed: 0, watching: 0 });
+  const configured = createPushStore({ file, sender: async () => {}, apns: { bundleId: BUNDLE, send: async () => { calls += 1; return { status: 200 }; } } });
+  assert.equal(await configured.hasApns(TOKEN_A), true);
+  assert.equal((await configured.send({ title: "A", body: "B", tag: "a", url: "/" })).sent, 1);
+  assert.equal(calls, 1);
+});
+
+test("registration checks the token, environment and app, and keeps the device cap", async () => {
+  const file = path.join(await tempDir(), "push.json");
+  const store = createPushStore({ file, sender: async () => {}, apns: { bundleId: BUNDLE, send: async () => ({ status: 200 }) } });
+  assert.equal((await store.registerApns({ token: "xyz", environment: "production" })).ok, false);
+  assert.equal((await store.registerApns({ token: TOKEN_A, environment: "development" })).ok, false);
+  const wrongApp = await store.registerApns({ token: TOKEN_A, environment: "production", bundleId: "com.example.other" });
+  assert.equal(wrongApp.ok, false);
+  assert.match(!wrongApp.ok ? wrongApp.message : "", /dev\.threebot\.mobile/u);
+  for (let i = 0; i < 20; i += 1) assert.equal((await store.registerApns({ token: i.toString(16).padStart(64, "0"), environment: "production" })).ok, true);
+  assert.equal((await store.registerApns({ token: TOKEN_A, environment: "production" })).ok, false, "the 21st iPhone is refused");
+  assert.equal((await store.registerApns({ token: "0".repeat(64), environment: "sandbox" })).ok, true, "re-registering a known token is not a new device");
+  assert.deepEqual(await store.unregisterApns("0".repeat(64)), { ok: true, devices: 19 });
+});
+
+/** The push routes on a real HTTP server, with the gateway's own body and response helpers. */
+async function routesServer(t: test.TestContext, store: ReturnType<typeof createPushStore>) {
+  const routes = createPushRoutes({ pushStore: store, sendBotImage: async () => {}, send, readBody, requireJson });
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      if (!(await routes.handle(req, res, url))) send(res, 404, { error: "not found" });
+    } catch (error) {
+      send(res, (error as { status?: number }).status ?? 500, { error: (error as Error).message });
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = async (route: string, body: unknown, type = "application/json") => {
+    const response = await fetch(base + route, { method: "POST", headers: { "content-type": type }, body: JSON.stringify(body) });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+  const get = async (route: string) => (await fetch(base + route)).json() as Promise<Record<string, unknown>>;
+  return { post, get };
+}
+
+test("the /api/push/apns routes register, report, test, track presence and unregister", async (t) => {
+  const { apple, store } = await storeWithApple(t);
+  const { post, get } = await routesServer(t, store);
+
+  assert.deepEqual(await get("/api/push"), { publicKey: await store.publicKey(), devices: 0, apnsConfigured: true, apnsDevices: 0 });
+  assert.equal((await post("/api/push/apns/register", { token: TOKEN_A, environment: "production" }, "text/plain")).status, 415);
+  assert.equal((await post("/api/push/apns/register", { token: "nope", environment: "production" })).status, 400);
+  assert.deepEqual(await post("/api/push/apns/register", { token: TOKEN_A, environment: "sandbox", bundleId: BUNDLE }), { status: 200, body: { ok: true, devices: 1 } });
+  assert.equal((await get(`/api/push?apnsToken=${TOKEN_A.toUpperCase()}`)).apnsRegistered, true);
+  assert.equal((await get(`/api/push?apnsToken=${TOKEN_B}`)).apnsRegistered, false);
+  assert.equal((await get("/api/push")).apnsDevices, 1);
+
+  assert.equal((await post("/api/push/apns/test", { token: TOKEN_B })).status, 400, "an unregistered token gets no test");
+  const sent = await post("/api/push/apns/test", { token: TOKEN_A });
+  assert.deepEqual(sent, { status: 200, body: { sent: 1, removed: 0, watching: 0 } });
+  assert.equal(apple.seen.at(-1)!.host, "sandbox");
+  assert.equal(apple.seen.at(-1)!.body.tag, "test:notification");
+
+  assert.deepEqual(await post("/api/push/apns/presence", { token: TOKEN_A, bot: "ada" }), { status: 200, body: { ok: true, watching: true } });
+  assert.equal((await post("/api/push/apns/presence", { token: TOKEN_A, bot: "../etc" })).status, 400);
+
+  assert.deepEqual(await post("/api/push/apns/unregister", { token: TOKEN_A }), { status: 200, body: { ok: true, devices: 0 } });
+  assert.equal((await get(`/api/push?apnsToken=${TOKEN_A}`)).apnsRegistered, false);
+});
+
+test("a gateway without APNs answers 409 to registration, so the app offers the web app instead", async (t) => {
+  const store = createPushStore({ file: path.join(await tempDir(), "push.json"), sender: async () => {} });
+  const { post, get } = await routesServer(t, store);
+  assert.equal((await get("/api/push")).apnsConfigured, false);
+  const refused = await post("/api/push/apns/register", { token: TOKEN_A, environment: "production" });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.apnsConfigured, false);
+});

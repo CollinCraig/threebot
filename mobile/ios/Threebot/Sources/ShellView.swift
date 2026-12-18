@@ -38,9 +38,12 @@ struct ShellView: View {
             Button("OK", role: .cancel) {}
         }
         // Back from turning on Wi-Fi or Tailscale: try the page again rather than wait for a tap.
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active && web.failure != nil { web.retry() }
+            PushController.shared.sceneActive(phase == .active)
         }
+        // The web app changes its address in place when another Bot, thread or room opens.
+        .onChange(of: web.pageURL) { PushController.shared.pageChanged() }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
     }
