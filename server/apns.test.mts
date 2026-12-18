@@ -48,9 +48,14 @@ async function mockApple(reply: (seen: Seen) => Reply = () => ({ status: 200 }))
   const tls = made.status === 0 ? { key: await readFile(keyFile), cert: await readFile(certFile) } : null;
   const seen: Seen[] = [];
   const servers: http2.Http2Server[] = [];
+  const sessions = new Set<http2.ServerHttp2Session>();
   const hosts = {} as Record<ApnsEnvironment, string>;
   for (const host of ["production", "sandbox"] as const) {
     const server = tls ? http2.createSecureServer(tls) : http2.createServer();
+    server.on("session", (session: http2.ServerHttp2Session) => {
+      sessions.add(session);
+      session.on("close", () => sessions.delete(session));
+    });
     server.on("stream", (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders) => {
       const chunks: Buffer[] = [];
       stream.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -71,7 +76,10 @@ async function mockApple(reply: (seen: Seen) => Reply = () => ({ status: 200 }))
     hosts,
     tls: !!tls,
     connectOptions: tls ? { ca: tls.cert } : {},
-    close: () => Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve)))),
+    close: () => {
+      for (const session of sessions) session.destroy();
+      return Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+    },
   };
 }
 
@@ -258,9 +266,11 @@ test("originHash rides on every alert and resolution, through compaction, and is
 
 test("the client picks the host by environment and sends Apple's headers", async (t) => {
   const apple = await mockApple();
-  t.after(() => apple.close());
   const client = createApnsClient(config, { hosts: apple.hosts, connectOptions: apple.connectOptions });
-  t.after(() => client.close());
+  t.after(async () => {
+    client.close();
+    await apple.close();
+  });
   const request = apnsRequest({ title: "Ada", body: "Done", tag: "ada", url: "/?bot=ada", bot: "ada" });
 
   assert.deepEqual(await client.send({ token: TOKEN_A, environment: "production" }, request), { status: 200, apnsId: "id-1" });
@@ -285,10 +295,12 @@ test("the client picks the host by environment and sends Apple's headers", async
 test("an expired provider token is signed again and the push retried once", async (t) => {
   let calls = 0;
   const apple = await mockApple(() => (++calls === 1 ? { status: 403, reason: "ExpiredProviderToken" } : { status: 200 }));
-  t.after(() => apple.close());
   let now = Date.parse("2026-12-01T00:00:00Z");
   const client = createApnsClient(config, { hosts: apple.hosts, connectOptions: apple.connectOptions, now: () => (now += 1_000) });
-  t.after(() => client.close());
+  t.after(async () => {
+    client.close();
+    await apple.close();
+  });
   const result = await client.send({ token: TOKEN_A, environment: "production" }, apnsRequest({ title: "A", body: "B", tag: "a", url: "/" }));
   assert.equal(result.status, 200);
   assert.equal(apple.seen.length, 2);
@@ -305,10 +317,12 @@ test("pushes refused together as expired share one new provider token", async (t
     first ??= jwt;
     return jwt === first ? { status: 403, reason: "ExpiredProviderToken" } : { status: 200 };
   });
-  t.after(() => apple.close());
   let now = Date.parse("2026-12-01T00:00:00Z");
   const client = createApnsClient(config, { hosts: apple.hosts, connectOptions: apple.connectOptions, now: () => (now += 1_000) });
-  t.after(() => client.close());
+  t.after(async () => {
+    client.close();
+    await apple.close();
+  });
   const request = apnsRequest({ title: "A", body: "B", tag: "a", url: "/" });
   const results = await Promise.all([TOKEN_A, TOKEN_B, TOKEN_C].map((token) => client.send({ token, environment: "production" }, request)));
   assert.deepEqual(results.map((result) => result.status), [200, 200, 200]);
@@ -318,9 +332,14 @@ test("pushes refused together as expired share one new provider token", async (t
 test("a connection that stops answering is dropped, and the next push opens a new one", async (t) => {
   let stall = true;
   const streams: http2.ServerHttp2Stream[] = [];
+  const sessions = new Set<http2.ServerHttp2Session>();
   const server = http2.createServer();
   let connections = 0;
-  server.on("session", () => { connections += 1; });
+  server.on("session", (session: http2.ServerHttp2Session) => {
+    connections += 1;
+    sessions.add(session);
+    session.on("close", () => sessions.delete(session));
+  });
   server.on("stream", (stream: http2.ServerHttp2Stream) => {
     streams.push(stream);
     stream.on("error", () => {});
@@ -329,10 +348,13 @@ test("a connection that stops answering is dropped, and the next push opens a ne
     stream.on("end", () => { stream.respond({ ":status": 200 }); stream.end(); });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const client = createApnsClient(config, { hosts: { production: origin, sandbox: origin }, timeoutMs: 200 });
-  t.after(() => client.close());
+  t.after(async () => {
+    client.close();
+    for (const session of sessions) session.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  });
   const request = apnsRequest({ title: "A", body: "B", tag: "a", url: "/" });
   await assert.rejects(client.send({ token: TOKEN_A, environment: "production" }, request), /did not answer/u);
   stall = false;
@@ -362,9 +384,11 @@ test("a stalled Web Push service does not hold back the iPhones", async () => {
 /** A push store wired to the mock Apple with a real client. */
 async function storeWithApple(t: test.TestContext, reply?: (seen: Seen) => Reply, extra: { maskText?: (text: string) => string; now?: () => Date } = {}) {
   const apple = await mockApple(reply);
-  t.after(() => apple.close());
   const client = createApnsClient(config, { hosts: apple.hosts, connectOptions: apple.connectOptions });
-  t.after(() => client.close());
+  t.after(async () => {
+    client.close();
+    await apple.close();
+  });
   const file = path.join(await tempDir(), "push.json");
   const webSent: string[] = [];
   const store = createPushStore({
@@ -541,7 +565,10 @@ async function routesServer(t: test.TestContext, store: ReturnType<typeof create
     }
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((resolve) => server.close(resolve));
+  });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const post = async (route: string, body: unknown, type = "application/json") => {
     const response = await fetch(base + route, { method: "POST", headers: { "content-type": type }, body: JSON.stringify(body) });
