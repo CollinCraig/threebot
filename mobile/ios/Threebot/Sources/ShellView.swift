@@ -18,7 +18,8 @@ struct ShellView: View {
             WebViewHost(webView: web.webView)
                 .ignoresSafeArea()
             if let failure = web.failure {
-                FailureView(origin: web.origin, message: failure, retry: web.retry, changeServer: model.changeServer)
+                FailureView(origin: web.origin, message: failure, retry: web.retry, changeServer: model.changeServer,
+                            changeServerDisabled: model.isSigningOut)
             } else if !keyboardVisible {
                 PanelHandle { showingPanel = true }
             }
@@ -83,6 +84,8 @@ struct FailureView: View {
     let message: String
     let retry: () -> Void
     let changeServer: () -> Void
+    /// Sign Out is still running: the server can't change until it finishes.
+    var changeServerDisabled = false
 
     var body: some View {
         VStack(spacing: 16) {
@@ -92,7 +95,7 @@ struct FailureView: View {
                 Text("\(message)\n\nThreebot must be running and reachable at \(origin.displayName).")
             } actions: {
                 Button("Try Again", action: retry).buttonStyle(.borderedProminent)
-                Button("Change Server", action: changeServer)
+                Button("Change Server", action: changeServer).disabled(changeServerDisabled)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

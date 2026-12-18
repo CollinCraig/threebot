@@ -27,7 +27,11 @@ final class PushController {
     /// Something changed while a pass ran (a token arrived, a page loaded): run once more after it.
     @ObservationIgnored private var syncAgain = false
     /// Gateways being left (Change Server, Forget, Sign Out): no pass registers with them meanwhile.
-    @ObservationIgnored private var leaving: Set<ObjectIdentifier> = []
+    /// Counted, so one leave finishing never lifts the guard of another still running.
+    @ObservationIgnored private var leaving: [ObjectIdentifier: Int] = [:]
+    /// Gateways being signed out of, from before they are told to stop until their data is gone:
+    /// nothing turns notifications back on or registers with them meanwhile. Counted like `leaving`.
+    @ObservationIgnored private var signingOut: [ObjectIdentifier: Int] = [:]
     /// A tapped notification that arrived before the web view existed (a cold launch).
     @ObservationIgnored private var pendingOpen: PushNotice?
     @ObservationIgnored private var presenceTask: Task<Void, Never>?
@@ -128,6 +132,8 @@ final class PushController {
     /// Settings › Turn On Notifications: iOS's one-time prompt, then a token. Also lifts the pause
     /// a sign-out left on this gateway.
     func enable() async {
+        // Signing out of this gateway: lifting its pause now would undo that.
+        if let web, isSigningOut(web) { return }
         if let web, status.paused {
             pauses.resume(web.origin)
             status.paused = false
@@ -142,7 +148,7 @@ final class PushController {
     }
 
     func sendTest() async {
-        guard let token = status.token, let client, let web else { return }
+        guard let token = status.token, let client, let web, !isSigningOut(web) else { return }
         isTesting = true
         defer { isTesting = false }
         do {
@@ -170,8 +176,8 @@ final class PushController {
         // registers; it gets 20 seconds, then it is cancelled and no longer waited on, so leaving a
         // gateway that stopped answering can't hang.
         let id = ObjectIdentifier(web)
-        leaving.insert(id)
-        defer { leaving.remove(id) }
+        Self.enterGuard(id, &leaving)
+        defer { Self.exitGuard(id, &leaving) }
         await finishSync(within: .seconds(20))
         // A gateway that can't send to the app and never took a token from it holds nothing here.
         if self.web === web && status.canSkipUnregister(recordedToken: registrations.token(for: web.origin)) { return }
@@ -202,6 +208,16 @@ final class PushController {
         var errorDescription: String? {
             "This iPhone doesn’t have its notification token yet, so the server couldn’t be told to stop. Try again in a moment."
         }
+    }
+
+    /// Sign Out of this gateway starts. Pair each call with `endSignOut(for:)`.
+    func beginSignOut(for web: WebController) {
+        Self.enterGuard(ObjectIdentifier(web), &signingOut)
+    }
+
+    /// Sign Out of this gateway finished or stopped.
+    func endSignOut(for web: WebController) {
+        Self.exitGuard(ObjectIdentifier(web), &signingOut)
     }
 
     /// The sign-out was called off: register with this gateway as before.
@@ -260,7 +276,17 @@ final class PushController {
         if let target = NotificationLink.target(for: userInfo, on: web.origin) { web.load(target) }
     }
 
-    private func isLeaving(_ web: WebController) -> Bool { leaving.contains(ObjectIdentifier(web)) }
+    private func isLeaving(_ web: WebController) -> Bool { leaving[ObjectIdentifier(web)] != nil }
+    private func isSigningOut(_ web: WebController) -> Bool { signingOut[ObjectIdentifier(web)] != nil }
+
+    private static func enterGuard(_ id: ObjectIdentifier, _ counts: inout [ObjectIdentifier: Int]) {
+        counts[id, default: 0] += 1
+    }
+
+    private static func exitGuard(_ id: ObjectIdentifier, _ counts: inout [ObjectIdentifier: Int]) {
+        guard let count = counts[id] else { return }
+        if count > 1 { counts[id] = count - 1 } else { counts.removeValue(forKey: id) }
+    }
 
     private func tokensToUnregister(from web: WebController) -> [String] {
         let stored = registrations.token(for: web.origin)
@@ -316,8 +342,8 @@ final class PushController {
 
     /// Starts a check-and-register pass, or asks the running one to go round once more.
     private func requestSync() {
-        // Leaving this gateway: registering with it now would undo that.
-        if let web, isLeaving(web) { return }
+        // Leaving or signing out of this gateway: registering with it now would undo that.
+        if let web, isLeaving(web) || isSigningOut(web) { return }
         guard syncTask == nil else { syncAgain = true; return }
         syncGeneration &+= 1
         let generation = syncGeneration
@@ -345,13 +371,17 @@ final class PushController {
             let supportCookies = await web.cookieHeader(for: "/api/push")
             guard self.client === client, self.web === web, !Task.isCancelled, !isLeaving(web) else { return }
             let support = try await client.pushSupport(token: token, originHash: originHash, cookieHeader: supportCookies)
-            guard self.client === client, self.web === web, !Task.isCancelled, !isLeaving(web) else { return }
+            // What the gateway supports is recorded even when leaving started meanwhile: leaving a
+            // legacy gateway then knows it is one, instead of warning that notifications may continue.
+            guard self.client === client, self.web === web, !Task.isCancelled else { return }
             status.gateway = support.apnsConfigured ? .supported : (support.apnsKnown ? .unsupported : .legacy)
             status.registered = support.apnsRegistered && token != nil && token == status.token
             // The gateway holds this token: keep it, so leaving can name it even before iOS hands
             // the token over again on a later launch.
             if status.registered, let token, registrations.token(for: web.origin) != token { registrations.remember(token, for: web.origin) }
             status.failure = nil
+            // Leaving or signing out: never ask for permission or register again.
+            guard !isLeaving(web), !isSigningOut(web) else { return }
             if status.shouldAskPermission {
                 // enable() asks iOS once and requests a token; the token's arrival runs another pass.
                 await enable()
@@ -361,7 +391,7 @@ final class PushController {
             let registerCookies = await web.cookieHeader(for: "/api/push/apns/register")
             // Recheck cancellation, client/web identity, token and leaving state right before the
             // network call so leaving started during the async cookie lookup cannot race past.
-            guard self.client === client, self.web === web, !Task.isCancelled, !isLeaving(web),
+            guard self.client === client, self.web === web, !Task.isCancelled, !isLeaving(web), !isSigningOut(web),
                   status.needsRegistration, let token = status.token else { return }
             let result = try await client.registerPush(token: token, environment: environment, bundleId: Bundle.main.bundleIdentifier,
                                                        originHash: originHash, cookieHeader: registerCookies)

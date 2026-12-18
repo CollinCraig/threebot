@@ -32,6 +32,9 @@ final class AppModel {
     }
     private(set) var saved: [GatewayOrigin] = []
     var isChangingServer = false
+    /// True while Sign Out waits on the gateway and removes its data: changing, connecting to or
+    /// forgetting a server does nothing meanwhile, and the controls for them are disabled.
+    private(set) var isSigningOut = false
 
     init() {
         if let origin = store.load() {
@@ -51,6 +54,7 @@ final class AppModel {
     /// unless `anyway`, and the reason is returned, since its cookies are what a later attempt needs.
     /// Cancelling the calling task (Cancel in Change Server) while that runs changes nothing either.
     func connect(_ origin: GatewayOrigin, anyway: Bool = false) async -> String? {
+        guard !isSigningOut else { return nil }
         if let web, web.origin == origin {
             store.save(origin)
             saved = store.saved
@@ -76,6 +80,7 @@ final class AppModel {
     /// Forgets a saved gateway. Forgetting the open one first tells it to stop sending here, with
     /// the same rule as `connect`.
     func forget(_ item: GatewayOrigin, anyway: Bool = false) async -> String? {
+        guard !isSigningOut else { return nil }
         if let old = web, old.origin == item {
             switch await leave(old, anyway: anyway) {
             case .failed(let problem): return problem
@@ -126,7 +131,12 @@ final class AppModel {
     /// to stop, nothing is removed unless `anyway`, and the reason is returned: its cookies are what a
     /// later attempt needs.
     func signOut(anyway: Bool = false) async -> String? {
-        guard let web else { return nil }
+        guard let web, !isSigningOut else { return nil }
+        isSigningOut = true
+        defer { isSigningOut = false }
+        // Until the gateway's data is gone, nothing turns its notifications back on or registers.
+        PushController.shared.beginSignOut(for: web)
+        defer { PushController.shared.endSignOut(for: web) }
         do {
             try await PushController.shared.unregister(from: web, pause: true)
         } catch {
@@ -135,15 +145,27 @@ final class AppModel {
                 return (error as? GatewayClient.Failure)?.message ?? error.localizedDescription
             }
         }
-        // As when leaving a gateway: no private preview or Bot face stays on the device once signed out.
-        web.bots.clearAvatarCache()
-        PushController.shared.removeDeliveredNotifications()
+        // Each wait could have outlasted this gateway: never wipe what belongs to the next one.
+        guard self.web === web else { return nil }
+        // No Bot list or avatar fetched with the outgoing cookies may be cached once they are gone.
+        web.bots.beginSignOut()
+        defer { web.bots.endSignOut() }
         await web.removeGatewayData()
+        guard self.web === web else { return nil }
+        // As when leaving a gateway: no private preview or Bot face stays on the device once signed out.
+        // The Bot list goes too, so the page loading after sign-in fetches it again.
+        web.bots.clearAvatarCache()
+        web.bots.clearDirectory()
+        PushController.shared.removeDeliveredNotifications()
+        web.bots.endSignOut()
         web.reload()
         return nil
     }
 
-    func changeServer() { isChangingServer = true }
+    func changeServer() {
+        guard !isSigningOut else { return }
+        isChangingServer = true
+    }
     func cancelChangingServer() { isChangingServer = false }
 
     /// `threebot://open?bot=<slug>`: opens that Bot on the gateway already set up, nothing else.

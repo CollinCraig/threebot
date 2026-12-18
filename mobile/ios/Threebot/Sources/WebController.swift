@@ -115,7 +115,6 @@ final class WebController: NSObject {
     /// Cloudflare Access's) and the site's storage, where the web app keeps its offline copy of
     /// conversations (what the page's own sign-out clears with forgetDeviceCopy).
     func removeGatewayData() async {
-        bots.clearAvatarCache()
         for cookie in await cookieStore.allCookies() where GatewayCookies.belongs(cookie, to: origin.url) {
             await cookieStore.deleteCookie(cookie)
         }

@@ -141,7 +141,8 @@ public enum NotificationLink {
     /// not remove a newer request in the same conversation (same tag, sent after it). Both carry the
     /// gateway's `sentAt`, so they are compared on one clock however far the phone's is off; only a
     /// notice genuinely missing `sentAt` (from an older gateway) falls back to when this phone
-    /// received it. A malformed `sentAt` on either payload never removes a notice.
+    /// received it. A resolution without `sentAt` removes only a notice without one too. A malformed
+    /// `sentAt` on either payload never removes a notice.
     public static func resolution(_ resolution: [AnyHashable: Any], removes delivered: [AnyHashable: Any], deliveredAt: Date) -> Bool {
         guard isResolution(resolution), let tag = tag(in: resolution), self.tag(in: delivered) == tag else { return false }
         guard originHash(in: resolution) == originHash(in: delivered) else { return false }
@@ -151,7 +152,10 @@ public enum NotificationLink {
         case .malformed:
             return false
         case .absent:
-            return true
+            // An older gateway's unstamped resolution only takes back an unstamped notice: a stamped
+            // one came from a newer gateway, which stamps its resolutions too.
+            if case .absent = deliveredStamp { return true }
+            return false
         case .valid(let resolutionSentAt):
             switch deliveredStamp {
             case .malformed:

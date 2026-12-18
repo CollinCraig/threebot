@@ -118,6 +118,16 @@ final class PushNotificationsTests: XCTestCase {
         XCTAssertNil(NotificationLink.sentAt(in: ["sentAt": "soon"]))
     }
 
+    func testAnUnstampedResolutionRemovesOnlyAnUnstampedNotice() {
+        let own = "0123456789abcdef"
+        let unstampedResolution: [AnyHashable: Any] = ["kind": "resolved", "tag": "waiting:ada:t", "originHash": own]
+        let unstampedNotice: [AnyHashable: Any] = ["kind": "waiting", "tag": "waiting:ada:t", "originHash": own]
+        let stampedNotice: [AnyHashable: Any] = ["kind": "waiting", "tag": "waiting:ada:t", "originHash": own, "sentAt": NSNumber(value: 1_800_000_000_000.0)]
+        XCTAssertTrue(NotificationLink.resolution(unstampedResolution, removes: unstampedNotice, deliveredAt: .distantPast), "an older gateway's notice")
+        XCTAssertFalse(NotificationLink.resolution(unstampedResolution, removes: stampedNotice, deliveredAt: .distantPast), "a stamped notice needs a stamped resolution")
+        XCTAssertFalse(NotificationLink.resolution(PushNotice(userInfo: unstampedResolution).userInfo, removes: PushNotice(userInfo: stampedNotice).userInfo, deliveredAt: .distantPast))
+    }
+
     func testAResolutionComparesTheGatewaysClocksNotThePhones() {
         // The gateway's clock: the notice went out at T, the resolution at T + 2 s, a newer notice at T + 4 s.
         let t = 1_800_000_000_000.0

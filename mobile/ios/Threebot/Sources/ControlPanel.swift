@@ -7,6 +7,7 @@ import UIKit
 struct ControlPanel: View {
     let web: WebController
     let bots: BotSwitcher
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
 
@@ -33,12 +34,14 @@ struct ControlPanel: View {
                     NavigationLink { SettingsView(web: web, closePanel: { dismiss() }) } label: { Image(systemName: "gearshape") }
                         .accessibilityLabel("Settings")
                 }
-                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } }
+                // Sign Out closes the panel itself once it finishes.
+                ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() }.disabled(model.isSigningOut) }
             }
             .task { await bots.refresh() }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(model.isSigningOut)
     }
 
     @ViewBuilder private var botRows: some View {
@@ -65,6 +68,7 @@ struct ControlPanel: View {
                 } label: {
                     BotRow(bot: bot, avatar: bots.avatars[bot.slug], isCurrent: bot.slug == web.currentBot)
                 }
+                .disabled(model.isSigningOut)
                 .task { await bots.loadAvatar(for: bot.slug) }
                 .contextMenu {
                     if let link = BotLink.url(for: bot.slug, on: web.origin) {
@@ -155,11 +159,16 @@ struct SettingsView: View {
                     web.reload()
                     closePanel()
                 }
+                .disabled(model.isSigningOut)
                 Button("Change Server…") { model.changeServer() }
+                    .disabled(model.isSigningOut)
             }
+            // Turning notifications on or sending a test would undo or race the sign-out.
             NotificationsSection(web: web, push: PushController.shared)
+                .disabled(model.isSigningOut)
             Section {
                 Button("Sign Out", role: .destructive) { confirmingSignOut = true }
+                    .disabled(model.isSigningOut)
             } footer: {
                 Text("Signs this app out of \(web.origin.displayName) and stops its notifications on this iPhone.")
             }

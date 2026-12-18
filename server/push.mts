@@ -492,14 +492,18 @@ export function createPushStore({
       return { ok: false, message: tr(await resolveLocale(), outcome.key, outcome.vars), ...(outcome.unconfigured ? { unconfigured: true as const } : {}) };
     },
 
-    async unregisterApns(token: unknown): Promise<{ ok: true; devices: number }> {
+    /**
+     * The iPhone app stops getting this gateway's pushes. A malformed or missing token is refused
+     * before anything is written; a valid token this gateway doesn't hold is already gone, so that
+     * succeeds too.
+     */
+    async unregisterApns(token: unknown): Promise<{ ok: true; devices: number } | { ok: false; message: string }> {
+      const lower = typeof token === "string" ? token.toLowerCase() : token;
+      if (!validApnsToken(lower)) return { ok: false, message: tr(await resolveLocale(), "gateway.error.apnsInvalidToken") };
       return apnsMutation(async () => {
         const current = await load();
-        if (typeof token === "string") {
-          const lower = token.toLowerCase();
-          current.apns = (current.apns ?? []).filter((device) => device.token !== lower);
-          watching.delete(apnsKey(lower));
-        }
+        current.apns = (current.apns ?? []).filter((device) => device.token !== lower);
+        watching.delete(apnsKey(lower));
         await save();
         return { ok: true as const, devices: current.apns?.length ?? 0 };
       });
@@ -507,10 +511,11 @@ export function createPushStore({
 
     /** The iPhone app's presence report: the same rule as a browser's, keyed by its device token. */
     async apnsPresence(token: unknown, bot: unknown, room: unknown = null, thread: unknown = null): Promise<{ ok: true; watching: boolean } | { ok: false; message: string }> {
+      const lower = typeof token === "string" ? token.toLowerCase() : token;
+      if (!validApnsToken(lower)) return { ok: false, message: tr(await resolveLocale(), "gateway.error.apnsInvalidToken") };
       const view = viewKey(bot, room, thread);
       if (view === undefined) return { ok: false, message: tr(await resolveLocale(), "gateway.error.pushInvalidPresence") };
-      const lower = typeof token === "string" ? token.toLowerCase() : token;
-      if (!validApnsToken(lower) || !(await load()).apns?.some((device) => device.token === lower)) return { ok: true, watching: false };
+      if (!(await load()).apns?.some((device) => device.token === lower)) return { ok: true, watching: false };
       if (!view) {
         watching.delete(apnsKey(lower));
         return { ok: true, watching: false };

@@ -189,9 +189,12 @@ How the app takes part:
 5. **Change Server…** calls `POST /api/push/apns/unregister` on the old gateway (a registration in
    flight is stopped before it registers, and cancelled after 20 seconds) and clears its delivered
    notices. Cancelling Change Server meanwhile keeps the old gateway, and the app registers with it
-   again. **Sign Out** unregisters first, with that gateway's cookies, then clears the cached Bot
-   avatars and delivered notices, removes its cookies and site storage (the web app's offline copy)
-   and reloads. If the gateway can't be reached, Sign Out says so and asks before going ahead. A
+   again. **Sign Out** runs in this order: it unregisters with that gateway's cookies, pauses Bot
+   list and avatar refreshes (results of fetches already in flight are dropped, not cached),
+   removes its cookies and site storage (the web app's offline copy), clears the cached Bot avatars,
+   the Bot list and delivered notices, then lets refreshes run again and reloads. Until it finishes,
+   Change Server, Turn On Notifications and Send Test Notification are disabled and the panel stays
+   open. If the gateway can't be reached, Sign Out says so and asks before going ahead. A
    gateway from before native push (no `apnsConfigured`, `404` from unregister) never held this
    iPhone, so leaving it goes ahead without that warning.
    After a sign-out the app doesn't register with that gateway again until Settings › Turn On

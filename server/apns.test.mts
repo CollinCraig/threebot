@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { generateKeyPairSync, verify, type KeyObject } from "node:crypto";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import http2 from "node:http2";
 import { tmpdir } from "node:os";
@@ -366,6 +366,90 @@ test("a connection that stops answering is dropped, and the next push opens a ne
   assert.equal(connections, 2);
 });
 
+/** A cleartext HTTP/2 stand-in whose streams the test answers, stalls or resets itself. */
+async function scriptedApple(onStream: (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders) => void) {
+  const sessions = new Set<http2.ServerHttp2Session>();
+  const server = http2.createServer();
+  let connections = 0;
+  server.on("session", (session: http2.ServerHttp2Session) => {
+    connections += 1;
+    sessions.add(session);
+    session.on("close", () => sessions.delete(session));
+  });
+  server.on("stream", (stream: http2.ServerHttp2Stream, headers: http2.IncomingHttpHeaders) => {
+    stream.on("error", () => {});
+    stream.resume();
+    onStream(stream, headers);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return {
+    origin,
+    sessions,
+    connections: () => connections,
+    close: async () => {
+      for (const session of sessions) session.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+test("a push that times out cancels only its own stream: another on the same connection is still answered", async (t) => {
+  let held: (() => void) | undefined;
+  let heldArrived: () => void = () => {};
+  const arrived = new Promise<void>((resolve) => { heldArrived = resolve; });
+  const apple = await scriptedApple((stream, headers) => {
+    const path = String(headers[":path"]);
+    if (path.endsWith(TOKEN_A)) return; // never answered
+    if (path.endsWith(TOKEN_B)) {
+      stream.on("end", () => {
+        held = () => { stream.respond({ ":status": 200 }); stream.end(); };
+        heldArrived();
+      });
+      return;
+    }
+    stream.on("end", () => { stream.respond({ ":status": 200 }); stream.end(); });
+  });
+  const client = createApnsClient(config, { hosts: { production: apple.origin, sandbox: apple.origin }, timeoutMs: 300 });
+  t.after(async () => {
+    client.close();
+    await apple.close();
+  });
+  const request = apnsRequest({ title: "A", body: "B", tag: "a", url: "/" });
+
+  const stalled = client.send({ token: TOKEN_A, environment: "production" }, request);
+  const stalledRejected = assert.rejects(stalled, /did not answer/u);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const sibling = client.send({ token: TOKEN_B, environment: "production" }, request);
+  await arrived;
+  await stalledRejected;
+  // The connection is dropped for new pushes but kept open for the one still in flight.
+  assert.equal(apple.sessions.size, 1);
+  held!();
+  assert.equal((await sibling).status, 200);
+  assert.equal(apple.connections(), 1, "both pushes shared one connection");
+
+  // With nothing left on it, the dropped connection closes instead of lingering.
+  for (let waited = 0; apple.sessions.size > 0 && waited < 2_000; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(apple.sessions.size, 0, "the dropped connection closed");
+
+  assert.equal((await client.send({ token: TOKEN_C, environment: "production" }, request)).status, 200);
+  assert.equal(apple.connections(), 2, "the next push opened a new connection");
+});
+
+test("a stream reset before Apple's headers rejects instead of answering status 0", async (t) => {
+  const apple = await scriptedApple((stream) => {
+    stream.on("end", () => stream.close(http2.constants.NGHTTP2_NO_ERROR));
+  });
+  const client = createApnsClient(config, { hosts: { production: apple.origin, sandbox: apple.origin }, timeoutMs: 2_000 });
+  t.after(async () => {
+    client.close();
+    await apple.close();
+  });
+  const request = apnsRequest({ title: "A", body: "B", tag: "a", url: "/" });
+  await assert.rejects(client.send({ token: TOKEN_A, environment: "production" }, request), /closed without a response status/u);
+});
+
 test("a stalled Web Push service does not hold back the iPhones", async () => {
   const file = path.join(await tempDir(), "push.json");
   let releaseWeb!: () => void;
@@ -616,6 +700,30 @@ test("the /api/push/apns routes register, report, test, track presence and unreg
 
   assert.deepEqual(await post("/api/push/apns/unregister", { token: TOKEN_A }), { status: 200, body: { ok: true, devices: 0 } });
   assert.equal((await get(`/api/push?apnsToken=${TOKEN_A}`)).apnsRegistered, false);
+});
+
+test("unregister and presence refuse a missing or malformed token before writing, and a valid unknown token is a no-op success", async (t) => {
+  const { store, file } = await storeWithApple(t);
+  const { post } = await routesServer(t, store);
+  assert.equal((await post("/api/push/apns/register", { token: TOKEN_A, environment: "production" })).status, 200);
+  // The store keeps its state in memory: with the file gone, any write would bring it back.
+  await rm(file);
+  const malformed: Record<string, unknown>[] = [{}, { token: 42 }, { token: "nope" }, { token: "a".repeat(63) }, { token: "g".repeat(64) }, { token: "ab".repeat(101) }];
+  for (const route of ["/api/push/apns/unregister", "/api/push/apns/presence"]) {
+    for (const body of malformed) {
+      const answer = await post(route, { ...body, bot: "ada" });
+      assert.equal(answer.status, 400, `${route} refuses ${JSON.stringify(body)}`);
+      assert.match(String(answer.body.error), /APNs device token/u);
+    }
+  }
+  await assert.rejects(readFile(file, "utf8"), { code: "ENOENT" }, "a refused token writes nothing");
+  assert.equal(await store.hasApns(TOKEN_A), true, "the registered iPhone is untouched");
+
+  // A valid token this gateway doesn't hold is already gone: success, as before.
+  assert.deepEqual(await post("/api/push/apns/presence", { token: TOKEN_C, bot: "ada" }), { status: 200, body: { ok: true, watching: false } });
+  assert.deepEqual(await post("/api/push/apns/unregister", { token: TOKEN_C }), { status: 200, body: { ok: true, devices: 1 } });
+  assert.deepEqual(await post("/api/push/apns/unregister", { token: TOKEN_A.toUpperCase() }), { status: 200, body: { ok: true, devices: 0 } }, "the token is matched case-insensitively");
+  assert.deepEqual(await post("/api/push/apns/unregister", { token: TOKEN_A }), { status: 200, body: { ok: true, devices: 0 } }, "unregistering twice is still fine");
 });
 
 test("apnsRegistered with apnsOriginHash needs the record to carry that address, so a legacy record registers again", async (t) => {

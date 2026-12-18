@@ -24,6 +24,9 @@ final class BotSwitcher {
     @ObservationIgnored private var avatarRequests: [String: Int] = [:]
     @ObservationIgnored private var cacheGeneration = 0
     @ObservationIgnored private var prefetchTask: Task<Void, Never>?
+    /// Set while Sign Out removes the gateway's cookies: nothing fetched with the outgoing session may
+    /// land in the shared App Group cache after it is cleared.
+    @ObservationIgnored private var signingOut = false
 
     init(origin: GatewayOrigin, cookieStore: WKHTTPCookieStore) {
         client = GatewayClient(origin: origin)
@@ -32,13 +35,14 @@ final class BotSwitcher {
     }
 
     func refresh() async {
+        guard !signingOut else { return }
         prefetchTask?.cancel()
         prefetchTask = nil
         let generation = cacheGeneration
         if bots.isEmpty { state = .loading }
         do {
             let fetched = try await client.bots(cookieHeader: await cookieHeader(for: "/api/bots"))
-            guard generation == cacheGeneration else { return }
+            guard generation == cacheGeneration, !signingOut else { return }
             bots = fetched
             state = .loaded
             lastSignedOutAt = nil
@@ -74,7 +78,7 @@ final class BotSwitcher {
     }
 
     func loadAvatar(for slug: String, force: Bool = false) async {
-        guard Self.isValidSlug(slug) else { return }
+        guard Self.isValidSlug(slug), !signingOut else { return }
         if !force && avatars[slug] != nil { return }
         let generation = cacheGeneration
         if !force && avatarRequests[slug] == generation { return }
@@ -87,10 +91,34 @@ final class BotSwitcher {
         guard let data = try? await client.avatar(slug: slug, cookieHeader: await cookieHeader(for: "/api/bots/")),
               !Task.isCancelled,
               generation == cacheGeneration,
+              !signingOut,
               state != .signedOut,
               let image = UIImage(data: data) else { return }
         avatars[slug] = image
         Self.cacheAvatarInAppGroup(data: data, slug: slug, originKey: originKey)
+    }
+
+    /// Sign Out starts: in-flight Bot list and avatar fetches are dropped, and new ones are refused
+    /// until `endSignOut`, so none can write avatars back after the cache is cleared.
+    func beginSignOut() {
+        signingOut = true
+        cacheGeneration &+= 1
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        avatarRequests.removeAll()
+        if state == .loading { state = .idle }
+    }
+
+    /// Sign Out finished or stopped: fetches may run again (with whatever session the page has now).
+    func endSignOut() {
+        signingOut = false
+    }
+
+    /// Signed out: forget the Bot list, so the next page load on this gateway fetches it again.
+    func clearDirectory() {
+        bots = []
+        state = .idle
+        lastSignedOutAt = nil
     }
 
     func resetSignOutCooldown() {

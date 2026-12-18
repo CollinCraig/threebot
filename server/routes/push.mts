@@ -19,7 +19,7 @@ export type PushStoreLike = {
   apnsDevices: () => Promise<number>;
   hasApns: (token: unknown, originHash?: unknown) => Promise<boolean>;
   registerApns: (value: unknown) => Promise<{ ok: true; devices: number } | { ok: false; message: string; unconfigured?: true }>;
-  unregisterApns: (token: unknown) => Promise<{ ok: true; devices: number }>;
+  unregisterApns: (token: unknown) => Promise<{ ok: true; devices: number } | { ok: false; message: string }>;
   apnsPresence: (token: unknown, bot: unknown, room?: unknown, thread?: unknown) => Promise<{ ok: true; watching: boolean } | { ok: false; message: string }>;
 };
 
@@ -99,7 +99,10 @@ export function createPushRoutes({
 
   router.post("/api/push/apns/unregister", async ({ req, res }) => {
     requireJson(req);
-    return send(res, 200, await pushStore.unregisterApns((await readBody(req))?.token), { "cache-control": "no-store" });
+    // A malformed token is refused; a valid one this gateway doesn't hold is already gone (200).
+    const result = await pushStore.unregisterApns((await readBody(req))?.token);
+    if (!result.ok) return send(res, 400, { error: result.message });
+    return send(res, 200, result, { "cache-control": "no-store" });
   });
 
   router.post("/api/push/apns/presence", async ({ req, res }) => {
