@@ -279,6 +279,14 @@ test("phone header CSS: one 72px row that wraps, 44px targets, and no fixed clea
   // The desktop sidebar header and the iPhone safe area (the root pads it) are untouched.
   assert.match(layout, /\.sidebar-header \{ height: 60px; padding-inline: 16px; \}/);
   assert.doesNotMatch(header, /safe-area/);
+  // Grokbot solid-accent update fill must only target the auto-updating solid button (never unmanaged
+  // runtime, source, or Windows pills) and must contrast against light dark-mode accents like AMOLED.
+  assert.equal(rule(grokbot, 'html[data-ui-style="grokbot"] .update-button'), "", "no blanket grokbot fill on non-solid update pills");
+  assert.equal(rule(grokbot, 'html[data-ui-style="grokbot"] .update-button[data-update-kind="runtime"]'), "", "unmanaged runtime pills must not inherit solid accent fill");
+  const solidUpdate = rule(grokbot, 'html[data-ui-style="grokbot"] .update-button[data-update-style="solid"]');
+  assert.match(solidUpdate, /background:\s*var\(--sand-accent,\s*var\(--accent\)\)/);
+  assert.match(solidUpdate, /color:\s*var\(--bg-app\)/);
+  assert.match(rule(grokbot, 'html[data-ui-style="grokbot"][data-palette="grokbot"] .update-button[data-update-style="solid"]'), /color:\s*#ffffff/);
 });
 
 test("Work filters by group with counts, and j/k move between rows", async () => {

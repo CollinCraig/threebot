@@ -651,6 +651,7 @@ function UpdateButton({ large = false, compact = false, className }: { large?: b
     return <>
       <button type="button" onClick={(e) => { const el = e.currentTarget; setAnchor((open) => open ? null : el); }} title={label} aria-label={label} aria-haspopup="dialog" aria-expanded={Boolean(anchor)}
         data-update-kind="runtime"
+        data-update-style="solid"
         className={clsx("update-button grid shrink-0 place-items-center rounded-full bg-accent text-app transition-[filter] hover:brightness-110", large ? "size-11" : "size-[30px]", className)}>
         <CloudDownload size={large ? 21 : 16} aria-hidden="true" />
       </button>
@@ -694,9 +695,9 @@ function UpdateButton({ large = false, compact = false, className }: { large?: b
       aria-label={label}
       data-update-kind={update.installKind}
       className={clsx(
-        "update-button inline-flex max-w-[136px] shrink-0 items-center gap-1.5 rounded-full border border-line transition-colors hover:bg-hover hover:text-fg",
-        large ? "h-11 px-3.5 text-[13px]" : "h-[30px] px-2.5 text-[11.5px]",
-        isWindows ? "bg-hover/70 font-medium text-fg" : "bg-transparent text-muted",
+        "update-button inline-flex items-center gap-1.5 rounded-full border border-line transition-colors hover:bg-hover hover:text-fg",
+        large ? "h-11 min-w-0 max-w-[200px] px-3.5 text-[13px]" : "h-[30px] max-w-[136px] shrink-0 px-2.5 text-[11.5px]",
+        isWindows ? "bg-hover/70 font-medium text-fg" : "bg-transparent text-fg",
         className,
       )}
     >
