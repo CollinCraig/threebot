@@ -955,6 +955,7 @@ export const catalog: MessageCatalog = {
   "threadFamily.statusRolledBack": "ロールバック済み",
   "threadFamily.statusUnknown": "不明",
   "threadFamily.anotherMachine": "別のマシン",
+  "threadFamily.settled": "整理済み",
   "bots.instructions.title": "指示",
   "bots.instructions.write": "入力",
   "bots.instructions.intro": "{bot} の動き方をあなたの言葉で指定します。新しいセッションのたびに読み込まれます。",

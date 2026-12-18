@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { buildOnce, entryChunk } from './support.mts';
 import { fileURLToPath } from "node:url";
 
+import { en } from '../../shared/i18n/en.mts';
+
 const family = fileURLToPath(new URL('../src/lib/threadFamily.ts', import.meta.url));
 const library = fileURLToPath(new URL('../src/lib/library.ts', import.meta.url));
 const bundle = await buildOnce({ configFile: false, logLevel: 'silent', plugins: [{
@@ -12,7 +14,8 @@ const bundle = await buildOnce({ configFile: false, logLevel: 'silent', plugins:
 }], build: { ssr: 'virtual:family-library-test', write: false }, ssr: { noExternal: true } });
 const entry = entryChunk(bundle);
 assert.ok(entry);
-const { variantShape, threadIdentity, localAncestors, subagentTarget, subagentDisplayStatus, subagentStatus, agentStatus, supplementSubagents, threadLink, conversationLibrary, HISTORY_LIMIT, isHistoryStatus, effectiveSubagentRecord, effectiveSubagentStatus, subagentTaskKey, subagentStatusKey, orderSubagentEntries } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString('base64')}`);
+const { variantShape, threadIdentity, localAncestors, subagentTarget, subagentDisplayStatus, agentStatus, supplementSubagents, threadLink, conversationLibrary, HISTORY_LIMIT, isHistoryStatus, effectiveSubagentRecord, effectiveSubagentStatus, subagentTaskKey, subagentStatusKey, orderSubagentEntries } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString('base64')}`);
+const statusLabel = (status) => en[subagentStatusKey(status)];
 const bot = { mainThreadId: 'root', name: 'App', shape: 'star', color: 'purple' };
 const threads = {
   root: { id: 'root', title: 'App', lineage: { parentThreadId: null } },
@@ -51,16 +54,16 @@ test('remote delegates with no local child use their exact environment and threa
 });
 
 test('cancelled, stopped, failed and queued work are never labelled Done', () => {
-  assert.equal(subagentStatus('completed'),'Done');
-  for (const status of ['cancelled','interrupted','failed','queued','waiting']) assert.notEqual(subagentStatus(status),'Done');
+  assert.equal(statusLabel('completed'),'Done');
+  for (const status of ['cancelled','interrupted','failed','queued','waiting']) assert.notEqual(statusLabel(status),'Done');
 });
 
 test('parked idle subagents display as waiting while non-parked idle and other statuses stay unchanged', () => {
   assert.equal(subagentDisplayStatus('idle', true), 'waiting');
-  assert.equal(subagentStatus(subagentDisplayStatus('idle', true)), 'Waiting');
+  assert.equal(statusLabel(subagentDisplayStatus('idle', true)), 'Waiting');
   assert.equal(subagentDisplayStatus('idle', false), 'idle');
   assert.equal(subagentDisplayStatus('idle', undefined), 'idle');
-  assert.equal(subagentStatus(subagentDisplayStatus('idle')), 'Idle');
+  assert.equal(statusLabel(subagentDisplayStatus('idle')), 'Idle');
   for (const status of ['running', 'waiting', 'completed', 'failed', 'cancelled']) {
     assert.equal(subagentDisplayStatus(status, true), status);
   }
@@ -89,8 +92,8 @@ test('settlement, native child completion and newer subagent events resolve trut
   assert.equal(agentStatus({ thread: reused, fallback: 'running', updatedAt: '2026-10-30T11:00:00Z' }), 'running', 'a settled child that is sent new work runs again');
   assert.equal(agentStatus({ thread: reused, fallback: 'running', updatedAt: '2026-10-30T09:00:00Z' }), 'completed', 'a record older than the settle stays done');
   assert.equal(agentStatus({ thread: reused, fallback: 'completed', updatedAt: '2026-10-30T11:00:00Z' }), 'completed');
-  assert.equal(subagentStatus('pending'), 'Working');
-  assert.equal(subagentStatus('unexpected'), 'Unknown');
+  assert.equal(statusLabel('pending'), 'Working');
+  assert.equal(statusLabel('unexpected'), 'Unknown');
 });
 
 test('lineage cycle cannot hang rendering', () => {
@@ -213,7 +216,7 @@ test('active entries without startedAt keep their order when only updatedAt prog
   assert.deepEqual(orderSubagentEntries(withOrdinal).active.map(e => e.key), ['root:y-ordinal-1', 'root:z-ordinal-2'], 'without startedAt, ordinal beats a newer updatedAt');
 });
 
-test('status keys mirror subagentStatus labels without changing them', () => {
+test('status keys map every status to its English catalog label', () => {
   assert.equal(subagentStatusKey('completed'), 'common.done');
   assert.equal(subagentStatusKey('failed'), 'common.failed');
   assert.equal(subagentStatusKey('cancelled'), 'common.cancelled');

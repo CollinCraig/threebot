@@ -96,7 +96,7 @@ export function subagentDisplayStatus(status: string, parked?: boolean): string 
   return status === "idle" && parked === true ? "waiting" : status;
 }
 
-/** Display-label key for a status, mirroring `subagentStatus` labels without changing them. */
+/** Display-label key for a status. */
 export function subagentStatusKey(status: string): MessageKey {
   switch (status) {
     case "pending": case "preparing": case "queued": case "starting": case "running": return "common.working";
@@ -195,20 +195,6 @@ export function orderSubagentEntries<T extends SubagentOrderEntry>(entries: read
   active.sort(compareActive);
   history.sort(compareHistory);
   return { active, history };
-}
-
-export function subagentStatus(status: string) {
-  switch (status) {
-    case "pending": case "preparing": case "queued": case "starting": case "running": return "Working";
-    case "waiting": return "Waiting";
-    case "completed": return "Done";
-    case "failed": return "Failed";
-    case "cancelled": return "Cancelled";
-    case "interrupted": return "Stopped";
-    case "rolled_back": return "Rolled back";
-    case "idle": return "Idle";
-    default: return "Unknown";
-  }
 }
 
 /** Native children can have an idle shell and no runs even after completion.

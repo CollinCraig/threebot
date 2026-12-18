@@ -402,8 +402,8 @@ test("Spanish render localizes fallbacks and the Details header status (ARGUS-07
   for (let i = 0; i < 20 && !host.textContent.includes("Listo"); i++) await settle();
   const header = [...host.querySelectorAll("p")].find((p) => p.textContent.includes("Listo") || p.textContent.includes("Done"));
   assert.ok(header, "the Details header shows a status line");
-  assert.match(header.textContent ?? "", /Listo/, "the Details header status is localized like the lineage rows");
-  assert.doesNotMatch(header.textContent ?? "", /\bDone\b/);
+  assert.match(header.textContent ?? "", /Listo · Despejado/, "the Details header status and settled suffix are both localized");
+  assert.doesNotMatch(header.textContent ?? "", /\b(Done|Settled)\b/);
   // Untitled ancestor and current child rows also localize their fallback title.
   const grandChild = shell("grand", { title: "", lineage: { parentThreadId: "untitled", relationshipToParent: "subagent", rootThreadId: "root" } });
   await act(async () => useApp.setState({ threads: { root: shell("root", { title: "Lab" }), untitled, grand: grandChild } }));

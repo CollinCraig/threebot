@@ -955,6 +955,7 @@ export const catalog: MessageCatalog = {
   "threadFamily.statusRolledBack": "Restauré",
   "threadFamily.statusUnknown": "Inconnu",
   "threadFamily.anotherMachine": "Autre machine",
+  "threadFamily.settled": "Rangé",
   "bots.instructions.title": "Instructions",
   "bots.instructions.write": "Écrire",
   "bots.instructions.intro": "Comment {bot} doit travailler, avec vos propres mots. Chaque nouvelle session lit ces instructions.",

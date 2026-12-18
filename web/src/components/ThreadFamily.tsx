@@ -169,7 +169,7 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
       key: `thread:${thread.id}`,
       // Pure descendants have no effective claimant by construction, so their status
       // resolves from their own live shell; a stale item must not lend them its status.
-      status: effectiveSubagentStatus(effectiveByLocalThread.get(thread.id), shellWithCard(snapshot, thread.id)),
+      status: effectiveSubagentStatus(undefined, shellWithCard(snapshot, thread.id)),
       startedAt: thread.latestRunStartedAt ?? thread.activityRunStartedAt ?? thread.createdAt ?? null,
       completedAt: thread.latestRunCompletedAt ?? thread.settledAt ?? null,
       updatedAt: thread.updatedAt,
