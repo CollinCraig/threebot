@@ -18,9 +18,10 @@ type Editor = ReviewEditor;
 const Launcher = createContext<((itemId: string, text: string) => void) | null>(null);
 const Cards = createContext<{
   rows: Map<string | null, ReviewedAction[]>;
-  settled: ReadonlySet<string>;
+  settled: ReadonlyMap<string, ReadonlySet<string>>;
   open: (value: Editor) => void;
   dismiss: (id: string) => void;
+  syncVisible: (ids: readonly string[]) => void;
 } | null>(null);
 export const useDraftLauncher = () => useContext(Launcher);
 
@@ -28,14 +29,12 @@ function isActiveAction(action: ReviewedAction) {
   return canEditAction(action) || action.state === "sending" || action.state === "unknown";
 }
 
-function latestConversationAt(visible: { kind: string; id: string; at?: string }[]) {
-  let latest = -Infinity;
-  for (const row of visible) {
-    if (row.kind !== "bot" && row.kind !== "user") continue;
-    const at = row.at ? Date.parse(row.at) : NaN;
-    if (Number.isFinite(at) && at > latest) latest = at;
+/** True iff a conversation message appeared after the tail of rows already present at settlement. */
+function hasMessageAfter(convoIds: readonly string[], seen: ReadonlySet<string>) {
+  for (let i = convoIds.length - 1; i >= 0; i--) {
+    if (seen.has(convoIds[i])) return i < convoIds.length - 1;
   }
-  return latest;
+  return convoIds.length > 0;
 }
 
 function status(t: ReturnType<typeof useT>, action: ReviewedAction) {
@@ -55,21 +54,52 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
   const t = useT();
   const [list, setList] = useState<DraftList | null>(null);
   const [editor, open] = useState<Editor | null>(null);
-  const [settled, setSettled] = useState<ReadonlySet<string>>(() => new Set());
+  const [settled, setSettled] = useState<ReadonlyMap<string, ReadonlySet<string>>>(() => new Map());
   const offline = useApp(s => s.offline);
   const source = useMemo(() => threadId ? conversation(threadId) : null, [threadId]);
   const api = useMemo(() => source ? reviewClient(source) : null, [source]);
   const ticket = useRef(0);
+  const visibleIdsRef = useRef<readonly string[]>([]);
+  /** Locally initiated settling decisions (id -> still in-flight), so dropped POSTs still reconcile via refresh. */
+  const initiatedRef = useRef<Map<string, boolean>>(new Map());
   const refresh = useCallback(async () => {
     if (!api || offline) return;
     const seq = ++ticket.current;
     try {
       const result = await api.list();
-      if (ticket.current === seq && Array.isArray(result?.actions)) setList(result);
+      if (ticket.current === seq && Array.isArray(result?.actions)) {
+        const reconciled: string[] = [];
+        for (const action of result.actions) {
+          const inFlight = initiatedRef.current.get(action.id);
+          if (inFlight === undefined) continue;
+          if (action.itemId === null && !isActiveAction(action)) {
+            initiatedRef.current.delete(action.id);
+            reconciled.push(action.id);
+          } else if (!inFlight && action.state !== "sending") {
+            initiatedRef.current.delete(action.id);
+          }
+        }
+        if (reconciled.length) {
+          const snapshot = new Set(visibleIdsRef.current);
+          setSettled(current => {
+            let changed = false;
+            const next = new Map(current);
+            for (const id of reconciled) {
+              if (!next.has(id)) {
+                next.set(id, snapshot);
+                changed = true;
+              }
+            }
+            return changed ? next : current;
+          });
+        }
+        setList(result);
+      }
     } catch { /* Older and temporarily unavailable gateways still have normal chat. */ }
   }, [api, offline]);
   useEffect(() => {
-    setSettled(current => current.size ? new Set() : current);
+    initiatedRef.current.clear();
+    setSettled(current => current.size ? new Map() : current);
   }, [source]);
   useEffect(() => {
     if (!source || offline) return;
@@ -92,12 +122,32 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
   const dismiss = useCallback((id: string) => {
     setSettled(current => {
       if (!current.has(id)) return current;
-      const next = new Set(current);
+      const next = new Map(current);
       next.delete(id);
       return next;
     });
   }, []);
-  const cards = useMemo(() => ({ rows, settled, open, dismiss }), [rows, settled, dismiss]);
+  const syncVisible = useCallback((ids: readonly string[]) => {
+    visibleIdsRef.current = ids;
+    setSettled(current => {
+      if (!current.size) return current;
+      let changed = false;
+      const next = new Map(current);
+      for (const [id, seen] of current) {
+        if (hasMessageAfter(ids, seen)) {
+          next.delete(id);
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, []);
+  const onDecide = useCallback((id: string, phase: "start" | "error" | "rejected") => {
+    if (phase === "start") initiatedRef.current.set(id, true);
+    else if (phase === "rejected") initiatedRef.current.delete(id);
+    else if (initiatedRef.current.has(id)) initiatedRef.current.set(id, false);
+  }, []);
+  const cards = useMemo(() => ({ rows, settled, open, dismiss, syncVisible }), [rows, settled, dismiss, syncVisible]);
   const launch = useCallback((itemId: string, text: string) => {
     const previous = rows.get(itemId)?.find(row => canEditAction(row) || row.state === "sending");
     open(previous ? { draft: previous } : { itemId, text });
@@ -108,13 +158,15 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
       key={draft ? draft.id + ":" + draft.revision : editor.itemId}
       onFail={() => { toast(t("chat.needsConnection")); open(null); }}
       editor={editor} latest={draft && list.actions.find(row => row.id === draft.id)}
-      readOnly={readOnly || offline} api={api} list={list} open={open} refresh={refresh}
+      readOnly={readOnly || offline} api={api} list={list} open={open} refresh={refresh} onDecide={onDecide}
       record={action => {
         ticket.current++;
         // Needs you follows this decision even while the events channel is down.
         void loadPendingDrafts();
+        initiatedRef.current.delete(action.id);
         if (action.itemId === null && !isActiveAction(action)) {
-          setSettled(current => current.has(action.id) ? current : new Set(current).add(action.id));
+          const snapshot = new Set(visibleIdsRef.current);
+          setSettled(current => current.has(action.id) ? current : new Map(current).set(action.id, snapshot));
         }
         setList(current => current && ({ ...current, actions: [...current.actions.filter(a => a.id !== action.id), action] }));
       }}
@@ -122,32 +174,64 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
   </Launcher>;
 }
 
-export function ReviewCards({ itemId = null, visible }: { itemId?: string | null; visible?: { kind: string; id: string; at?: string }[] }) {
+export function ReviewCards({ itemId = null, visible }: { itemId?: string | null; visible?: { kind: string; id: string }[] }) {
   const context = useContext(Cards);
+  const convoIds = useMemo(
+    () => visible ? visible.filter(row => row.kind === "bot" || row.kind === "user").map(row => row.id) : null,
+    [visible],
+  );
+  const syncVisible = context?.syncVisible;
+  useEffect(() => {
+    if (convoIds && syncVisible) syncVisible(convoIds);
+  }, [convoIds, syncVisible]);
   let values = context?.rows.get(itemId);
   // Pending drafts must remain actionable even if the source row is outside the history window.
   // Settled Bot proposals (itemId === null) only stay in the bottom tray for immediate feedback
   // during this visit, until dismissed or superseded by a newer conversation message.
-  if (visible && context?.rows.size) {
-    const anchors = new Set(visible.filter(row => row.kind === "bot" || row.kind === "user").map(row => row.id));
-    const latestAt = latestConversationAt(visible);
+  if (convoIds && context?.rows.size) {
+    const anchors = new Set(convoIds);
     const showUnanchored = (row: ReviewedAction) => {
       if (isActiveAction(row)) return true;
-      if (!context.settled.has(row.id)) return false;
-      const settledAt = Date.parse(row.updatedAt);
-      return !Number.isFinite(settledAt) || latestAt <= settledAt;
+      const seen = context.settled.get(row.id);
+      return !!seen && !hasMessageAfter(convoIds, seen);
     };
     values = [...context.rows].flatMap(([id, entries]) =>
       !id ? entries.filter(showUnanchored) : anchors.has(id) ? [] : entries.filter(isActiveAction));
   }
   if (!values?.length || !context) return null;
-  return <CardList values={values} open={context.open} dismiss={visible ? context.dismiss : undefined} />;
+  return <CardList values={values} open={context.open} dismiss={convoIds ? context.dismiss : undefined} />;
 }
 
 function CardList({ values, open, dismiss }: { values: ReviewedAction[]; open: (value: Editor) => void; dismiss?: (id: string) => void }) {
   const t = useT();
+  const listRef = useRef<HTMLDivElement>(null);
+  const restoreFocusRef = useRef(false);
   const active = values.filter(isActiveAction);
   const history = values.filter(a => !isActiveAction(a));
+  useEffect(() => {
+    if (!restoreFocusRef.current) return;
+    restoreFocusRef.current = false;
+    if (!document.activeElement || document.activeElement === document.body) {
+      listRef.current?.querySelector<HTMLElement>("button, summary")?.focus({ preventScroll: true });
+    }
+  }, [values]);
+  const handleDismiss = (id: string, target: HTMLButtonElement) => {
+    if (dismiss && document.activeElement === target && listRef.current) {
+      const row = target.parentElement;
+      const focusables = [...listRef.current.querySelectorAll<HTMLElement>("button, summary")]
+        .filter(el => !row?.contains(el));
+      const next = focusables.find(el => Boolean(target.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING))
+        ?? focusables.at(-1);
+      if (next) {
+        next.focus({ preventScroll: true });
+        restoreFocusRef.current = true;
+      } else {
+        const chat = listRef.current.closest(".chat-view");
+        chat?.querySelector<HTMLElement>("textarea, [data-chat-entry]:last-of-type")?.focus({ preventScroll: true });
+      }
+    }
+    dismiss?.(id);
+  };
   const card = (action: ReviewedAction) => {
     const pending = canEditAction(action);
     const Icon = action.state === "sent" ? Check : action.state === "failed" || action.state === "unknown"
@@ -167,13 +251,13 @@ function CardList({ values, open, dismiss }: { values: ReviewedAction[]; open: (
     }
     return <div key={action.id} className="flex max-w-full items-center gap-0.5">
       <button type="button" onClick={() => open({ draft: action })} className={className}>{content}</button>
-      <button type="button" onClick={() => dismiss(action.id)} aria-label={t("common.dismiss")} title={t("common.dismiss")}
-        className="grid size-8 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg">
+      <button type="button" onClick={(event) => handleDismiss(action.id, event.currentTarget)} aria-label={t("common.dismiss")} title={t("common.dismiss")}
+        className="grid min-h-11 min-w-11 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg">
         <X size={14} aria-hidden="true" />
       </button>
     </div>;
   };
-  return <div className="my-1 min-w-0 space-y-1">
+  return <div ref={listRef} className="my-1 min-w-0 space-y-1">
     {history.length > 1 && <details className="text-xs text-muted"><summary className="cursor-pointer p-2">{t("draft.previous", { count: history.length - 1 })}</summary>{history.slice(0, -1).map(card)}</details>}
     {history.slice(-1).map(card)}
     {active.map(card)}

@@ -54,7 +54,7 @@ const change = async (target: HTMLInputElement | HTMLTextAreaElement | HTMLSelec
   });
 };
 
-async function mount(initial: any[] = [], thread = "a", mode = "ok", initialVisible: any[] = [{ kind: "bot", id: "m" }]) {
+async function mount(initial: any[] = [], thread = "a", mode = "ok", initialVisible: any[] = [{ kind: "bot", id: "m" }], options: { dropPost?: (op: string, id?: string) => any[] | null; threadData?: Record<string, any> } = {}) {
   let rows = initial;
   let visible = initialVisible;
   const posts = [];
@@ -63,7 +63,7 @@ async function mount(initial: any[] = [], thread = "a", mode = "ok", initialVisi
   const host = document.createElement('main');
   document.body.append(host);
   const root = createRoot(host);
-  useApp.setState({ bots:{alpha,beta}, offline:false, dialog:null });
+  useApp.setState({ bots:{alpha,beta}, offline:false, dialog:null, threadData: options.threadData ?? {} });
   globalThis.fetch = async (input, init) => {
     const path = String(input);
     assert.ok(path.startsWith("/api/reviewed-actions"), path);
@@ -74,6 +74,11 @@ async function mount(initial: any[] = [], thread = "a", mode = "ok", initialVisi
     const id = match?.[1];
     const op = match?.[2] ?? "create";
     posts.push({ op, ...data });
+    const dropped = options.dropPost?.(op, id);
+    if (dropped) {
+      rows = dropped;
+      throw new TypeError("Failed to fetch");
+    }
     const previous = (id ? rows.find(row => row.id === id) : undefined) ?? rows[0];
     const content = data.content ?? previous.content;
     const sender = content.kind === "bot" ? "threebot" : senders[content.kind];
@@ -231,17 +236,22 @@ test("settled Bot proposals do not stay pinned on load, while active proposals a
   } finally { await ui.dispose(); }
 });
 
-test("a declined Bot proposal can be dismissed immediately and never returns after reload", async () => {
+test("a declined Bot proposal can be dismissed with a 44px target, keeps focus off body, and never returns after reload", async () => {
   const proposal = { ...single("email", "draft"), id: "bot-prop-1", updatedAt: "2026-03-01T10:00:00Z" };
-  const ui = await mount([proposal], "a", "ok", [{ kind: "bot", id: "m", at: "2026-03-01T09:59:00Z" }]);
+  const otherDraft = { ...single("sms", "draft"), id: "bot-prop-2", updatedAt: "2026-03-01T10:00:00Z" };
+  const ui = await mount([proposal, otherDraft], "a", "ok", [{ kind: "bot", id: "m", at: "2026-03-01T09:59:00Z" }]);
   try {
-    await click("Review draft");
+    await click("a@example.com");
     await click("Decline");
     assert.match(ui.host.textContent, /Declined · a@example.com/);
     const dismiss = ui.host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]');
     assert.ok(dismiss, "settled Bot proposal tray card has a Dismiss control");
+    assert.ok(dismiss.classList.contains("min-h-11") && dismiss.classList.contains("min-w-11"), "dismiss target is at least 44x44px");
+    dismiss.focus();
     await act(async () => dismiss.click());
     assert.doesNotMatch(ui.host.textContent, /Declined/);
+    assert.notEqual(document.activeElement, document.body, "focus moves to the surviving sibling card instead of falling to body");
+    assert.match(document.activeElement?.textContent ?? "", /\+12025550123/);
   } finally { await ui.dispose(); }
 
   // Reloading the chat with the declined itemId: null row still in history keeps the bottom tray clean.
@@ -251,36 +261,87 @@ test("a declined Bot proposal can be dismissed immediately and never returns aft
   } finally { await reloaded.dispose(); }
 });
 
-test("a sent Bot proposal hides automatically once a newer conversation message arrives, and remote settlements clear cleanly", async () => {
+test("clock skew, streaming updates, older history, and revert behave deterministically by transcript position", async () => {
   const handoff = {
     ...single(), id: "bot-handoff-1", itemId: null, state: "draft", sender: "threebot", updatedAt: "2026-03-01T10:00:00Z",
     content: { kind: "bot", to: { slug: "beta", name: "Beta", threadId: "b", environmentId: "local" }, text: "Check" },
   };
-  const ui = await mount([handoff], "a", "ok", [{ kind: "bot", id: "m", at: "2026-03-01T09:59:00Z" }]);
+  // Existing T3 row timestamp is 1 minute AHEAD of gateway updatedAt (clock skew): confirmation must still appear.
+  const skewedTail = { kind: "bot", id: "m", at: "2026-03-01T10:01:00Z" };
+  const ui = await mount([handoff], "a", "ok", [skewedTail]);
   try {
     await click("Review draft");
     await click("Send");
     assert.match(ui.host.textContent, /Sent · Beta/);
-    // Prepending older history does not clear the immediate confirmation.
+    // Streaming update to the existing tail row (same id, shifted timestamp) keeps the confirmation.
+    await ui.setVisible([{ kind: "bot", id: "m", at: "2026-03-01T10:02:00Z" }]);
+    assert.match(ui.host.textContent, /Sent · Beta/);
+    // Prepending older history at the top keeps the confirmation.
     await ui.setVisible([
       { kind: "user", id: "older", at: "2026-03-01T09:00:00Z" },
-      { kind: "bot", id: "m", at: "2026-03-01T09:59:00Z" },
+      { kind: "bot", id: "m", at: "2026-03-01T10:02:00Z" },
     ]);
     assert.match(ui.host.textContent, /Sent · Beta/);
-    // A newer conversation message supersedes the settled unanchored card automatically.
+    // A genuinely new message appended after the tail hides the card EVEN IF its timestamp is earlier than updatedAt.
     await ui.setVisible([
       { kind: "user", id: "older", at: "2026-03-01T09:00:00Z" },
-      { kind: "bot", id: "m", at: "2026-03-01T09:59:00Z" },
-      { kind: "user", id: "newer", at: "2026-03-01T10:01:00Z" },
+      { kind: "bot", id: "m", at: "2026-03-01T10:02:00Z" },
+      { kind: "user", id: "newer", at: "2026-03-01T09:58:00Z" },
+    ]);
+    assert.doesNotMatch(ui.host.textContent, /Sent · Beta/);
+    // Reverting that newer message must NOT resurrect the previously superseded card.
+    await ui.setVisible([
+      { kind: "user", id: "older", at: "2026-03-01T09:00:00Z" },
+      { kind: "bot", id: "m", at: "2026-03-01T10:02:00Z" },
     ]);
     assert.doesNotMatch(ui.host.textContent, /Sent · Beta/);
   } finally { await ui.dispose(); }
+});
 
-  // Settled on another device: refreshing removes the pending proposal without pinning a settled card.
-  const synced = await mount([handoff], "a", "ok", [{ kind: "bot", id: "m", at: "2026-03-01T09:59:00Z" }]);
+test("a dropped local Send POST reconciles via refresh with live HandoffState, while remote-only settlements stay hidden", async () => {
+  const localHandoff = {
+    ...single(), id: "bot-handoff-dropped", itemId: null, state: "draft", sender: "threebot", updatedAt: "2026-03-01T10:00:00Z",
+    content: { kind: "bot", to: { slug: "beta", name: "Beta", threadId: "b", environmentId: "local" }, text: "Check" },
+  };
+  const remoteProposal = {
+    ...single("email", "draft"), id: "bot-remote-only", itemId: null, updatedAt: "2026-03-01T10:00:00Z",
+  };
+  const recipientThread = {
+    b: {
+      loaded: true,
+      runs: { r1: { id: "r1", status: "completed", userMessageId: "bot-handoff-dropped" } },
+      items: {
+        u1: { id: "u1", threadId: "b", messageId: "bot-handoff-dropped", type: "user_message", senderThreadId: "a", runId: "r1", createdBy: "user", updatedAt: "2026-03-01T10:00:00Z" },
+        t1: { id: "t1", threadId: "b", type: "dynamic_tool", status: "completed", toolName: "t3_thread_send", runId: "r1", input: { threadId: "a", message: "Done" }, output: { threadId: "a", messageId: "reply-1" }, updatedAt: "2026-03-01T10:00:05Z" },
+      },
+      subagents: {},
+      requests: {},
+    },
+  };
+  const ui = await mount([localHandoff, remoteProposal], "a", "ok", [{ kind: "bot", id: "m", at: "2026-03-01T09:59:00Z" }], {
+    threadData: recipientThread,
+    // Simulate POST dropping after server claims the send (state: "sending").
+    dropPost: (op, id) => op === "send" && id === localHandoff.id
+      ? [{ ...localHandoff, state: "sending", revision: 2 }, remoteProposal]
+      : null,
+  });
   try {
-    assert.match(synced.host.textContent, /Review draft/);
-    await synced.replace([{ ...handoff, state: "declined", revision: 2 }]);
-    assert.doesNotMatch(synced.host.textContent, /Review draft|Declined/);
-  } finally { await synced.dispose(); }
+    await click("Beta");
+    await click("Send");
+    // Dialog stays open on network error, while refresh observed "sending".
+    assert.ok(dialog(), "sheet stays open after dropped POST");
+    const closeBtn = dialog().querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+    assert.ok(closeBtn);
+    await act(async () => closeBtn.click());
+    assert.equal(dialog(), null);
+    assert.match(ui.host.textContent, /Sending… · Beta/);
+    // Subsequent refresh delivers both the locally-initiated "sent" and an unrelated remote-only "declined".
+    await ui.replace([
+      { ...localHandoff, state: "sent", revision: 3, receiptId: "bot-handoff-dropped" },
+      { ...remoteProposal, state: "declined", revision: 2 },
+    ]);
+    assert.match(ui.host.textContent, /Sent · Beta · Replied/);
+    assert.ok(ui.host.querySelector('[data-handoff="replied"]'), "live HandoffState renders on reconciled local receipt");
+    assert.doesNotMatch(ui.host.textContent, /Declined|a@example\.com/, "remote-only settlement stays hidden");
+  } finally { await ui.dispose(); }
 });

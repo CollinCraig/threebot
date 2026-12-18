@@ -23,9 +23,10 @@ export function reviewStatusLabel(t: TranslateFn, action: ReviewedAction) {
 const field = "mt-1 block min-h-11 w-full min-w-0 rounded-xl border border-line bg-card px-3 py-2 text-[16px] text-fg focus:border-accent";
 const kinds = ["bot", "email", "sms"] as const;
 
-export function ReviewSheet({ editor, latest, list, api, readOnly, record, open, refresh }: {
+export function ReviewSheet({ editor, latest, list, api, readOnly, record, open, refresh, onDecide }: {
   editor: ReviewEditor; latest?: ReviewedAction; list: DraftList; api: ReturnType<typeof reviewClient>;
   readOnly: boolean; record: (action: ReviewedAction) => void; open: (editor: ReviewEditor | null) => void; refresh: () => Promise<void>;
+  onDecide?: (id: string, phase: "start" | "error" | "rejected") => void;
 }) {
   const t = useT();
   const bots = useApp(s => s.bots);
@@ -65,6 +66,8 @@ export function ReviewSheet({ editor, latest, list, api, readOnly, record, open,
     busy.current = true;
     setPending(true);
     showError("");
+    const settling = !!draft && draft.itemId === null && (command === "send" || command === "decline");
+    if (settling) onDecide?.(draft.id, "start");
     try {
       const result = draft ? await api.decide(draft, command === "save" ? "edit" : command, command === "save" ? save! : undefined)
         : await api.create(editor.itemId, save!);
@@ -73,6 +76,7 @@ export function ReviewSheet({ editor, latest, list, api, readOnly, record, open,
       else open({ draft: result });
     } catch (reason) {
       const code = (reason as { status?: number }).status;
+      if (settling) onDecide?.(draft.id, code && code >= 400 && code < 500 ? "rejected" : "error");
       showError(code === 409 ? t("draft.changed") : code === 429 ? t("draft.limit") : t("draft.refresh"));
     } finally {
       busy.current = false;
