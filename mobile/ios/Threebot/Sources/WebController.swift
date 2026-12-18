@@ -6,8 +6,11 @@ import WebKit
 /// Owns the web view that shows the Threebot page, and answers WebKit for it: what may load
 /// (`WebPolicy`), new windows, camera and microphone, JavaScript dialogs, downloads and failures.
 ///
-/// The page gets no script message handler and no injected script: nothing it runs can reach native
-/// code. The app reads the page's address and theme colour, and loads URLs into it.
+/// The page gets no injected script and only origin-gated attachment picker script message handlers
+/// (`threebotAttachmentPicker`, plus `threebotPhotoPicker` for older web bundles), restricted to
+/// the trusted gateway main frame so Files, Camera (Photo/Video), and Photo Library open directly
+/// without WebKit's extra action sheet. The app reads the page's address and theme colour, and
+/// loads URLs into it.
 @MainActor @Observable
 final class WebController: NSObject {
     struct Document: Identifiable { let id = UUID(); let request: URLRequest }
@@ -32,6 +35,7 @@ final class WebController: NSObject {
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var popups: [ObjectIdentifier: WKWebView] = [:]
     @ObservationIgnored private var downloads: [ObjectIdentifier: URL] = [:]
+    @ObservationIgnored private var photoPickerBridge: PhotoPickerBridge?
     /// The person tapped a link or sent a form; the page's next navigations may leave the app.
     @ObservationIgnored private var userNavigation = false
     /// The page went to Cloudflare Access's sign-in and has not come back to the gateway yet.
@@ -55,6 +59,19 @@ final class WebController: NSObject {
 
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        let pickerBridge = PhotoPickerBridge(controller: self)
+        self.photoPickerBridge = pickerBridge
+        let proxy = WeakScriptMessageReplyProxy(bridge: pickerBridge)
+        webView.configuration.userContentController.addScriptMessageHandler(
+            proxy,
+            contentWorld: .page,
+            name: PhotoPickerBridge.attachmentHandlerName
+        )
+        webView.configuration.userContentController.addScriptMessageHandler(
+            proxy,
+            contentWorld: .page,
+            name: PhotoPickerBridge.photoHandlerName
+        )
         // The page draws its own back swipe from the left edge (web/src/lib/useEdgeSwipe.ts).
         webView.allowsBackForwardNavigationGestures = false
         // The page pads itself with env(safe-area-inset-*) (viewport-fit=cover); a scroll inset would double it.
@@ -133,6 +150,13 @@ final class WebController: NSObject {
 
     private func closeIdlePopups() {
         for popup in popups.values where !popup.isLoading { closePopup(popup) }
+    }
+
+    var topPresenter: UIViewController? { presenter }
+
+    func allowsNativePhotoPicker(for frame: WKFrameInfo, in view: WKWebView?) -> Bool {
+        guard let view else { return false }
+        return allowsDialogs(frame, in: view)
     }
 
     private var presenter: UIViewController? {

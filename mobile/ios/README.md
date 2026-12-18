@@ -108,9 +108,11 @@ Cloudflare address. Debug builds enable Safari's Web Inspector for the page (Dev
 - **Back and swipes**: WebKit's own back/forward swipe is off, because the page has its own left-edge
   back swipe and forward swipe (`web/src/lib/useEdgeSwipe.ts`). The panel handle sits on the right edge,
   away from it, and hides while the keyboard is up.
-- **No JavaScript bridge**: the page gets no script message handler and no injected script, so nothing
-  a page runs can reach native code. The app only reads the page's URL and theme colour, and loads
-  gateway URLs into it.
+- **Attachment pickers only**: the page gets no injected script and one narrow bridge, the
+  `threebotAttachmentPicker` script message handler (plus `threebotPhotoPicker` for older web
+  bundles). It answers only the trusted gateway main frame, and only opens Apple's Photo Library,
+  Camera or Files picker and returns what the person picked (`PhotoPickerBridge.swift`). Apart from
+  that, the app only reads the page's URL and theme colour, and loads gateway URLs into it.
 - **Navigation**: gateway pages load in the app. Cloudflare Access sign-in pages load in it too, and
   so do the identity provider's https pages it hands off to, until the page is back on the gateway.
   That way the session cookie lands in the app. If the site opens the app page (`/?bot=...`) in a new
