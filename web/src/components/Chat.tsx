@@ -61,7 +61,7 @@ import { useHistoryPrefetch } from "../lib/historyPrefetch";
 import { useT3Feature } from "../lib/t3Extensions";
 import type { MemoryTaintProposal } from "./MemoryTaintBanner";
 import type { Bot, Provider, Run, ThreadShell, TurnItem } from "../lib/types";
-import { splitBubbles } from "../lib/chatBehavior";
+import { splitBubbles, transcriptDismissBehavior } from "../lib/chatBehavior";
 import { chatDraft } from "../lib/chatDrafts";
 import { replyLabel, replyText, type ReplyQuote } from "../lib/reply";
 import { activeFooterTodoPlan, useRuntimeCheckpoints, useRuntimeInstance, useRuntimeWork } from "../lib/runtimeApi";
@@ -363,6 +363,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const outboxEntries = useSyncExternalStore(subscribeOutbox, outboxSnapshot, outboxSnapshot);
   const hasQueuedOutbox = Boolean(threadId) && outboxEntries.some((item) => item.threadId === threadId);
 
+  const dismissKeyboard = useMemo(() => transcriptDismissBehavior(), [bot.slug, threadId]);
   const { scroller, showJump, onScrollCapture, onUserScrollIntent, scrollToLatest, scrollToEntry, visibleEntries, hiddenCount, loadEarlier, revealEntry } = useChatScroll({ threadKey: threadId ?? `bot:${bot.slug}`, loaded: data?.loaded === true, stale: data?.stale === true, entries });
   // Revert to before one of your messages, T3 Code style: only on a live, idle, local conversation.
   const remote = !!threadId && !!threadTarget(threadId).environmentId;
@@ -572,6 +573,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
 
       <div
         ref={scroller}
+        {...dismissKeyboard}
         onScrollCapture={onScrollCapture}
         onWheel={onUserScrollIntent}
         onPointerDownCapture={onUserScrollIntent}
