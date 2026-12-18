@@ -349,14 +349,14 @@ export class Character {
         for (let i = 0; i < 3; i++) {
           const r = rib(i);
           const f = this.frozen ? 0.16 + i * 0.34 : pulse(0.28, i / 3);
-          const x = CENTER + 84 + f * 60 + Math.sin(f * TAU) * 3;
-          const y = CENTER - 74 - f * 70;
-          const scale = 0.6 + f * 0.62;
-          const hw = 9 * scale, hh = 10.5 * scale;
-          const alpha = (f < 0.2 ? f / 0.2 : f > 0.72 ? (1 - f) / 0.28 : 1) * 0.92 * open;
+          const x = CENTER + 70 + f * 41 + Math.sin(f * TAU) * 2;
+          const y = CENTER - 82 - f * 28;
+          const scale = 0.58 + f * 0.4;
+          const hw = 7.4 * scale, hh = 8.5 * scale;
+          const alpha = (this.frozen ? 0.94 - i * 0.08 : (f < 0.2 ? f / 0.2 : f > 0.78 ? (1 - f) / 0.22 : 1) * 0.94) * open;
           set(r, "d", `M${fixed(x - hw)} ${fixed(y - hh)}L${fixed(x + hw)} ${fixed(y - hh)}L${fixed(x - hw)} ${fixed(y + hh)}L${fixed(x + hw)} ${fixed(y + hh)}`);
           set(r, "transform", "");
-          set(r, "stroke-width", fixed(7 + f * 3.5));
+          set(r, "stroke-width", fixed(7 + f * 2));
           set(r, "opacity", fixed(alpha));
         }
         break;

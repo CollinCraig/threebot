@@ -262,7 +262,7 @@ export function decorateT3Avatar(svg: SVGSVGElement, { body, eyes }: CharacterPa
 
   const paintClouds = (dt: number) => {
     for (const { layer, depth } of skies) layer.setAttribute("transform", `translate(${(gaze.x * depth * 11).toFixed(2)} ${(gaze.y * depth * 7 + motion.tide * depth).toFixed(2)})`);
-    const wake = pointer && rect?.width ? toScene(pointer.x, pointer.y) : null;
+    const wake = state !== "sleeping" && pointer && rect?.width ? toScene(pointer.x, pointer.y) : null;
     for (const puff of puffs) {
       // A swell rolls along the banks; each puff adds its own slow breath.
       const swell = Math.sin(time * 0.7 - puff.phase);
@@ -370,9 +370,10 @@ export function decorateT3Avatar(svg: SVGSVGElement, { body, eyes }: CharacterPa
       time += dt * motion.speed;
       stateTime += dt;
       rectAge += dt;
-      if ((pointer || cometAlpha > 0.4) && rectAge > 0.2) { rect = svg.getBoundingClientRect(); rectAge = 0; }
-      const x = pointer && rect?.width ? clamp((pointer.x - rect.left) / rect.width - 0.5, -0.65, 0.65) : 0;
-      const y = pointer && rect?.height ? clamp((pointer.y - rect.top) / rect.height - 0.5, -0.65, 0.65) : 0;
+      const track = state !== "sleeping" ? pointer : null;
+      if ((track || cometAlpha > 0.4) && rectAge > 0.2) { rect = svg.getBoundingClientRect(); rectAge = 0; }
+      const x = track && rect?.width ? clamp((track.x - rect.left) / rect.width - 0.5, -0.65, 0.65) : 0;
+      const y = track && rect?.height ? clamp((track.y - rect.top) / rect.height - 0.5, -0.65, 0.65) : 0;
       const follow = 1 - Math.exp(-dt * 5);
       gaze.x += (x - gaze.x) * follow;
       gaze.y += (y - gaze.y) * follow;
@@ -393,6 +394,7 @@ export function decorateT3Avatar(svg: SVGSVGElement, { body, eyes }: CharacterPa
     setFold(amount: number) { fold = clamp(amount, 0, 1); },
     // The bot watches its comet unless a real pointer is around.
     eyeTarget(): Point | null {
+      if (state === "sleeping") return null;
       if (pointer) return pointer;
       if (cometAlpha < 0.4 || !rect?.width) return null;
       return { x: rect.left + ((comet.x - CENTER) / (VIEW_HALF * 2) + 0.5) * rect.width, y: rect.top + ((comet.y - CENTER) / (VIEW_HALF * 2) + 0.5) * rect.height };

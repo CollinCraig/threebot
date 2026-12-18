@@ -4,7 +4,7 @@ import type { AvatarDefinition } from "open-bot-avatar";
 import { mountAvatar, type AvatarOptions, type CanvasMaterial } from "open-bot-avatar/dom";
 import type { AvatarOptions as LegacyOptions } from "open-bot-avatar-legacy/dom";
 import { botColor, fillInk, type AvatarState } from "../lib/character";
-import { isLegacyDefinition, isolateMaterialSubrect, legacyObjectMood, objectColors, objectLook, resolvedObjectColor } from "../lib/objectAvatars";
+import { applyLegacySleepyEyes, isLegacyDefinition, isolateMaterialSubrect, legacyObjectMood, objectColors, objectLook, resolvedObjectColor } from "../lib/objectAvatars";
 import { useApp } from "../store";
 import { avatarMaterial, type AvatarMaterialName } from "../../../shared/avatar-material.mts";
 import { useReducedMotion } from "./PetdexAvatar";
@@ -47,7 +47,8 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
   const finish = loaded?.name === requested ? loaded.renderer : "flat";
   const reduced = useReducedMotion();
   const animate = !still && !reduced;
-  const live = animate && size >= LIVE_FROM;
+  const live = !still && size >= LIVE_FROM;
+  const legacySleepy = legacy && (state === "sleeping" || state === "drowsy");
   const [hadTurn, setHadTurn] = useState(false);
   const ready = live || hadTurn;
   useEffect(() => {
@@ -61,19 +62,41 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
   // Eyes are painted in the page colour, or in one derived from the fill when that would vanish into it.
   const fill = botColor(color), ink = fillInk(fill), eye = ink?.eye ?? EYE;
   const colors = () => live ? { color: fill, eyeColor: finish === "flat" ? eye : resolvedObjectColor(host.current!, eye) } : objectColors(host.current!, fill, eye);
-  const options = (): AvatarOptions => ({ definition, ...colors(), ...objectLook(state), material: finish, still: !live, followPointer: live && state !== "sleeping", label: "" });
-  const latest = useRef({ state, options });
-  latest.current = { state, options };
+  const options = (): AvatarOptions => ({ definition, ...colors(), ...objectLook(state), material: finish, still: !live, reducedMotion: reduced, followPointer: live && state !== "sleeping", label: "" });
+  const latest = useRef({ state, definition, fill, eye, options });
+  latest.current = { state, definition, fill, eye, options };
 
   useLayoutEffect(() => {
     if (!ready) return;
     const element = host.current!;
     let disposed = false;
-    if (legacy) {
+    if (legacySleepy) {
+      // Legacy 0.2 has no sleeping/drowsy mood and runs wide-awake idle animation when live.
+      // Render a static SVG with reshaped sleepy/closed eyes and let CSS handle gentle breathing.
+      void import("open-bot-avatar-legacy").then(({ renderAvatarSvg }) => {
+        if (disposed) return;
+        const paintLegacySleepy = () => {
+          const current = latest.current;
+          if (current.state !== "sleeping" && current.state !== "drowsy") return;
+          const sleeping = current.state === "sleeping";
+          const svg = renderAvatarSvg(current.definition, {
+            ...objectColors(element, current.fill, current.eye),
+            motion: "idle",
+            view: { yaw: 0, pitch: sleeping ? -0.16 : -0.08 },
+            gaze: { x: 0, y: sleeping ? 0.45 : 0.35 },
+            reducedMotion: true,
+          });
+          element.innerHTML = applyLegacySleepyEyes(svg, current.state);
+          element.setAttribute("aria-hidden", "true");
+        };
+        paintLegacySleepy();
+        avatar.current = { refresh: paintLegacySleepy, destroy: () => { element.textContent = ""; } };
+      }).catch(() => { /* The optional compatibility renderer can be unavailable offline. */ });
+    } else if (legacy) {
       const originalOptions = (): LegacyOptions => {
         const current = latest.current.options();
         const mood = legacyObjectMood(latest.current.state);
-        return { definition: current.definition, color: current.color, eyeColor: current.eyeColor, mood, still: current.still, followPointer: current.followPointer, label: current.label };
+        return { definition: current.definition, color: current.color, eyeColor: current.eyeColor, mood, still: current.still, reducedMotion: current.reducedMotion, followPointer: current.followPointer, label: current.label };
       };
       void import("open-bot-avatar-legacy/dom").then(({ mountAvatar: mountLegacy }) => {
         if (disposed) return;
@@ -89,7 +112,7 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
       avatar.current?.destroy();
       avatar.current = null;
     };
-  }, [legacy, ready]);
+  }, [legacy, legacySleepy, live, ready]);
   const theme = useApp((s) => s.settings?.theme);
   const palette = useApp((s) => s.settings?.palette);
   useLayoutEffect(() => {
@@ -98,17 +121,17 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
     let frame = 0;
     const refresh = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => avatar.current?.refresh()); };
     refresh();
-    const systemTheme = theme === "system" && (!live || finish !== "flat") ? window.matchMedia?.("(prefers-color-scheme: dark)") : null;
+    const systemTheme = theme === "system" && (!live || finish !== "flat" || legacySleepy) ? window.matchMedia?.("(prefers-color-scheme: dark)") : null;
     systemTheme?.addEventListener("change", refresh);
     return () => { cancelAnimationFrame(frame); systemTheme?.removeEventListener("change", refresh); };
-  }, [definition, color, state, finish, live, theme, palette]);
+  }, [definition, color, state, finish, live, reduced, legacySleepy, theme, palette]);
 
   // The renderer draws no outline, so a fill that blends into the page gets one as a tight shadow.
   const outline = ink?.edge ? { filter: `drop-shadow(0 0 0.6px ${ink.edge}) drop-shadow(0 0 0.6px ${ink.edge})` } : undefined;
-  const cssBreath = animate && (!live || legacy);
+  const cssBreath = animate && (!live || legacySleepy);
   const sleeping = state === "sleeping";
   const drowsy = state === "drowsy";
-  const sleepInk = ink?.ink ?? fill;
+  const sleepInk = `color-mix(in srgb, ${ink?.ink ?? fill} 55%, var(--fg))`;
   return <span className="relative block size-full" data-object-state={state} data-object-motion={animate ? "live" : "still"}>
     <span
       className={clsx(
@@ -130,9 +153,9 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
         data-sleep-indicator="zzz"
         aria-hidden="true"
       >
-        <path d="M69.5 18.5H78.5L69.5 29.5H78.5" fill="none" stroke={sleepInk} strokeWidth={3.4} strokeLinecap="round" strokeLinejoin="round" opacity={0.9} />
-        <path d="M80.5 3.5H91.5L80.5 16.5H91.5" fill="none" stroke={sleepInk} strokeWidth={3.8} strokeLinecap="round" strokeLinejoin="round" opacity={0.78} />
-        <path d="M92.5 -13.5H105.5L92.5 1.5H105.5" fill="none" stroke={sleepInk} strokeWidth={4.2} strokeLinecap="round" strokeLinejoin="round" opacity={0.55} />
+        <path d="M62 26H70L62 35H70" fill="none" stroke={sleepInk} strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round" opacity={0.95} />
+        <path d="M72 14H82L72 25H82" fill="none" stroke={sleepInk} strokeWidth={3.6} strokeLinecap="round" strokeLinejoin="round" opacity={0.88} />
+        <path d="M84 3H96L84 16H96" fill="none" stroke={sleepInk} strokeWidth={4} strokeLinecap="round" strokeLinejoin="round" opacity={0.82} />
       </svg>
     )}
   </span>;

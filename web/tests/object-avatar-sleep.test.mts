@@ -32,7 +32,7 @@ const bundle = await (await import("./support.mts")).buildOnce({
     name: "object-avatar-sleep-test",
     resolveId: (id) => id.endsWith("virtual:object-avatar-sleep-test") ? "\0object-avatar-sleep-test" : undefined,
     load: (id) => id === "\0object-avatar-sleep-test"
-      ? `export { createElement, act } from "react"; export { createRoot } from "react-dom/client"; export { ObjectAvatar } from ${JSON.stringify(`${src}components/ObjectAvatar.tsx`)}; export { OBJECT_AVATARS } from ${JSON.stringify(`${src}lib/objectAvatars.ts`)};`
+      ? `export { createElement, act } from "react"; export { createRoot } from "react-dom/client"; export { ObjectAvatar } from ${JSON.stringify(`${src}components/ObjectAvatar.tsx`)}; export { OBJECT_AVATARS, isLegacyDefinition, loadLegacyValidator, safeDefinition } from ${JSON.stringify(`${src}lib/objectAvatars.ts`)};`
       : undefined,
   }],
   ssr: { noExternal: true },
@@ -41,7 +41,7 @@ const bundle = await (await import("./support.mts")).buildOnce({
 const dir = await mkdtemp(join(tmpdir(), "object-avatar-sleep-"));
 const file = join(dir, "entry.mjs");
 await writeFile(file, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, ObjectAvatar, OBJECT_AVATARS } = await import(pathToFileURL(file).href);
+const { createElement: h, act, createRoot, ObjectAvatar, OBJECT_AVATARS, isLegacyDefinition, loadLegacyValidator, safeDefinition } = await import(pathToFileURL(file).href);
 
 after(async () => {
   for (const channel of channels) { channel.port1.close(); channel.port2.close(); }
@@ -75,6 +75,12 @@ async function renderObject(props: Record<string, unknown>) {
     hasZzz: !!zzzEl,
     zzzLive: !!zzzEl?.classList.contains("object-avatar-zzz-live"),
     zzzPaths: zzzEl ? zzzEl.querySelectorAll("path").length : 0,
+    zzzPathInfo: zzzEl ? [...zzzEl.querySelectorAll("path")].map((p) => ({
+      d: p.getAttribute("d") ?? "",
+      stroke: p.getAttribute("stroke") ?? "",
+      strokeWidth: Number(p.getAttribute("stroke-width")),
+      opacity: Number(p.getAttribute("opacity")),
+    })) : [],
     mountedHtml: mountedHost?.innerHTML ?? "",
   };
   await act(async () => { root.unmount(); });
@@ -161,7 +167,130 @@ test("ObjectAvatar respects still={true} and prefers-reduced-motion with a clean
     assert.equal(reduced.hasZzz, true);
     assert.equal(reduced.zzzLive, false, "prefers-reduced-motion disables Zzz animation");
     assert.equal(reduced.bodyClasses.includes("object-avatar-sleeping-live"), false, "prefers-reduced-motion disables CSS breathing");
+    // Resting Zzz glyphs stay within the 0..100 avatar bounds with readable stroke contrast.
+    for (const z of reduced.zzzPathInfo) {
+      const coords = (z.d.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+      const pad = z.strokeWidth / 2;
+      for (const value of coords) {
+        assert.ok(value - pad >= 0 && value + pad <= 100, `Z stroke coord ${value} ± ${pad} stays inside 0..100`);
+      }
+      assert.ok(z.opacity >= 0.8, `resting Z opacity ${z.opacity} stays legible`);
+      assert.match(z.stroke, /color-mix\(/, "Z stroke blends toward --fg for contrast on light and dark sidebars");
+    }
   } finally {
+    win.matchMedia = original;
+  }
+});
+
+test("legacy-only drawings render distinct idle, drowsy, and sleeping eyes without double breathing", async () => {
+  await loadLegacyValidator();
+  const legacyFox = safeDefinition({
+    version: 1,
+    id: "fox",
+    name: "Fox",
+    body: { path: "M20 17Q47 23.37 80 18L80 80L20 80Z" },
+    eyes: { x: 50, y: 27, spacing: 15, scale: 1 },
+  });
+  assert.ok(legacyFox && isLegacyDefinition(legacyFox), "fixture resolves through the 0.2 legacy validator");
+
+  for (const [size, still] of [[36, false], [64, false], [64, true]] as const) {
+    const idle = await renderObject({ definition: legacyFox, size, still, state: "idle" });
+    const drowsy = await renderObject({ definition: legacyFox, size, still, state: "drowsy" });
+    const sleeping = await renderObject({ definition: legacyFox, size, still, state: "sleeping" });
+
+    // Both drowsy and sleeping render static reshaped SVGs (never a live legacy idle scene underneath CSS breathing).
+    assert.match(drowsy.mountedHtml, /<svg\b/, `legacy ${size}px still=${still} drowsy uses reshaped SVG`);
+    assert.doesNotMatch(drowsy.mountedHtml, /data-avatar-scene/, `legacy ${size}px still=${still} drowsy has no live idle loop`);
+    assert.match(sleeping.mountedHtml, /<svg\b/, `legacy ${size}px still=${still} sleeping uses reshaped SVG`);
+    assert.doesNotMatch(sleeping.mountedHtml, /data-avatar-scene/, `legacy ${size}px still=${still} sleeping has no live idle loop`);
+    assert.match(sleeping.mountedHtml, /<path d="M[^"]+Q[^"]+" fill="none" stroke="/, `legacy ${size}px sleeping draws closed curved eyes`);
+    assert.doesNotMatch(drowsy.mountedHtml, /<path d="M[^"]+Q[^"]+" fill="none" stroke="/, `legacy ${size}px drowsy draws half-lidded rects, not closed arcs`);
+    assert.notEqual(drowsy.mountedHtml, idle.mountedHtml, `legacy ${size}px drowsy differs from idle`);
+    assert.notEqual(sleeping.mountedHtml, idle.mountedHtml, `legacy ${size}px sleeping differs from idle`);
+    assert.notEqual(sleeping.mountedHtml, drowsy.mountedHtml, `legacy ${size}px sleeping differs from drowsy`);
+
+    assert.equal(sleeping.hasZzz, true);
+    assert.equal(sleeping.zzzLive, !still);
+    assert.equal(sleeping.bodyClasses.includes("object-avatar-sleeping-live"), !still);
+    assert.equal(drowsy.bodyClasses.includes("object-avatar-drowsy-live"), !still);
+  }
+});
+
+test("crossing the 56px still-to-live threshold remounts cleanly without flashing a stale failed state", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const flush = async () => {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
+    await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 25))); });
+  };
+  try {
+    // Start live in failed state (blocked exclamation mark hides body view and populates front fx).
+    await act(async () => { root.render(h(ObjectAvatar, { definition: ghost, color: "teal", size: 64, state: "failed" })); });
+    await flush();
+    const failedView = host.querySelector<HTMLElement>("[data-view]");
+    const failedFront = host.querySelector<HTMLElement>('[data-fx="front"]');
+    assert.ok(failedView && failedFront, "live failed avatar mounts scene");
+    assert.notEqual(failedFront.innerHTML, "", "failed state renders blocked exclamation mark");
+
+    // Shrink below LIVE_FROM while transitioning to sleeping.
+    await act(async () => { root.render(h(ObjectAvatar, { definition: ghost, color: "teal", size: 36, state: "sleeping" })); });
+    await flush();
+    assert.ok(host.querySelector(".peer svg"), "below 56px renders still sleeping SVG");
+
+    // Grow back above LIVE_FROM in sleeping state: fresh live mount must NOT flash the old blocked mark.
+    await act(async () => { root.render(h(ObjectAvatar, { definition: ghost, color: "teal", size: 64, state: "sleeping" })); });
+    await flush();
+    const resumedView = host.querySelector<HTMLElement>("[data-view]");
+    const resumedFront = host.querySelector<HTMLElement>('[data-fx="front"]');
+    assert.ok(resumedView && resumedFront, "resumed 64px avatar mounts live scene");
+    assert.equal(resumedFront.innerHTML, "", "resumed sleeping avatar does not flash stale blocked mark");
+    assert.notEqual(resumedView.style.display, "none", "resumed sleeping body stays visible immediately");
+  } finally {
+    await act(async () => { root.unmount(); });
+    host.remove();
+  }
+});
+
+test("in-place prefers-reduced-motion changes toggle sleeping motion without unmounting the scene", async () => {
+  const original = win.matchMedia;
+  const listeners = new Set<(event: { matches: boolean }) => void>();
+  const media = {
+    matches: false,
+    media: "(prefers-reduced-motion: reduce)",
+    addEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => listeners.add(listener),
+    removeEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => listeners.delete(listener),
+  };
+  win.matchMedia = ((query: string) => query.includes("prefers-reduced-motion") ? media : original.call(win, query)) as typeof win.matchMedia;
+
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => { root.render(h(ObjectAvatar, { definition: ghost, color: "teal", size: 64, state: "sleeping" })); });
+    await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 20))); });
+    const initialScene = host.querySelector("[data-avatar-scene]");
+    assert.ok(initialScene, "64px sleeping avatar mounts scene");
+    assert.equal(host.querySelector("[data-object-state]")?.getAttribute("data-object-motion"), "live");
+    assert.equal(host.querySelector('[data-sleep-indicator="zzz"]')?.classList.contains("object-avatar-zzz-live"), true);
+
+    await act(async () => {
+      media.matches = true;
+      for (const listener of listeners) listener({ matches: true });
+    });
+    assert.equal(host.querySelector("[data-avatar-scene]"), initialScene, "toggling reduced motion keeps the scene mounted");
+    assert.equal(host.querySelector("[data-object-state]")?.getAttribute("data-object-motion"), "still");
+    assert.equal(host.querySelector('[data-sleep-indicator="zzz"]')?.classList.contains("object-avatar-zzz-live"), false);
+
+    await act(async () => {
+      media.matches = false;
+      for (const listener of listeners) listener({ matches: false });
+    });
+    assert.equal(host.querySelector("[data-object-state]")?.getAttribute("data-object-motion"), "live");
+    assert.equal(host.querySelector('[data-sleep-indicator="zzz"]')?.classList.contains("object-avatar-zzz-live"), true);
+  } finally {
+    await act(async () => { root.unmount(); });
+    host.remove();
     win.matchMedia = original;
   }
 });

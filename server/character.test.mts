@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import { decorateT3Avatar } from "./avatar-t3.mts";
-import { Character } from "./character.mts";
+import { Character, RADIUS, VIEW_HALF } from "./character.mts";
 
 const { document } = parseHTML("<!doctype html><html><body></body></html>");
 
@@ -57,11 +57,17 @@ test("sleeping eyes are clearly closed and thinner than drowsy eyes across SVG s
 test("sleeping renders floating Zzz strokes both frozen and live, and clears them when waking or idle", () => {
   const frozen = makeCharacter("ball", "sleeping", { reduceMotion: true });
   const staticZ = visibleFrontRibbons(frozen.svg);
+  const viewMin = RADIUS - VIEW_HALF, viewMax = RADIUS + VIEW_HALF;
   assert.equal(staticZ.length, 3, "frozen sleeping frame shows 3 static Z strokes");
   for (const path of staticZ) {
     assert.match(path.getAttribute("d")!, /^M-?\d+(?:\.\d+)? -?\d+(?:\.\d+)?L-?\d+(?:\.\d+)? -?\d+(?:\.\d+)?L-?\d+(?:\.\d+)? -?\d+(?:\.\d+)?L-?\d+(?:\.\d+)? -?\d+(?:\.\d+)?$/, "each Z is a 3-segment zigzag path");
     assert.equal(path.getAttribute("stroke-linejoin"), "round");
-    assert.ok(Number(path.getAttribute("stroke-width")) >= 7, "Z stroke stays crisp at 36px");
+    const sw = Number(path.getAttribute("stroke-width"));
+    assert.ok(sw >= 7, "Z stroke stays crisp at 36px");
+    const box = boundsOf(path.getAttribute("d")!);
+    assert.ok(box.minX - sw / 2 >= viewMin && box.maxX + sw / 2 <= viewMax, "static Z stays inside viewBox width");
+    assert.ok(box.minY - sw / 2 >= viewMin && box.maxY + sw / 2 <= viewMax, "static Z stays inside viewBox height");
+    assert.ok(Number(path.getAttribute("opacity")) >= 0.75, "static Z stays clearly legible");
   }
 
   const live = makeCharacter("cloud", "sleeping");
@@ -76,6 +82,12 @@ test("sleeping renders floating Zzz strokes both frozen and live, and clears the
     const h = boundsOf(live.character.parts().body.getAttribute("d")!).height;
     maxHeight = Math.max(maxHeight, h);
     minHeight = Math.min(minHeight, h);
+    for (const path of visibleFrontRibbons(live.svg)) {
+      const sw = Number(path.getAttribute("stroke-width"));
+      const box = boundsOf(path.getAttribute("d")!);
+      assert.ok(box.minX - sw / 2 >= viewMin && box.maxX + sw / 2 <= viewMax, "animated Z stays inside viewBox width");
+      assert.ok(box.minY - sw / 2 >= viewMin && box.maxY + sw / 2 <= viewMax, "animated Z stays inside viewBox height");
+    }
   }
   const laterPaths = visibleFrontRibbons(live.svg).map((p) => p.getAttribute("d"));
   assert.notDeepEqual(laterPaths, firstPaths, "live Z strokes float over time");
@@ -104,4 +116,53 @@ test("T3 special avatar renders cleanly in sleeping and drowsy states", () => {
     assert.equal(visibleFrontRibbons(svg).length, state === "sleeping" ? 3 : 0);
     assert.doesNotMatch(svg.outerHTML, /NaN|Infinity|undefined/);
   }
+});
+
+test("T3 special avatar ignores pointer parallax and eye gaze while sleeping, then resumes when awake", () => {
+  const build = (pointer: { x: number; y: number } | null) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    (svg as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 64, height: 64, right: 64, bottom: 64, x: 0, y: 0, toJSON() {} }) as DOMRect;
+    const character = new Character(svg, { shape: "ball", state: "sleeping", inkFlat: "#A97EFE", eyeColor: "#ffffff", sizePx: 64, random: () => 0.5 });
+    const skin = decorateT3Avatar(svg, character.parts());
+    skin.setState("sleeping");
+    skin.setSize(64);
+    skin.setGazeTarget(pointer);
+    for (let i = 0; i < 10; i++) {
+      character.setGazeTarget(skin.eyeTarget());
+      character.step(0.05);
+      skin.setFold(character.overlay.x);
+      skin.step(0.05);
+    }
+    return { svg, skin, character };
+  };
+
+  const withPointer = build({ x: 64, y: 64 });
+  const withoutPointer = build(null);
+  assert.equal(withPointer.skin.eyeTarget(), null, "sleeping T3 returns null eye target");
+  assert.equal(
+    withPointer.svg.querySelector('[data-layer="moon"]')!.getAttribute("transform"),
+    withoutPointer.svg.querySelector('[data-layer="moon"]')!.getAttribute("transform"),
+    "sleeping T3 moon does not shift under pointer parallax",
+  );
+  assert.equal(
+    withPointer.svg.querySelector('[data-layer="clouds-near"]')!.getAttribute("transform"),
+    withoutPointer.svg.querySelector('[data-layer="clouds-near"]')!.getAttribute("transform"),
+    "sleeping T3 clouds do not shift under pointer parallax",
+  );
+
+  // Waking up restores pointer tracking immediately.
+  withPointer.skin.setState("idle");
+  withPointer.character.setState("idle");
+  withoutPointer.skin.setState("idle");
+  assert.deepEqual(withPointer.skin.eyeTarget(), { x: 64, y: 64 });
+  for (let i = 0; i < 10; i++) {
+    withPointer.skin.step(0.05);
+    withoutPointer.skin.step(0.05);
+  }
+  assert.notEqual(
+    withPointer.svg.querySelector('[data-layer="clouds-near"]')!.getAttribute("transform"),
+    withoutPointer.svg.querySelector('[data-layer="clouds-near"]')!.getAttribute("transform"),
+    "awake T3 resumes pointer parallax",
+  );
 });

@@ -106,6 +106,27 @@ export function legacyObjectMood(state: AvatarState): LegacyMood {
   return HAPPY.includes(state) ? "happy" : "idle";
 }
 
+const LEGACY_EYE_RECT = /<rect x="(-?[\d.]+)" y="(-?[\d.]+)" width="([\d.]+)" height="([\d.]+)" rx="[\d.]+" fill="([^"]+)"\/>/g;
+
+/**
+ * The 0.2 compatibility renderer only draws open vertical pill eyes for `idle`.
+ * Reshape those eye rects into half-lidded (drowsy) or closed-arc (sleeping) eyes.
+ */
+export function applyLegacySleepyEyes(svg: string, state: "drowsy" | "sleeping"): string {
+  const fmt = (n: number) => (Math.round(n * 100) / 100).toString();
+  return svg.replace(LEGACY_EYE_RECT, (_match, xs, ys, ws, hs, ink) => {
+    const x = Number(xs), y = Number(ys), w = Number(ws), h = Number(hs);
+    const cx = x + w / 2, cy = y + h / 2;
+    if (state === "drowsy") {
+      const nw = w * 1.35, nh = Math.max(h * 0.42, w * 0.55);
+      const nx = cx - nw / 2, ny = cy + h * 0.14 - nh / 2;
+      return `<rect x="${fmt(nx)}" y="${fmt(ny)}" width="${fmt(nw)}" height="${fmt(nh)}" rx="${fmt(Math.min(nw, nh) / 2)}" fill="${ink}"/>`;
+    }
+    const hw = w * 0.9, ey = cy + h * 0.18, bend = w * 0.48, sw = Math.max(w * 0.42, 1.5);
+    return `<path d="M${fmt(cx - hw)} ${fmt(ey)}Q${fmt(cx)} ${fmt(ey + bend)} ${fmt(cx + hw)} ${fmt(ey)}" fill="none" stroke="${ink}" stroke-width="${fmt(sw)}" stroke-linecap="round"/>`;
+  });
+}
+
 /** Heavy-lidded, gently nodding pose for a Bot that has been quiet for a while. */
 export const DROWSY_OBJECT_STATE: AvatarStateDefinition = {
   id: "drowsy",

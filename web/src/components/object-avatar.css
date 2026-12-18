@@ -46,10 +46,10 @@
 }
 
 @keyframes object-avatar-zzz-float {
-  0% { opacity: 0; transform: translate(-2px, 4px) scale(0.78); }
-  22% { opacity: 0.92; }
-  72% { opacity: 0.85; }
-  100% { opacity: 0; transform: translate(5px, -8px) scale(1.08); }
+  0% { opacity: 0; transform: translate(-1.5px, 3px) scale(0.82); }
+  22% { opacity: 0.95; }
+  74% { opacity: 0.88; }
+  100% { opacity: 0; transform: translate(2px, -3px) scale(1.04); }
 }
 
 @media (prefers-reduced-motion: reduce) {
