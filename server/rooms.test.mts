@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createDatabase } from "./db.mts";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -198,4 +199,28 @@ test("a turn keeps the files it was sent with", async () => {
   const raw = JSON.parse(await readFile(file, "utf8"));
   assert.equal(raw.rooms[0].turns[0].attachments[0].name, "informe.pdf", "only metadata reaches rooms.json");
   await done();
+});
+
+test("failed room writes leave the cache and the next commit unchanged", async (t) => {
+  const { file, done } = await dir();
+  const db = createDatabase(path.join(path.dirname(file), "rooms.db"));
+  t.after(async () => { db.close(); await done(); });
+  const rooms = createRooms({ file, db });
+  const members = validateMembers(["alpha", "beta"], bots);
+  const a = await rooms.create({ name: "A", members });
+  const b = await rooms.create({ name: "B", members });
+  const before = await rooms.appendTurn(a.id, turn("first"));
+
+  db.raw.exec("PRAGMA query_only = ON");
+  await assert.rejects(rooms.clearTurns(a.id), /readonly/i);
+  assert.deepEqual(await rooms.get(a.id), before);
+  await assert.rejects(rooms.remove(a.id), /readonly/i);
+  assert.deepEqual(await rooms.get(a.id), before);
+  await assert.rejects(rooms.create({ name: "C", members }), /readonly/i);
+  db.raw.exec("PRAGMA query_only = OFF");
+
+  await rooms.update(b.id, { name: "Edited" });
+  const reopened = createRooms({ file, db });
+  assert.deepEqual(await reopened.get(a.id), before);
+  assert.equal((await reopened.list()).length, 2);
 });
