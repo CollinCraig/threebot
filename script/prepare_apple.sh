@@ -14,8 +14,9 @@ stage=$(mktemp -d "$cache/stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mac="$stage/macOS"
 ios="$stage/iOS"
-mkdir -p "$mac/Resources" "$ios/ThreebotCore"
-cp -R mobile/ios/{project.yml,Threebot} "$ios/"
+mkdir -p "$mac/Resources" "$ios/ThreebotCore" "$ios/Config"
+cp -R mobile/ios/{project.yml,Threebot,ThreebotNotificationService} "$ios/"
+cp mobile/ios/Config/{Threebot.xcconfig,Local.xcconfig.example} "$ios/Config/"
 cp -R mobile/ios/ThreebotCore/{Sources,Tests,Package.swift} "$ios/ThreebotCore/"
 cp -R macos/Distribution/. "$mac/"
 cp -R macos/Sources/ThreebotMac "$mac/Sources"
