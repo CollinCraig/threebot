@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { Camera, Folder, Image as ImageIcon, Plus } from "lucide-react";
 import { takeAttachmentFiles } from "../lib/chatBehavior";
+import { toast } from "../store";
 import { IconButton } from "./ui";
 import { useT } from "../i18n";
 
@@ -13,6 +14,103 @@ export type ComposerAction = {
 };
 
 type PickerKind = "file" | "camera" | "library";
+
+type NativePickerKind = "files" | "camera" | "photos";
+
+type NativePickedPhoto = {
+  name?: unknown;
+  type?: unknown;
+  data?: unknown;
+};
+
+type NativePickerSkipReason = "too_large" | "budget" | "load_failed";
+
+type NativePickerDecoded = {
+  files: File[];
+  skippedByReason: Record<NativePickerSkipReason, number>;
+};
+
+type NativePickerHandler = {
+  postMessage: (body: { kind?: NativePickerKind; multiple: boolean }) => Promise<unknown>;
+};
+
+type WebKitMessageHandlers = {
+  threebotAttachmentPicker?: Partial<NativePickerHandler>;
+  threebotPhotoPicker?: Partial<NativePickerHandler>;
+};
+
+function nativeAttachmentPicker(): NativePickerHandler | null {
+  const webkit = (window as Window & { webkit?: { messageHandlers?: WebKitMessageHandlers } }).webkit;
+  const handler = webkit?.messageHandlers?.threebotAttachmentPicker;
+  return typeof handler?.postMessage === "function" ? (handler as NativePickerHandler) : null;
+}
+
+function nativePhotoPicker(): NativePickerHandler | null {
+  const full = nativeAttachmentPicker();
+  if (full) return full;
+  const webkit = (window as Window & { webkit?: { messageHandlers?: WebKitMessageHandlers } }).webkit;
+  const handler = webkit?.messageHandlers?.threebotPhotoPicker;
+  return typeof handler?.postMessage === "function" ? (handler as NativePickerHandler) : null;
+}
+
+function decodeBase64Bytes(base64: string): Uint8Array<ArrayBuffer> {
+  const fromBase64 = (Uint8Array as unknown as { fromBase64?: (input: string) => Uint8Array<ArrayBuffer> }).fromBase64;
+  if (typeof fromBase64 === "function") return fromBase64(base64);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function decodeNativePickedResult(raw: unknown): NativePickerDecoded {
+  let entries: unknown[] = [];
+  const skippedByReason: Record<NativePickerSkipReason, number> = { too_large: 0, budget: 0, load_failed: 0 };
+
+  if (Array.isArray(raw)) {
+    entries = raw;
+  } else if (raw && typeof raw === "object") {
+    const obj = raw as { files?: unknown; skipped?: unknown; reason?: unknown; skippedByReason?: unknown };
+    if (Array.isArray(obj.files)) entries = obj.files;
+    const rawCounts = obj.skippedByReason && typeof obj.skippedByReason === "object"
+      ? (obj.skippedByReason as Record<string, unknown>)
+      : null;
+    let counted = false;
+    if (rawCounts) {
+      for (const key of ["too_large", "budget", "load_failed"] as const) {
+        const value = rawCounts[key];
+        if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+          skippedByReason[key] += Math.floor(value);
+          counted = true;
+        }
+      }
+    }
+    if (!counted && typeof obj.skipped === "number" && Number.isFinite(obj.skipped) && obj.skipped > 0) {
+      const fallbackReason: NativePickerSkipReason =
+        obj.reason === "too_large" || obj.reason === "budget" || obj.reason === "load_failed"
+          ? obj.reason
+          : "load_failed";
+      skippedByReason[fallbackReason] += Math.floor(obj.skipped);
+    }
+  }
+
+  const files: File[] = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index] as NativePickedPhoto | null;
+    if (!entry || typeof entry.data !== "string" || !entry.data) {
+      skippedByReason.load_failed += 1;
+      continue;
+    }
+    try {
+      const bytes = decodeBase64Bytes(entry.data);
+      const mime = typeof entry.type === "string" && entry.type.trim() ? entry.type.trim() : "image/jpeg";
+      const name = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : `photo-${index + 1}.jpg`;
+      files.push(new File([bytes], name, { type: mime }));
+    } catch {
+      skippedByReason.load_failed += 1;
+    }
+  }
+  return { files, skippedByReason };
+}
 
 /**
  * The composer's `+`: attach files (and, on a phone, take a photo or pick one), plus the screen's
@@ -124,6 +222,38 @@ export function ComposerActions({ mobile, onFiles, actions = [], triggerRef, res
     list[next]?.focus();
   };
   const pick = (action: ComposerAction) => { close(); action.onSelect(); };
+  const hasFullNativePicker = mobile && nativeAttachmentPicker() !== null;
+  const hasNativePhotoPicker = mobile && nativePhotoPicker() !== null;
+  const openNativePicker = (kind: NativePickerKind, multiple: boolean) => {
+    const handler = kind === "photos" ? nativePhotoPicker() : nativeAttachmentPicker();
+    if (!handler) return;
+    // Capture the active conversation's callback before awaiting the native sheet so switching
+    // chats mid-pick still delivers files to the conversation that opened the picker.
+    const receive = onFiles;
+    close();
+    void handler.postMessage({ kind, multiple }).then((raw) => {
+      const { files, skippedByReason } = decodeNativePickedResult(raw);
+      if (files.length) receive(files);
+      const parts: string[] = [];
+      if (skippedByReason.too_large > 0) parts.push(t("chat.composer.pickerSkippedLarge", { count: skippedByReason.too_large }));
+      if (skippedByReason.budget > 0) parts.push(t("chat.composer.pickerSkippedBudget", { count: skippedByReason.budget }));
+      if (skippedByReason.load_failed > 0) parts.push(t("chat.composer.pickerSkippedFailed", { count: skippedByReason.load_failed }));
+      if (parts.length) toast(parts.join(". "));
+    }).catch((err: unknown) => {
+      const detail = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+      // picker_busy: a picker or sheet is already open or mid-transition; the tap simply does nothing.
+      if (detail.includes("picker_busy")) return;
+      if (detail.includes("camera_denied")) {
+        toast(t("chat.composer.cameraDenied"));
+        return;
+      }
+      if (detail.includes("camera_unavailable")) {
+        toast(t("chat.composer.cameraUnavailable"));
+        return;
+      }
+      toast(t("chat.composer.pickerFailed"));
+    });
+  };
   return (
     <div className="relative shrink-0">
       <IconButton ref={trigger} onClick={toggleMenu} className="size-9 bg-hover" aria-label={t("chat.composer.actionsAria")} aria-haspopup="menu" aria-expanded={open}>
@@ -139,17 +269,39 @@ export function ComposerActions({ mobile, onFiles, actions = [], triggerRef, res
             onKeyDown={onKeyDown}
             className="chat-attachment-menu pop-in absolute bottom-11 left-0 z-50 w-[200px] max-w-[calc(100vw-3rem)] rounded-xl border border-line bg-elevated p-1 shadow-[var(--shadow-pop)]"
           >
-            <label role="menuitem" tabIndex={-1} htmlFor={pickerId("file")} onClick={() => own(fileInput.current)} className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] hover:bg-hover">
-              <Folder size={14} /> {mobile ? t("chat.composer.chooseFile") : t("chat.composer.attachFiles")}
-            </label>
-            {mobile && <>
-              <label role="menuitem" tabIndex={-1} htmlFor={pickerId("camera")} onClick={() => own(cameraInput.current)} className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] hover:bg-hover">
-                <Camera size={14} /> {t("chat.composer.takePhoto")}
-              </label>
-              <label role="menuitem" tabIndex={-1} htmlFor={pickerId("library")} onClick={() => own(libraryInput.current)} className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] hover:bg-hover">
-                <ImageIcon size={14} /> {t("chat.composer.photoOrVideo")}
-              </label>
-            </>}
+            {hasFullNativePicker ? (
+              <>
+                <button type="button" role="menuitem" tabIndex={-1} onClick={() => openNativePicker("photos", true)} className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] hover:bg-hover">
+                  <ImageIcon size={14} /> {t("chat.composer.photoLibrary")}
+                </button>
+                <button type="button" role="menuitem" tabIndex={-1} onClick={() => openNativePicker("camera", false)} className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] hover:bg-hover">
+                  <Camera size={14} /> {t("chat.composer.takePhotoOrVideo")}
+                </button>
+                <button type="button" role="menuitem" tabIndex={-1} onClick={() => openNativePicker("files", true)} className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] hover:bg-hover">
+                  <Folder size={14} /> {t("chat.composer.chooseFiles")}
+                </button>
+              </>
+            ) : (
+              <>
+                <label role="menuitem" tabIndex={-1} htmlFor={pickerId("file")} onClick={() => own(fileInput.current)} className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] hover:bg-hover">
+                  <Folder size={14} /> {mobile ? t("chat.composer.chooseFile") : t("chat.composer.attachFiles")}
+                </label>
+                {mobile && <>
+                  <label role="menuitem" tabIndex={-1} htmlFor={pickerId("camera")} onClick={() => own(cameraInput.current)} className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] hover:bg-hover">
+                    <Camera size={14} /> {t("chat.composer.takePhoto")}
+                  </label>
+                  {hasNativePhotoPicker ? (
+                    <button type="button" role="menuitem" tabIndex={-1} onClick={() => openNativePicker("photos", true)} className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] hover:bg-hover">
+                      <ImageIcon size={14} /> {t("chat.composer.photoLibrary")}
+                    </button>
+                  ) : (
+                    <label role="menuitem" tabIndex={-1} htmlFor={pickerId("library")} onClick={() => own(libraryInput.current)} className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] hover:bg-hover">
+                      <ImageIcon size={14} /> {t("chat.composer.photoOrVideo")}
+                    </label>
+                  )}
+                </>}
+              </>
+            )}
             {actions.map((action) => (
               <button key={action.key} role="menuitem" tabIndex={-1} onClick={() => pick(action)} className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] hover:bg-hover">
                 <action.icon size={14} aria-hidden="true" /> {action.label}
@@ -163,7 +315,7 @@ export function ComposerActions({ mobile, onFiles, actions = [], triggerRef, res
           The menu closes from the input's own click, once the browser has taken the request. */}
       {mobile && <>
         <input id={pickerId("library")} key={`library-${inputKeys.library}`} ref={libraryInput} aria-label={t("chat.composer.photoLibraryAria")} type="file" accept="image/*,video/*" multiple tabIndex={-1} className="sr-only" onClick={close} onChange={(e) => selected("library", e.currentTarget)} />
-        <input id={pickerId("camera")} key={`camera-${inputKeys.camera}`} ref={cameraInput} aria-label={t("chat.composer.takePhotoAria")} type="file" accept="image/*" capture="environment" tabIndex={-1} className="sr-only" onClick={close} onChange={(e) => selected("camera", e.currentTarget)} />
+        <input id={pickerId("camera")} key={`camera-${inputKeys.camera}`} ref={cameraInput} aria-label={t("chat.composer.takePhotoAria")} type="file" accept="image/*,video/*" capture="environment" tabIndex={-1} className="sr-only" onClick={close} onChange={(e) => selected("camera", e.currentTarget)} />
       </>}
       <input id={pickerId("file")} key={`file-${inputKeys.file}`} ref={fileInput} aria-label={t("chat.composer.filesInputAria")} type="file" multiple tabIndex={-1} className="sr-only" onClick={close} onChange={(e) => selected("file", e.currentTarget)} />
     </div>

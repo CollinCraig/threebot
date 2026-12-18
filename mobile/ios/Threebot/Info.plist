@@ -45,7 +45,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Threebot uses the camera to scan your computer’s pairing code or take a photo or video to send to a Bot.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Threebot uses the microphone for voice input and voice chat with your Bots.</string>
+	<string>Threebot uses the microphone for voice input, voice chat with your Bots, and sound when you record a video to send to a Bot.</string>
 	<!-- WebKit refuses the page's SpeechRecognition (browser voice input) when this key is missing. -->
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Threebot turns what you say into text when you use voice input with your Bots.</string>

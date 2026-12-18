@@ -44,14 +44,22 @@ final class AppModel {
     func connect(_ origin: GatewayOrigin) {
         store.save(origin)
         saved = store.saved
-        if let web, web.origin == origin { web.retry() } else { web = WebController(origin: origin) }
+        if let web, web.origin == origin {
+            web.retry()
+        } else {
+            web?.detach()
+            web = WebController(origin: origin)
+        }
         isChangingServer = false
     }
 
     func forget(_ item: GatewayOrigin) {
         store.forget(item)
         saved = store.saved
-        if origin == item { web = nil }
+        if origin == item {
+            web?.detach()
+            web = nil
+        }
     }
 
     func changeServer() { isChangingServer = true }
