@@ -6,7 +6,7 @@ import VisionKit
 @MainActor
 struct SetupView: View {
     @Environment(AppModel.self) private var model
-    @StateObject private var nearby = NearbyMacs()
+    @StateObject private var nearby = NearbyHosts()
     @State private var address: String
     @State private var checking = false
     @State private var problem: String?
@@ -25,11 +25,11 @@ struct SetupView: View {
             Form {
                 Section {
                     Button { Task { await scan() } } label: {
-                        Label("Scan Mac QR Code", systemImage: "qrcode.viewfinder")
+                        Label("Scan QR Code", systemImage: "qrcode.viewfinder")
                     }
                     if !nearby.searching {
                         Button { nearby.start() } label: {
-                            Label("Find Nearby Macs", systemImage: "antenna.radiowaves.left.and.right")
+                            Label("Find Nearby Computers", systemImage: "antenna.radiowaves.left.and.right")
                         }
                     } else {
                         ForEach(nearby.found.keys.sorted(), id: \.self) { name in
@@ -41,8 +41,8 @@ struct SetupView: View {
                     }
                 } footer: {
                     Text(nearby.message ?? (nearby.searching
-                        ? "On the same Wi-Fi, choose Local Wi-Fi on your Mac. Compare the code before connecting."
-                        : "On your Mac, choose Threebot → Pair iPhone. For Tailscale, connect both devices to the same network first."))
+                        ? "On the same Wi-Fi, choose Threebot → Pair iPhone → Local Wi-Fi in the Mac app, or scan a QR code from any computer. Compare the code before connecting."
+                        : "On your computer, open Get Threebot for mobile from the account menu (turn on Tailscale or a Cloudflare link in Settings → Remote access if no QR code appears), or Threebot → Pair iPhone on Mac. For Tailscale, connect both devices to the same Tailscale network first."))
                 }
                 if checking { ProgressView("Checking the gateway…") }
                 if let problem {
@@ -74,7 +74,7 @@ struct SetupView: View {
                 }
             }
             .disabled(checking)
-            .navigationTitle("Pair with Mac")
+            .navigationTitle("Connect to Threebot")
             .toolbar {
                 if model.web != nil {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { attempt?.cancel(); model.cancelChangingServer() } }
@@ -87,19 +87,19 @@ struct SetupView: View {
                         scanning = false
                         if value == nil { problem = "Camera unavailable. Enter the address instead." }
                     }
-                    .navigationTitle("Scan the Mac code").navigationBarTitleDisplayMode(.inline)
+                    .navigationTitle("Scan pairing code").navigationBarTitleDisplayMode(.inline)
                     .toolbar { Button("Cancel") { scanning = false } }
                 }
             }
-            .alert("Connect to this Mac?", isPresented: Binding(get: { candidate != nil }, set: { if !$0 { candidate = nil } }),
+            .alert("Connect to this computer?", isPresented: Binding(get: { candidate != nil }, set: { if !$0 { candidate = nil } }),
                    presenting: candidate) { item in
                 Button("Connect") { connect(item) }
                 Button("Cancel", role: .cancel) {}
             } message: { item in
                 if let pin = item.certificateHash {
-                    Text("\(item.displayName)\n\nCheck that your Mac shows this same code before you continue.\n\n\(pin.prefix(12).uppercased())")
+                    Text("\(item.displayName)\n\nCheck that your computer shows this same code before you continue.\n\n\(pin.prefix(12).uppercased())")
                 } else {
-                    Text("Check that \(item.displayName) matches the address on your Mac.")
+                    Text("Check that \(item.displayName) matches the address on your computer.")
                 }
             }
             .onDisappear { attempt?.cancel(); nearby.stop() }
@@ -111,7 +111,7 @@ struct SetupView: View {
         unreachable = nil
         guard DataScannerViewController.isSupported, await AVCaptureDevice.requestAccess(for: .video),
               DataScannerViewController.isAvailable else {
-            problem = "Camera unavailable. Allow camera access in Settings, find a nearby Mac or enter its address."
+            problem = "Camera unavailable. Allow camera access in Settings, find a nearby computer or enter its address."
             return
         }
         scanning = true
@@ -121,7 +121,7 @@ struct SetupView: View {
         guard let scanned else { return }
         self.scanned = nil
         do { candidate = try .pairing(scanned) }
-        catch { problem = "Scan the HTTPS code shown by Threebot on your Mac." }
+        catch { problem = "Scan the HTTPS code shown by Threebot on your computer." }
     }
 
     private func manual() {
