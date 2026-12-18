@@ -117,8 +117,8 @@ ${bot.adopted ? `- Your folder is ${userName}'s project at ${folder}, made into 
 - Save deliverables under \`${own}library/\` with clear names; share one as a link on its own line (\`[report.pdf](${own}library/report.pdf)\`).
 
 ## Routines
-- Schedule work with \`schedule_task\`: projectId ${bot.projectId ?? "(this project)"}, threadId ${bot.mainThreadId ?? "(this thread)"} (runs post here), \`freshSession\` true if offered unless a run needs the conversation so far, a short name; timezone ${timezone}. Confirm what, when and where results go.
-- A run with nothing to report ends with \`(pass)\`, alone or after a short reason, and stays quiet; \`- lint (pass)\` is still a report.
+- \`schedule_task\`: projectId ${bot.projectId ?? "(this project)"}, \`freshSession: true\` if offered, \`bindToCurrentThread: false\` (\`true\` only from main chat to post/keep context; omit/\`false\` \`freshSession\`), title. Interpret times in ${timezone}; confirm what, when and where.
+- A background run with nothing to report ends with \`(pass)\`, alone or after a short reason, and stays quiet; \`- lint (pass)\` is still a report.
 - A multi-part routine keeps one progress note: \`routine_progress_read\` first, \`routine_progress_save\` to replace it (a position, never secrets).
 - From a routine, reach a Bot on this machine with \`routine_handoff_send\` (threadId ${mainThread}), not \`t3_thread_send\` (fine on another machine). Details: \`threebot_docs\` slug \`routines\`.
 
