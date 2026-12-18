@@ -20,14 +20,14 @@ the location of `~/.threebot/logs/mac-host.log`.
 2. Choose a connection. Enable Tailscale or Cloudflare in **Settings → Remote
    access** first. With Tailscale, use the same private network on both devices.
    A temporary Cloudflare link changes on restart.
-3. On the phone tap **Scan Mac QR Code**, check the address and sign in if
+3. On the phone tap **Scan QR Code**, check the address and sign in if
    requested. Switch hosts in **Bots and settings → Settings → Change Server**.
 
 **Local Wi-Fi** is available when the app owns the gateway. Set a Threebot
 password in Remote access first. Only turn it on on a trusted network. It
 opens a separate HTTPS listener on a private IPv4 interface on port 3788.
 The Mac advertises its local address and certificate fingerprint with Bonjour.
-Choose **Find Nearby Macs** or scan the code, compare the code shown on both
+Choose **Find Nearby Computers** or scan the code, compare the code shown on both
 devices and enter your password on the phone. The QR contains no password.
 Choose **Stop Local Wi-Fi Sharing** to disconnect local clients and stop
 advertising. Enable it again after quitting, changing networks or renewing

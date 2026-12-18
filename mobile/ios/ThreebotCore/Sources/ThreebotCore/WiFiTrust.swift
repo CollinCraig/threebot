@@ -4,7 +4,7 @@ import Security
 import CryptoKit
 
 extension GatewayOrigin {
-    /// A pin only applies to this Mac. Other hosts, including login pages, use system trust.
+    /// A pin only applies to this host. Other hosts, including login pages, use system trust.
     public func answer(_ challenge: URLAuthenticationChallenge,
                        completion: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
         let remote = challenge.protectionSpace

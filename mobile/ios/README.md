@@ -3,11 +3,15 @@
 A small SwiftUI app that opens your Threebot gateway's web app in a `WKWebView`. It uses the same
 gateway, Bots and frontend as the browser. Native parts are kept to what the web view can't do well:
 
-- **Pair with Mac** — Select **Threebot → Pair iPhone** on your Mac, then **Scan Mac QR Code**
-  in the iPhone app. Compare the address and, for local Wi-Fi, the certificate code on both
-  devices. **Find Nearby Macs** lists hosts advertising over Bonjour on the same network.
-  Sign in if prompted. The QR contains an address and, for local Wi-Fi, a certificate
-  fingerprint. It cannot grant access on its own. See [the Mac guide](../../macos/README.md).
+- **Connect to Threebot** — On your computer (macOS, Windows, or Linux), open **Get Threebot for
+  mobile** in the account menu (enable Tailscale or a Cloudflare link in **Settings → Remote
+  access** if no QR code appears), or **Threebot → Pair iPhone** in the Mac app, then tap
+  **Scan QR Code** in the iPhone app. Compare the address and, for local Wi-Fi, the certificate
+  code on both devices. **Find Nearby Computers** lists bundled Mac hosts advertising
+  **Threebot → Pair iPhone → Local Wi-Fi** over Bonjour on the same network. Sign in if prompted.
+  The QR contains an address and, for local Wi-Fi, a certificate fingerprint. It cannot grant
+  access on its own. For local Wi-Fi pairing with the Mac host app, see
+  [the Mac guide](../../macos/README.md).
 - **Saved servers** — Use **Change Server** to switch between up to 16 addresses. Swipe a row
   to remove it from this list. Sign out of the web app first if you want to end its session.
 - **Setup**: the gateway address is checked (`GET /api/session`) and saved. Only `https://` is accepted,
