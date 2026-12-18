@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createDatabase } from "./db.mts";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -104,6 +104,31 @@ test("the turn index keeps the newest 200", async () => {
   assert.equal(stored.turns[0].id, "5", "the oldest five were pruned");
   assert.equal(stored.turns.at(-1)!.id, String(MAX_TURNS + 4));
   await done();
+});
+
+test("pruning skips running and queued turns and rejects overflow before accepting a message", async (t) => {
+  const { file, done } = await dir();
+  t.after(done);
+  const room = await createRooms({ file }).create({ name: "Busy", members: validateMembers(["alpha", "beta"], bots) });
+  const pending = (id: string): RoomTurn => ({ ...turn(id), status: "queued" });
+  room.turns = [
+    { ...turn("active"), status: "running" },
+    ...Array.from({ length: MAX_TURNS - 2 }, (_, i) => pending(String(i))),
+    turn("finished"),
+  ];
+  await writeFile(file, JSON.stringify({ version: 1, rooms: [room] }));
+  const rooms = createRooms({ file });
+  const pendingLast = pending("last");
+  const full = await rooms.appendTurn(room.id, pendingLast);
+  assert.deepEqual(full.turns, [...room.turns.slice(0, -1), pendingLast]);
+  await assert.rejects(rooms.appendTurn(room.id, pending("extra")),
+    (error: unknown) => error instanceof RoomsError && error.status === 409);
+  assert.deepEqual(await rooms.get(room.id), full);
+  assert.deepEqual(await createRooms({ file }).get(room.id), full);
+
+  await rooms.patchTurn(room.id, "active", { status: "done" });
+  const retried = await rooms.appendTurn(room.id, pending("extra"));
+  assert.deepEqual(retried.turns.map((item) => item.id), [...full.turns.slice(1).map((item) => item.id), "extra"]);
 });
 
 test("a running turn is interrupted on startup", async () => {
