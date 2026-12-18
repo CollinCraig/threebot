@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import clsx from "clsx";
 import type { AvatarDefinition } from "open-bot-avatar";
 import { mountAvatar, type AvatarOptions, type CanvasMaterial } from "open-bot-avatar/dom";
 import type { AvatarOptions as LegacyOptions } from "open-bot-avatar-legacy/dom";
@@ -6,6 +7,8 @@ import { botColor, fillInk, type AvatarState } from "../lib/character";
 import { isLegacyDefinition, isolateMaterialSubrect, legacyObjectMood, objectColors, objectLook, resolvedObjectColor } from "../lib/objectAvatars";
 import { useApp } from "../store";
 import { avatarMaterial, type AvatarMaterialName } from "../../../shared/avatar-material.mts";
+import { useReducedMotion } from "./PetdexAvatar";
+import "./object-avatar.css";
 
 // Only roster and hero sizes animate. Below this, many live material paints in the phone roster
 // can stall scrolling, so smaller objects keep their material as a still the renderer paints once.
@@ -42,7 +45,9 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
     return () => { current = false; };
   }, [requested]);
   const finish = loaded?.name === requested ? loaded.renderer : "flat";
-  const live = !still && size >= LIVE_FROM;
+  const reduced = useReducedMotion();
+  const animate = !still && !reduced;
+  const live = animate && size >= LIVE_FROM;
   const [hadTurn, setHadTurn] = useState(false);
   const ready = live || hadTurn;
   useEffect(() => {
@@ -56,7 +61,7 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
   // Eyes are painted in the page colour, or in one derived from the fill when that would vanish into it.
   const fill = botColor(color), ink = fillInk(fill), eye = ink?.eye ?? EYE;
   const colors = () => live ? { color: fill, eyeColor: finish === "flat" ? eye : resolvedObjectColor(host.current!, eye) } : objectColors(host.current!, fill, eye);
-  const options = (): AvatarOptions => ({ definition, ...colors(), ...objectLook(state), material: finish, still: !live, followPointer: live, label: "" });
+  const options = (): AvatarOptions => ({ definition, ...colors(), ...objectLook(state), material: finish, still: !live, followPointer: live && state !== "sleeping", label: "" });
   const latest = useRef({ state, options });
   latest.current = { state, options };
 
@@ -100,8 +105,35 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
 
   // The renderer draws no outline, so a fill that blends into the page gets one as a tight shadow.
   const outline = ink?.edge ? { filter: `drop-shadow(0 0 0.6px ${ink.edge}) drop-shadow(0 0 0.6px ${ink.edge})` } : undefined;
-  return <span className="relative block size-full" style={outline}>
-    <span ref={host} className="peer block size-full" />
-    {!live && <svg viewBox="0 0 100 100" className="absolute inset-0 hidden size-full peer-empty:block" aria-hidden="true"><path d={definition.body.path} style={{ fill }} /></svg>}
+  const cssBreath = animate && (!live || legacy);
+  const sleeping = state === "sleeping";
+  const drowsy = state === "drowsy";
+  const sleepInk = ink?.ink ?? fill;
+  return <span className="relative block size-full" data-object-state={state} data-object-motion={animate ? "live" : "still"}>
+    <span
+      className={clsx(
+        "object-avatar-body relative block size-full",
+        sleeping && "object-avatar-sleeping",
+        drowsy && "object-avatar-drowsy",
+        sleeping && cssBreath && "object-avatar-sleeping-live",
+        drowsy && cssBreath && "object-avatar-drowsy-live",
+      )}
+      style={outline}
+    >
+      <span ref={host} className="peer block size-full" />
+      {!live && <svg viewBox="0 0 100 100" className="absolute inset-0 hidden size-full peer-empty:block" aria-hidden="true"><path d={definition.body.path} style={{ fill }} /></svg>}
+    </span>
+    {sleeping && (
+      <svg
+        viewBox="0 0 100 100"
+        className={clsx("object-avatar-zzz pointer-events-none absolute inset-0 size-full overflow-visible", animate && "object-avatar-zzz-live")}
+        data-sleep-indicator="zzz"
+        aria-hidden="true"
+      >
+        <path d="M69.5 18.5H78.5L69.5 29.5H78.5" fill="none" stroke={sleepInk} strokeWidth={3.4} strokeLinecap="round" strokeLinejoin="round" opacity={0.9} />
+        <path d="M80.5 3.5H91.5L80.5 16.5H91.5" fill="none" stroke={sleepInk} strokeWidth={3.8} strokeLinecap="round" strokeLinejoin="round" opacity={0.78} />
+        <path d="M92.5 -13.5H105.5L92.5 1.5H105.5" fill="none" stroke={sleepInk} strokeWidth={4.2} strokeLinecap="round" strokeLinejoin="round" opacity={0.55} />
+      </svg>
+    )}
   </span>;
 }

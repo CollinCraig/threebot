@@ -10,14 +10,14 @@ const bundle = await buildOnce({
   plugins: [{
     name: "object-avatars-test-entry",
     resolveId: (id) => id.endsWith("virtual:object-avatars-test") ? "\0object-avatars-test" : undefined,
-    load: (id) => id === "\0object-avatars-test" ? `export * from ${JSON.stringify(`${src}lib/objectAvatars.ts`)}; export * from ${JSON.stringify(`${src}lib/avatarDrawing.ts`)}; export { sideChatsOf } from ${JSON.stringify(`${src}lib/sideChats.ts`)};` : undefined,
+    load: (id) => id === "\0object-avatars-test" ? `export * from ${JSON.stringify(`${src}lib/objectAvatars.ts`)}; export * from ${JSON.stringify(`${src}lib/avatarDrawing.ts`)}; export { sideChatsOf } from ${JSON.stringify(`${src}lib/sideChats.ts`)}; export { computePose, renderAvatarSvg } from "open-bot-avatar";` : undefined,
   }],
   ssr: { noExternal: true },
   build: { ssr: "virtual:object-avatars-test", write: false, rollupOptions: { output: { codeSplitting: false } } },
 });
 const entry = entryChunk(bundle);
 assert.ok(entry, "test bundle has an entry point");
-const { DRAWING_RULES, drawingDescription, drawingModel, drawingOf, drawingsOf, drawingPending, drawingPrompt, drawingResult, drawingTitle, fastDrawingModel, fixPrompt, importDefinition, isAvatarDrawing, isObjectShape, isolateMaterialSubrect, legacyValidatorRevision, loadLegacyValidator, subscribeLegacyValidator, OBJECT_AVATARS, objectDefinition, objectLook, objectShape, parseDrawing, safeDefinition, sideChatsOf } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
+const { DRAWING_RULES, DROWSY_OBJECT_STATE, SLEEPING_OBJECT_STATE, computePose, drawingDescription, drawingModel, drawingOf, drawingsOf, drawingPending, drawingPrompt, drawingResult, drawingTitle, fastDrawingModel, fixPrompt, importDefinition, isAvatarDrawing, isObjectShape, isolateMaterialSubrect, legacyValidatorRevision, loadLegacyValidator, subscribeLegacyValidator, OBJECT_AVATARS, objectDefinition, objectLook, objectShape, parseDrawing, renderAvatarSvg, safeDefinition, sideChatsOf } = await import(`data:text/javascript;base64,${Buffer.from(entry.code).toString("base64")}`);
 
 const fox = { version: 1, id: "fox", name: "Fox", body: { path: "M20 20 H80 V80 H20 Z" }, eyes: { x: 50, y: 46, spacing: 15, scale: 1 } };
 
@@ -73,7 +73,7 @@ test("imports get their own id and a readable error", () => {
   assert.equal(importDefinition("{}").ok, false);
 });
 
-test("object avatars map thread activity to the renderer's six states", () => {
+test("object avatars map thread activity to the renderer's states, including custom drowsy and sleeping poses", () => {
   assert.deepEqual(objectLook("idle"), { state: "idle", mood: "neutral" });
   assert.deepEqual(objectLook("thinking"), { state: "thinking", mood: "neutral" });
   for (const phase of ["working", "searching", "writing", "receiving", "orbit", "waking"]) {
@@ -83,7 +83,33 @@ test("object avatars map thread activity to the renderer's six states", () => {
   assert.deepEqual(objectLook("failed"), { state: "blocked", mood: "neutral" });
   assert.deepEqual(objectLook("happy"), { state: "done", mood: "happy" });
   assert.deepEqual(objectLook("celebrate"), { state: "done", mood: "happy" });
-  assert.deepEqual(objectLook("sleeping"), { state: "idle", mood: "neutral" });
+  assert.deepEqual(objectLook("drowsy"), { state: DROWSY_OBJECT_STATE, mood: "neutral" });
+  assert.deepEqual(objectLook("sleeping"), { state: SLEEPING_OBJECT_STATE, mood: "neutral" });
+
+  // Custom sleeping & drowsy states compute distinct poses and static SVGs from idle.
+  const idlePose = computePose({ seed: 1, time: 0, state: "idle", mood: "neutral", reducedMotion: true });
+  const drowsyPose = computePose({ seed: 1, time: 0, state: DROWSY_OBJECT_STATE, mood: "neutral", reducedMotion: true });
+  const sleepPose = computePose({ seed: 1, time: 0, state: SLEEPING_OBJECT_STATE, mood: "neutral", reducedMotion: true });
+  assert.equal(idlePose.eyes.slit, 0);
+  assert.ok(drowsyPose.eyes.slit > 0 && drowsyPose.eyes.slit < 1, "drowsy eyes are half-lidded");
+  assert.equal(sleepPose.eyes.slit, 1, "sleeping eyes are closed slits");
+  assert.ok(sleepPose.pitch < drowsyPose.pitch && drowsyPose.pitch < idlePose.pitch, "head nods progressively lower from idle -> drowsy -> sleeping");
+
+  // Live motion breathes/sways; reducedMotion holds still across time.
+  const sleepLiveA = computePose({ seed: 1, time: 0, state: SLEEPING_OBJECT_STATE, mood: "neutral", reducedMotion: false });
+  const sleepLiveB = computePose({ seed: 1, time: 2.3, state: SLEEPING_OBJECT_STATE, mood: "neutral", reducedMotion: false });
+  assert.notEqual(sleepLiveA.sy, sleepLiveB.sy, "live sleeping pose breathes over time");
+  const sleepStillB = computePose({ seed: 1, time: 2.3, state: SLEEPING_OBJECT_STATE, mood: "neutral", reducedMotion: true });
+  assert.deepEqual(sleepPose, sleepStillB, "reducedMotion holds sleeping pose static");
+
+  const idleSvg = renderAvatarSvg(fox, { ...objectLook("idle"), reducedMotion: true });
+  const drowsySvg = renderAvatarSvg(fox, { ...objectLook("drowsy"), reducedMotion: true });
+  const sleepSvg = renderAvatarSvg(fox, { ...objectLook("sleeping"), reducedMotion: true });
+  assert.notEqual(sleepSvg, idleSvg);
+  assert.notEqual(drowsySvg, idleSvg);
+  assert.notEqual(sleepSvg, drowsySvg);
+  assert.doesNotMatch(sleepSvg, /NaN|Infinity|undefined/);
+  assert.doesNotMatch(drowsySvg, /NaN|Infinity|undefined/);
 });
 
 const side = (patch = {}) => ({ id: "s", title: "Side", status: "idle", activeRunId: null, latestRunId: "r1", latestRunCompletedAt: "2026-11-06T10:00:01Z", pendingRuntimeRequest: null, archivedAt: null,

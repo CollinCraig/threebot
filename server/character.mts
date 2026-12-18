@@ -65,8 +65,8 @@ const face = (values: Partial<Pose>) => ({ ...FACE, ...values });
 const POSES: Record<string, ReturnType<typeof face>> = {
   idle: face({}),
   waking: face({ length: 50, width: 18 }),
-  sleeping: face({ y: 18, length: 7, width: 46, gap: 34, bend: 3, blink: false, breathe: 2 }),
-  drowsy: face({ y: 14, length: 5, width: 50, gap: 36, tilt: 5, blink: false, breathe: 1.5 }),
+  sleeping: face({ y: 20, length: 6, width: 46, gap: 35, bend: 8, blink: false, breathe: 3.8, bob: 3.2, bobSpeed: 0.28, rock: 2.2, rockSpeed: 0.2 }),
+  drowsy: face({ y: 12, length: 16, width: 42, gap: 35, lean: 7, bend: 2, blink: true, breathe: 2.4, rock: 1.8, rockSpeed: 0.22 }),
   listening: face({ length: 64, width: 23, lean: 16, y: 6, bob: 3 }),
   searching: face({ length: 44, width: 44, round: 2, gap: 34, sweep: 26, bob: 1 }),
   working: face({ length: 54, width: 20, y: -2, lean: -18, gap: 32, rock: 2 }),
@@ -207,7 +207,7 @@ export class Character {
     const ink = `var(--fg, ${inkFlat})`;
     this.dots = Array.from({ length: 7 }, () => this.node("circle", { fill: ink, r: 0, opacity: 0 }, this.front));
     this.rings = Array.from({ length: 4 }, () => this.node("circle", { fill: "none", stroke: ink, "stroke-linecap": "round", pathLength: 1, r: 0, opacity: 0 }, this.back));
-    this.ribbons = Array.from({ length: 6 }, () => this.node("path", { fill: "none", stroke: ink, "stroke-linecap": "round", opacity: 0 }, this.front));
+    this.ribbons = Array.from({ length: 6 }, () => this.node("path", { fill: "none", stroke: ink, "stroke-linecap": "round", "stroke-linejoin": "round", opacity: 0 }, this.front));
     this.paint(0);
     if (reduceMotion || paused) this.holdFrame();
   }
@@ -243,7 +243,7 @@ export class Character {
     this.blink = Math.max(0, this.blink - dt);
     this.rectAge += dt;
     if (this.gazeTarget && this.rectAge > 0.25) { this.rect = this.svg.getBoundingClientRect?.() ?? null; this.rectAge = 0; }
-    const rect = this.rect, point = this.gazeTarget;
+    const rect = this.rect, point = this.state === "sleeping" ? null : this.gazeTarget;
     const gx = point && rect?.width ? clamp((point.x - rect.left) / rect.width - 0.5, -0.6, 0.6) : 0;
     const gy = point && rect?.height ? clamp((point.y - rect.top) / rect.height - 0.5, -0.6, 0.6) : 0;
     this.gaze.x = approach(this.gaze.x, gx * 34, 9, dt);
@@ -342,6 +342,23 @@ export class Character {
         // The tiny lean keeps the stroke's box wide enough for a gradient to paint.
         set(r, "d", `M${fixed(CENTER - 1)} ${fixed(CENTER - 88 - kick)}L${fixed(CENTER + 1)} ${fixed(CENTER + 18 - kick)}`);
         set(r, "stroke-width", "28"); set(r, "opacity", fixed(fold));
+        break;
+      }
+      case "sleeping": {
+        const open = 1 - fold;
+        for (let i = 0; i < 3; i++) {
+          const r = rib(i);
+          const f = this.frozen ? 0.16 + i * 0.34 : pulse(0.28, i / 3);
+          const x = CENTER + 84 + f * 60 + Math.sin(f * TAU) * 3;
+          const y = CENTER - 74 - f * 70;
+          const scale = 0.6 + f * 0.62;
+          const hw = 9 * scale, hh = 10.5 * scale;
+          const alpha = (f < 0.2 ? f / 0.2 : f > 0.72 ? (1 - f) / 0.28 : 1) * 0.92 * open;
+          set(r, "d", `M${fixed(x - hw)} ${fixed(y - hh)}L${fixed(x + hw)} ${fixed(y - hh)}L${fixed(x - hw)} ${fixed(y + hh)}L${fixed(x + hw)} ${fixed(y + hh)}`);
+          set(r, "transform", "");
+          set(r, "stroke-width", fixed(7 + f * 3.5));
+          set(r, "opacity", fixed(alpha));
+        }
         break;
       }
       case "searching": {
