@@ -52,7 +52,8 @@ export function dayIn(timeZone: string | undefined, ms: number): string {
 export function usageDays(days: number, timeZone: string | undefined, now = Date.now()): { since: string; until: string; days: string[] } {
   const [y, m, d] = dayIn(timeZone, now).split("-").map(Number);
   const list: string[] = [];
-  for (let back = (days === 30 ? 30 : 7) - 1; back >= 0; back--) {
+  const count = Math.max(1, Math.min(90, Math.round(days) || 7));
+  for (let back = count - 1; back >= 0; back--) {
     const t = new Date(Date.UTC(y!, m! - 1, d! - back));
     list.push(`${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, "0")}-${String(t.getUTCDate()).padStart(2, "0")}`);
   }
@@ -217,12 +218,16 @@ export function createUsageLedger({ file, now = Date.now }: { file: string; now?
     if (state) return state;
     let raw: string | null = null;
     let saved: UsageLedgerFile | null = null;
-    try { raw = await fs.readFile(file, "utf8"); } catch { /* No ledger yet. */ }
+    try { raw = await fs.readFile(file, "utf8"); }
+    catch (error) {
+      // Leave state unloaded on transient failures so the next pass retries the read.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
     try { saved = raw === null ? null : JSON.parse(raw); } catch { /* Handled below. */ }
     const valid = !!saved && saved.version === 1 && typeof saved.since === "string" && Array.isArray(saved.entries);
     if (raw !== null && !valid) {
       // Keep an unreadable ledger for inspection instead of overwriting it on the next save.
-      await fs.rename(file, `${file}.broken`).catch(() => {});
+      await fs.rename(file, `${file}.broken`);
       console.log(`usage ledger: unreadable file moved to ${path.basename(file)}.broken; starting a new one`);
     }
     state = valid && saved
@@ -255,7 +260,7 @@ export function createUsageLedger({ file, now = Date.now }: { file: string; now?
       await fs.writeFile(`${file}.tmp`, JSON.stringify(s) + "\n", { mode: 0o600 });
       await fs.rename(`${file}.tmp`, file);
     },
-    /** Totals per day, Bot, source and model over the last 7 or 30 days in the zone. */
+    /** Totals per day, Bot, source and model over the requested calendar days in the zone. */
     async rows({ days, timeZone, include }: { days: number; timeZone?: string; include?: (entry: UsageEntry) => boolean }) {
       const s = await load();
       let zone = timeZone?.trim() || undefined;

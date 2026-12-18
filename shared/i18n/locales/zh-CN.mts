@@ -367,6 +367,7 @@ export const catalog: MessageCatalog = {
   "chat.composer.startFreshNeedsNewerT3": "重新开始需要更新版本的 T3 Code",
   "chat.composer.cancelReply": "取消回复",
   "chat.composer.doubleEscStopHint": "再按一次 Esc 停止",
+  "chat.composer.dropFiles": "松开以添加附件",
   "chat.composer.forceStopNotice": "代理未响应停止请求。",
   "chat.composer.forceStopT3Notice": "代理未响应停止请求，请在 T3 Code 中强制停止。",
   "chat.composer.forceStop": "强制停止",

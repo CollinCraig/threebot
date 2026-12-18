@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createDatabase } from "./db.mts";
 import { promises as fsp } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -293,4 +294,34 @@ test("the Bot tool server still only answers local callers", async () => {
   const res = fakeResponse();
   await handleMcpHttp({ headers: { "cf-ray": "1" }, socket: { remoteAddress: "127.0.0.1" }, method: "POST" } as unknown as IncomingMessage, res as unknown as ServerResponse, { tools: {} as Parameters<typeof handleMcpHttp>[2]["tools"], resolveAuth: async () => ({ botSlug: null, legacy: true }), readBody: async () => ({}) });
   assert.equal(res.status, 403);
+});
+
+test("a failed edit or removal leaves items, activity and version at the last commit", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "projects-"));
+  const db = createDatabase(path.join(dir, "projects.db"));
+  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
+  const file = path.join(dir, "projects.json");
+  const store = createProjects({ file, db });
+  const { items: [parent] } = await store.save([
+    { kind: "project", title: "Home", ref: "home" },
+    { kind: "task", title: "Garden", parentId: "ref:home" },
+  ]);
+  const before = structuredClone(await store.snapshot());
+  const events: ProjectsEvent[] = [];
+  store.subscribe(event => events.push(event));
+  db.raw.exec("PRAGMA query_only = ON");
+  await assert.rejects(store.save([{ id: parent.id, title: "Changed" }]), /readonly/i);
+  assert.deepEqual(await store.snapshot(), before);
+  await assert.rejects(store.remove([parent.id]), /readonly/i);
+  assert.deepEqual(await store.snapshot(), before);
+  assert.deepEqual(events, []);
+  db.raw.exec("PRAGMA query_only = OFF");
+
+  await store.save([{ kind: "note", title: "Unrelated" }]);
+  const after = await createProjects({ file, db }).snapshot();
+  assert.equal(after.version, before.version + 1);
+  assert.equal(after.items.length, before.items.length + 1);
+  for (const item of before.items) assert.deepEqual(after.items.find(saved => saved.id === item.id), item);
+  assert.equal(after.activity.length, before.activity.length + 1);
+  assert.equal(after.activity.at(-1)!.seq, before.activity.at(-1)!.seq + 1);
 });

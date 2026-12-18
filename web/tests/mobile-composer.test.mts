@@ -59,6 +59,7 @@ const bundle = await buildOnce({
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
       export { ChatComposer as Composer } from ${JSON.stringify(`${src}components/ChatComposer.tsx`)};
+      export { RoomView } from ${JSON.stringify(`${src}components/RoomView.tsx`)};
       export { Chat } from ${JSON.stringify(`${src}components/Chat.tsx`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { chatDraft } from ${JSON.stringify(`${src}lib/chatDrafts.ts`)};
@@ -371,6 +372,165 @@ test("desktop has no model controls in the writing row either", async () => {
   assert.equal(host.querySelector('.composer-controls [aria-label="Effort: Medium"]'), null);
   await click(actions());
   assert.deepEqual(menuItems(), ["Attach files", "Start voice chat", "Teach a task"]);
+});
+
+async function mountTranscript(view: "Chat" | "RoomView") {
+  runtime.t3.stream = () => ({ cancel() {}, done: Promise.resolve() });
+  const room = {
+    id: "team", name: "Team", members: [], turns: [],
+    settings: { mode: "panel", lead: "", defaultResponder: "everyone", mentionPolicy: "anywhere" },
+  };
+  if (view === "RoomView") runtime.useApp.setState({ roomView: room });
+  else {
+    const child = { ...runtime.useApp.getState().threads.child, title: "Chat", lineage: { parentThreadId: bot.mainThreadId } };
+    runtime.useApp.setState({ threads: { child }, threadData: { child: { loaded: true, items: {}, requests: {}, runs: {} } } });
+  }
+  const props = view === "Chat" ? { bot, threadId: "child" } : { roomId: room.id };
+  await runtime.act(async () => root.render(runtime.createElement(runtime[view], props)));
+  const input = host.querySelector(".composer-controls textarea");
+  const scroller = host.querySelector(".chat-scroller");
+  scroller.getBoundingClientRect = () => new window.DOMRect(0, 50, 390, 450);
+  const messages = scroller.querySelector(".chat-messages");
+  await runtime.act(async () => {
+    input.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+    input.focus();
+    input.click();
+  });
+  assert.ok(document.activeElement === input && !input.readOnly);
+  return { input, messages };
+}
+
+function touch(target: Element, phase: string, y: number, x = 120, fingers = 1) {
+  const points = Array.from({ length: fingers }, (_, identifier) => ({ identifier, clientX: x, clientY: y }));
+  const event = Object.assign(new window.Event("touch" + phase, { bubbles: true, cancelable: true }), {
+    touches: phase === "end" || phase === "cancel" ? [] : points, changedTouches: points,
+  });
+  target.dispatchEvent(event);
+  assert.equal(event.defaultPrevented, false, "native touch handling stays available");
+}
+
+for (const view of ["Chat", "RoomView"] as const) {
+  test(view + " dismisses as a downward drag crosses the transcript edge and restores tap-only focus", async () => {
+    const { input, messages } = await mountTranscript(view);
+    await type("keep my draft");
+    await runtime.act(async () => {
+      touch(messages, "start", 350);
+      touch(messages, "move", 490);
+      assert.ok(document.activeElement === input);
+      touch(messages, "move", 510);
+      assert.ok(document.activeElement !== input);
+      touch(messages, "end", 520);
+    });
+    assert.equal(input.value, "keep my draft");
+    assert.ok(input.readOnly);
+    await runtime.act(async () => input.focus());
+    assert.ok(document.activeElement !== input, "restoring focus cannot reopen the keyboard");
+    await click(input);
+    assert.ok(document.activeElement === input && !input.readOnly);
+  });
+
+  test(view + " keeps focus on reading scrolls, horizontal drags, cancellations, fling-stop taps and multi-touch", async () => {
+    const { input, messages } = await mountTranscript(view);
+    const scroller = messages.closest(".chat-scroller")!;
+    await runtime.act(async () => {
+      for (const [start, move, end, x] of [[450, 180, 180, 120], [330, 380, 380, 120],
+        [350, 400, 350, 120], [490, 505, 505, 120], [440, 520, 520, 300], [500, 540, 540, 120]]) {
+        touch(messages, "start", start);
+        touch(messages, "move", move, x);
+        touch(messages, "end", end, x);
+        assert.ok(document.activeElement === input);
+      }
+      touch(messages, "start", 320);
+      touch(messages, "cancel", 320);
+      touch(messages, "end", 320);
+      touch(messages, "start", 350);
+      touch(messages, "move", 520, 120, 2);
+      touch(messages, "end", 520);
+      // Scrolling between touchstart and touchend (even at most 8px movement) invalidates tap dismiss.
+      // Run before the fling-stop scroll so touchstart begins with canTap === true.
+      touch(messages, "start", 220);
+      touch(messages, "move", 214);
+      scroller.dispatchEvent(new window.Event("scroll", { bubbles: false }));
+      touch(messages, "end", 214);
+      assert.ok(document.activeElement === input);
+      // Tapping immediately after a scroll event (stopping an iOS momentum fling) keeps focus.
+      scroller.dispatchEvent(new window.Event("scroll", { bubbles: false }));
+      touch(messages, "start", 220);
+      touch(messages, "end", 220);
+    });
+    assert.ok(document.activeElement === input);
+    // A deliberate downward swipe crossing into the composer still dismisses right after scroll.
+    await runtime.act(async () => {
+      scroller.dispatchEvent(new window.Event("scroll", { bubbles: false }));
+      touch(messages, "start", 360);
+      touch(messages, "move", 510);
+      touch(messages, "end", 515);
+    });
+    assert.ok(document.activeElement !== input && input.readOnly);
+  });
+
+  test(view + " dismisses on a plain tap but leaves controls and text selection alone", async () => {
+    const { input, messages } = await mountTranscript(view);
+    const entry = document.createElement("div");
+    entry.tabIndex = -1;
+    entry.innerHTML = '<button class="code-copy-button"><span>Copy</span></button><a href="#">Link</a>' +
+      '<details><summary>Open</summary></details><div data-card-type="approval">Card</div>' +
+      '<input><textarea></textarea><div role="button">Action</div><p>Plain text</p>';
+    messages.append(entry);
+    const plain = entry.querySelector("p");
+    await runtime.act(async () => {
+      for (const target of entry.querySelectorAll("span,a,summary,[data-card-type],input,textarea,[role=button]")) {
+        touch(target, "start", 200);
+        touch(target, "end", 200);
+        assert.ok(document.activeElement === input, target.outerHTML);
+      }
+      const selection = window.getSelection();
+      touch(plain, "start", 200);
+      selection.selectAllChildren(plain);
+      touch(plain, "end", 200);
+      assert.ok(document.activeElement === input);
+      touch(plain, "start", 200);
+      selection.removeAllRanges();
+      touch(plain, "end", 200);
+      assert.ok(document.activeElement === input);
+      touch(plain, "start", 200);
+      touch(plain, "end", 202);
+    });
+    assert.ok(document.activeElement !== input && input.readOnly);
+  });
+
+  test(view + " leaves desktop focus alone on tap and downward swipe", async () => {
+    resizeWindow(1280, 900);
+    const { input, messages } = await mountTranscript(view);
+    await runtime.act(async () => {
+      touch(messages, "start", 200);
+      touch(messages, "end", 200);
+      touch(messages, "start", 400);
+      touch(messages, "move", 530);
+      touch(messages, "end", 530);
+    });
+    assert.ok(document.activeElement === input && !input.readOnly);
+  });
+}
+
+test("RoomView mention chip removal keeps editable focus on mobile and desktop-to-mobile resize never leaves focused readOnly", async () => {
+  const { input } = await mountTranscript("RoomView");
+  await type("@everyone hello");
+  const chip = ([...host.querySelectorAll("button")] as HTMLButtonElement[]).find((btn) => /everyone/i.test(btn.getAttribute("aria-label") ?? "") || /everyone/i.test(btn.textContent ?? ""));
+  assert.ok(chip, "mention chip renders");
+  await runtime.act(async () => {
+    chip.focus();
+    chip.click();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  });
+  assert.ok(document.activeElement === input && !input.readOnly, "removing mention chip restores editable focus on mobile");
+
+  // Desktop typing followed by resize to mobile must not leave textarea focused and readOnly.
+  await runtime.act(async () => { resizeWindow(1280, 900); });
+  await runtime.act(async () => { input.focus(); });
+  assert.ok(document.activeElement === input && !input.readOnly);
+  await runtime.act(async () => { resizeWindow(390, 844); });
+  assert.ok(document.activeElement !== input || !input.readOnly, "resizing desktop to mobile never leaves focused readOnly");
 });
 
 test("full Chat keeps ordinary input and Stop while waiting, after acknowledgement, and during generation", async () => {

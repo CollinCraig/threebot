@@ -367,6 +367,7 @@ export const en = {
   "chat.composer.startFreshNeedsNewerT3": "Starting fresh needs a newer T3 Code",
   "chat.composer.cancelReply": "Cancel reply",
   "chat.composer.doubleEscStopHint": "Press Esc again to stop",
+  "chat.composer.dropFiles": "Drop files to attach",
   "chat.composer.forceStopNotice": "The agent isn't responding to Stop.",
   "chat.composer.forceStopT3Notice": "The agent isn't responding to Stop. Force stop it from T3 Code.",
   "chat.composer.forceStop": "Force stop",

@@ -11,12 +11,13 @@ import { RoomMembers } from "./RoomMembers";
 import { IconButton, Pill, Spinner } from "./ui";
 import { ChatAttachmentList, PendingAttachments } from "./ChatAttachments";
 import { ComposerActions } from "./ComposerActions";
+import { ComposerFileDrop } from "./ComposerFileDrop";
 import { usePendingAttachments } from "../lib/pendingAttachments";
 import { metadata } from "../lib/attachmentMetadata";
 import { UserMessageText } from "./UserMessageText";
 import { ensureRoom, loadRoom, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
-import { replaceText } from "../lib/chatBehavior";
+import { composerFocusBehavior, replaceText, transcriptDismissBehavior } from "../lib/chatBehavior";
 import { botTextColor } from "../lib/character";
 import { roomCards, type RoomCard } from "../lib/roomCards";
 import { clearRoomDraft, readRoomDraft, writeRoomDraft } from "../lib/roomDrafts";
@@ -56,6 +57,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
   const threadData = useApp((s) => s.threadData);
   const threads = useApp((s) => s.threads);
   const bots = useApp((s) => s.bots);
+  const dismissKeyboard = useMemo(() => transcriptDismissBehavior(), [roomId]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [stopping, setStopping] = useState(false);
@@ -258,7 +260,9 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
 
       <div
         ref={scroller}
+        {...dismissKeyboard}
         onScroll={(event) => {
+          dismissKeyboard.onScroll(event);
           const element = event.currentTarget;
           stick.current = element.scrollHeight - element.scrollTop - element.clientHeight < 90;
         }}
@@ -428,6 +432,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
   // A saved room's members may have changed: nothing is sent until the room itself is live.
   const savedCopy = useApp((s) => s.selectedRoom === roomId && s.roomStale);
   const mobile = useMobileChat();
+  const focus = useMemo(() => composerFocusBehavior(mobile), [mobile]);
   const initialDraft = useMemo(() => readRoomDraft(roomId), [roomId]);
   const [text, setText] = useState(initialDraft.text);
   const attachments = usePendingAttachments(initialDraft.attachments);
@@ -480,12 +485,22 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialDraft]);
 
+  // Keep tap-only mobile focus in sync across room switches and desktop/mobile resizes without desktop autofocus.
+  useEffect(() => {
+    focus.onEntry(ta.current, { blocked: true });
+  }, [focus, roomId]);
+
   const removeMention = (token: string) => {
     const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     setText((current) => current.replace(new RegExp(`@${escaped}`, "i"), "").replace(/[ \t]{2,}/g, " ").trimStart());
     setMention(null);
     dismissed.current = null;
-    requestAnimationFrame(() => ta.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => {
+      const element = ta.current;
+      if (!element) return;
+      focus.onPointerDown(element);
+      element.focus({ preventScroll: true });
+    });
   };
 
   const leadName = members.find((member) => member.slug === lead)?.name ?? t("rooms.theLead");
@@ -511,6 +526,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
   const pick = (picked: MentionBot) => {
     const element = ta.current;
     if (!element) return;
+    focus.onPointerDown(element);
     element.focus({ preventScroll: true });
     const cursor = mentionCursor(element, isComposing.current) ?? element.selectionStart;
     const edit = mentionEdit(element.value, cursor, picked);
@@ -602,6 +618,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
 
   return (
     <div className="chat-composer shrink-0 px-5 pb-5">
+      <ComposerFileDrop textarea={ta} onFiles={attachments.addFiles} target={`room:${roomId}`} activate={focus.onPointerDown} />
       <div className="composer-content mx-auto w-full max-w-[820px]">
         {error && <p role="alert" className="px-1 pb-1 text-[12.5px] text-danger">{error}</p>}
         <div className="composer-shell relative rounded-[22px] border border-line bg-elevated focus-within:border-line-strong">
@@ -674,8 +691,16 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
               aria-activedescendant={mention && suggestions.length > 0 ? `${listId}-opt-${mention.index}` : undefined}
               enterKeyHint={mobile ? "enter" : undefined}
               className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none placeholder:text-faint"
-              onFocus={() => setFocused(true)}
-              onBlur={() => {
+              readOnly={mobile}
+              onPointerDown={(event) => focus.onPointerDown(event.currentTarget)}
+              onPointerCancel={(event) => focus.onPointerCancel(event.currentTarget)}
+              onClick={(event) => focus.onClick(event.currentTarget)}
+              onFocus={(event) => {
+                focus.onFocus(event.currentTarget);
+                setFocused(!event.currentTarget.readOnly);
+              }}
+              onBlur={(event) => {
+                focus.onBlur(event.currentTarget);
                 setFocused(false);
                 setMention(null);
               }}

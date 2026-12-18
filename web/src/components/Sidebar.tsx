@@ -21,6 +21,8 @@ import { RoomsCompact, RoomsSection } from "./Rooms";
 import { botRole, comparePinnedBots, isPinnedBot } from "../lib/botRoles";
 import { chatOnScreen, isThreadWorking, threadDot, threadNeedsRead, notificationStateSuffix, notificationStateWords, type ChatSurface, type NotificationDot } from "../lib/notificationDots";
 import { availableSections } from "../lib/sections";
+import { BOT_DRAG } from "./ComposerFileDrop";
+import { useSidebarFileDrop } from "./useSidebarFileDrop";
 import { prefetchIntent } from "../lib/prefetchIntent";
 import { useGlobalShortcutsActive } from "../lib/shortcuts";
 import type { Bot, ThreadShell } from "../lib/types";
@@ -41,10 +43,9 @@ const lastActivity = (bot: Bot, s = useApp.getState()) => {
   return (bot.mainThreadId ? s.previews[bot.mainThreadId]?.at : null) ?? thread?.updatedAt ?? bot.createdAt ?? "";
 };
 
-const BOT_DRAG = "application/x-threebot-bot";
-
 export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet?: boolean }) {
   const t = useT();
+  const fileDrop = useSidebarFileDrop();
   const bots = useApp((s) => s.bots);
   const projects = useApp((s) => s.projects);
   const threads = useApp((s) => s.threads);
@@ -307,6 +308,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
     onDragOver: (event: DragEvent) => { if (event.dataTransfer.types.includes(BOT_DRAG)) { event.preventDefault(); setDropZone(zone); } },
     onDragLeave: (event: DragEvent) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropZone(null); },
     onDrop: (event: DragEvent) => {
+      if (!event.dataTransfer.types.includes(BOT_DRAG)) return;
       event.preventDefault();
       setDragged(null); setDropZone(null);
       // Dropping a Bot where it already is changes nothing.
@@ -316,7 +318,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
     },
   } : {};
 
-  if (!wide && compact) return <aside className="compact-sidebar flex h-full w-[88px] shrink-0 flex-col bg-sidebar" aria-label={t("nav.sidebarAria")} aria-description={shortcutsActive ? t("nav.toggleCompactDescription") : undefined} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined}>
+  if (!wide && compact) return <aside {...fileDrop} className="compact-sidebar flex h-full w-[88px] shrink-0 flex-col bg-sidebar" aria-label={t("nav.sidebarAria")} aria-description={shortcutsActive ? t("nav.toggleCompactDescription") : undefined} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined}>
     <div className="flex h-[60px] shrink-0 items-end justify-center">
       <RoundButton ref={sidebarToggleRef} className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent" onClick={() => setSidebarCompact(false)} title={shortcutsActive ? t("nav.expandSidebarShortcut", { shortcut: "⌘B" }) : t("nav.expandSidebar")} aria-label={t("nav.expandSidebar")} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined}><PanelLeftOpen size={16} /></RoundButton>
     </div>
@@ -331,7 +333,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
         const dot = dotFor(bot);
         const working = isThreadWorking(mainThread(bot));
         const state = notificationStateWords(dot, working);
-        return <RosterButton key={bot.slug} title={`${bot.name}${role ? " · " + role : ""}${state ? " · " + state : ""}`} aria-label={`${bot.name}${role ? ", " + role.toLowerCase() : ""}${notificationStateSuffix(dot, working)}`} aria-description={role ?? undefined} aria-current={selected === bot.slug ? "page" : undefined} onClick={() => select(bot.slug)} prefetch={bot} onMenu={(event) => openMenu(event, bot)} className={clsx("relative grid size-[54px] place-items-center rounded-[14px]", selected === bot.slug ? "bg-active" : "hover:bg-hover")} data-dot={dot?.state} data-working={working || undefined}><ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} material={bot.material} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={36} role={role} />{dot && <SemanticDot dot={dot} className="absolute right-1 bottom-1" />}</RosterButton>;
+        return <RosterButton key={bot.slug} data-drop-bot={bot.slug} title={`${bot.name}${role ? " · " + role : ""}${state ? " · " + state : ""}`} aria-label={`${bot.name}${role ? ", " + role.toLowerCase() : ""}${notificationStateSuffix(dot, working)}`} aria-description={role ?? undefined} aria-current={selected === bot.slug ? "page" : undefined} onClick={() => select(bot.slug)} prefetch={bot} onMenu={(event) => openMenu(event, bot)} className={clsx("relative grid size-[54px] place-items-center rounded-[14px]", selected === bot.slug ? "bg-active" : "hover:bg-hover")} data-dot={dot?.state} data-working={working || undefined}><ActivityAvatar threadId={bot.mainThreadId} status={status} shape={bot.shape} color={bot.color} material={bot.material} picture={bot.avatarImage} petdex={bot.avatarPetdex} animation={bot.avatarAnimation} size={36} role={role} />{dot && <SemanticDot dot={dot} className="absolute right-1 bottom-1" />}</RosterButton>;
       })}</div>)}
       <RoomsCompact />
     </div>
@@ -341,7 +343,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   </aside>;
 
   return (
-    <aside aria-description={shortcutsActive ? t("nav.toggleCompactDescription") : undefined} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined} className={clsx("bot-sidebar flex h-full shrink-0 flex-col bg-sidebar", wide ? "mobile-home w-full" : "")} style={wide ? (headerHeight > 0 ? { "--mobile-header-height": `${headerHeight}px` } as CSSProperties : undefined) : { width }}>
+    <aside {...fileDrop} aria-description={shortcutsActive ? t("nav.toggleCompactDescription") : undefined} aria-keyshortcuts={shortcutsActive ? "Meta+B" : undefined} className={clsx("bot-sidebar flex h-full shrink-0 flex-col bg-sidebar", wide ? "mobile-home w-full" : "")} style={wide ? (headerHeight > 0 ? { "--mobile-header-height": `${headerHeight}px` } as CSSProperties : undefined) : { width }}>
       <div ref={header} className="sidebar-header flex h-[52px] shrink-0 items-center justify-end gap-2 px-3">
         {wide
           ? <>
@@ -382,7 +384,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
               const dot = dotFor(b);
               const working = isThreadWorking(mainThread(b));
               return (
-                <div key={b.slug} {...dragProps(b)} className={clsx("relative", dragged?.slug === b.slug && "opacity-40")} data-status={st}>
+                <div key={b.slug} data-drop-bot={b.slug} {...dragProps(b)} className={clsx("relative", dragged?.slug === b.slug && "opacity-40")} data-status={st}>
                 <RosterButton
                   onClick={() => select(b.slug)}
                   prefetch={b}
@@ -563,7 +565,7 @@ function BotRow({ bot, selected, onMenu, large, visible }: { large: boolean; vis
   const dot = threadDot(thread, { viewed, quiet });
   const working = isThreadWorking(thread);
   return (
-    <div className="roster-row relative" data-status={st} data-dot={dot?.state} data-working={working || undefined}>
+    <div className="roster-row relative" data-drop-bot={bot.slug} data-status={st} data-dot={dot?.state} data-working={working || undefined}>
     <RosterButton
       aria-label={`${t("nav.chatWithBot", { name: bot.name })}${notificationStateSuffix(dot, working)}`}
       onClick={() => select(bot.slug)}

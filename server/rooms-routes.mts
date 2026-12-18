@@ -12,6 +12,7 @@ import {
   MAX_MESSAGE, RoomsError, validateAttachments, validateMembers, type BotIdentity, type Room, type RoomMember, type RoomsStore,
 } from "./rooms.mts";
 import { launchRoomThread, resolveMemberLaunch, type LaunchDefaults, type RoomBot, type RoomRpc } from "./rooms-threads.mts";
+import { t3CauseHas } from "./t3-transient.mts";
 import type { RoomEngine, RoomMessage } from "./room-turn.mts";
 
 /** A Bot as the room routes need it: identity, the avatar profile, and where its threads live. */
@@ -266,14 +267,18 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
             return send(res, 200, { room: await view(await rooms.clearTurns(id), roster) }, { "cache-control": "no-store" }), true;
           }
           // The threads stay: their ids are the room's, and a fresh session is what forgets the talk.
-          let latest = await rooms.clearTurns(id);
-          // A thread T3 no longer has cannot be freshened, so that member gets a new one.
+          // Confirm missing threads before clearing history. A timeout cannot tell us
+          // whether the member still has a thread, so leave its ID available for retry.
+          const current = (await rooms.get(id)) ?? room;
           const missing: string[] = [];
-          for (const member of latest.members) {
+          for (const member of current.members) {
             if (!member.threadId) { missing.push(member.slug); continue; }
-            const projection = await rpc.call("orchestration.getThreadProjection", { threadId: member.threadId }).catch(() => null) as { thread?: unknown } | null;
-            if (!projection?.thread) missing.push(member.slug);
+            const projection = await rpc.call("orchestration.getThreadProjection", { threadId: member.threadId })
+              .catch((error) => t3CauseHas(error, ["ProjectionStoreThreadNotFoundError"]) ? { thread: null } : null) as { thread?: unknown } | null;
+            if (projection?.thread === null) missing.push(member.slug);
+            else if (!projection?.thread) throw new RoomsError("Could not check the room's threads. Please try again.", 503);
           }
+          let latest = await rooms.clearTurns(id);
           for (const slug of missing) latest = await rooms.setMember(id, slug, { threadId: null, status: "pending" });
           if (missing.length > 0) latest = await launchMembers(latest, missing, roster);
           // A started-over room picks up the room's current model and each Bot's current mode, the

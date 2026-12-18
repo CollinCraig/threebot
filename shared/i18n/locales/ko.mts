@@ -367,6 +367,7 @@ export const catalog: MessageCatalog = {
   "chat.composer.startFreshNeedsNewerT3": "새로 시작하려면 최신 버전의 T3 Code가 필요해요",
   "chat.composer.cancelReply": "답장 취소",
   "chat.composer.doubleEscStopHint": "중지하려면 Esc 키를 한 번 더 누르세요",
+  "chat.composer.dropFiles": "파일을 놓아 첨부하세요",
   "chat.composer.forceStopNotice": "에이전트가 중지 요청에 응답하지 않아요.",
   "chat.composer.forceStopT3Notice": "에이전트가 중지 요청에 응답하지 않아요. T3 Code에서 강제 중지해 주세요.",
   "chat.composer.forceStop": "강제 중지",

@@ -40,7 +40,7 @@ import {
   type UsageSlice,
   type UsageSource,
 } from "../shared/usage.mts";
-import { dayIn, type AccountUsage } from "./bot-usage.mts";
+import { dayIn, usageDays, type AccountUsage } from "./bot-usage.mts";
 
 export {
   classifyAccountLab,
@@ -145,13 +145,7 @@ export function calendarDaysBetween(since: string, until: string): string[] {
 
 /** Rolling `days` calendar days ending today in `timeZone` (oldest first). */
 export function rollingCalendarDays(days: number, timeZone: string | undefined, now = Date.now()): { since: string; until: string; days: string[] } {
-  const count = Math.max(1, Math.min(90, Math.round(days) || 7));
-  const today = dayIn(timeZone, now);
-  const list: string[] = [];
-  for (let back = count - 1; back >= 0; back--) {
-    list.push(addCalendarDays(today, -back));
-  }
-  return { since: list[0]!, until: list[list.length - 1]!, days: list };
+  return usageDays(days, timeZone, now);
 }
 
 type LabWeeklyLimit = {

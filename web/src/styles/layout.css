@@ -1,5 +1,12 @@
 /* Desktop shell, details panel, settings, usage, skills, library, and instructions layout. */
 
+[data-file-hover] {
+  border-radius: 12px;
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+  background: var(--bg-hover);
+}
+
 /* Keep the selected destination visible even in a 280px drawer. */
 .details-content { container-type: inline-size; }
 .details-tab { min-width: 0; justify-content: center; }

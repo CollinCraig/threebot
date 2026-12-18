@@ -100,3 +100,15 @@ export function t3AuthorizationError(error: unknown): { permission: string | nul
   };
   return visit(error, 0);
 }
+
+/** Match T3 wire cause classes by name or tag, never by message text. */
+export const t3CauseHas = (error: unknown, names: string[]) => {
+  const seen = new Set<unknown>();
+  const has = (value: unknown): boolean => {
+    if (!value || typeof value !== "object" || seen.has(value)) return false;
+    seen.add(value);
+    const { name, _tag } = value as { name?: unknown; _tag?: unknown };
+    return names.includes(name as string) || names.includes(_tag as string) || Object.values(value).some(has);
+  };
+  return has((error as { cause?: unknown })?.cause);
+};

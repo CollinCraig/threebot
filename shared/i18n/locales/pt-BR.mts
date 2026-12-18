@@ -367,6 +367,7 @@ export const catalog: MessageCatalog = {
   "chat.composer.startFreshNeedsNewerT3": "Começar do zero requer uma versão mais recente do T3 Code",
   "chat.composer.cancelReply": "Cancelar resposta",
   "chat.composer.doubleEscStopHint": "Pressione Esc novamente para parar",
+  "chat.composer.dropFiles": "Solte os arquivos para anexá-los",
   "chat.composer.forceStopNotice": "O agente não está respondendo ao comando Parar.",
   "chat.composer.forceStopT3Notice": "O agente não está respondendo ao comando Parar. Force a parada no T3 Code.",
   "chat.composer.forceStop": "Forçar parada",
