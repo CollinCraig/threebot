@@ -315,7 +315,7 @@ export function ComposerActions({ mobile, onFiles, actions = [], triggerRef, res
           The menu closes from the input's own click, once the browser has taken the request. */}
       {mobile && <>
         <input id={pickerId("library")} key={`library-${inputKeys.library}`} ref={libraryInput} aria-label={t("chat.composer.photoLibraryAria")} type="file" accept="image/*,video/*" multiple tabIndex={-1} className="sr-only" onClick={close} onChange={(e) => selected("library", e.currentTarget)} />
-        <input id={pickerId("camera")} key={`camera-${inputKeys.camera}`} ref={cameraInput} aria-label={t("chat.composer.takePhotoAria")} type="file" accept="image/*,video/*" capture="environment" tabIndex={-1} className="sr-only" onClick={close} onChange={(e) => selected("camera", e.currentTarget)} />
+        <input id={pickerId("camera")} key={`camera-${inputKeys.camera}`} ref={cameraInput} aria-label={t("chat.composer.takePhotoAria")} type="file" accept="image/*" capture="environment" tabIndex={-1} className="sr-only" onClick={close} onChange={(e) => selected("camera", e.currentTarget)} />
       </>}
       <input id={pickerId("file")} key={`file-${inputKeys.file}`} ref={fileInput} aria-label={t("chat.composer.filesInputAria")} type="file" multiple tabIndex={-1} className="sr-only" onClick={close} onChange={(e) => selected("file", e.currentTarget)} />
     </div>

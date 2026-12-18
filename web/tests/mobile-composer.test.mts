@@ -1444,9 +1444,14 @@ test("native iOS attachment picker opens Files, Camera, and Photo Library direct
   };
   const wkWindow = window as WebKitWindow;
 
-  // Without native bridge: all 3 rows stay <label> elements for <input type="file">
+  // Without native bridge: all 3 rows stay <label> elements for <input type="file">, and the
+  // fallback camera input stays image-only so Android WebView launches ACTION_IMAGE_CAPTURE.
   delete wkWindow.webkit;
   await render({ threadId: "child" });
+  const fallbackCameraInput = host.querySelector('input[aria-label="Take photo"]');
+  assert.ok(fallbackCameraInput, "fallback camera input renders on mobile");
+  assert.equal(fallbackCameraInput.getAttribute("accept"), "image/*");
+  assert.equal(fallbackCameraInput.getAttribute("capture"), "environment");
   await click(actions());
   const fallbackItems = [...host.querySelectorAll('[role="menuitem"]')];
   for (const pattern of [/choose file/i, /take photo/i, /photo or video/i]) {
