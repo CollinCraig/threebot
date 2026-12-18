@@ -8,6 +8,9 @@ import { ProfileSwitcher } from "./ProfileSwitcher";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { Avatar } from "./Avatar";
 import { Menu, Modal, Pill, RoundButton, type MenuItem } from "./ui";
+import { ChatLimits } from "./ChatLimits";
+import { chatModelSelection } from "../lib/routines";
+import { workspaceEnvironment } from "../lib/workspaceTransport";
 import { useUsagePeak } from "./useUsagePeak";
 import { openUpdates, useUpdateNotice } from "./updates";
 import { optionalView } from "./optionalView";
@@ -47,6 +50,9 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   const t = useT();
   const fileDrop = useSidebarFileDrop();
   const bots = useApp((s) => s.bots);
+  const primaryBot = wide && Object.values(bots).find(bot => bot.primary && !bot.hidden);
+  const homeModel = primaryBot && !workspaceEnvironment(botMainThreadKey(primaryBot)) ? chatModelSelection(primaryBot) : null;
+  const homeProvider = useApp(s => homeModel && s.providers.find(p => p.instanceId === homeModel.instanceId));
   const projects = useApp((s) => s.projects);
   const threads = useApp((s) => s.threads);
   const previews = useApp((s) => s.previews);
@@ -454,6 +460,11 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       {wide && attention === "below" && attentionButton}
       </ListFrame>
 
+      {homeProvider && !quiet && (
+        <div className="px-3">
+          <ChatLimits key={homeProvider.instanceId} instanceId={homeProvider.instanceId} driver={homeProvider.driver} />
+        </div>
+      )}
       <SidebarReminders large={wide} suppressed={quiet} />
       {/* With Projects too, a narrow phone wraps the toolbar onto a second line instead of squeezing any button below 44px. */}
       {wide ? <div className={clsx("mobile-home-toolbar flex shrink-0 items-center gap-3 px-4 py-3", projectsOn && "flex-wrap gap-y-2")}>
