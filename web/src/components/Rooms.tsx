@@ -198,7 +198,7 @@ function RoomRow({ room, selected, unread, large, onMenu }: { room: RoomSummary;
         mode: t(room.mode === "roundtable" ? "nav.roomModeRoundtable" : "nav.roomModePanel"),
       });
   return (
-    <div className="relative">
+    <div className="relative" data-drop-room={room.id}>
       <HoldButton
         onMenu={(point) => onMenu(point, room)}
         onClick={() => selectRoom(room.id)}
@@ -244,6 +244,7 @@ export function RoomsCompact() {
       {list.map((room) => (
         <HoldButton
           key={room.id}
+          data-drop-room={room.id}
           type="button"
           onMenu={(point) => openRoomMenu(point, room)}
           onClick={() => selectRoom(room.id)}

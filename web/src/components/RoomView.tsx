@@ -11,6 +11,7 @@ import { RoomMembers } from "./RoomMembers";
 import { IconButton, Pill, Spinner } from "./ui";
 import { ChatAttachmentList, PendingAttachments } from "./ChatAttachments";
 import { ComposerActions } from "./ComposerActions";
+import { ComposerFileDrop } from "./ComposerFileDrop";
 import { usePendingAttachments } from "../lib/pendingAttachments";
 import { metadata } from "../lib/attachmentMetadata";
 import { UserMessageText } from "./UserMessageText";
@@ -602,6 +603,7 @@ function RoomComposer({ roomId, members, mentionPolicy, lead, defaultResponder, 
 
   return (
     <div className="chat-composer shrink-0 px-5 pb-5">
+      <ComposerFileDrop textarea={ta} onFiles={attachments.addFiles} target={`room:${roomId}`} />
       <div className="composer-content mx-auto w-full max-w-[820px]">
         {error && <p role="alert" className="px-1 pb-1 text-[12.5px] text-danger">{error}</p>}
         <div className="composer-shell relative rounded-[22px] border border-line bg-elevated focus-within:border-line-strong">

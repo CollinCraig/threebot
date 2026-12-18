@@ -221,8 +221,8 @@ test('dragging a Bot moves it to a section, out of it and to the pinned Bots',as
  try{
   useApp.setState({bots:{...server},settings:{...useApp.getState().settings,sections:['Work','Besties']}});
   await act(async()=>root.render(h(Sidebar)));
-  let accepted=false;
-  const fire=(target,type,types=['application/x-threebot-bot'])=>act(async()=>{const event=Object.assign(new window.Event(type,{bubbles:true,cancelable:true}),{dataTransfer:{types,setData(){},setDragImage(){}}});target.dispatchEvent(event);accepted=event.defaultPrevented;});
+  let dropEffect='';
+  const fire=(target,type,types=['application/x-threebot-bot'])=>act(async()=>{const dataTransfer={types,dropEffect:'',setData(){},setDragImage(){}};const event=Object.assign(new window.Event(type,{bubbles:true,cancelable:true}),{dataTransfer});target.dispatchEvent(event);dropEffect=dataTransfer.dropEffect;});
   const row=()=>{const rows=host.querySelectorAll('[draggable]');assert.equal(rows.length,1,'only the moved Bot can be dragged');return rows[0];};
   const section=(name)=>host.querySelector(`[aria-label^="${name}, "]`)?.parentElement;
   const place=()=>row().closest('.pinned-bots')?'pinned':row().parentElement.querySelector('[aria-label*=", "]')?.getAttribute('aria-label').split(',')[0];
@@ -231,7 +231,11 @@ test('dragging a Bot moves it to a section, out of it and to the pinned Bots',as
   assert.equal(section('Unassigned'),undefined);
   assert.equal(place(),'Work');
   await fire(row(),'dragstart');await fire(section('Besties'),'dragover',['Files']);
-  assert.equal(accepted,false,'a dragged file is not a Bot');
+  assert.equal(dropEffect,'none','a dragged file is not a Bot');
+  assert.equal(section('Besties').classList.contains('bg-hover'),false,'a dragged file does not highlight a section');
+  await fire(section('Besties'),'drop',['Files']);
+  assert.equal(place(),'Work','dropping a file on a section does not move the Bot');
+  assert.deepEqual(saved,[]);
   await fire(row(),'dragend');
   const steps=[['Work','Work'],['Besties','Besties'],['Unassigned','Unassigned'],['pinned','pinned'],['pinned','pinned'],['Unassigned','Unassigned']];
   for(const [target,expected] of steps){await drag(()=>target==='pinned'?host.querySelector('.pinned-bots'):section(target));assert.equal(place(),expected,`dropped on ${target}`);}
