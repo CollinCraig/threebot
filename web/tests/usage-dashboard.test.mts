@@ -666,6 +666,42 @@ test("compact ProviderUsageLimits (Models settings view) uses consistent 80% war
   assert.equal(host.innerHTML, "", "compact view renders null when no active windows exist");
 });
 
+test("hub account rows show reset credits as a plain count and never a reset button", async () => {
+  resetT3Features();
+  const hub = {
+    id: "hub-0123456789abcdef",
+    name: "CLIProxyAPI · Codex · plus",
+    driver: "codex",
+    lab: "openai" as const,
+    windows: [
+      { id: "weekly", label: "Weekly", kind: "weekly" as const, usedPercent: 42, resetsAt: new Date(NOW + 3 * 86_400_000).toISOString(), startsAt: null, windowDays: 7 },
+    ],
+    checkedAt: "2026-12-11T11:55:00Z",
+    unavailable: false,
+    resetCredits: 2,
+    resetCreditReadOnly: true,
+    externalUrl: null,
+  };
+
+  await act(async () => {
+    root.render(h(ProviderUsageLimits, { providers: [hub], compact: true, now: () => NOW }));
+    await Promise.resolve();
+  });
+  const window = host.querySelector('[data-limit-window="hub-0123456789abcdef:weekly"]');
+  assert.match(window?.querySelector('[role="meter"]')?.getAttribute("aria-label") ?? "", /CLIProxyAPI · Codex · plus/);
+  assert.equal(host.querySelector("[data-reset-credit]"), null, "no button T3 could not spend for a hub account");
+  assert.match(host.textContent ?? "", /2 reset credits available/, "the count stays visible");
+
+  // Settings → Usage lists the same row in its notes with the count, still no button.
+  await act(async () => {
+    root.render(h(ProviderUsageLimits, { providers: [hub], compact: false, now: () => NOW }));
+    await Promise.resolve();
+  });
+  const note = host.querySelector('[data-provider-note="hub-0123456789abcdef"]');
+  assert.match(note?.textContent ?? "", /2 reset credits available/);
+  assert.equal(host.querySelector("[data-reset-credit]"), null);
+});
+
 // Two similarly named accounts with long window labels, one rounding up to 100 without being used up, one exhausted.
 const quotaProviders = () => [
   {

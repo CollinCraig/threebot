@@ -1432,3 +1432,188 @@ test("cancelling startup while getUserMedia() hangs indefinitely synchronously d
     Reflect.deleteProperty(window.navigator, "mediaDevices");
   }
 });
+
+test("native iOS attachment picker opens Files, Camera, and Photo Library directly and falls back to file inputs otherwise", async () => {
+  type WebKitWindow = typeof window & {
+    webkit?: {
+      messageHandlers?: {
+        threebotAttachmentPicker?: { postMessage: (body: unknown) => Promise<unknown> };
+        threebotPhotoPicker?: { postMessage: (body: unknown) => Promise<unknown> };
+      };
+    };
+  };
+  const wkWindow = window as WebKitWindow;
+
+  // Without native bridge: all 3 rows stay <label> elements for <input type="file">, and the
+  // fallback camera input stays image-only so Android WebView launches ACTION_IMAGE_CAPTURE.
+  delete wkWindow.webkit;
+  await render({ threadId: "child" });
+  const fallbackCameraInput = host.querySelector('input[aria-label="Take photo"]');
+  assert.ok(fallbackCameraInput, "fallback camera input renders on mobile");
+  assert.equal(fallbackCameraInput.getAttribute("accept"), "image/*");
+  assert.equal(fallbackCameraInput.getAttribute("capture"), "environment");
+  await click(actions());
+  const fallbackItems = [...host.querySelectorAll('[role="menuitem"]')];
+  for (const pattern of [/choose file/i, /take photo/i, /photo or video/i]) {
+    const item = fallbackItems.find((el) => pattern.test(el.textContent ?? ""));
+    assert.ok(item, `fallback item ${pattern} renders on mobile`);
+    assert.equal(item.tagName, "LABEL", `without native bridge, ${pattern} stays a label`);
+  }
+  await click(actions());
+
+  // With full native bridge: Files, Camera, and Photo Library all invoke threebotAttachmentPicker directly
+  const calls: unknown[] = [];
+  let pendingPick = deferred<unknown>();
+  wkWindow.webkit = {
+    messageHandlers: {
+      threebotAttachmentPicker: {
+        postMessage: (body: unknown) => {
+          calls.push(body);
+          return pendingPick.promise;
+        },
+      },
+    },
+  };
+
+  try {
+    await render({ threadId: "child", key: "composer-native-picker" });
+
+    // 1. Photo Library
+    await click(actions());
+    const nativeItems = [...host.querySelectorAll('[role="menuitem"]')].map((el) => (el.textContent ?? "").trim());
+    assert.deepEqual(nativeItems.slice(0, 3), ["Photo Library", "Take Photo or Video", "Choose Files"]);
+    const photoItem = [...host.querySelectorAll('[role="menuitem"]')].find((el) => /photo library/i.test(el.textContent ?? ""));
+    assert.equal(photoItem?.tagName, "BUTTON");
+    await click(photoItem);
+    assert.deepEqual(calls.at(-1), { kind: "photos", multiple: true });
+    await runtime.act(async () => {
+      pendingPick.resolve([
+        { name: "IMG_9001.jpg", type: "image/jpeg", data: Buffer.from("fake-jpeg-bytes").toString("base64") },
+      ]);
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(uploads.length, 1);
+    assert.equal(uploads[0].url, "/t3/upload/IMG_9001.jpg");
+
+    // 2. Choose Files (structured response with skipped oversize notice)
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    const fileItem = [...host.querySelectorAll('[role="menuitem"]')].find((el) => /choose files/i.test(el.textContent ?? ""));
+    assert.equal(fileItem?.tagName, "BUTTON");
+    await click(fileItem);
+    assert.deepEqual(calls.at(-1), { kind: "files", multiple: true });
+    await runtime.act(async () => {
+      pendingPick.resolve({
+        files: [
+          { name: "notes.pdf", type: "application/pdf", data: Buffer.from("%PDF-1.4").toString("base64") },
+        ],
+        skipped: 1,
+        reason: "too_large",
+      });
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(uploads.length, 2);
+    assert.equal(uploads[1].url, "/t3/upload/notes.pdf");
+    assert.match(runtime.useApp.getState().toast ?? "", /25 MB/i);
+
+    // 2b. Mixed skip reasons report each count accurately without claiming all exceeded 25 MB
+    runtime.useApp.setState({ toast: null });
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((el) => /choose files/i.test(el.textContent ?? "")));
+    await runtime.act(async () => {
+      pendingPick.resolve({
+        files: [],
+        skipped: 2,
+        skippedByReason: { too_large: 1, load_failed: 1 },
+      });
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.match(runtime.useApp.getState().toast ?? "", /1 item was over the 25 MB limit/i);
+    assert.match(runtime.useApp.getState().toast ?? "", /Couldn't load 1 selected item/i);
+
+    // 3. Take Photo or Video (camera unavailable error shows localized toast)
+    runtime.useApp.setState({ toast: null });
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    const camItem = [...host.querySelectorAll('[role="menuitem"]')].find((el) => /take photo or video/i.test(el.textContent ?? ""));
+    assert.equal(camItem?.tagName, "BUTTON");
+    await click(camItem);
+    assert.deepEqual(calls.at(-1), { kind: "camera", multiple: false });
+    await runtime.act(async () => {
+      pendingPick.reject(new Error("camera_unavailable"));
+      for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.match(runtime.useApp.getState().toast ?? "", /camera/i);
+
+    // 4. Camera permission denied shows its own Settings hint, not the unavailable copy
+    runtime.useApp.setState({ toast: null });
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((el) => /take photo or video/i.test(el.textContent ?? "")));
+    await runtime.act(async () => {
+      pendingPick.reject(new Error("camera_denied"));
+      for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.match(runtime.useApp.getState().toast ?? "", /Camera access is off\. Turn it on in Settings/);
+    assert.doesNotMatch(runtime.useApp.getState().toast ?? "", /isn't available/);
+
+    // 5. picker_busy (a sheet still opening or closing) stays silent, and the next pick still works
+    runtime.useApp.setState({ toast: null });
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((el) => /photo library/i.test(el.textContent ?? "")));
+    await runtime.act(async () => {
+      pendingPick.reject(new Error("picker_busy"));
+      for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(runtime.useApp.getState().toast, null);
+    // Settle the earlier uploads so the retry's upload is not queued behind them.
+    for (let index = 0; index < uploads.length; index += 1) await finishUpload(index);
+    const uploadsBeforeRetry = uploads.length;
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((el) => /photo library/i.test(el.textContent ?? "")));
+    assert.deepEqual(calls.at(-1), { kind: "photos", multiple: true });
+    await runtime.act(async () => {
+      pendingPick.resolve({
+        files: [{ name: "IMG_9002.jpg", type: "image/jpeg", data: Buffer.from("retry-bytes").toString("base64") }],
+        skipped: 0,
+      });
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(uploads.length, uploadsBeforeRetry + 1);
+    assert.equal(uploads.at(-1)?.url, "/t3/upload/IMG_9002.jpg");
+
+    // 6. Items past the 25 MB total budget and a timed-out (load_failed) item are each reported
+    runtime.useApp.setState({ toast: null });
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((el) => /photo library/i.test(el.textContent ?? "")));
+    await runtime.act(async () => {
+      pendingPick.resolve({
+        files: [],
+        skipped: 3,
+        skippedByReason: { budget: 2, load_failed: 1 },
+      });
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.match(runtime.useApp.getState().toast ?? "", /2 items were skipped to stay within the attachment limit/);
+    assert.match(runtime.useApp.getState().toast ?? "", /Couldn't load 1 selected item/);
+
+    // 7. A request cancelled by navigation answers an empty result: no upload, no toast
+    runtime.useApp.setState({ toast: null });
+    const uploadsBeforeCancel = uploads.length;
+    pendingPick = deferred<unknown>();
+    await click(actions());
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((el) => /choose files/i.test(el.textContent ?? "")));
+    await runtime.act(async () => {
+      pendingPick.resolve({ files: [], skipped: 0 });
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(uploads.length, uploadsBeforeCancel);
+    assert.equal(runtime.useApp.getState().toast, null);
+  } finally {
+    delete wkWindow.webkit;
+  }
+});

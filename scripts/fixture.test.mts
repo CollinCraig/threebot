@@ -1098,6 +1098,29 @@ test('Settings › Usage routes count Bot turns into a 0600 ledger of numbers, a
   } finally { await fixture.close(); }
 });
 
+test('usage dashboard shows CLIProxyAPI hub accounts as read-only rows from the config stream (hub)', { timeout: 30000 }, async () => {
+  const fixture = await createFixture({ scenario: 'hub' });
+  try {
+    const dashboard = await fixture.request('/api/usage/dashboard?lab=all&days=7');
+    assert.equal(dashboard.status, 200);
+    const hubRows = dashboard.body.providers.filter((p: Json) => String(p.id).startsWith('hub-'));
+    assert.equal(hubRows.length, 2, 'each hub account is its own row');
+    const codex = hubRows.find((p: Json) => p.name.includes('Codex'))!;
+    assert.equal(codex.name, 'CLIProxyAPI · Codex · plus');
+    assert.deepEqual(codex.windows.map((w: Json) => w.label), ['Session', 'Weekly']);
+    assert.deepEqual([codex.resetCredits, codex.resetCreditReadOnly], [2, true], 'the count shows, the button does not');
+    const claude = hubRows.find((p: Json) => p.name.includes('Claude'))!;
+    assert.equal(claude.name, 'CLIProxyAPI · Claude · max', 'the claudeAgent driver reads as Claude, not ClaudeAgent');
+    assert.equal(claude.unavailable, true, 'a failed probe keeps the no-limits-reported state');
+    assert.equal(codex.externalUrl, null, 'no hub usage page is forwarded');
+    assert.ok(dashboard.body.providers.some((p: Json) => p.id === 'fixture'), 'native rows stay');
+    // The offline hub and every account identifier stay on the server.
+    const payload = JSON.stringify(dashboard.body);
+    for (const secret of ['acct-sample', 'sample@example.test', 'hub.example.test', 'ECONNREFUSED', 'Offline hub']) assert.ok(!payload.includes(secret), secret);
+    assert.equal((await fixture.request('/api/usage/dashboard?lab=openai&days=7')).status, 200);
+  } finally { await fixture.close(); }
+});
+
 const pngData = async (width: number, height: number) => `data:image/png;base64,${(await createRequire(new URL('../server/package.json', import.meta.url))('sharp')({ create: { width, height, channels: 4, background: '#33aa77' } }).png().toBuffer()).toString('base64')}`;
 
 test('a T3 project in a git repo becomes a Bot in place, keeps git status clean, and turns back without losing anything', { timeout: 60000 }, async () => {

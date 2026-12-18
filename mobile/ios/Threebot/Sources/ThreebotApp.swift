@@ -67,6 +67,7 @@ final class AppModel {
         }
         store.save(origin)
         saved = store.saved
+        web?.detach()
         web = WebController(origin: origin)
         isChangingServer = false
         return nil
@@ -81,6 +82,7 @@ final class AppModel {
             case .cancelled: return nil
             case .left: break
             }
+            old.detach()
             web = nil
         }
         store.forget(item)
