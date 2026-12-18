@@ -1,5 +1,6 @@
 import config from "../../../shared/avatar-config.json";
-import type { Bot, ThreadShell, TurnItem } from "./types";
+import type { MessageKey } from "../../../shared/i18n/types.mts";
+import type { Bot, Subagent, ThreadShell, TurnItem } from "./types";
 
 export type ThreadTarget =
   | { kind: "local"; threadId: string }
@@ -93,6 +94,106 @@ export function threadLink(target: ThreadTarget) {
 /** Display status for a subagent: parked `idle` subagents read as `"waiting"` without becoming live or cancellable. */
 export function subagentDisplayStatus(status: string, parked?: boolean): string {
   return status === "idle" && parked === true ? "waiting" : status;
+}
+
+/** Display-label key for a status, mirroring `subagentStatus` labels without changing them. */
+export function subagentStatusKey(status: string): MessageKey {
+  switch (status) {
+    case "pending": case "preparing": case "queued": case "starting": case "running": return "common.working";
+    case "waiting": return "common.waiting";
+    case "completed": return "common.done";
+    case "failed": return "common.failed";
+    case "cancelled": return "common.cancelled";
+    case "interrupted": return "common.stopped";
+    case "rolled_back": return "threadFamily.statusRolledBack";
+    case "idle": return "common.idle";
+    default: return "threadFamily.statusUnknown";
+  }
+}
+
+/** How many finished subagents Lineage shows before the disclosure. */
+export const HISTORY_LIMIT = 3;
+
+const HISTORY_STATUSES = new Set(["completed", "interrupted", "cancelled", "rolled_back"]);
+
+/**
+ * Terminal history is only these four states. Everything else — active work, waiting,
+ * failed, idle (parked or not) and any future status — stays in the always-visible group.
+ */
+export function isHistoryStatus(status: string): boolean {
+  return HISTORY_STATUSES.has(status);
+}
+
+/** The record a row shows: a live update at least as new as the item replaces it, parked included. */
+export function effectiveSubagentRecord(item: TurnItem, update?: Subagent | null): TurnItem {
+  return update && update.updatedAt >= item.updatedAt ? { ...item, ...update, parked: update.parked === true } : item;
+}
+
+/** The status a row shows for an effective record against its child's shell (already card-overlaid). */
+export function effectiveSubagentStatus(agent: Pick<TurnItem, "status" | "updatedAt">, thread?: ThreadShell): string {
+  return agentStatus({ thread, fallback: agent.status, updatedAt: agent.updatedAt });
+}
+
+/** Stable React/sort identity for a task, scoped to its parent so a real row and its supplemented record share one key. */
+export function subagentTaskKey(parentThreadId: string, item: { subagentId?: unknown; id: string }): string {
+  const id = typeof item.subagentId === "string" && item.subagentId ? item.subagentId : item.id;
+  return `${parentThreadId}:${id}`;
+}
+
+export type SubagentOrderEntry = {
+  key: string;
+  status: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  updatedAt?: string | null;
+  ordinal?: number;
+};
+
+const validTime = (value?: string | null): number | null => {
+  if (typeof value !== "string") return null;
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? time : null;
+};
+
+const compareKey = (a: SubagentOrderEntry, b: SubagentOrderEntry) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+
+function compareActive(a: SubagentOrderEntry, b: SubagentOrderEntry): number {
+  const at = validTime(a.startedAt) ?? validTime(a.updatedAt);
+  const bt = validTime(b.startedAt) ?? validTime(b.updatedAt);
+  if (at !== null && bt !== null && at !== bt) return at - bt;
+  if (at !== null && bt === null) return -1;
+  if (at === null && bt !== null) return 1;
+  const ao = typeof a.ordinal === "number" ? a.ordinal : Infinity;
+  const bo = typeof b.ordinal === "number" ? b.ordinal : Infinity;
+  if (ao !== bo) return ao - bo;
+  return compareKey(a, b);
+}
+
+function compareHistory(a: SubagentOrderEntry, b: SubagentOrderEntry): number {
+  const ac = validTime(a.completedAt);
+  const bc = validTime(b.completedAt);
+  if (ac !== null && bc !== null && ac !== bc) return bc - ac;
+  if (ac !== null && bc === null) return -1;
+  if (ac === null && bc !== null) return 1;
+  const au = validTime(a.updatedAt);
+  const bu = validTime(b.updatedAt);
+  if (au !== null && bu !== null && au !== bu) return bu - au;
+  if (au !== null && bu === null) return -1;
+  if (au === null && bu !== null) return 1;
+  return compareKey(a, b);
+}
+
+/**
+ * Splits entries into always-visible work (by start, so progress never reorders rows)
+ * and history (most recently finished first). Neither store array nor input is mutated.
+ */
+export function orderSubagentEntries<T extends SubagentOrderEntry>(entries: readonly T[]): { active: T[]; history: T[] } {
+  const active: T[] = [];
+  const history: T[] = [];
+  for (const entry of entries) (isHistoryStatus(entry.status) ? history : active).push(entry);
+  active.sort(compareActive);
+  history.sort(compareHistory);
+  return { active, history };
 }
 
 export function subagentStatus(status: string) {
