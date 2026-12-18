@@ -5,7 +5,7 @@ import VisionKit
 
 /// Discovery is an explicit action. Never connect to a network advertisement automatically.
 @MainActor
-final class NearbyMacs: NSObject, ObservableObject, @preconcurrency NetServiceBrowserDelegate, @preconcurrency NetServiceDelegate {
+final class NearbyHosts: NSObject, ObservableObject, @preconcurrency NetServiceBrowserDelegate, @preconcurrency NetServiceDelegate {
     private let browser = NetServiceBrowser()
     private var services: [NetService] = []
     @Published var found: [String: GatewayOrigin] = [:]
@@ -30,7 +30,7 @@ final class NearbyMacs: NSObject, ObservableObject, @preconcurrency NetServiceBr
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
         stop()
-        message = "Check Local Network permission in Settings, or scan the code on your Mac."
+        message = "Check Local Network permission in Settings, or scan the code on your computer."
     }
 
     func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
