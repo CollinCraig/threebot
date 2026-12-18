@@ -138,6 +138,9 @@ export type StaticTransforms = {
   serviceWorker?: (source: string) => string | Promise<string>;
 };
 
+/** A last path segment with an extension: a file request, where the single-page app answers routes. */
+const FILE_LIKE = /(^|\/)[^/]*\.[A-Za-z0-9]{1,12}$/;
+
 /** Create the gateway's static file server with brotli/gzip caching and video range support. */
 export function createStaticServer(staticDir: string, transforms: StaticTransforms = {}) {
   // Encoded bodies are rebuild-stable: the key carries the mtime and size, so a new build misses.
@@ -153,6 +156,10 @@ export function createStaticServer(staticDir: string, transforms: StaticTransfor
     if (!file.startsWith(staticDir)) return send(res, 403, "forbidden");
     let stat = await fs.stat(file).catch(() => null);
     if (!stat || stat.isDirectory()) {
+      // The app is a single page, so a path that names no asset is a route. A path that names a file
+      // is not: answering a missing one with the shell put the app inside itself when a page's own
+      // relative link pointed at a file that wasn't there.
+      if (FILE_LIKE.test(safePosix.replace(/\/+$/, ""))) return send(res, 404, "not found");
       file = path.join(staticDir, "index.html");
       stat = await fs.stat(file).catch(() => null);
     }
