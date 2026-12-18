@@ -52,7 +52,8 @@ export function dayIn(timeZone: string | undefined, ms: number): string {
 export function usageDays(days: number, timeZone: string | undefined, now = Date.now()): { since: string; until: string; days: string[] } {
   const [y, m, d] = dayIn(timeZone, now).split("-").map(Number);
   const list: string[] = [];
-  for (let back = (days === 30 ? 30 : 7) - 1; back >= 0; back--) {
+  const count = Math.max(1, Math.min(90, Math.round(days) || 7));
+  for (let back = count - 1; back >= 0; back--) {
     const t = new Date(Date.UTC(y!, m! - 1, d! - back));
     list.push(`${t.getUTCFullYear()}-${String(t.getUTCMonth() + 1).padStart(2, "0")}-${String(t.getUTCDate()).padStart(2, "0")}`);
   }
@@ -255,7 +256,7 @@ export function createUsageLedger({ file, now = Date.now }: { file: string; now?
       await fs.writeFile(`${file}.tmp`, JSON.stringify(s) + "\n", { mode: 0o600 });
       await fs.rename(`${file}.tmp`, file);
     },
-    /** Totals per day, Bot, source and model over the last 7 or 30 days in the zone. */
+    /** Totals per day, Bot, source and model over the requested calendar days in the zone. */
     async rows({ days, timeZone, include }: { days: number; timeZone?: string; include?: (entry: UsageEntry) => boolean }) {
       const s = await load();
       let zone = timeZone?.trim() || undefined;
