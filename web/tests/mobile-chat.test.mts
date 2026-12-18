@@ -189,7 +189,7 @@ test("mobile attachment actions render distinct native library, camera and file 
   assert.match(library, /multiple=""/);
   assert.doesNotMatch(library, /capture=/);
   const camera = input(markup, "Take photo");
-  assert.match(camera, /accept="image\/\*,video\/\*"/);
+  assert.match(camera, /accept="image\/\*"/);
   assert.match(camera, /capture="environment"/);
   assert.doesNotMatch(camera, /multiple=/);
   const files = input(markup, "Files");

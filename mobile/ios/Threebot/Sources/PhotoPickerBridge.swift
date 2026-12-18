@@ -1,5 +1,6 @@
 import AVFoundation
 import PhotosUI
+import ThreebotCore
 import UIKit
 import UniformTypeIdentifiers
 import WebKit
@@ -516,36 +517,51 @@ final class PhotoPickerBridge: NSObject,
     }
 
     private nonisolated static func loadCameraMovie(at mediaURL: URL) async -> LoadBatchResult {
-        await Task.detached(priority: .userInitiated) {
-            defer { try? FileManager.default.removeItem(at: mediaURL) }
-            switch encodeFile(at: mediaURL, fallbackBase: "video", fallbackType: .quickTimeMovie, remainingBudget: maxTotalBytes, isAbandoned: { Task.isCancelled }) {
-            case .ok(let item):
-                return LoadBatchResult(files: [item], skipped: 0, reason: nil)
-            case .tooLarge:
-                return LoadBatchResult(files: [], skipped: 1, reason: .tooLarge)
-            case .failed:
-                return LoadBatchResult(files: [], skipped: 1, reason: .loadFailed)
+        await withTaskGroup(of: LoadBatchResult.self) { group in
+            group.addTask(priority: .userInitiated) {
+                defer { try? FileManager.default.removeItem(at: mediaURL) }
+                guard !Task.isCancelled else {
+                    return LoadBatchResult(files: [], skipped: 1, reason: .loadFailed)
+                }
+                switch encodeFile(at: mediaURL, fallbackBase: "video", fallbackType: .quickTimeMovie, remainingBudget: maxTotalBytes, isAbandoned: { Task.isCancelled }) {
+                case .ok(let item):
+                    return LoadBatchResult(files: [item], skipped: 0, reason: nil)
+                case .tooLarge:
+                    return LoadBatchResult(files: [], skipped: 1, reason: .tooLarge)
+                case .failed:
+                    return LoadBatchResult(files: [], skipped: 1, reason: .loadFailed)
+                }
             }
-        }.value
+            return await group.next() ?? LoadBatchResult(files: [], skipped: 1, reason: .loadFailed)
+        }
     }
 
     private nonisolated static func encodeCapturedPhoto(_ image: UIImage) async -> LoadBatchResult {
-        await Task.detached(priority: .userInitiated) {
-            guard let jpeg = image.jpegData(compressionQuality: 0.88), !jpeg.isEmpty else {
-                return LoadBatchResult(files: [], skipped: 1, reason: .loadFailed)
+        await withTaskGroup(of: LoadBatchResult.self) { group in
+            group.addTask(priority: .userInitiated) {
+                guard !Task.isCancelled else {
+                    return LoadBatchResult(files: [], skipped: 1, reason: .loadFailed)
+                }
+                guard let jpeg = image.jpegData(compressionQuality: 0.88), !jpeg.isEmpty else {
+                    return LoadBatchResult(files: [], skipped: 1, reason: .loadFailed)
+                }
+                guard !Task.isCancelled else {
+                    return LoadBatchResult(files: [], skipped: 1, reason: .loadFailed)
+                }
+                guard jpeg.count <= maxFileBytes else {
+                    return LoadBatchResult(files: [], skipped: 1, reason: .tooLarge)
+                }
+                let stamp = Int(Date().timeIntervalSince1970)
+                let item = EncodedAttachment(
+                    name: "photo-\(stamp).jpg",
+                    type: "image/jpeg",
+                    data: jpeg.base64EncodedString(),
+                    rawBytes: jpeg.count
+                )
+                return LoadBatchResult(files: [item], skipped: 0, reason: nil)
             }
-            guard jpeg.count <= maxFileBytes else {
-                return LoadBatchResult(files: [], skipped: 1, reason: .tooLarge)
-            }
-            let stamp = Int(Date().timeIntervalSince1970)
-            let item = EncodedAttachment(
-                name: "photo-\(stamp).jpg",
-                type: "image/jpeg",
-                data: jpeg.base64EncodedString(),
-                rawBytes: jpeg.count
-            )
-            return LoadBatchResult(files: [item], skipped: 0, reason: nil)
-        }.value
+            return await group.next() ?? LoadBatchResult(files: [], skipped: 1, reason: .loadFailed)
+        }
     }
 
     private nonisolated static func loadPickedFilesSequentially(urls: [URL]) async -> LoadBatchResult {
@@ -588,9 +604,15 @@ final class PhotoPickerBridge: NSObject,
                 let accessed = url.startAccessingSecurityScopedResource()
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 guard !load.isAbandoned else { return }
-                if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > ceiling {
-                    load.complete(.tooLarge)
-                    return
+                if let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isPackageKey, .fileSizeKey]) {
+                    if values.isSymbolicLink == true || values.isDirectory == true || values.isPackage == true {
+                        load.complete(.failed)
+                        return
+                    }
+                    if let size = values.fileSize, size > ceiling {
+                        load.complete(.tooLarge)
+                        return
+                    }
                 }
                 guard !load.isAbandoned else { return }
                 var result: EncodeAttempt = .failed
@@ -604,42 +626,14 @@ final class PhotoPickerBridge: NSObject,
         }
     }
 
-    private enum BoundedRead {
-        case ok(Data)
-        case tooLarge
-        case failed
-    }
-
-    /// Reads at most `ceiling` bytes in chunks via `FileHandle`, stopping immediately if the file
-    /// exceeds `ceiling` (even when `fileSizeKey` is absent) or if `isAbandoned()` turns true.
+    /// Reads at most `ceiling` bytes from a local regular file without following symlinks, stopping
+    /// immediately if the file exceeds `ceiling`, is non-regular, or `isAbandoned()` turns true.
     private nonisolated static func readBoundedData(
         at url: URL,
         ceiling: Int,
         isAbandoned: () -> Bool
-    ) -> BoundedRead {
-        guard ceiling > 0 else { return .tooLarge }
-        if isAbandoned() { return .failed }
-        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
-        if let size = values?.fileSize, size > ceiling { return .tooLarge }
-        do {
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            var data = Data()
-            if let size = values?.fileSize, size > 0 {
-                data.reserveCapacity(min(size, ceiling))
-            }
-            let chunkSize = 256 * 1024
-            while true {
-                if isAbandoned() { return .failed }
-                let maxChunk = min(chunkSize, ceiling - data.count + 1)
-                guard let chunk = try handle.read(upToCount: maxChunk), !chunk.isEmpty else { break }
-                data.append(chunk)
-                if data.count > ceiling { return .tooLarge }
-            }
-            return data.isEmpty ? .failed : .ok(data)
-        } catch {
-            return .failed
-        }
+    ) -> BoundedFileRead {
+        BoundedFileReader.read(at: url, ceiling: ceiling, isAbandoned: isAbandoned)
     }
 
     private nonisolated static func encodeFile(
