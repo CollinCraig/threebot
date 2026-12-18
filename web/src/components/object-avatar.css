@@ -46,7 +46,7 @@
 }
 
 @keyframes object-avatar-zzz-float {
-  0% { opacity: 0; transform: translate(-1.5px, 3px) scale(0.82); }
+  0% { opacity: 0; transform: translate(-1.5px, 2.5px) scale(0.84); }
   22% { opacity: 0.95; }
   74% { opacity: 0.88; }
   100% { opacity: 0; transform: translate(2px, -3px) scale(1.04); }

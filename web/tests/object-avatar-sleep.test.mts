@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { MessageChannel } from "node:worker_threads";
 import { Window } from "happy-dom";
+import { contrast, parseHex, SIDEBARS, toHex } from "../../shared/avatar-color.mts";
 import { domWindow, entryChunk } from "./support.mts";
 
 const channels: MessageChannel[] = [];
@@ -18,6 +19,7 @@ const winRecord = win as unknown as Record<string, unknown>;
 for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "CustomEvent", "localStorage", "matchMedia", "requestAnimationFrame", "cancelAnimationFrame", "getComputedStyle"]) {
   Object.defineProperty(globalThis, key, {
     configurable: true,
+    writable: true,
     value: typeof winRecord[key] === "function" ? (winRecord[key] as Function).bind(win) : winRecord[key],
   });
 }
@@ -163,26 +165,55 @@ test("ObjectAvatar respects still={true} and prefers-reduced-motion with a clean
   })) as typeof win.matchMedia;
   try {
     const reduced = await renderObject({ size: 64, state: "sleeping" });
+    const yellowReduced = await renderObject({ size: 36, state: "sleeping", color: "yellow" });
     assert.equal(reduced.motion, "still");
     assert.equal(reduced.hasZzz, true);
     assert.equal(reduced.zzzLive, false, "prefers-reduced-motion disables Zzz animation");
     assert.equal(reduced.bodyClasses.includes("object-avatar-sleeping-live"), false, "prefers-reduced-motion disables CSS breathing");
-    // Resting Zzz glyphs stay within the 0..100 avatar bounds with readable stroke contrast.
-    for (const z of reduced.zzzPathInfo) {
-      const coords = (z.d.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
-      const pad = z.strokeWidth / 2;
-      for (const value of coords) {
-        assert.ok(value - pad >= 0 && value + pad <= 100, `Z stroke coord ${value} ± ${pad} stays inside 0..100`);
+
+    // Parse float keyframe transforms from object-avatar.css and verify both resting and peak animated Z strokes stay inside 0..100.
+    const css = await readFile(new URL("../src/components/object-avatar.css", import.meta.url), "utf8");
+    const keyframeTransforms = [...css.matchAll(/translate\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px\s*\)\s*scale\(\s*([\d.]+)\s*\)/g)]
+      .map((m) => ({ tx: Number(m[1]), ty: Number(m[2]), scale: Number(m[3]) }));
+    assert.equal(keyframeTransforms.length, 2, "object-avatar-zzz-float defines start and end transforms");
+    const poses = [{ tx: 0, ty: 0, scale: 1 }, ...keyframeTransforms];
+
+    const composite = (fg: string, bg: string, alpha: number) => {
+      const [fr, fgC, fb] = parseHex(fg), [br, bgC, bb] = parseHex(bg);
+      return toHex([br + (fr - br) * alpha, bgC + (fgC - bgC) * alpha, bb + (fb - bb) * alpha]);
+    };
+
+    for (const sample of [reduced, yellowReduced]) {
+      for (const z of sample.zzzPathInfo) {
+        const nums = (z.d.match(/-?\d+(?:\.\d+)?/g) ?? []).map(Number);
+        // Paths are `M x0 y0 H x1 L x0 y1 H x1` -> extract x and y coordinates explicitly.
+        const [x0, y0, x1, x2, y1, x3] = nums;
+        const minX = Math.min(x0, x1, x2, x3), maxX = Math.max(x0, x1, x2, x3);
+        const minY = Math.min(y0, y1), maxY = Math.max(y0, y1);
+        const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+        const hw = (maxX - minX) / 2, hh = (maxY - minY) / 2, pad = z.strokeWidth / 2;
+        for (const pose of poses) {
+          const left = cx + pose.tx - (hw + pad) * pose.scale;
+          const right = cx + pose.tx + (hw + pad) * pose.scale;
+          const top = cy + pose.ty - (hh + pad) * pose.scale;
+          const bottom = cy + pose.ty + (hh + pad) * pose.scale;
+          assert.ok(left >= 0 && right <= 100, `Z x [${left.toFixed(2)}, ${right.toFixed(2)}] stays inside 0..100 for tx=${pose.tx}, s=${pose.scale}`);
+          assert.ok(top >= 0 && bottom <= 100, `Z y [${top.toFixed(2)}, ${bottom.toFixed(2)}] stays inside 0..100 for ty=${pose.ty}, s=${pose.scale}`);
+        }
+        assert.ok(z.opacity >= 0.8, `resting Z opacity ${z.opacity} stays legible`);
+        const pair = z.stroke.match(/^light-dark\((#[0-9a-f]{6}),\s*(#[0-9a-f]{6})\)$/i);
+        const lightHex = pair ? pair[1] : z.stroke;
+        const darkHex = pair ? pair[2] : z.stroke;
+        assert.ok(contrast(composite(lightHex, SIDEBARS.light, z.opacity), SIDEBARS.light) >= 3, `light sidebar contrast >= 3 for ${z.stroke}`);
+        assert.ok(contrast(composite(darkHex, SIDEBARS.dark, z.opacity), SIDEBARS.dark) >= 3, `dark sidebar contrast >= 3 for ${z.stroke}`);
       }
-      assert.ok(z.opacity >= 0.8, `resting Z opacity ${z.opacity} stays legible`);
-      assert.match(z.stroke, /color-mix\(/, "Z stroke blends toward --fg for contrast on light and dark sidebars");
     }
   } finally {
     win.matchMedia = original;
   }
 });
 
-test("legacy-only drawings render distinct idle, drowsy, and sleeping eyes without double breathing", async () => {
+test("legacy-only drawings transition in-place idle -> drowsy -> sleeping -> idle cleanly without double breathing", async () => {
   await loadLegacyValidator();
   const legacyFox = safeDefinition({
     version: 1,
@@ -193,30 +224,71 @@ test("legacy-only drawings render distinct idle, drowsy, and sleeping eyes witho
   });
   assert.ok(legacyFox && isLegacyDefinition(legacyFox), "fixture resolves through the 0.2 legacy validator");
 
+  const flush = async () => {
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
+    await act(async () => { await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 25))); });
+  };
+
   for (const [size, still] of [[36, false], [64, false], [64, true]] as const) {
-    const idle = await renderObject({ definition: legacyFox, size, still, state: "idle" });
-    const drowsy = await renderObject({ definition: legacyFox, size, still, state: "drowsy" });
-    const sleeping = await renderObject({ definition: legacyFox, size, still, state: "sleeping" });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const snap = () => ({
+      bodyClasses: [...(host.querySelector(".object-avatar-body")?.classList ?? [])],
+      zzz: host.querySelector('[data-sleep-indicator="zzz"]'),
+      html: host.querySelector(".peer")?.innerHTML ?? "",
+    });
+    try {
+      // 1. Start awake (idle).
+      await act(async () => { root.render(h(ObjectAvatar, { definition: legacyFox, color: "teal", size, still, state: "idle" })); });
+      await flush();
+      const idle = snap();
+      assert.equal(idle.zzz, null);
+      if (size >= 56 && !still) assert.match(idle.html, /data-avatar-scene/, "live legacy idle mounts awake scene");
+      else assert.match(idle.html, /<svg\b/, "still legacy idle renders awake SVG");
 
-    // Both drowsy and sleeping render static reshaped SVGs (never a live legacy idle scene underneath CSS breathing).
-    assert.match(drowsy.mountedHtml, /<svg\b/, `legacy ${size}px still=${still} drowsy uses reshaped SVG`);
-    assert.doesNotMatch(drowsy.mountedHtml, /data-avatar-scene/, `legacy ${size}px still=${still} drowsy has no live idle loop`);
-    assert.match(sleeping.mountedHtml, /<svg\b/, `legacy ${size}px still=${still} sleeping uses reshaped SVG`);
-    assert.doesNotMatch(sleeping.mountedHtml, /data-avatar-scene/, `legacy ${size}px still=${still} sleeping has no live idle loop`);
-    assert.match(sleeping.mountedHtml, /<path d="M[^"]+Q[^"]+" fill="none" stroke="/, `legacy ${size}px sleeping draws closed curved eyes`);
-    assert.doesNotMatch(drowsy.mountedHtml, /<path d="M[^"]+Q[^"]+" fill="none" stroke="/, `legacy ${size}px drowsy draws half-lidded rects, not closed arcs`);
-    assert.notEqual(drowsy.mountedHtml, idle.mountedHtml, `legacy ${size}px drowsy differs from idle`);
-    assert.notEqual(sleeping.mountedHtml, idle.mountedHtml, `legacy ${size}px sleeping differs from idle`);
-    assert.notEqual(sleeping.mountedHtml, drowsy.mountedHtml, `legacy ${size}px sleeping differs from drowsy`);
+      // 2. Transition in-place -> drowsy.
+      await act(async () => { root.render(h(ObjectAvatar, { definition: legacyFox, color: "teal", size, still, state: "drowsy" })); });
+      await flush();
+      const drowsy = snap();
+      assert.match(drowsy.html, /<svg\b/, `legacy ${size}px still=${still} drowsy uses reshaped SVG`);
+      assert.doesNotMatch(drowsy.html, /data-avatar-scene/, `legacy ${size}px still=${still} drowsy stops live idle loop`);
+      assert.doesNotMatch(drowsy.html, /<path d="M[^"]+Q[^"]+" fill="none" stroke="/, "drowsy renders half-lidded rects");
+      assert.notEqual(drowsy.html, idle.html, "drowsy differs from idle");
+      assert.equal(drowsy.zzz, null);
+      assert.equal(drowsy.bodyClasses.includes("object-avatar-drowsy-live"), !still);
 
-    assert.equal(sleeping.hasZzz, true);
-    assert.equal(sleeping.zzzLive, !still);
-    assert.equal(sleeping.bodyClasses.includes("object-avatar-sleeping-live"), !still);
-    assert.equal(drowsy.bodyClasses.includes("object-avatar-drowsy-live"), !still);
+      // 3. Transition in-place -> sleeping.
+      await act(async () => { root.render(h(ObjectAvatar, { definition: legacyFox, color: "teal", size, still, state: "sleeping" })); });
+      await flush();
+      const sleeping = snap();
+      assert.match(sleeping.html, /<svg\b/, `legacy ${size}px still=${still} sleeping uses reshaped SVG`);
+      assert.doesNotMatch(sleeping.html, /data-avatar-scene/, `legacy ${size}px still=${still} sleeping stops live idle loop`);
+      assert.match(sleeping.html, /<path d="M[^"]+Q[^"]+" fill="none" stroke="/, "sleeping renders closed curved eyes");
+      assert.notEqual(sleeping.html, drowsy.html, "sleeping differs from drowsy");
+      assert.notEqual(sleeping.html, idle.html, "sleeping differs from idle");
+      assert.ok(sleeping.zzz, "sleeping shows Zzz indicator");
+      assert.equal(sleeping.zzz.classList.contains("object-avatar-zzz-live"), !still);
+      assert.equal(sleeping.bodyClasses.includes("object-avatar-sleeping-live"), !still);
+
+      // 4. Transition in-place back -> idle (waking up restores awake legacy renderer).
+      await act(async () => { root.render(h(ObjectAvatar, { definition: legacyFox, color: "teal", size, still, state: "idle" })); });
+      await flush();
+      const woke = snap();
+      assert.equal(woke.zzz, null, "returning to idle hides Zzz");
+      assert.equal(woke.bodyClasses.includes("object-avatar-sleeping-live"), false);
+      assert.equal(woke.bodyClasses.includes("object-avatar-drowsy-live"), false);
+      if (size >= 56 && !still) assert.match(woke.html, /data-avatar-scene/, "returning to idle restores live legacy scene");
+      else assert.equal(woke.html, idle.html, "returning to idle restores awake legacy SVG");
+    } finally {
+      await act(async () => { root.unmount(); });
+      assert.equal(host.innerHTML, "", "unmount cleans up cleanly");
+      host.remove();
+    }
   }
 });
 
-test("crossing the 56px still-to-live threshold remounts cleanly without flashing a stale failed state", async () => {
+test("crossing the 56px still-to-live threshold remounts cleanly with no stale failed mark on the very first live frame", async () => {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -238,14 +310,41 @@ test("crossing the 56px still-to-live threshold remounts cleanly without flashin
     await flush();
     assert.ok(host.querySelector(".peer svg"), "below 56px renders still sleeping SVG");
 
-    // Grow back above LIVE_FROM in sleeping state: fresh live mount must NOT flash the old blocked mark.
-    await act(async () => { root.render(h(ObjectAvatar, { definition: ghost, color: "teal", size: 64, state: "sleeping" })); });
-    await flush();
-    const resumedView = host.querySelector<HTMLElement>("[data-view]");
-    const resumedFront = host.querySelector<HTMLElement>('[data-fx="front"]');
-    assert.ok(resumedView && resumedFront, "resumed 64px avatar mounts live scene");
-    assert.equal(resumedFront.innerHTML, "", "resumed sleeping avatar does not flash stale blocked mark");
-    assert.notEqual(resumedView.style.display, "none", "resumed sleeping body stays visible immediately");
+    // Capture the very first live frame right after growing above LIVE_FROM (well before the 420ms blend window).
+    const origGlobalRaf = globalThis.requestAnimationFrame;
+    const origWinRaf = win.requestAnimationFrame;
+    const queued: FrameRequestCallback[] = [];
+    let firstFrame: { elapsedMs: number; frontHtml: string; viewDisplay: string; hasScene: boolean } | null = null;
+    const t0 = performance.now();
+    const captureRaf = ((cb: FrameRequestCallback) => {
+      queued.push(cb);
+      return queued.length;
+    }) as typeof requestAnimationFrame;
+    globalThis.requestAnimationFrame = captureRaf;
+    win.requestAnimationFrame = captureRaf;
+    try {
+      await act(async () => { root.render(h(ObjectAvatar, { definition: ghost, color: "teal", size: 64, state: "sleeping" })); });
+      // Execute the first batch of queued rAF callbacks (frame 1 only, t0 + 16ms << 420ms MOOD_MS).
+      const batch = queued.splice(0);
+      assert.ok(batch.length > 0, "resumed live avatar scheduled its first animation frame");
+      for (const cb of batch) cb(t0 + 16);
+      const view = host.querySelector<HTMLElement>("[data-view]");
+      const front = host.querySelector<HTMLElement>('[data-fx="front"]');
+      firstFrame = {
+        elapsedMs: performance.now() - t0,
+        frontHtml: front?.innerHTML ?? "",
+        viewDisplay: view?.style.display ?? "",
+        hasScene: !!host.querySelector("[data-avatar-scene]"),
+      };
+    } finally {
+      globalThis.requestAnimationFrame = origGlobalRaf;
+      win.requestAnimationFrame = origWinRaf;
+    }
+
+    assert.ok(firstFrame && firstFrame.hasScene, "frame 1 mounted the live scene");
+    assert.ok(firstFrame.elapsedMs < 200, `checked immediately on frame 1 (${firstFrame.elapsedMs.toFixed(1)}ms < 420ms blend)`);
+    assert.equal(firstFrame.frontHtml, "", "frame 1 has no stale blocked exclamation mark");
+    assert.notEqual(firstFrame.viewDisplay, "none", "frame 1 keeps the sleeping body visible immediately");
   } finally {
     await act(async () => { root.unmount(); });
     host.remove();

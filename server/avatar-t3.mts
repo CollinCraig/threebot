@@ -1,3 +1,4 @@
+import { sleepInkPair } from "../shared/avatar-color.mts";
 import type { CharacterParts } from "./character.mts";
 
 // T3 Nightly world. Cloud silhouette and palette: ./t3-artwork/.
@@ -96,6 +97,8 @@ export function decorateT3Avatar(svg: SVGSVGElement, { body, eyes }: CharacterPa
   for (const layer of svg.querySelectorAll(":scope > g[aria-hidden]")) layer.setAttribute("data-t3-fx", "");
   node("style", {}, defs).textContent = `[data-t3-fx] stop:nth-child(odd){stop-color:#8d9bff}[data-t3-fx] stop:nth-child(even){stop-color:#e7d9ff}[data-t3-fx] rect{fill:#b7a6ff}[data-t3-fx] circle[fill]:not([fill="none"]){fill:#e6e9ff}[data-t3-fx] path[fill^="#"]{fill:#ffffff}`;
   svg.style?.setProperty("--fg", glyphInk);
+  // Sleep Zzz strokes sit over the sidebar rather than the night sky; keep T3's purple hue legible on both themes.
+  svg.style?.setProperty("--sleep-z", sleepInkPair("#A97EFE"));
 
   const planetGlow = radial("planet-glow", {}, [[0.34, "#a48cff", 0.5], [0.62, "#7a68e0", 0.14], [1, "#6a5cff", 0]]);
   const halo = node("circle", { "data-layer": "planet-glow", cx: CENTER, cy: CENTER, r: 58, fill: planetGlow, opacity: 0 });

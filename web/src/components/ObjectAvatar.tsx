@@ -4,6 +4,7 @@ import type { AvatarDefinition } from "open-bot-avatar";
 import { mountAvatar, type AvatarOptions, type CanvasMaterial } from "open-bot-avatar/dom";
 import type { AvatarOptions as LegacyOptions } from "open-bot-avatar-legacy/dom";
 import { botColor, fillInk, type AvatarState } from "../lib/character";
+import { sleepInkPair } from "../../../shared/avatar-color.mts";
 import { applyLegacySleepyEyes, isLegacyDefinition, isolateMaterialSubrect, legacyObjectMood, objectColors, objectLook, resolvedObjectColor } from "../lib/objectAvatars";
 import { useApp } from "../store";
 import { avatarMaterial, type AvatarMaterialName } from "../../../shared/avatar-material.mts";
@@ -131,7 +132,7 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
   const cssBreath = animate && (!live || legacySleepy);
   const sleeping = state === "sleeping";
   const drowsy = state === "drowsy";
-  const sleepInk = `color-mix(in srgb, ${ink?.ink ?? fill} 55%, var(--fg))`;
+  const sleepInk = sleepInkPair(fill);
   return <span className="relative block size-full" data-object-state={state} data-object-motion={animate ? "live" : "still"}>
     <span
       className={clsx(
@@ -153,9 +154,9 @@ export function ObjectAvatar({ definition, color, size, state, material, still =
         data-sleep-indicator="zzz"
         aria-hidden="true"
       >
-        <path d="M62 26H70L62 35H70" fill="none" stroke={sleepInk} strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round" opacity={0.95} />
-        <path d="M72 14H82L72 25H82" fill="none" stroke={sleepInk} strokeWidth={3.6} strokeLinecap="round" strokeLinejoin="round" opacity={0.88} />
-        <path d="M84 3H96L84 16H96" fill="none" stroke={sleepInk} strokeWidth={4} strokeLinecap="round" strokeLinejoin="round" opacity={0.82} />
+        <path d="M60 28H68L60 37H68" fill="none" stroke={sleepInk} strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round" opacity={0.95} />
+        <path d="M70 17H80L70 28H80" fill="none" stroke={sleepInk} strokeWidth={3.6} strokeLinecap="round" strokeLinejoin="round" opacity={0.88} />
+        <path d="M82 7H93L82 19H93" fill="none" stroke={sleepInk} strokeWidth={4} strokeLinecap="round" strokeLinejoin="round" opacity={0.82} />
       </svg>
     )}
   </span>;

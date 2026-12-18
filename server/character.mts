@@ -1,6 +1,8 @@
 // The Threebot character: one SVG body, two eyes and a layer of effects, all drawn from
 // numbers each frame. Works in a browser and under linkedom on the server, where it only
 // ever renders a still frame. Nothing here reads the clock: callers advance it with step().
+import { sleepInkPair } from "../shared/avatar-color.mts";
+
 const NS = "http://www.w3.org/2000/svg";
 const TAU = Math.PI * 2;
 export const RADIUS = 114.27;
@@ -194,6 +196,7 @@ export class Character {
     svg.setAttribute("viewBox", `${fixed(CENTER - VIEW_HALF)} ${fixed(CENTER - VIEW_HALF)} ${fixed(VIEW_HALF * 2)} ${fixed(VIEW_HALF * 2)}`);
     this.setSize(sizePx);
     svg.style?.setProperty("--fg", inkFlat);
+    svg.style?.setProperty("--sleep-z", sleepInkPair(inkFlat));
     const defs = this.node("defs", {}, svg);
     const clip = this.node("clipPath", { id }, defs);
     this.clipBody = this.node("path", {}, clip);
@@ -220,7 +223,7 @@ export class Character {
   }
 
   parts(): CharacterParts { return { body: this.body, eyes: this.eyes }; }
-  setInk(color: string) { this.ink = color; set(this.body, "fill", color); this.svg.style?.setProperty("--fg", color); }
+  setInk(color: string) { this.ink = color; set(this.body, "fill", color); this.svg.style?.setProperty("--fg", color); this.svg.style?.setProperty("--sleep-z", sleepInkPair(color)); }
   setSize(size: number) { this.svg.setAttribute("width", String(size)); this.svg.setAttribute("height", String(size)); this.rectAge = 1; }
   setGazeTarget(point: Point | null) { this.gazeTarget = point; }
   setShape(shape: string) { if (shape === this.to) return; this.from = this.to; this.to = shape; this.morph = 0; }
@@ -293,7 +296,9 @@ export class Character {
 
   effects(t: number, fold: number) {
     const state = this.state, dots = this.dots, rings = this.rings, ribbons = this.ribbons;
-    const touched = new Set<Element>(), rib = (i: number) => (touched.add(ribbons[i]), ribbons[i]);
+    const defaultStroke = `var(--fg, ${this.ink})`;
+    const sleepStroke = `var(--sleep-z, ${sleepInkPair(this.ink)})`;
+    const touched = new Set<Element>(), rib = (i: number, stroke = defaultStroke) => (touched.add(ribbons[i]), set(ribbons[i], "stroke", stroke), ribbons[i]);
     const dot = (i: number, x: number, y: number, r: number, opacity = 1) => { const el = dots[i]; touched.add(el); set(el, "cx", fixed(CENTER + x)); set(el, "cy", fixed(CENTER + y)); set(el, "r", fixed(Math.max(r, 0))); set(el, "opacity", fixed(opacity * fold)); };
     const ring = (i: number, r: number, width: number, opacity: number, dash?: string, offset = 0) => { const el = rings[i]; touched.add(el); set(el, "cx", fixed(CENTER)); set(el, "cy", fixed(CENTER)); set(el, "r", fixed(r)); set(el, "stroke-width", fixed(width)); set(el, "opacity", fixed(opacity)); set(el, "stroke-dasharray", dash ?? "1 0"); set(el, "stroke-dashoffset", fixed(offset)); };
     const pulse = (speed: number, phase: number) => (t * speed + phase) % 1;
@@ -347,7 +352,7 @@ export class Character {
       case "sleeping": {
         const open = 1 - fold;
         for (let i = 0; i < 3; i++) {
-          const r = rib(i);
+          const r = rib(i, sleepStroke);
           const f = this.frozen ? 0.16 + i * 0.34 : pulse(0.28, i / 3);
           const x = CENTER + 70 + f * 41 + Math.sin(f * TAU) * 2;
           const y = CENTER - 82 - f * 28;
