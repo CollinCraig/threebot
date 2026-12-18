@@ -726,8 +726,15 @@ html[data-ui-style="grokbot"] .theme-library-tabs > button[aria-selected="true"]
   border-bottom-color: var(--sand-accent, var(--accent));
 }
 
-html[data-ui-style="grokbot"] .update-button {
+/* Solid accent belongs only to the managed runtime download button; source and Windows
+ * update pills stay subtle bordered buttons so their text and accent dot stay legible
+ * across every palette (including dark AMOLED where --accent is near-white). */
+html[data-ui-style="grokbot"] .update-button[data-update-kind="runtime"] {
   background: var(--sand-accent, var(--accent));
+  color: var(--bg-app);
+}
+
+html[data-ui-style="grokbot"][data-palette="grokbot"] .update-button[data-update-kind="runtime"] {
   color: #ffffff;
 }
 

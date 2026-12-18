@@ -223,6 +223,11 @@ test("on a narrow phone with an update notice, the toolbar wraps instead of sque
     await settle();
     const toolbar = () => document.querySelector<HTMLElement>(".mobile-home-toolbar")!;
     assert.ok(toolbar().querySelector(".update-button"), "the update notice is in the toolbar");
+    const updateBtn = toolbar().querySelector<HTMLElement>(".update-button")!;
+    assert.equal(updateBtn.dataset.updateKind, "source");
+    assert.ok(updateBtn.classList.contains("max-w-[200px]"), "mobile source update pill allows localized labels without premature truncation");
+    assert.ok(updateBtn.classList.contains("min-w-0") && !updateBtn.classList.contains("shrink-0"), "mobile source update pill can shrink on 320px viewports when Projects is off");
+    assert.ok(updateBtn.classList.contains("text-fg"), "source update pill uses text-fg for >= 4.5:1 contrast across all palettes");
     // Projects off: the toolbar is as it was.
     assert.ok(!toolbar().classList.contains("flex-wrap"));
     assert.ok(!toolbar().querySelector(".mobile-new-bot")!.classList.contains("ms-auto"));
