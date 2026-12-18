@@ -248,7 +248,7 @@ struct NotificationsSection: View {
     private func gateway(_ value: PushStatus.Gateway) -> String {
         switch value {
         case .unknown: return "Checking…"
-        case .unsupported: return "Not set up"
+        case .legacy, .unsupported: return "Not set up"
         case .supported: return "Ready"
         }
     }

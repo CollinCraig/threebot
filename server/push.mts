@@ -213,7 +213,9 @@ const APNS_TTL_S = 3_600;
  *
  * Both kinds carry the tag in its short form (pushTopic, the collapse id), so a resolution always
  * names the notice it takes back, and both stay within Apple's 4 KB. `originHash` is the address
- * the device registered from, when it sent one.
+ * the device registered from, when it sent one. Both also carry `sentAt` (`nowMs`, the gateway's
+ * clock): the app compares a resolution's against the notice's own, so a phone clock hours ahead of
+ * or behind the gateway's never keeps an older notice or takes back a newer one.
  */
 export function apnsRequest(payload: PushPayload, nowMs = Date.now(), originHash?: string): ApnsRequest {
   const expiration = String(Math.floor(nowMs / 1000) + APNS_TTL_S);
@@ -257,6 +259,7 @@ export function apnsRequest(payload: PushPayload, nowMs = Date.now(), originHash
     ...(!compactRoute && payload.speaker ? { speaker: payload.speaker } : {}),
     ...(!compactRoute && payload.speakerName ? { speakerName: payload.speakerName } : {}),
     ...(payload.kind ? { kind: payload.kind } : {}),
+    sentAt: nowMs,
     ...origin,
     ...(includeIconData && payload.iconData ? { iconData: payload.iconData } : {}),
   });
@@ -282,6 +285,7 @@ export function apnsRequest(payload: PushPayload, nowMs = Date.now(), originHash
       aps: { alert: { title: clipText(payload.title, 24), body: clipText(payload.body, 24) }, sound: "default" },
       url: "/",
       tag,
+      sentAt: nowMs,
       ...origin,
     });
   }
@@ -324,6 +328,14 @@ export function createPushStore({
   let writes = Promise.resolve();
   const watching = new Map<string, { view: string; until: number }>();
   const resolveLocale = async (): Promise<string> => (locale ? (await Promise.resolve(locale()).catch(() => "en")) ?? "en" : "en");
+  // iPhone registrations and unregistrations apply one at a time, in the order they came in, so an
+  // older registration can never land after a later unregister and bring the token back.
+  let apnsMutations: Promise<unknown> = Promise.resolve();
+  function apnsMutation<T>(change: () => Promise<T>): Promise<T> {
+    const result = apnsMutations.catch(() => {}).then(change);
+    apnsMutations = result;
+    return result;
+  }
 
   // Concurrent first reads share one, so two can't each make their own keys.
   const load = singleFlight(readState);
@@ -452,31 +464,45 @@ export function createPushStore({
      * another app ID is refused with a clear reason instead of failing at Apple (DeviceTokenNotForTopic).
      */
     async registerApns(value: unknown): Promise<{ ok: true; devices: number } | { ok: false; message: string; unconfigured?: true }> {
-      const loc = await resolveLocale();
-      if (!apns) return { ok: false, message: tr(loc, "gateway.error.apnsUnconfigured"), unconfigured: true };
-      const body = (value && typeof value === "object" ? value : {}) as { token?: unknown; environment?: unknown; bundleId?: unknown; originHash?: unknown };
-      const item = apnsRecord({ token: typeof body.token === "string" ? body.token.toLowerCase() : body.token, environment: body.environment, originHash: body.originHash });
-      if (!item) return { ok: false, message: tr(loc, "gateway.error.apnsInvalidToken") };
-      if (body.bundleId !== undefined && body.bundleId !== apns.bundleId) {
-        return { ok: false, message: tr(loc, "gateway.error.apnsWrongApp", { bundleId: apns.bundleId }) };
-      }
-      const current = await load();
-      const others = (current.apns ?? []).filter((device) => device.token !== item.token);
-      if (others.length >= MAX_SUBSCRIPTIONS) return { ok: false, message: tr(loc, "gateway.error.pushMaxDevices") };
-      current.apns = [...others, { ...item, createdAt: now().toISOString() }];
-      await save();
-      return { ok: true, devices: current.apns.length };
+      // The locale is looked up only for a refusal, outside the queue: a slow lookup must never hold
+      // a registration back until after an unregister that came later.
+      type Refusal = { key: Parameters<typeof tr>[1]; vars?: Parameters<typeof tr>[2]; unconfigured?: true };
+      const outcome = await apnsMutation(async (): Promise<{ ok: true; devices: number } | Refusal> => {
+        if (!apns) return { key: "gateway.error.apnsUnconfigured", unconfigured: true };
+        const body = (value && typeof value === "object" ? value : {}) as { token?: unknown; environment?: unknown; bundleId?: unknown; originHash?: unknown };
+        const item = apnsRecord({ token: typeof body.token === "string" ? body.token.toLowerCase() : body.token, environment: body.environment });
+        if (!item) return { key: "gateway.error.apnsInvalidToken" };
+        // Optional (older apps send none), but never quietly dropped when it is malformed: the
+        // device would then get pushes its app can't tie to this gateway.
+        if (body.originHash !== undefined && (typeof body.originHash !== "string" || !ORIGIN_HASH.test(body.originHash))) {
+          return { key: "gateway.error.apnsInvalidOrigin" };
+        }
+        if (body.bundleId !== undefined && body.bundleId !== apns.bundleId) {
+          return { key: "gateway.error.apnsWrongApp", vars: { bundleId: apns.bundleId } };
+        }
+        const current = await load();
+        const others = (current.apns ?? []).filter((device) => device.token !== item.token);
+        if (others.length >= MAX_SUBSCRIPTIONS) return { key: "gateway.error.pushMaxDevices" };
+        const originHash = typeof body.originHash === "string" ? { originHash: body.originHash } : {};
+        current.apns = [...others, { ...item, ...originHash, createdAt: now().toISOString() }];
+        await save();
+        return { ok: true, devices: current.apns.length };
+      });
+      if ("ok" in outcome) return outcome;
+      return { ok: false, message: tr(await resolveLocale(), outcome.key, outcome.vars), ...(outcome.unconfigured ? { unconfigured: true as const } : {}) };
     },
 
     async unregisterApns(token: unknown): Promise<{ ok: true; devices: number }> {
-      const current = await load();
-      if (typeof token === "string") {
-        const lower = token.toLowerCase();
-        current.apns = (current.apns ?? []).filter((device) => device.token !== lower);
-        watching.delete(apnsKey(lower));
-      }
-      await save();
-      return { ok: true, devices: current.apns?.length ?? 0 };
+      return apnsMutation(async () => {
+        const current = await load();
+        if (typeof token === "string") {
+          const lower = token.toLowerCase();
+          current.apns = (current.apns ?? []).filter((device) => device.token !== lower);
+          watching.delete(apnsKey(lower));
+        }
+        await save();
+        return { ok: true as const, devices: current.apns?.length ?? 0 };
+      });
     },
 
     /** The iPhone app's presence report: the same rule as a browser's, keyed by its device token. */
@@ -574,9 +600,15 @@ export function createPushStore({
     return { sent, removed: gone.size, watching: skipped, ...(error ? { error } : {}) };
   }
 
-  /** The same loop for iPhones: Apple's 410 Unregistered or 400 BadDeviceToken forgets the token. */
+  /**
+   * The same for iPhones, but every request goes out at once: each waits up to APNs's own timeout,
+   * so an outage with 20 iPhones holds the caller (a room turn, say) for one timeout, not twenty.
+   * Apple's 410 Unregistered or 400 BadDeviceToken forgets the token. The first error is reported in
+   * device order, and the gone tokens are pruned once, after every request has settled.
+   */
   async function sendApns(current: PushState, payload: PushPayload, onlyToken?: string): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
     if (!apns || !current.apns?.length) return { sent: 0, removed: 0, watching: 0 };
+    const client = apns;
     const time = now().getTime();
     // One request per gateway address the iPhones registered from: each carries its own originHash.
     const requests = new Map<string, ApnsRequest>();
@@ -585,40 +617,52 @@ export function createPushStore({
       if (!request) requests.set(originHash, request = apnsRequest(payload, time, originHash || undefined));
       return request;
     };
-    const gone = new Set<ApnsDeviceRecord>();
-    let sent = 0;
     let skipped = 0;
-    let error: string | undefined;
-    for (const { token } of [...current.apns]) {
-      const device = current.apns?.find((record) => record.token === token);
-      if (!device) continue;
+    const targets: ApnsDeviceRecord[] = [];
+    for (const device of current.apns) {
       if (onlyToken && device.token !== onlyToken.toLowerCase()) continue;
       if (onScreen(apnsKey(device.token), payload, time)) {
         skipped += 1;
         continue;
       }
-      try {
-        const result = await apns.send(device, requestFor(device.originHash));
-        if (result.status === 200) sent += 1;
-        else if (apnsTokenGone(result)) {
-          // Forgotten, and the reason kept: a Settings test then says why nothing arrived.
-          gone.add(device);
-          error ??= result.reason ?? `HTTP ${result.status}`;
-        } else {
-          error ??= result.reason ?? `HTTP ${result.status}`;
-          console.error("push: APNs refused", result.status, result.reason ?? "");
-        }
-      } catch (failure) {
-        error ??= (failure as Error).message;
-        console.error("push: APNs send failed", (failure as Error).message);
+      targets.push(device);
+    }
+    const results = await Promise.allSettled(targets.map(async (device) => client.send(device, requestFor(device.originHash))));
+    const gone = new Set<ApnsDeviceRecord>();
+    let sent = 0;
+    let error: string | undefined;
+    results.forEach((outcome, index) => {
+      const device = targets[index]!;
+      if (outcome.status === "rejected") {
+        const message = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+        error ??= message;
+        console.error("push: APNs send failed", message);
+        return;
+      }
+      const result = outcome.value;
+      if (result.status === 200) sent += 1;
+      else if (apnsTokenGone(result)) {
+        // Forgotten, and the reason kept: a Settings test then says why nothing arrived.
+        gone.add(device);
+        error ??= result.reason ?? `HTTP ${result.status}`;
+      } else {
+        error ??= result.reason ?? `HTTP ${result.status}`;
+        console.error("push: APNs refused", result.status, result.reason ?? "");
+      }
+    });
+    let removed = 0;
+    if (gone.size > 0) {
+      // Only the records that failed: a token registered again meanwhile is a new record and stays.
+      const before = current.apns ?? [];
+      const kept = before.filter((device) => !gone.has(device));
+      removed = before.length - kept.length;
+      if (removed > 0) {
+        current.apns = kept;
+        for (const { token } of gone) if (!current.apns.some((record) => record.token === token)) watching.delete(apnsKey(token));
+        await save();
       }
     }
-    if (gone.size > 0) {
-      current.apns = (current.apns ?? []).filter((device) => !gone.has(device));
-      for (const { token } of gone) if (!current.apns.some((record) => record.token === token)) watching.delete(apnsKey(token));
-      await save();
-    }
-    return { sent, removed: gone.size, watching: skipped, ...(error ? { error } : {}) };
+    return { sent, removed, watching: skipped, ...(error ? { error } : {}) };
   }
 }
 

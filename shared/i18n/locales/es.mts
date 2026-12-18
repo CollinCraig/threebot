@@ -2514,6 +2514,7 @@ export const catalog: MessageCatalog = {
   "gateway.error.pushInvalidPresence": "bot, room y thread deben ser una referencia a un Bot, un ID de sala, una conversación o null.",
   "gateway.error.apnsUnconfigured": "El envío a la app de iPhone no está configurado en este gateway.",
   "gateway.error.apnsInvalidToken": "No es un token de dispositivo APNs de producción o sandbox.",
+  "gateway.error.apnsInvalidOrigin": "Ese originHash no tiene 16 caracteres hexadecimales en minúscula.",
   "gateway.error.apnsWrongApp": "Este gateway envía notificaciones para la app {bundleId}.",
   "gateway.error.loginTooManyAttempts": "Demasiados intentos. Intenta de nuevo en 15 minutos.",
   "gateway.error.loginWrongPassword": "Contraseña incorrecta.",

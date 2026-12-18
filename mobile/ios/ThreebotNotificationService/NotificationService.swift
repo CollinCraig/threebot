@@ -34,9 +34,9 @@ final class NotificationService: UNNotificationServiceExtension {
         let rawTitle = bestAttempt.title.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let avatarSlug = speakerSlug ?? botSlug
-        // The App Group cache holds the avatars of the gateway the app last showed. A push that names
-        // another gateway (originHash) never reads it, so one gateway's notice can't wear another's
-        // avatar; it uses the icon it carries, or shows as a plain notice.
+        // The App Group cache holds the avatars of the gateway the app last showed. Only a push that
+        // names that gateway (originHash) reads it, so one gateway's notice, or one tied to none, can't
+        // wear another's avatar; it uses the icon it carries, or shows as a plain notice.
         let pngData = loadCachedAvatarPNG(slug: avatarSlug, payloadOriginHash: userInfo["originHash"])
             ?? decodeEmbeddedIconData(userInfo["iconData"] as? String)
 
@@ -137,7 +137,8 @@ final class NotificationService: UNNotificationServiceExtension {
     }
 
     /// The cached avatar for `slug`, only from the gateway named in `active-origin.txt`, and only
-    /// when the push carries no `originHash` (an older gateway) or that same one.
+    /// when the push carries that same `originHash`. A push without one can't be tied to that
+    /// gateway, so it never falls through to its cache.
     private func loadCachedAvatarPNG(slug: String?, payloadOriginHash: Any?) -> Data? {
         guard let slug, Self.isValidSlug(slug),
               let extensionBundleId = Bundle.main.bundleIdentifier else { return nil }
@@ -157,9 +158,7 @@ final class NotificationService: UNNotificationServiceExtension {
             .trimmingCharacters(in: .whitespacesAndNewlines),
               Self.isValidOriginKey(originKey) else { return nil }
         // Checked before any avatar file is opened.
-        if let payloadOriginHash {
-            guard let pushOrigin = payloadOriginHash as? String, pushOrigin == originKey else { return nil }
-        }
+        guard let pushOrigin = payloadOriginHash as? String, pushOrigin == originKey else { return nil }
 
         let file = avatarsRoot
             .appendingPathComponent(originKey, isDirectory: true)

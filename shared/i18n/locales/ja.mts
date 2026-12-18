@@ -2514,6 +2514,7 @@ export const catalog: MessageCatalog = {
   "gateway.error.pushInvalidPresence": "bot、room、thread は Bot 参照、ルーム ID、会話、または null である必要があります。",
   "gateway.error.apnsUnconfigured": "このゲートウェイでは iPhone アプリへのプッシュが設定されていません。",
   "gateway.error.apnsInvalidToken": "本番またはサンドボックスの APNs デバイストークンではありません。",
+  "gateway.error.apnsInvalidOrigin": "originHash が小文字の 16 進数 16 文字ではありません。",
   "gateway.error.apnsWrongApp": "このゲートウェイはアプリ {bundleId} 向けに通知を送信します。",
   "gateway.error.loginTooManyAttempts": "試行回数が多すぎます。15 分後にもう一度お試しください。",
   "gateway.error.loginWrongPassword": "パスワードが正しくありません。",

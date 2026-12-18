@@ -173,6 +173,8 @@ final class PushController {
         leaving.insert(id)
         defer { leaving.remove(id) }
         await finishSync(within: .seconds(20))
+        // A gateway that can't send to the app and never took a token from it holds nothing here.
+        if self.web === web && status.canSkipUnregister(recordedToken: registrations.token(for: web.origin)) { return }
         // The token this gateway last accepted, kept between launches: iOS may not have handed the
         // app its token again yet. Also the current one, if iOS has rotated it since.
         var tokens = tokensToUnregister(from: web)
@@ -344,7 +346,7 @@ final class PushController {
             guard self.client === client, self.web === web, !Task.isCancelled, !isLeaving(web) else { return }
             let support = try await client.pushSupport(token: token, originHash: originHash, cookieHeader: supportCookies)
             guard self.client === client, self.web === web, !Task.isCancelled, !isLeaving(web) else { return }
-            status.gateway = support.apnsConfigured ? .supported : .unsupported
+            status.gateway = support.apnsConfigured ? .supported : (support.apnsKnown ? .unsupported : .legacy)
             status.registered = support.apnsRegistered && token != nil && token == status.token
             // The gateway holds this token: keep it, so leaving can name it even before iOS hands
             // the token over again on a later launch.

@@ -2514,6 +2514,7 @@ export const en = {
   "gateway.error.pushInvalidPresence": "bot, room and thread must be a Bot reference, a room id, a conversation or null.",
   "gateway.error.apnsUnconfigured": "Push to the iPhone app isn't set up on this gateway.",
   "gateway.error.apnsInvalidToken": "That isn't an APNs device token for production or sandbox.",
+  "gateway.error.apnsInvalidOrigin": "That originHash isn't 16 lowercase hex characters.",
   "gateway.error.apnsWrongApp": "This gateway sends notifications for the app {bundleId}.",
   "gateway.error.loginTooManyAttempts": "Too many attempts. Try again in 15 minutes.",
   "gateway.error.loginWrongPassword": "Wrong password.",

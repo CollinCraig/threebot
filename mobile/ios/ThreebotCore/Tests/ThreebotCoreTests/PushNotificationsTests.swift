@@ -53,8 +53,10 @@ final class PushNotificationsTests: XCTestCase {
         XCTAssertFalse(NotificationLink.belongs(["originHash": own], toOriginHash: nil), "no gateway open")
         XCTAssertFalse(NotificationLink.belongs(["originHash": "0123456789ABCDEF"], toOriginHash: own), "a malformed value")
         XCTAssertFalse(NotificationLink.belongs(["originHash": 42], toOriginHash: own))
-        XCTAssertTrue(NotificationLink.belongs(["bot": "ada"], toOriginHash: own), "an older gateway sends none")
-        XCTAssertTrue(NotificationLink.belongs(["bot": "ada"], toOriginHash: nil))
+        // A notice that names no gateway can't be tied to the open one, so it never falls through to it.
+        XCTAssertFalse(NotificationLink.belongs(["bot": "ada"], toOriginHash: own), "no hashless fallback while a gateway is open")
+        XCTAssertFalse(NotificationLink.belongs(["kind": "resolved", "tag": "abc"], toOriginHash: own), "nor for a resolution")
+        XCTAssertTrue(NotificationLink.belongs(["bot": "ada"], toOriginHash: nil), "with none open, only a notice naming none")
         XCTAssertEqual(NotificationLink.originHash(in: ["originHash": own]), own)
         XCTAssertNil(NotificationLink.originHash(in: ["originHash": "0123"]))
 
@@ -114,6 +116,32 @@ final class PushNotificationsTests: XCTestCase {
         // An older gateway's resolution has no sentAt: it removes by tag alone.
         XCTAssertTrue(NotificationLink.resolution(["kind": "resolved", "tag": "waiting:ada:t"], removes: waiting, deliveredAt: .distantFuture))
         XCTAssertNil(NotificationLink.sentAt(in: ["sentAt": "soon"]))
+    }
+
+    func testAResolutionComparesTheGatewaysClocksNotThePhones() {
+        // The gateway's clock: the notice went out at T, the resolution at T + 2 s, a newer notice at T + 4 s.
+        let t = 1_800_000_000_000.0
+        let ms = { (value: Double) in NSNumber(value: value) }
+        let resolution: [AnyHashable: Any] = ["kind": "resolved", "tag": "waiting:ada:t", "originHash": "0123456789abcdef", "sentAt": ms(t + 2_000)]
+        let older: [AnyHashable: Any] = ["kind": "waiting", "tag": "waiting:ada:t", "originHash": "0123456789abcdef", "sentAt": ms(t)]
+        let newer: [AnyHashable: Any] = ["kind": "waiting", "tag": "waiting:ada:t", "originHash": "0123456789abcdef", "sentAt": ms(t + 4_000)]
+        let gatewayTime = Date(timeIntervalSince1970: t / 1_000)
+        // This phone's clock is hours ahead of or behind the gateway's: what it stamps on delivery
+        // (deliveredAt) is far from either sentAt, and must not decide.
+        for skew in [-6.0 * 3_600, -90, 0, 90, 6.0 * 3_600] {
+            let phone = gatewayTime.addingTimeInterval(skew)
+            XCTAssertTrue(NotificationLink.resolution(resolution, removes: older, deliveredAt: phone), "the older notice goes, skew \(skew) s")
+            XCTAssertFalse(NotificationLink.resolution(resolution, removes: newer, deliveredAt: phone.addingTimeInterval(4)), "the newer one stays, skew \(skew) s")
+        }
+        // Sent in the same millisecond: the notice came first, so it goes.
+        XCTAssertTrue(NotificationLink.resolution(resolution, removes: ["tag": "waiting:ada:t", "originHash": "0123456789abcdef", "sentAt": ms(t + 2_000)], deliveredAt: .distantFuture))
+        // A notice without sentAt (an older gateway's) falls back to when this phone received it.
+        var unstamped = older
+        unstamped["sentAt"] = nil
+        XCTAssertTrue(NotificationLink.resolution(resolution, removes: unstamped, deliveredAt: gatewayTime))
+        XCTAssertFalse(NotificationLink.resolution(resolution, removes: unstamped, deliveredAt: gatewayTime.addingTimeInterval(5)))
+        // PushNotice carries both through to the main actor.
+        XCTAssertTrue(NotificationLink.resolution(PushNotice(userInfo: resolution).userInfo, removes: PushNotice(userInfo: older).userInfo, deliveredAt: .distantFuture))
     }
 
     // MARK: What is on screen
@@ -252,16 +280,61 @@ final class PushNotificationsTests: XCTestCase {
         XCTAssertNil(odd.thread)
         XCTAssertFalse(NotificationLink.belongs(odd.userInfo, toOriginHash: own))
         XCTAssertNil(PushNotice(userInfo: ["bot": "ada"]).originHash)
-        XCTAssertTrue(NotificationLink.belongs(PushNotice(userInfo: ["bot": "ada"]).userInfo, toOriginHash: own), "an older gateway sends none")
+        XCTAssertFalse(NotificationLink.belongs(PushNotice(userInfo: ["bot": "ada"]).userInfo, toOriginHash: own), "a hashless notice never falls through")
+        // A malformed sentAt on either payload (directly or via PushNotice) never removes a notice.
+        let malformedValues: [Any] = ["1700000000000", true, false, NSNumber(value: true), Double.nan, Double.infinity, NSNull(), 0, -1_000]
+        let validDelivered: [AnyHashable: Any] = ["tag": "waiting:ada:t-1", "originHash": own, "sentAt": 1_700_000_000_000]
+        let validResolution: [AnyHashable: Any] = ["kind": "resolved", "tag": "waiting:ada:t-1", "originHash": own, "sentAt": 1_700_000_010_000]
+        let unstampedResolution: [AnyHashable: Any] = ["kind": "resolved", "tag": "waiting:ada:t-1", "originHash": own]
+        for bad in malformedValues {
+            let badResolution: [AnyHashable: Any] = ["kind": "resolved", "tag": "waiting:ada:t-1", "originHash": own, "sentAt": bad]
+            XCTAssertNil(NotificationLink.sentAt(in: badResolution))
+            XCTAssertFalse(NotificationLink.resolution(badResolution, removes: validDelivered, deliveredAt: Date(timeIntervalSince1970: 1_000)))
+            let wrappedResolution = PushNotice(userInfo: badResolution)
+            XCTAssertTrue(wrappedResolution.hasMalformedSentAt)
+            XCTAssertNil(wrappedResolution.sentAt)
+            XCTAssertFalse(NotificationLink.resolution(wrappedResolution.userInfo, removes: validDelivered, deliveredAt: Date(timeIntervalSince1970: 1_000)))
+
+            let badDelivered: [AnyHashable: Any] = ["tag": "waiting:ada:t-1", "originHash": own, "sentAt": bad]
+            XCTAssertNil(NotificationLink.sentAt(in: badDelivered))
+            XCTAssertFalse(NotificationLink.resolution(validResolution, removes: badDelivered, deliveredAt: Date(timeIntervalSince1970: 1_000)))
+            XCTAssertFalse(NotificationLink.resolution(unstampedResolution, removes: badDelivered, deliveredAt: Date(timeIntervalSince1970: 1_000)))
+            let wrappedDelivered = PushNotice(userInfo: badDelivered)
+            XCTAssertTrue(wrappedDelivered.hasMalformedSentAt)
+            XCTAssertFalse(NotificationLink.resolution(validResolution, removes: wrappedDelivered.userInfo, deliveredAt: Date(timeIntervalSince1970: 1_000)))
+            XCTAssertFalse(NotificationLink.resolution(unstampedResolution, removes: wrappedDelivered.userInfo, deliveredAt: Date(timeIntervalSince1970: 1_000)))
+        }
+        // Only a genuinely absent sentAt on a delivered notice falls back to deliveredAt.
+        let absentDelivered = PushNotice(userInfo: ["tag": "waiting:ada:t-1", "originHash": own])
+        XCTAssertFalse(absentDelivered.hasMalformedSentAt)
+        XCTAssertTrue(NotificationLink.resolution(validResolution, removes: absentDelivered.userInfo, deliveredAt: Date(timeIntervalSince1970: 1_000)))
     }
 
     func testLeavingWithoutATokenIsNotDoneWhenTheGatewayMayHoldThisIPhone() {
         XCTAssertTrue(PushStatus(permission: .allowed, gateway: .supported, token: "ab", registered: true).mayHoldRegistrationWithoutToken)
         XCTAssertTrue(PushStatus(permission: .allowed, gateway: .unknown).mayHoldRegistrationWithoutToken, "a cold launch before iOS hands the token over")
+        XCTAssertTrue(PushStatus(permission: .allowed, gateway: .unsupported).mayHoldRegistrationWithoutToken, "a modern gateway without an APNs key may still hold an earlier token")
         XCTAssertTrue(PushStatus(permission: .denied, registered: true).mayHoldRegistrationWithoutToken)
         XCTAssertFalse(PushStatus(permission: .notDetermined).mayHoldRegistrationWithoutToken, "never allowed, so never registered")
         XCTAssertFalse(PushStatus(permission: .denied).mayHoldRegistrationWithoutToken)
         XCTAssertFalse(PushStatus(permission: .allowed, gateway: .supported, token: "ab").mayHoldRegistrationWithoutToken, "the gateway said it holds none")
+        XCTAssertFalse(PushStatus(permission: .allowed, gateway: .legacy).mayHoldRegistrationWithoutToken, "a confirmed legacy gateway holds nothing")
+        XCTAssertTrue(PushStatus(permission: .allowed, gateway: .legacy, registered: true).mayHoldRegistrationWithoutToken, "unless it says so")
+    }
+
+    func testLeavingAGatewayFromBeforeNativePushNeedsNoUnregister() {
+        // GET /api/push answered with apnsConfigured absent (confirmed legacy), and no token was ever accepted.
+        XCTAssertTrue(PushStatus(permission: .allowed, gateway: .legacy).canSkipUnregister(recordedToken: nil))
+        XCTAssertTrue(PushStatus(permission: .allowed, gateway: .legacy, token: "ab").canSkipUnregister(recordedToken: nil), "a token iOS handed over, never sent there")
+        XCTAssertTrue(PushStatus(permission: .denied, gateway: .legacy).canSkipUnregister(recordedToken: nil))
+        XCTAssertTrue(PushStatus(permission: .allowed, gateway: .legacy).showsWebAppFallback)
+        XCTAssertTrue(PushStatus(permission: .allowed, gateway: .unsupported).showsWebAppFallback)
+        // A modern gateway with apnsConfigured: false still unregisters so a retained token is cleared.
+        XCTAssertFalse(PushStatus(permission: .allowed, gateway: .unsupported).canSkipUnregister(recordedToken: nil))
+        XCTAssertFalse(PushStatus(permission: .allowed, gateway: .legacy).canSkipUnregister(recordedToken: "ab"), "it once accepted a token")
+        XCTAssertFalse(PushStatus(permission: .allowed, gateway: .legacy, token: "ab", registered: true).canSkipUnregister(recordedToken: nil), "it says it holds this one")
+        XCTAssertFalse(PushStatus(permission: .allowed, gateway: .supported).canSkipUnregister(recordedToken: nil))
+        XCTAssertFalse(PushStatus(permission: .allowed, gateway: .unknown).canSkipUnregister(recordedToken: nil), "not checked yet")
     }
 
     func testARecordWithoutThisAddressNeedsRegisteringAgain() {
@@ -334,9 +407,13 @@ final class GatewayClientPushTests: XCTestCase {
 
     func testAnOlderGatewayHasNoNativePush() async throws {
         StubProtocol.table.replies["/api/push"] = .init(status: 200, body: #"{"publicKey":"k","devices":2}"#)
-        let support = try await client().pushSupport(token: nil, cookieHeader: nil)
-        XCTAssertEqual(support, .init(apnsConfigured: false, apnsRegistered: false))
+        let legacy = try await client().pushSupport(token: nil, cookieHeader: nil)
+        XCTAssertEqual(legacy, .init(apnsKnown: false, apnsConfigured: false, apnsRegistered: false))
         XCTAssertNil(StubProtocol.table.requests.first?.url?.query)
+
+        StubProtocol.table.replies["/api/push"] = .init(status: 200, body: #"{"publicKey":"k","devices":2,"apnsConfigured":false,"apnsRegistered":false}"#)
+        let modernUnconfigured = try await client().pushSupport(token: nil, cookieHeader: nil)
+        XCTAssertEqual(modernUnconfigured, .init(apnsKnown: true, apnsConfigured: false, apnsRegistered: false))
     }
 
     func testRegisterPostsTokenEnvironmentAndBundleAsJSON() async throws {
@@ -403,6 +480,31 @@ final class GatewayClientPushTests: XCTestCase {
         StubProtocol.table.replies["/api/push/apns/unregister"] = .init(status: 200, body: #"{"ok":true,"devices":0}"#)
         try await client().unregisterPush(token: token, cookieHeader: "s=1")
         XCTAssertEqual(body(of: try XCTUnwrap(StubProtocol.table.requests.first)), ["token": token])
+    }
+
+    func testUnregisterFromAGatewayWithoutTheRouteCountsAsDone() async throws {
+        // A gateway from before native push answers 404 {"error":"not found"} to any /api route it lacks.
+        StubProtocol.table.replies["/api/push/apns/unregister"] = .init(status: 404, body: #"{"error":"not found"}"#)
+        try await client().unregisterPush(token: token, cookieHeader: "s=1")
+        XCTAssertEqual(StubProtocol.table.requests.count, 1)
+
+        // Other failures still throw, so leaving warns when this iPhone may really still be held.
+        for (status, expected) in [(401, GatewayClient.Failure.signedOut), (500, .http(500)), (502, .http(502))] {
+            StubProtocol.table.replies["/api/push/apns/unregister"] = .init(status: status, body: #"{"error":"nope"}"#)
+            do {
+                try await client().unregisterPush(token: token, cookieHeader: nil)
+                XCTFail("expected HTTP \(status) to throw")
+            } catch let failure as GatewayClient.Failure {
+                XCTAssertEqual(failure, expected)
+            }
+        }
+        StubProtocol.table.replies["/api/push/apns/unregister"] = .init(status: 400, body: #"{"error":"bad token"}"#)
+        do {
+            try await client().unregisterPush(token: token, cookieHeader: nil)
+            XCTFail("expected a refusal")
+        } catch let failure as GatewayClient.Failure {
+            XCTAssertEqual(failure, .refused("bad token"))
+        }
     }
 }
 

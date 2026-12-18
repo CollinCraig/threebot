@@ -2514,6 +2514,7 @@ export const catalog: MessageCatalog = {
   "gateway.error.pushInvalidPresence": "bot、room 和 thread 必须是 Bot 引用、房间 ID、对话或 null。",
   "gateway.error.apnsUnconfigured": "此网关未设置 iPhone 应用推送。",
   "gateway.error.apnsInvalidToken": "这不是生产或沙盒环境的 APNs 设备令牌。",
+  "gateway.error.apnsInvalidOrigin": "originHash 不是 16 位小写十六进制字符。",
   "gateway.error.apnsWrongApp": "此网关为应用 {bundleId} 发送通知。",
   "gateway.error.loginTooManyAttempts": "尝试次数过多，请 15 分钟后再试。",
   "gateway.error.loginWrongPassword": "密码错误。",

@@ -119,9 +119,10 @@ final class AppModel {
     }
 
     /// Settings › Sign Out: this gateway stops sending here, then everything the page kept for it is
-    /// removed (its session and Cloudflare Access's cookies, and the web app's offline copy) and the
-    /// page loads its sign-in. When the gateway can't be told to stop, nothing is removed unless
-    /// `anyway`, and the reason is returned: its cookies are what a later attempt needs.
+    /// removed (its session and Cloudflare Access's cookies, the web app's offline copy, the cached Bot
+    /// avatars and delivered notices) and the page loads its sign-in. When the gateway can't be told
+    /// to stop, nothing is removed unless `anyway`, and the reason is returned: its cookies are what a
+    /// later attempt needs.
     func signOut(anyway: Bool = false) async -> String? {
         guard let web else { return nil }
         do {
@@ -132,6 +133,9 @@ final class AppModel {
                 return (error as? GatewayClient.Failure)?.message ?? error.localizedDescription
             }
         }
+        // As when leaving a gateway: no private preview or Bot face stays on the device once signed out.
+        web.bots.clearAvatarCache()
+        PushController.shared.removeDeliveredNotifications()
         await web.removeGatewayData()
         web.reload()
         return nil

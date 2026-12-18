@@ -163,6 +163,8 @@ test("an alert maps title, body, collapse id, thread id and routing fields", () 
     // The short form, the same as the collapse id, so a resolution names exactly this notice.
     tag: pushTopic("waiting:ada:thread-1"),
     kind: "waiting",
+    // The gateway's clock, the same one a resolution carries.
+    sentAt: now,
     iconData: "data:image/png;base64,AAAA",
   });
   // A room groups by room, carries speaker identity when present, and omits iconData when absent.
@@ -258,6 +260,8 @@ test("originHash rides on every alert and resolution, through compaction, and is
   assert.ok(Buffer.byteLength(minimal.body) <= 4096);
   assert.equal(minimalBody.aps["mutable-content"], undefined, "this is the minimal fallback");
   assert.equal(minimalBody.originHash, originHash);
+  assert.equal(minimalBody.sentAt, 0, "sentAt survives the minimal fallback");
+  assert.equal(compactedBody.sentAt, 0, "and compaction");
   // Older apps register without one, and a malformed value is never sent.
   assert.equal("originHash" in JSON.parse(apnsRequest({ title: "A", body: "B", tag: "a", url: "/" }).body), false);
   assert.equal("originHash" in JSON.parse(apnsRequest({ title: "A", body: "B", tag: "a", url: "/" }, 0, "../../etc").body), false);
@@ -496,8 +500,14 @@ test("each iPhone's pushes carry the originHash it registered with; older apps g
   const { apple, store, file } = await storeWithApple(t);
   assert.deepEqual(await store.registerApns({ token: TOKEN_A, environment: "production", originHash: "0123456789abcdef" }), { ok: true, devices: 1 });
   assert.deepEqual(await store.registerApns({ token: TOKEN_B, environment: "production" }), { ok: true, devices: 2 });
-  // A malformed value is dropped, as from an older app, rather than stored or sent.
-  assert.deepEqual(await store.registerApns({ token: TOKEN_C, environment: "production", originHash: "NOT-A-HASH" }), { ok: true, devices: 3 });
+  // A malformed value is refused, never quietly dropped: the app would get pushes it can't tie to this gateway.
+  for (const originHash of ["NOT-A-HASH", "0123456789ABCDEF", "0123456789abcde", 42, null]) {
+    const refused = await store.registerApns({ token: TOKEN_C, environment: "production", originHash });
+    assert.equal(refused.ok, false, `originHash ${String(originHash)} is refused`);
+    assert.match(!refused.ok ? refused.message : "", /originHash/u);
+  }
+  assert.equal(await store.hasApns(TOKEN_C), false, "a refused registration stores nothing");
+  assert.deepEqual(await store.registerApns({ token: TOKEN_C, environment: "production" }), { ok: true, devices: 3 });
   const saved = JSON.parse(await readFile(file, "utf8"));
   assert.deepEqual(saved.apns.map((device: { token: string; originHash?: string }) => [device.token, device.originHash]), [[TOKEN_A, "0123456789abcdef"], [TOKEN_B, undefined], [TOKEN_C, undefined]]);
 
@@ -585,6 +595,10 @@ test("the /api/push/apns routes register, report, test, track presence and unreg
   assert.deepEqual(await get("/api/push"), { publicKey: await store.publicKey(), devices: 0, apnsConfigured: true, apnsDevices: 0 });
   assert.equal((await post("/api/push/apns/register", { token: TOKEN_A, environment: "production" }, "text/plain")).status, 415);
   assert.equal((await post("/api/push/apns/register", { token: "nope", environment: "production" })).status, 400);
+  const badOrigin = await post("/api/push/apns/register", { token: TOKEN_A, environment: "sandbox", bundleId: BUNDLE, originHash: "../../etc" });
+  assert.equal(badOrigin.status, 400, "a malformed originHash is refused, not dropped");
+  assert.match(String(badOrigin.body.error), /originHash/u);
+  assert.equal((await get(`/api/push?apnsToken=${TOKEN_A}`)).apnsRegistered, false);
   assert.deepEqual(await post("/api/push/apns/register", { token: TOKEN_A, environment: "sandbox", bundleId: BUNDLE, originHash: "fedcba9876543210" }), { status: 200, body: { ok: true, devices: 1 } });
   assert.equal((await get(`/api/push?apnsToken=${TOKEN_A.toUpperCase()}`)).apnsRegistered, true);
   assert.equal((await get(`/api/push?apnsToken=${TOKEN_B}`)).apnsRegistered, false);
@@ -632,4 +646,118 @@ test("a gateway without APNs answers 409 to registration, so the app offers the 
   const refused = await post("/api/push/apns/register", { token: TOKEN_A, environment: "production" });
   assert.equal(refused.status, 409);
   assert.equal(refused.body.apnsConfigured, false);
+});
+
+test("iPhones are sent to at once, so a slow APNs holds a push for one wait, not one per device", async () => {
+  const file = path.join(await tempDir(), "push.json");
+  const delays: Record<string, number> = { [TOKEN_A]: 150, [TOKEN_B]: 100, [TOKEN_C]: 125 };
+  let inFlight = 0;
+  let mostInFlight = 0;
+  const store = createPushStore({
+    file,
+    sender: async () => {},
+    apns: {
+      bundleId: BUNDLE,
+      send: async (device) => {
+        inFlight += 1;
+        mostInFlight = Math.max(mostInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, delays[device.token]));
+        inFlight -= 1;
+        // The slowest device fails first in device order; a later, faster one fails too.
+        if (device.token === TOKEN_A) return { status: 500, reason: "InternalServerError" };
+        if (device.token === TOKEN_B) return { status: 410, reason: "Unregistered" };
+        return { status: 200 };
+      },
+    },
+  });
+  for (const token of [TOKEN_A, TOKEN_B, TOKEN_C]) await store.registerApns({ token, environment: "production" });
+  const started = performance.now();
+  const result = await store.send({ title: "Ada", body: "Done", tag: "ada", url: "/", bot: "ada" });
+  const took = performance.now() - started;
+  assert.equal(mostInFlight, 3, "all three requests were in flight together");
+  assert.ok(took < 300, `took ${Math.round(took)} ms, about one wait (150 ms), not three in a row (375 ms)`);
+  // Device order decides the reported error, not which answer came back first.
+  assert.deepEqual(result, { sent: 1, removed: 1, watching: 0, error: "InternalServerError" });
+  assert.equal(await store.hasApns(TOKEN_B), false);
+  assert.equal(await store.hasApns(TOKEN_A), true);
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")).apns.map((device: { token: string }) => device.token), [TOKEN_A, TOKEN_C]);
+});
+
+test("a token registered again while its push is in flight survives that push's pruning", async () => {
+  const file = path.join(await tempDir(), "push.json");
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  const store = createPushStore({
+    file,
+    sender: async () => {},
+    apns: {
+      bundleId: BUNDLE,
+      send: async (device) => {
+        calls += 1;
+        if (device.token === TOKEN_A) {
+          await held;
+          return { status: 410, reason: "Unregistered" };
+        }
+        return { status: 200 };
+      },
+    },
+  });
+  await store.registerApns({ token: TOKEN_A, environment: "production" });
+  await store.registerApns({ token: TOKEN_B, environment: "production" });
+  const sending = store.send({ title: "Ada", body: "Done", tag: "ada", url: "/", bot: "ada" });
+  for (let i = 0; i < 200 && calls < 2; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(calls, 2, "both requests are in flight together");
+  // The app registers the same token again (a fresh record) before Apple's 410 for the old one lands.
+  assert.deepEqual(await store.registerApns({ token: TOKEN_A, environment: "sandbox", originHash: "0123456789abcdef" }), { ok: true, devices: 2 });
+  release();
+  assert.deepEqual(await sending, { sent: 1, removed: 0, watching: 0, error: "Unregistered" });
+  assert.equal(await store.hasApns(TOKEN_A, "0123456789abcdef"), true, "the new registration is kept");
+  assert.equal(await store.apnsDevices(), 2);
+});
+
+test("an alert and its resolution carry the gateway's clock, whatever the clock it runs beside", async (t) => {
+  // The gateway's clock is hours off the test machine's (and any phone's): sentAt follows the gateway.
+  let gatewayNow = Date.now() - 5 * 3_600_000;
+  const { apple, store } = await storeWithApple(t, undefined, { now: () => new Date(gatewayNow) });
+  await store.registerApns({ token: TOKEN_A, environment: "production", originHash: "0123456789abcdef" });
+  const alertAt = gatewayNow;
+  await store.send({ title: "Ada", body: "Needs you", tag: "waiting:ada:t", url: "/?bot=ada&thread=t", bot: "ada", thread: "t", kind: "waiting" });
+  gatewayNow += 2_000;
+  await store.send({ title: "Ada", body: "Answered", tag: "waiting:ada:t", url: "/?bot=ada&thread=t", bot: "ada", thread: "t", kind: "resolved" });
+  gatewayNow += 2_000;
+  await store.send({ title: "Ada", body: "Needs you again", tag: "waiting:ada:t", url: "/?bot=ada&thread=t", bot: "ada", thread: "t", kind: "waiting" });
+  const [alert, resolution, newer] = apple.seen.map((entry) => entry.body);
+  assert.equal(alert!.sentAt, alertAt);
+  assert.equal(resolution!.kind, "resolved");
+  assert.equal(resolution!.sentAt, alertAt + 2_000);
+  assert.equal(newer!.sentAt, alertAt + 4_000);
+  // The same tag throughout, so the app compares these numbers and never its own clock.
+  assert.equal(alert!.tag, resolution!.tag);
+  assert.equal(newer!.tag, resolution!.tag);
+  assert.ok(alert!.sentAt <= resolution!.sentAt && newer!.sentAt > resolution!.sentAt);
+});
+
+test("a registration whose locale lookup is slow never lands after a later unregister", async () => {
+  const file = path.join(await tempDir(), "push.json");
+  let lookups = 0;
+  const store = createPushStore({
+    file,
+    sender: async () => {},
+    // A slow lookup (the settings file on a busy disk): before the fix, registration awaited it first.
+    locale: () => { lookups += 1; return new Promise((resolve) => setTimeout(() => resolve("en"), 50)); },
+    apns: { bundleId: BUNDLE, send: async () => ({ status: 200 }) },
+  });
+  await store.publicKey();
+  const registering = store.registerApns({ token: TOKEN_A, environment: "production" });
+  const unregistered = await store.unregisterApns(TOKEN_A);
+  assert.deepEqual(await registering, { ok: true, devices: 1 }, "the registration applied first");
+  assert.deepEqual(unregistered, { ok: true, devices: 0 }, "then the unregister removed it");
+  assert.equal(await store.hasApns(TOKEN_A), false, "the token stays gone");
+  assert.equal(JSON.parse(await readFile(file, "utf8")).apns, undefined);
+  assert.equal(lookups, 0, "a registration that succeeds never looks up the locale");
+  // A refusal still speaks the configured language.
+  const refused = await store.registerApns({ token: "nope", environment: "production" });
+  assert.equal(refused.ok, false);
+  assert.equal(lookups, 1);
 });

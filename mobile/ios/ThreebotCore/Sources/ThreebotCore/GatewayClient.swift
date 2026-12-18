@@ -89,12 +89,20 @@ public final class GatewayClient: @unchecked Sendable {
         return data
     }
 
-    /// What `GET /api/push` says about native push: whether the gateway has an APNs key, and
-    /// whether it holds this iPhone's token (with `originHash`, only a record that also names this
-    /// address, so a record from before the app sent one reads as not registered).
+    /// What `GET /api/push` says about native push: whether the gateway knows about APNs at all
+    /// (`apnsConfigured` key present), whether it has an APNs key, and whether it holds this
+    /// iPhone's token (with `originHash`, only a record that also names this address, so a record
+    /// from before the app sent one reads as not registered).
     public struct PushSupport: Equatable, Sendable {
+        public let apnsKnown: Bool
         public let apnsConfigured: Bool
         public let apnsRegistered: Bool
+
+        public init(apnsKnown: Bool = true, apnsConfigured: Bool, apnsRegistered: Bool) {
+            self.apnsKnown = apnsKnown
+            self.apnsConfigured = apnsConfigured
+            self.apnsRegistered = apnsRegistered
+        }
     }
 
     public func pushSupport(token: String?, originHash: String? = nil, cookieHeader: String?) async throws -> PushSupport {
@@ -107,8 +115,9 @@ public final class GatewayClient: @unchecked Sendable {
         try check(response)
         struct Body: Decodable { let apnsConfigured: Bool?; let apnsRegistered: Bool? }
         guard let body = try? JSONDecoder().decode(Body.self, from: data) else { throw Failure.notThreebot }
-        // A gateway from before native push has no apnsConfigured field: it can't send to the app.
-        return PushSupport(apnsConfigured: body.apnsConfigured ?? false, apnsRegistered: body.apnsRegistered ?? false)
+        // A gateway from before native push omits apnsConfigured entirely; a modern gateway without
+        // an APNs key sends explicit false and may still hold previously saved iPhones.
+        return PushSupport(apnsKnown: body.apnsConfigured != nil, apnsConfigured: body.apnsConfigured ?? false, apnsRegistered: body.apnsRegistered ?? false)
     }
 
     public enum PushRegistration: Equatable, Sendable {
@@ -130,9 +139,13 @@ public final class GatewayClient: @unchecked Sendable {
         return .registered
     }
 
-    /// `POST /api/push/apns/unregister`: this iPhone stops getting this gateway's notices.
+    /// `POST /api/push/apns/unregister`: this iPhone stops getting this gateway's notices. A gateway
+    /// from before native push has no such route and answers 404: it never held this iPhone, so that
+    /// counts as done rather than as a failure that would keep Change Server, Forget or Sign Out
+    /// warning that notifications may continue.
     public func unregisterPush(token: String, cookieHeader: String?) async throws {
         let (data, response) = try await post("/api/push/apns/unregister", body: ["token": token], cookieHeader: cookieHeader)
+        if response.statusCode == 404 { return }
         try check(response, data: data)
     }
 

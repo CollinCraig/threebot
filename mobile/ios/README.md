@@ -54,6 +54,7 @@ mobile/ios/
       BotSwitcher.swift    the Bot list and avatars, using the page's cookies
       SetupView.swift      address entry and check
       DocumentView.swift   gateway files in a sheet; share sheet for downloads
+  ThreebotNotificationService/  the Notification Service extension: each Bot's avatar on its notices
   ThreebotCore/            Swift package, Foundation only: all the rules, unit tested
     Sources/ThreebotCore/
       GatewayOrigin.swift  address parsing and validation, origin matching
@@ -173,13 +174,18 @@ How the app takes part:
    stays quiet (`willPresent`).
 4. A tap opens the notification's `url` (checked to be a gateway path) or the route its `bot`, `room`
    and `thread` name. A push compacted to fit 4 KB carries no `url`, so the tap rebuilds the Bot or
-   room route. A silent "resolved" push removes the delivered notice with the same `tag`.
+   room route. A silent "resolved" push removes the delivered notice with the same `tag` that the
+   gateway sent before it, comparing the two pushes' `sentAt` (the gateway's clock, so a phone clock
+   that is off doesn't matter). A tap or a resolution acts only when its `originHash` is the open
+   gateway's.
 5. **Change Server…** calls `POST /api/push/apns/unregister` on the old gateway (a registration in
    flight is stopped before it registers, and cancelled after 20 seconds) and clears its delivered
    notices. Cancelling Change Server meanwhile keeps the old gateway, and the app registers with it
-   again. **Sign Out** unregisters first,
-   with that gateway's cookies, then removes its cookies and site storage (the web app's offline
-   copy) and reloads. If the gateway can't be reached, Sign Out says so and asks before going ahead.
+   again. **Sign Out** unregisters first, with that gateway's cookies, then clears the cached Bot
+   avatars and delivered notices, removes its cookies and site storage (the web app's offline copy)
+   and reloads. If the gateway can't be reached, Sign Out says so and asks before going ahead. A
+   gateway from before native push (no `apnsConfigured`, `404` from unregister) never held this
+   iPhone, so leaving it goes ahead without that warning.
    After a sign-out the app doesn't register with that gateway again until Settings › Turn On
    Notifications, even when the page comes back signed in (Tailscale). Signing out inside the page
    can't tell the app, so the gateway keeps the token until it is unregistered or Apple reports it
@@ -194,8 +200,20 @@ reason when nothing was sent (for example `DeviceTokenNotForTopic` when the bund
    (Keys › +, Apple Push Notifications service). Download the `.p8` once.
 2. `cp Config/Local.xcconfig.example Config/Local.xcconfig` and set `THREEBOT_BUNDLE_ID` to that App
    ID and `THREEBOT_DEVELOPMENT_TEAM` to your team. `Local.xcconfig` is git-ignored.
-3. On the gateway, set the four `APNS_*` values to the key, its ID, the team and the same bundle ID.
-4. `xcodegen generate`, then run on an iPhone from Xcode. Debug builds use the APNs sandbox
+3. Set up the Notification Service extension, which puts each Bot's avatar on its notices. The app
+   target signs as `<app-bundle-id>` and the extension as `<app-bundle-id>.NotificationService`
+   (project.yml derives both from `THREEBOT_BUNDLE_ID`). In the developer account:
+   - an App Group `group.<app-bundle-id>`, enabled on both App IDs (both entitlements files name it;
+     the app writes avatars there and the extension reads them);
+   - Push Notifications and Communication Notifications on the app's App ID (`aps-environment` and
+     `com.apple.developer.usernotifications.communication` in `Threebot.entitlements`);
+   - a second App ID `<app-bundle-id>.NotificationService` for the extension, with the same App
+     Group.
+
+   With automatic signing Xcode registers these for your team; with manual signing, create them and
+   a provisioning profile for each target first.
+4. On the gateway, set the four `APNS_*` values to the key, its ID, the team and the same bundle ID.
+5. `xcodegen generate`, then run on an iPhone from Xcode. Debug builds use the APNs sandbox
    (`aps-environment` `development`); Release and archive builds use production. The app reads the
    value its provisioning profile grants (`embedded.mobileprovision`), so a Release build signed
    with a development profile still registers as sandbox; without a profile (the Simulator) it

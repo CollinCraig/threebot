@@ -2514,6 +2514,7 @@ export const catalog: MessageCatalog = {
   "gateway.error.pushInvalidPresence": "bot, room, thread는 각각 Bot 참조, 룸 ID, 대화 또는 null이어야 해요.",
   "gateway.error.apnsUnconfigured": "이 게이트웨이에는 iPhone 앱 푸시가 설정되어 있지 않아요.",
   "gateway.error.apnsInvalidToken": "프로덕션 또는 샌드박스용 APNs 기기 토큰이 아니에요.",
+  "gateway.error.apnsInvalidOrigin": "originHash가 소문자 16진수 16자가 아니에요.",
   "gateway.error.apnsWrongApp": "이 게이트웨이는 {bundleId} 앱으로 알림을 보내요.",
   "gateway.error.loginTooManyAttempts": "시도 횟수가 너무 많아요. 15분 뒤에 다시 시도해 주세요.",
   "gateway.error.loginWrongPassword": "비밀번호가 올바르지 않아요.",

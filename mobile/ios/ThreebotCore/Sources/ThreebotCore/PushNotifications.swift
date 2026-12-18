@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreFoundation)
+import CoreFoundation
+#endif
 
 /// Which APNs host a device token belongs to. It follows the app's `aps-environment` entitlement:
 /// a development-signed build gets sandbox tokens, which `api.push.apple.com` refuses.
@@ -84,12 +87,13 @@ public enum NotificationLink {
     }
 
     /// Whether a notification may act on the gateway the app shows (whose key is `originHash`): open
-    /// its route, or take back a notice. One from an older gateway carries no `originHash` and may.
-    /// One that names another gateway, or carries a malformed value, may not.
+    /// its route, or take back a notice. With a gateway open, only a notice carrying that same
+    /// `originHash` may: one without it can't be tied to this gateway, so it never falls through to
+    /// it. With none open (`originHash` nil), only a notice that names no gateway may. One that
+    /// carries a malformed value never may.
     public static func belongs(_ userInfo: [AnyHashable: Any], toOriginHash originHash: String?) -> Bool {
-        guard userInfo["originHash"] != nil else { return true }
-        guard let own = self.originHash(in: userInfo), let originHash else { return false }
-        return own == originHash
+        guard let originHash else { return userInfo["originHash"] == nil }
+        return self.originHash(in: userInfo) == originHash
     }
 
     /// 16 lowercase hex characters, as the gateway checks it.
@@ -102,21 +106,62 @@ public enum NotificationLink {
         userInfo["kind"] as? String == "resolved" && tag(in: userInfo) != nil
     }
 
-    /// When the gateway sent a resolution (`sentAt`, milliseconds since 1970), or nil.
+    private enum ParsedTimestamp: Equatable {
+        case absent
+        case valid(Date)
+        case malformed
+    }
+
+    private static func parseSentAt(in userInfo: [AnyHashable: Any]) -> ParsedTimestamp {
+        guard let raw = userInfo["sentAt"] else { return .absent }
+        if raw is Bool { return .malformed }
+        #if canImport(CoreFoundation)
+        if let number = raw as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() { return .malformed }
+        #endif
+        let ms: Double
+        if let value = raw as? Double { ms = value }
+        else if let value = raw as? Int { ms = Double(value) }
+        else if let value = raw as? Int64 { ms = Double(value) }
+        else if let value = raw as? Float { ms = Double(value) }
+        else if let value = raw as? NSNumber { ms = value.doubleValue }
+        else { return .malformed }
+        guard ms.isFinite && ms > 0 else { return .malformed }
+        return .valid(Date(timeIntervalSince1970: ms / 1_000))
+    }
+
+    /// When the gateway sent a notice or a resolution (`sentAt`, milliseconds since 1970 on the
+    /// gateway's clock), or nil when absent or malformed.
     public static func sentAt(in userInfo: [AnyHashable: Any]) -> Date? {
-        guard let value = userInfo["sentAt"] as? NSNumber, value.doubleValue > 0 else { return nil }
-        return Date(timeIntervalSince1970: value.doubleValue / 1_000)
+        if case .valid(let date) = parseSentAt(in: userInfo) { return date }
+        return nil
     }
 
     /// Whether a resolution takes back this delivered notice: the same tag from the same gateway,
-    /// delivered before the resolution was sent. iOS may hold a background push for a while, so a
-    /// late one must not remove a newer request in the same conversation (same tag, delivered after
-    /// `sentAt`).
+    /// sent before the resolution was. iOS may hold a background push for a while, so a late one must
+    /// not remove a newer request in the same conversation (same tag, sent after it). Both carry the
+    /// gateway's `sentAt`, so they are compared on one clock however far the phone's is off; only a
+    /// notice genuinely missing `sentAt` (from an older gateway) falls back to when this phone
+    /// received it. A malformed `sentAt` on either payload never removes a notice.
     public static func resolution(_ resolution: [AnyHashable: Any], removes delivered: [AnyHashable: Any], deliveredAt: Date) -> Bool {
         guard isResolution(resolution), let tag = tag(in: resolution), self.tag(in: delivered) == tag else { return false }
         guard originHash(in: resolution) == originHash(in: delivered) else { return false }
-        guard let sentAt = sentAt(in: resolution) else { return true }
-        return deliveredAt <= sentAt
+        let deliveredStamp = parseSentAt(in: delivered)
+        if case .malformed = deliveredStamp { return false }
+        switch parseSentAt(in: resolution) {
+        case .malformed:
+            return false
+        case .absent:
+            return true
+        case .valid(let resolutionSentAt):
+            switch deliveredStamp {
+            case .malformed:
+                return false
+            case .valid(let deliveredSentAt):
+                return deliveredSentAt <= resolutionSentAt
+            case .absent:
+                return deliveredAt <= resolutionSentAt
+            }
+        }
     }
 
     /// A gateway path (`/...`, never `//host`) resolved on the origin, or nil.
@@ -144,6 +189,7 @@ public struct PushNotice: Equatable, Sendable {
     public var kind: String?
     public var originHash: String?
     public var sentAt: Double?
+    public var hasMalformedSentAt: Bool
 
     public init(userInfo: [AnyHashable: Any]) {
         url = userInfo["url"] as? String
@@ -153,7 +199,18 @@ public struct PushNotice: Equatable, Sendable {
         tag = userInfo["tag"] as? String
         kind = userInfo["kind"] as? String
         originHash = userInfo["originHash"].map { $0 as? String ?? "" }
-        sentAt = (userInfo["sentAt"] as? NSNumber)?.doubleValue
+        if userInfo["sentAt"] != nil {
+            if let date = NotificationLink.sentAt(in: userInfo) {
+                sentAt = date.timeIntervalSince1970 * 1_000
+                hasMalformedSentAt = false
+            } else {
+                sentAt = nil
+                hasMalformedSentAt = true
+            }
+        } else {
+            sentAt = nil
+            hasMalformedSentAt = false
+        }
     }
 
     /// The same fields as a `userInfo`, for `NotificationLink` and `PushView`.
@@ -161,7 +218,8 @@ public struct PushNotice: Equatable, Sendable {
         var info: [AnyHashable: Any] = [:]
         let strings: [(String, String?)] = [("url", url), ("bot", bot), ("room", room), ("thread", thread), ("tag", tag), ("kind", kind), ("originHash", originHash)]
         for (key, value) in strings { if let value { info[key] = value } }
-        if let sentAt { info["sentAt"] = NSNumber(value: sentAt) }
+        if hasMalformedSentAt { info["sentAt"] = "" }
+        else if let sentAt { info["sentAt"] = NSNumber(value: sentAt) }
         return info
     }
 }
@@ -218,7 +276,10 @@ public struct PushStatus: Equatable, Sendable {
     public enum Permission: Equatable, Sendable { case notDetermined, denied, allowed }
     public enum Gateway: Equatable, Sendable {
         case unknown
-        /// The gateway has no APNs key (`apnsConfigured: false`): only the Home Screen web app gets notices.
+        /// A gateway from before native push (`apnsConfigured` absent): it never held an APNs token.
+        case legacy
+        /// A modern gateway currently without an APNs key (`apnsConfigured: false`): can't send now,
+        /// but may still hold previously registered iPhones for when the key returns.
         case unsupported
         case supported
     }
@@ -252,16 +313,25 @@ public struct PushStatus: Equatable, Sendable {
     public var canSendTest: Bool { permission == .allowed && registered }
     /// With no token to name, whether the gateway may still hold this iPhone: it said so, or
     /// notifications are allowed and iOS hasn't handed the token over yet (a cold launch), so the app
-    /// can't tell. Leaving the gateway then must not pass for done.
-    public var mayHoldRegistrationWithoutToken: Bool { registered || (permission == .allowed && token == nil) }
+    /// can't tell. Leaving the gateway then must not pass for done. Only a confirmed legacy gateway
+    /// (one from before native push, where `apnsConfigured` was absent) is known to hold nothing.
+    public var mayHoldRegistrationWithoutToken: Bool { registered || (gateway != .legacy && permission == .allowed && token == nil) }
+
+    /// Whether leaving this gateway can skip telling it to forget this iPhone: it is a confirmed
+    /// legacy gateway (`apnsConfigured` absent), it never accepted a token from this app, and it
+    /// doesn't say it holds this one. A modern gateway with `apnsConfigured: false` still unregisters
+    /// because it may retain an earlier token until its APNs key returns.
+    public func canSkipUnregister(recordedToken: String?) -> Bool {
+        recordedToken == nil && gateway == .legacy && !registered
+    }
     /// Settings points to the Home Screen web app only when the gateway can't send to this app.
-    public var showsWebAppFallback: Bool { gateway == .unsupported }
+    public var showsWebAppFallback: Bool { gateway == .legacy || gateway == .unsupported }
 
     /// One line for Settings.
     public var summary: String {
         if let failure { return failure }
         switch (gateway, permission) {
-        case (.unsupported, _): return "This server isn’t set up to send to the iPhone app."
+        case (.legacy, _), (.unsupported, _): return "This server isn’t set up to send to the iPhone app."
         case (_, _) where paused && !registered: return "Off for this server since you signed out. Turn them on to get notifications again."
         case (_, .denied): return "Notifications are off for Threebot in iOS Settings."
         case (.unknown, _): return "Checking the server…"
