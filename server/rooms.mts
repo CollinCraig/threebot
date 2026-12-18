@@ -10,7 +10,7 @@ import { singleFlight } from "./single-flight.mts";
 
 export const MIN_MEMBERS = 2;
 export const MAX_MEMBERS = 8;
-/** The turn index keeps this many user messages per room; the newest win. */
+/** The turn index is bounded. Running and queued turns stay until they settle. */
 export const MAX_TURNS = 200;
 export const MAX_NAME = 60;
 export const MAX_DESCRIPTION = 200;
@@ -498,14 +498,19 @@ export function createRooms({ file, now = () => new Date().toISOString(), newId 
         return clone(room);
       });
     },
-    /** Appends a user message to the turn index, pruning the oldest. */
+    /** Make room for a new message by pruning only finished turns. */
     async appendTurn(id: string, turn: RoomTurn): Promise<Room> {
       return editRoom(id, async (state) => {
         const room = state.rooms.find((candidate) => candidate.id === id);
         if (!room) throw new RoomsError("no such room", 404);
+        // The engine looks up queued turns by ID when it dispatches them.
+        while (room.turns.length >= MAX_TURNS) {
+          const oldest = room.turns.findIndex((item) => item.status !== "running" && item.status !== "queued");
+          if (oldest < 0) throw new RoomsError("The room queue is full. Try again after a message finishes.", 409);
+          room.turns.splice(oldest, 1);
+        }
         // Stored as a copy: the caller keeps its own snapshot of the turn it just started.
         room.turns.push(JSON.parse(JSON.stringify(turn)) as RoomTurn);
-        if (room.turns.length > MAX_TURNS) room.turns.splice(0, room.turns.length - MAX_TURNS);
         await save(state);
         return clone(room);
       });
