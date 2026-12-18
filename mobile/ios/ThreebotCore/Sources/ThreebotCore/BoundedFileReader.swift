@@ -57,7 +57,8 @@ public enum BoundedFileReader {
             close(fd)
             return .failed
         }
-        if st.st_size > Int64(ceiling) {
+        let fileSize = Int64(st.st_size)
+        if fileSize > Int64(ceiling) {
             close(fd)
             return .tooLarge
         }
@@ -67,8 +68,8 @@ public enum BoundedFileReader {
 
         let effectiveChunkSize = max(1, chunkSize)
         var data = Data()
-        if st.st_size > 0 {
-            data.reserveCapacity(Int(min(st.st_size, Int64(ceiling))))
+        if fileSize > 0 {
+            data.reserveCapacity(Int(min(fileSize, Int64(ceiling))))
         }
         do {
             while true {
