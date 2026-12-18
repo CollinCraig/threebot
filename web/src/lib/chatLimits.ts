@@ -1,17 +1,19 @@
-import { usageDisplayPercent, type UsageLimitBar } from "../../../shared/usage.mts";
+import { usageDisplayPercent, type ParsedProviderLimit } from "../../../shared/usage.mts";
 
-// Hub accounts are independent subscriptions. Never average their percentages.
-export function chatLimits(bars: UsageLimitBar[], instanceId: string, driver: string, now: number) {
-  const valid = bars.filter(bar => Number.isFinite(bar.usedPercent)
-    && (!bar.resetsAt || Date.parse(bar.resetsAt) > now));
-  const direct = valid.filter(bar => bar.providerId === instanceId);
-  const selected = direct.length ? direct : valid.filter(bar => bar.driver === driver
-    && (bar.providerId.startsWith("hub-") || bar.providerName.startsWith("CLIProxyAPI")));
-  return selected.map(bar => ({
-    id: JSON.stringify([bar.providerId, bar.windowId]),
-    name: bar.providerName.replace(/^CLIProxyAPI · codex /i, "Codex "),
-    label: bar.windowLabel,
-    remaining: 100 - usageDisplayPercent(bar.usedPercent),
-    checkedAt: bar.checkedAt,
-  })).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+// A shared driver or a similar display name does not identify an account.
+export function chatLimits(providers: readonly ParsedProviderLimit[], instanceId: string, now: number) {
+  const provider = providers.find(p => p.id === instanceId);
+  if (!provider || provider.unavailable) return [];
+  return provider.windows.flatMap(window => {
+    const reset = window.resetsAt ? Date.parse(window.resetsAt) : Infinity;
+    if (!Number.isFinite(window.usedPercent) || !(reset > now)) return [];
+    return [{
+      id: window.id,
+      name: provider.name,
+      label: window.label,
+      remaining: 100 - usageDisplayPercent(window.usedPercent),
+      checkedAt: provider.checkedAt,
+      reset,
+    }];
+  });
 }

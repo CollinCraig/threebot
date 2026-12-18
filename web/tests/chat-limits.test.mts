@@ -1,23 +1,30 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chatLimits } from "../src/lib/chatLimits.ts";
-import type { UsageLimitBar } from "../../shared/usage.mts";
+import { parseProviderUsageLimits } from "../../shared/usage.mts";
 
-const bar: UsageLimitBar = {
-  providerId: "hub-b", providerName: "CLIProxyAPI · codex 2", driver: "codex", lab: "openai",
-  windowId: "weekly", windowLabel: "Weekly", windowKind: "weekly", usedPercent: 70, resetsAt: null,
-};
+const providers = parseProviderUsageLimits({ providers: [
+  { instanceId: "hub-a", displayName: "CLIProxyAPI · codex 1", driver: "codex", usageLimits: {
+    windows: [{ id: "weekly", usedPercent: 70 }],
+  } },
+  { instanceId: "local", displayName: "Local", driver: "codex", usageLimits: {
+    windows: [
+      { id: "weekly", usedPercent: 99.9, resetsAt: "2026-12-18T00:00:00Z" },
+      { id: "session", usedPercent: 100 },
+    ],
+  } },
+] });
 
-test("keeps hub windows separate and account order stable across usage changes", () => {
-  const first = { ...bar, providerId: "hub-a", providerName: "CLIProxyAPI · codex 1", usedPercent: 99.9 };
-  const result = chatLimits([bar, first, { ...first, windowId: "session", usedPercent: 100 }], "proxy", "codex", 0);
-  assert.deepEqual(result.map(row => row.remaining), [1, 0, 30]);
-  assert.equal(new Set(result.map(row => row.id)).size, 3);
+test("switches accounts by exact instance without guessing from driver, name or prefix", () => {
+  assert.deepEqual(chatLimits(providers, "proxy", 0), []);
+  const [row] = chatLimits(providers, "hub-a", 0);
+  assert.equal(row.name, "CLIProxyAPI · codex 1");
+  assert.equal(row.remaining, 30);
+  assert.deepEqual(chatLimits(providers, "local", 0).map(row => row.remaining), [1, 0]);
 });
 
-test("prefers the selected provider and skips expired, invalid and unrelated windows", () => {
-  const direct = { ...bar, providerId: "local", providerName: "Local", usedPercent: 0 };
-  assert.deepEqual(chatLimits([bar, direct], "local", "codex", 0).map(row => row.remaining), [100]);
-  assert.deepEqual(chatLimits([bar], "other", "claude", 0), []);
-  assert.deepEqual(chatLimits([{ ...bar, usedPercent: NaN }, { ...bar, resetsAt: new Date(0).toISOString() }], "proxy", "codex", 1), []);
+test("expires only the reset window and hides unavailable providers", () => {
+  const now = Date.parse("2026-12-18T00:00:00Z");
+  assert.deepEqual(chatLimits(providers, "local", now).map(row => row.id), ["session"]);
+  assert.deepEqual(chatLimits(providers.map(p => ({ ...p, unavailable: true })), "local", now), []);
 });

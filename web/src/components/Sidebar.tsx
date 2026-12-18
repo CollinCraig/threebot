@@ -9,13 +9,13 @@ import { ActivityAvatar } from "./ActivityAvatar";
 import { Avatar } from "./Avatar";
 import { Menu, Modal, Pill, RoundButton, type MenuItem } from "./ui";
 import { ChatLimits } from "./ChatLimits";
-import { chatModelSelection } from "../lib/routines";
+import { chatModelFrom } from "../lib/routines";
 import { workspaceEnvironment } from "../lib/workspaceTransport";
 import { useUsagePeak } from "./useUsagePeak";
 import { openUpdates, useUpdateNotice } from "./updates";
 import { optionalView } from "./optionalView";
 import { SidebarReminders } from "./SidebarReminders";
-import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openApps, openDialog, prefetchBotThread, saveSettings, select, setDetailsOpen, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openProjects, openWork } from "../store";
+import { archiveThread, archivedInT3, unarchiveBotProject, ensureBotSection, forgetDeviceCopy, isSettled, setThreadDone, botMainThreadKey, botProject, defaultModel, botStatus, mainThread, markThreadRead, quietRoutinePass, markThreadUnread, openApps, openDialog, prefetchBotThread, saveSettings, select, setDetailsOpen, setSidebarCompact, toast, updateBot, useApp, useProjectsOn, type BotStatus, openProjects, openWork } from "../store";
 import { appendPrompt } from "../lib/chatDrafts";
 import { followBoard, isOpenTask, useBoard } from "../lib/projects";
 import { copyText } from "../lib/t3";
@@ -50,9 +50,13 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   const t = useT();
   const fileDrop = useSidebarFileDrop();
   const bots = useApp((s) => s.bots);
-  const primaryBot = wide && Object.values(bots).find(bot => bot.primary && !bot.hidden);
-  const homeModel = primaryBot && !workspaceEnvironment(botMainThreadKey(primaryBot)) ? chatModelSelection(primaryBot) : null;
-  const homeProvider = useApp(s => homeModel && s.providers.find(p => p.instanceId === homeModel.instanceId));
+  const homeInstanceId = useApp(s => {
+    if (!wide || quiet) return null;
+    const primary = Object.values(s.bots).find(bot => bot.primary && !bot.hidden && !archivedInT3(bot, s.projects));
+    if (!primary) return defaultModel(s)?.instanceId;
+    if (workspaceEnvironment(botMainThreadKey(primary))) return null;
+    return chatModelFrom(primary, mainThread(primary, s), botProject(primary, s))?.instanceId;
+  });
   const projects = useApp((s) => s.projects);
   const threads = useApp((s) => s.threads);
   const previews = useApp((s) => s.previews);
@@ -460,9 +464,9 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
       {wide && attention === "below" && attentionButton}
       </ListFrame>
 
-      {homeProvider && !quiet && (
+      {homeInstanceId && (
         <div className="px-3">
-          <ChatLimits key={homeProvider.instanceId} instanceId={homeProvider.instanceId} driver={homeProvider.driver} />
+          <ChatLimits instanceId={homeInstanceId} />
         </div>
       )}
       <SidebarReminders large={wide} suppressed={quiet} />

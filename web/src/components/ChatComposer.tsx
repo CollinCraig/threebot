@@ -574,7 +574,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
         target={!embedded && threadId === botMainThreadKey(bot) ? `bot:${bot.slug}` : undefined} />}
       <div className="composer-content mx-auto w-full max-w-[820px]">
         {mainThread && !embedded && !offline && !archived && !workspaceEnvironment(threadId) && usageProvider && (
-          <ChatLimits key={usageProvider.instanceId} instanceId={usageProvider.instanceId} driver={usageProvider.driver} />
+          <ChatLimits instanceId={usageProvider.instanceId} />
         )}
         <div ref={shellRef} className="composer-shell relative rounded-[22px] border border-line bg-elevated focus-within:border-line-strong">
           {mention && !archived && suggestions.length > 0 && (
