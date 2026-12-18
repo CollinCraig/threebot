@@ -24,10 +24,21 @@ test("isAllowedSyncPath allows portable Bot/state files and blocks secrets and t
   assert.equal(isAllowedSyncPath("scout/.bot/last-context.md"), true);
   assert.equal(isAllowedSyncPath("scout/memory/MEMORY.md"), true);
   assert.equal(isAllowedSyncPath("scout/library/notes.md"), true);
+  assert.equal(isAllowedSyncPath("scout/library/v1..v2-diff.md"), true);
+  assert.equal(isAllowedSyncPath("scout/memory/notes/to-be-continued...md"), true);
+  assert.equal(isAllowedSyncPath("scout/.bot/skills/my-skill/v1..v2.md"), true);
+  assert.equal(isAllowedSyncPath(".botapp/skills/my-skill/v1..v2.md"), true);
+  assert.equal(isAllowedSyncPath("scout/.bot/skills/my-skill/foo.."), false);
+  assert.equal(isAllowedSyncPath(".botapp/skills/my-skill/foo.."), false);
+  assert.equal(isAllowedSyncPath("scout/.bot/skills/my-skill/foo."), false);
+  assert.equal(isAllowedSyncPath("scout/.bot/skills/my-skill/foo "), false);
   assert.equal(isAllowedSyncPath(".vault-key"), false);
   assert.equal(isAllowedSyncPath(".botapp/session-secret"), false);
   assert.equal(isAllowedSyncPath(".botapp/machines/environments.json"), false);
   assert.equal(isAllowedSyncPath("../etc/passwd"), false);
+  assert.equal(isAllowedSyncPath("scout/memory/../secrets.md"), false);
+  assert.equal(isAllowedSyncPath("scout/library/.."), false);
+  assert.equal(isAllowedSyncPath("scout/library/a\\..\\b.md"), false);
   assert.equal(isAllowedSyncPath("scout/.git/HEAD"), false);
 });
 
@@ -65,8 +76,10 @@ test("joinPeer bootstraps vault key and bidirectional sync resolves bot.json con
     await writeFile(nas.sessionSecretFile, "shared-session-secret");
     await mkdir(path.join(nas.root, "ops", ".bot"), { recursive: true });
     await mkdir(path.join(nas.root, "ops", "memory"), { recursive: true });
+    await mkdir(path.join(nas.root, "ops", "library"), { recursive: true });
     await writeFile(path.join(nas.root, "ops", ".bot", "bot.json"), JSON.stringify({ name: "Ops", activeEnvironmentId: "env-nas", placementEpoch: 1 }));
     await writeFile(path.join(nas.root, "ops", "memory", "MEMORY.md"), "# NAS memory\n");
+    await writeFile(path.join(nas.root, "ops", "library", "v1..v2-diff.md"), "nas diff\n");
 
     const nasSync = createNodeSync({
       botsRoot: nas.root, appDir: nas.appDir, vaultFile: nas.vaultFile,
@@ -108,9 +121,11 @@ test("joinPeer bootstraps vault key and bidirectional sync resolves bot.json con
     assert.equal((await readFile(m5.vaultKeyFile)).toString(), "0123456789abcdef0123456789abcdef");
     assert.equal(await readFile(m5.sessionSecretFile, "utf8"), "shared-session-secret");
     assert.match(await readFile(path.join(m5.root, "ops", "memory", "MEMORY.md"), "utf8"), /NAS memory/);
+    assert.equal(await readFile(path.join(m5.root, "ops", "library", "v1..v2-diff.md"), "utf8"), "nas diff\n");
 
     // Simulate failover on M5 while NAS was offline: M5 bumps placementEpoch to 2.
     await writeFile(path.join(m5.root, "ops", ".bot", "bot.json"), JSON.stringify({ name: "Ops", activeEnvironmentId: "env-m5", placementEpoch: 2 }));
+    await writeFile(path.join(m5.root, "ops", "memory", "to-be-continued...md"), "m5 note\n");
     // Even if NAS's file has a newer mtime at epoch 1, M5's epoch 2 wins on sync!
     await writeFile(path.join(nas.root, "ops", ".bot", "bot.json"), JSON.stringify({ name: "Ops", activeEnvironmentId: "env-nas", placementEpoch: 1 }));
 
@@ -119,6 +134,7 @@ test("joinPeer bootstraps vault key and bidirectional sync resolves bot.json con
     const nasBotAfter = JSON.parse(await readFile(path.join(nas.root, "ops", ".bot", "bot.json"), "utf8"));
     assert.equal(nasBotAfter.activeEnvironmentId, "env-m5");
     assert.equal(nasBotAfter.placementEpoch, 2);
+    assert.equal(await readFile(path.join(nas.root, "ops", "memory", "to-be-continued...md"), "utf8"), "m5 note\n");
   } finally {
     await rm(nas.root, { recursive: true });
     await rm(m5.root, { recursive: true });

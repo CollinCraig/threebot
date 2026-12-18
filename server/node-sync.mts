@@ -64,9 +64,22 @@ function eqSecret(a: string, b: string): boolean {
   return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
+function isAllowedSkillSegment(seg: string): boolean {
+  return (
+    Boolean(seg) &&
+    seg !== "." &&
+    seg !== ".." &&
+    seg !== "node_modules" &&
+    !seg.startsWith(".") &&
+    !seg.endsWith(".") &&
+    !seg.endsWith(" ") &&
+    !seg.toLowerCase().endsWith(".tmp")
+  );
+}
+
 /** Validate a relative sync path so peers can never escape botsRoot or touch host secrets. */
 export function isAllowedSyncPath(rel: string): boolean {
-  if (!rel || rel.startsWith("/") || rel.includes("\\") || rel.includes("..")) return false;
+  if (!rel || rel.startsWith("/") || rel.includes("\\") || rel.split("/").includes("..")) return false;
   if (rel === "vault.enc") return true;
   if (rel.startsWith(".botapp/skills/")) {
     // The shared library: `.botapp/skills/<slug>/<file…>`, real files only, by the same rules as a Bot's
@@ -75,7 +88,7 @@ export function isAllowedSyncPath(rel: string): boolean {
     if (parts.length < 2) return false;
     const [slug, ...files] = parts;
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(slug)) return false;
-    return files.every((seg) => Boolean(seg) && seg !== "." && seg !== ".." && seg !== "node_modules" && !seg.startsWith(".") && !seg.toLowerCase().endsWith(".tmp"));
+    return files.every(isAllowedSkillSegment);
   }
   if (rel.startsWith(".botapp/")) {
     const name = rel.slice(".botapp/".length);
@@ -96,7 +109,7 @@ export function isAllowedSyncPath(rel: string): boolean {
     if (rest.length < 4) return false;
     const slug = rest[2];
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(slug)) return false;
-    return rest.slice(3).every((seg) => Boolean(seg) && seg !== "." && seg !== ".." && seg !== "node_modules" && !seg.startsWith(".") && !seg.toLowerCase().endsWith(".tmp"));
+    return rest.slice(3).every(isAllowedSkillSegment);
   }
   if (sub.startsWith("memory/") || sub.startsWith("library/")) {
     return !sub.endsWith(".tmp") && !rest.some((seg) => seg === ".git" || seg === "node_modules" || seg === "" || seg === ".");
