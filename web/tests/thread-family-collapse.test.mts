@@ -26,7 +26,7 @@ const bundle = await buildOnce({
   plugins: [{ name: "lineage-collapse-tests", enforce: "pre",
     resolveId: (id) => id.endsWith("virtual:lineage-collapse-tests") ? "\0lineage-collapse-tests" : undefined,
     load: (id) => id === "\0lineage-collapse-tests" ? `
-export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client';
+export { createElement, act, StrictMode } from 'react'; export { createRoot } from 'react-dom/client';
 export { ThreadFamily, SubagentRow } from ${JSON.stringify(src + "components/ThreadFamily.tsx")};
 export { Details } from ${JSON.stringify(src + "components/Details.tsx")};
 export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
@@ -38,7 +38,7 @@ export { useApp } from ${JSON.stringify(src + "store.ts")}; export { t3 } from $
 const dir = await mkdtemp(join(tmpdir(), "lineage-collapse-tests-"));
 const filename = join(dir, "entry.mjs");
 await writeFile(filename, entryChunk(bundle).code);
-const { createElement: h, act, createRoot, ThreadFamily, SubagentRow, Details, I18nProvider, esCatalog, useApp, t3 } = await import(pathToFileURL(filename).href);
+const { createElement: h, act, StrictMode, createRoot, ThreadFamily, SubagentRow, Details, I18nProvider, esCatalog, useApp, t3 } = await import(pathToFileURL(filename).href);
 after(async () => { for (const c of channels) { c.port1.close(); c.port2.close(); } await window.happyDOM.close(); await rm(dir, { recursive: true }); });
 
 const bot = { slug: "lab", name: "Lab", mainThreadId: "root", workspaceRoot: "/generic/lab", color: "teal", shape: "blob", projectId: "project" };
@@ -404,6 +404,12 @@ test("Spanish render localizes fallbacks and the Details header status (ARGUS-07
   assert.ok(header, "the Details header shows a status line");
   assert.match(header.textContent ?? "", /Listo/, "the Details header status is localized like the lineage rows");
   assert.doesNotMatch(header.textContent ?? "", /\bDone\b/);
+  // Untitled ancestor and current child rows also localize their fallback title.
+  const grandChild = shell("grand", { title: "", lineage: { parentThreadId: "untitled", relationshipToParent: "subagent", rootThreadId: "root" } });
+  await act(async () => useApp.setState({ threads: { root: shell("root", { title: "Lab" }), untitled, grand: grandChild } }));
+  await renderEs(h(ThreadFamily, { bot, threadId: "grand" }));
+  assert.doesNotMatch(host.textContent, /\bSubagent\b/, "untitled ancestor/current rows do not leak English 'Subagent'");
+  assert.ok((host.textContent.match(/Subagente/g) ?? []).length >= 2, "both untitled ancestor and current row show localized 'Subagente'");
 });
 
 test("stop buttons carry the task title for assistive technology and keep the visible label", async () => {
@@ -417,6 +423,7 @@ test("stop buttons carry the task title for assistive technology and keep the vi
   assert.match(stops[1].getAttribute("aria-label") ?? "", /Beta task/);
   assert.match(stops[0].className, /min-h-9/);
   assert.match(stops[0].className, /max-sm:min-h-11/, "desktop avoids the tall gap while small screens keep the 44px touch target");
+  assert.match(stops[0].className, /pointer-coarse:min-h-11/, "coarse-pointer touch devices above 640px also keep the 44px touch target");
 });
 
 test("inline SubagentRow keeps remote navigation, stop and result behaviour", async () => {
@@ -446,4 +453,19 @@ test("rows use comfortable touch height without losing the status text", async (
   assert.ok(row, "the subagent row renders");
   assert.match(row.className, /min-h-11/);
   assert.match(row.textContent ?? "", /Done/);
+});
+
+test("StrictMode preserves focus and pointer retention across simulated ref remounts", async () => {
+  const history = [1, 2, 3].map((n) => subItem(n, { title: `History ${n}`, completedAt: `2026-01-0${n + 1}T00:00:00Z`, updatedAt: `2026-01-0${n + 1}T00:00:00Z` }));
+  const runner = subItem("run", { title: "Strict runner", status: "running", startedAt: "2026-01-01T00:00:00Z", completedAt: null, updatedAt: "2026-01-01T00:00:00Z" });
+  await act(async () => root.render(h(StrictMode, null, h(ThreadFamily, { bot, threadId: "root" }))));
+  await setParentData({ items: Object.fromEntries([...history, runner].map((i) => [i.id, i])), subagents: {} }, { "child-run": shell("child-run", { title: "Strict runner" }) });
+  const stop = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop task");
+  assert.ok(stop, "Stop button renders under StrictMode");
+  await act(async () => stop.focus());
+  assert.equal(document.activeElement, stop);
+  await setParentData({ items: Object.fromEntries([...history, runner].map((i) => [i.id, i])), subagents: { "task-run": { id: "task-run", status: "completed", title: "Strict runner", childThreadId: "child-run", completedAt: "2026-01-01T00:05:00Z", updatedAt: "2026-01-01T00:05:00Z" } } }, { "child-run": shell("child-run", { title: "Strict runner", settledAt: "2026-01-01T00:05:00Z" }) });
+  const runnerRow = rows().find((row) => row.textContent.includes("Strict runner"));
+  assert.ok(runnerRow, "focused row is still retained under StrictMode when finishing into collapsed history");
+  assert.equal(document.activeElement, runnerRow, "focus recovers to the row link under StrictMode when Stop unmounts");
 });

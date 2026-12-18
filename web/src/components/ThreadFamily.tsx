@@ -39,7 +39,7 @@ export const SubagentRow = memo(function SubagentRow({ bot, parentThreadId, item
   // Only a thread's own identity carries the Bot's look; a variant row just gets its shape and colour.
   const look = "avatarImage" in identity ? { avatarImage: identity.avatarImage, avatarPetdex: identity.avatarPetdex, avatarAnimation: identity.avatarAnimation } : {};
   return <div><ThreadRow bot={bot} target={target} shape={identity.shape} color={identity.color} {...look} title={displayTitle} status={status} parked={agent.parked === true} description={description} />
-    {cancellable && stopTarget && <div className="px-3 pb-1.5 text-[12px] text-muted"><button type="button" aria-label={t("threadFamily.stopTaskAria", { title: displayTitle })} disabled={action.disabled} onClick={() => void action.send({ type: "subagent.stop", threadId: parentThreadId, ...stopTarget })} className="-mx-2 min-h-9 rounded-md px-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 max-sm:min-h-11">{t("threadFamily.stopTask")}</button></div>}
+    {cancellable && stopTarget && <div className="px-3 pb-1.5 text-[12px] text-muted"><button type="button" aria-label={t("threadFamily.stopTaskAria", { title: displayTitle })} disabled={action.disabled} onClick={() => void action.send({ type: "subagent.stop", threadId: parentThreadId, ...stopTarget })} className="-mx-2 min-h-9 rounded-md px-2 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50 max-sm:min-h-11 pointer-coarse:min-h-11">{t("threadFamily.stopTask")}</button></div>}
     {!target && result && <details className="px-3 pb-1.5 text-[12px] text-muted"><summary className="-mx-1 flex min-h-11 cursor-pointer items-center rounded-md px-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">{t("threadFamily.taskResult")}</summary><p className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{result}</p></details>}
     <div className="px-3 pb-1"><WorkFeedback action={action} /></div>
   </div>;
@@ -119,6 +119,11 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
       setFocused((prev) => prev?.threadId === threadId && prev.key === focused.key ? null : prev);
     }
   }, [focused, threadId, threads, data, previews]);
+  useEffect(() => {
+    for (const key of refCallbacks.current.keys()) {
+      if (!wrapperRefs.current.has(key)) refCallbacks.current.delete(key);
+    }
+  }, [threadId, threads, data, expandedThreadId]);
   const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const headingId = `${rawId}-lineage-heading`;
   const subagentsId = `${rawId}-lineage-subagents`;
@@ -204,8 +209,8 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
     onPointerEnter: (event: React.PointerEvent<HTMLDivElement>) => { if (event.pointerType === "mouse") trackHover(key); },
     onPointerLeave: (event: React.PointerEvent<HTMLDivElement>) => { if (event.pointerType === "mouse") trackLeave(key); },
   });
-  // Stable callback identity per row: detach only fires for a real unmount, where the
-  // sticky focus/hover for that row is cleared instead of resurrecting later.
+  // Stable callback identity per row (preserved across StrictMode simulated unmount/remount):
+  // detach clears sticky focus/hover; dead callback entries are pruned in the commit effect above.
   const wrapperRefFor = (key: string) => {
     let callback = refCallbacks.current.get(key);
     if (!callback) {
@@ -213,7 +218,6 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
         if (el) wrapperRefs.current.set(key, el);
         else {
           wrapperRefs.current.delete(key);
-          refCallbacks.current.delete(key);
           setFocused((prev) => prev?.key === key ? null : prev);
           setHovered((prev) => prev?.key === key ? null : prev);
           if (focusedElementRef.current && !focusedElementRef.current.isConnected) focusedElementRef.current = null;
@@ -243,8 +247,9 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
     <div className="rounded-2xl bg-card p-1">
       {rows.map(({ thread, relation }) => {
         const identity = threadIdentity(bot, thread.id, threads);
+        const rowTitle = thread.id === bot.mainThreadId ? bot.name : thread.title || t("threadFamily.subagent");
         return <div key={thread.id} className={relation !== "Current" ? "border-b border-line" : ""}>
-          <ThreadRow bot={bot} target={{ kind: "local", threadId: thread.id }} {...identity} title={identity.name} status={botThreadStatus(bot, thread.id)} current={thread.id === threadId} />
+          <ThreadRow bot={bot} target={{ kind: "local", threadId: thread.id }} {...identity} title={rowTitle} status={botThreadStatus(bot, thread.id)} current={thread.id === threadId} />
         </div>;
       })}
       {entries.length > 0 && <div className="px-3 pt-3 pb-1 text-[12px] text-muted">{t("threadFamily.subagents")}</div>}
