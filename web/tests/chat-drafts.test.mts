@@ -232,6 +232,58 @@ test("linked-machine Sidebar Bots and Bot Exchange ignore file drops", async () 
   assert.equal(uploads.length, 0);
 });
 
+test("Sidebar header, non-chat panes and in-page image drags never upload to the active chat", async () => {
+  const { createElement: h, useApp, Sidebar, Composer } = runtime;
+  const other = { ...bot, slug: "other", name: "Other", mainThreadId: "other-main" };
+  useApp.setState({ selected: bot.slug, bots: { [bot.slug]: bot, other }, settings: { sections: [] } });
+  const upload = globalThis.fetch;
+  globalThis.fetch = (url, init) => String(url).startsWith("/t3/upload/") ? upload(url, init) : Promise.resolve(Response.json({ rooms: [] }));
+
+  // Render without a .chat-view wrapper first so the Sidebar guard is tested on its own.
+  await runtime.act(async () => root.render([
+    h(Sidebar, { key: "sidebar" }),
+    h(Composer, { key: "chat", bot, threadId: bot.mainThreadId, working: false }),
+  ]));
+  const header = host.querySelector(".sidebar-header");
+  assert.ok(header);
+  assert.ok(await drag(header, "dragover"));
+  assert.equal(document.querySelector(".composer-file-drop"), null);
+  assert.ok(await drag(header, "drop"));
+  assert.equal(useApp.getState().selected, bot.slug);
+  assert.equal(uploads.length, 0);
+
+  // Now render with .chat-view + a sibling non-chat pane to verify pane scoping and in-page drags.
+  await runtime.act(async () => root.render([
+    h(Sidebar, { key: "sidebar" }),
+    h("section", { key: "chat", className: "chat-view" }, h(Composer, { bot, threadId: bot.mainThreadId, working: false })),
+    h("aside", { key: "details", className: "details-pane" }),
+  ]));
+
+  const details = host.querySelector(".details-pane");
+  assert.ok(await drag(details, "dragover"));
+  assert.equal(document.querySelector(".composer-file-drop"), null);
+  assert.ok(await drag(details, "drop"));
+  assert.equal(uploads.length, 0);
+
+  const img = document.createElement("img");
+  const chatView = host.querySelector(".chat-view");
+  chatView.append(img);
+  const markedTypes = ["Files"];
+  const startEvent = Object.assign(new window.Event("dragstart", { bubbles: true, cancelable: true }), {
+    dataTransfer: { types: markedTypes, setData: (type: string) => { if (!markedTypes.includes(type)) markedTypes.push(type); } },
+  });
+  await runtime.act(async () => { img.dispatchEvent(startEvent); });
+  assert.ok(markedTypes.includes("application/x-threebot-internal"));
+  assert.equal(await drag(chatView, "dragenter", markedTypes), false);
+  assert.equal(await drag(chatView, "drop", markedTypes), false);
+  assert.equal(document.querySelector(".composer-file-drop"), null);
+  assert.equal(uploads.length, 0);
+
+  // Even without a dragend (for example if the drag source unmounted mid-drag), external drags still work.
+  assert.ok(await drag(chatView, "drop"));
+  assert.equal(uploads.length, 1);
+});
+
 test("mobile click-only activation recovers the idle read-only composer after remount", async () => {
   await render();
   assert.equal(textarea().disabled, false);

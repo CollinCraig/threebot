@@ -1,6 +1,6 @@
 import { useEffect, useRef, type DragEvent } from "react";
 import { botMainThreadKey, closeSideChat, machineOf, mainThread, select, selectRoom, useApp } from "../store";
-import { composerBlocked, eventElement, isFileDrag } from "./ComposerFileDrop";
+import { composerBlocked, eventElement, isFileDrag, trackInternalDrags } from "./ComposerFileDrop";
 
 export function useSidebarFileDrop() {
   const hovered = useRef<HTMLElement | null>(null);
@@ -9,20 +9,28 @@ export function useSidebarFileDrop() {
     hovered.current = null;
   };
   useEffect(() => {
+    const releaseInternal = trackInternalDrags(window);
     window.addEventListener("blur", clear);
     window.addEventListener("dragend", clear);
     return () => {
       window.removeEventListener("blur", clear);
       window.removeEventListener("dragend", clear);
+      releaseInternal();
     };
   }, []);
 
   const drag = (event: DragEvent) => {
     const targetEl = eventElement(event.target);
-    if (!isFileDrag(event.nativeEvent) || !targetEl) return clear();
-    const row = targetEl.closest<HTMLElement>("[data-drop-bot], [data-drop-room]");
-    if (!row || composerBlocked(row)) return clear();
+    const aside = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    if (!isFileDrag(event.nativeEvent) || !targetEl || !aside || composerBlocked(aside)) return clear();
+    // Swallow file drags over non-row sidebar areas so they neither navigate to file://
+    // nor bubble into ComposerFileDrop and upload into the open chat.
     event.preventDefault();
+    const row = targetEl.closest<HTMLElement>("[data-drop-bot], [data-drop-room]");
+    if (!row) {
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+      return clear();
+    }
     const { dropBot: slug, dropRoom: room } = row.dataset;
     const state = useApp.getState();
     const bot = slug ? state.bots[slug] : undefined;

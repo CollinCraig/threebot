@@ -4,6 +4,41 @@ import { useT } from "../i18n";
 import { useApp } from "../store";
 
 export const BOT_DRAG = "application/x-threebot-bot";
+export const INTERNAL_DRAG = "application/x-threebot-internal";
+
+const internalDragWatchers = new WeakMap<Window, { count: number; cleanup: () => void }>();
+
+export function trackInternalDrags(win: Window | null) {
+  if (!win) return () => {};
+  let entry = internalDragWatchers.get(win);
+  if (!entry) {
+    const controller = new AbortController();
+    const mark = (event: DragEvent) => {
+      try {
+        event.dataTransfer?.setData?.(INTERNAL_DRAG, "");
+      } catch {
+        // Synthetic or restricted DataTransfer objects may reject writes.
+      }
+    };
+    win.addEventListener("dragstart", mark, { capture: true, signal: controller.signal });
+    entry = {
+      count: 0,
+      cleanup: () => {
+        controller.abort();
+        internalDragWatchers.delete(win);
+      },
+    };
+    internalDragWatchers.set(win, entry);
+  }
+  entry.count++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    entry.count--;
+    if (entry.count <= 0) entry.cleanup();
+  };
+}
 
 export function eventElement(target: EventTarget | null): Element | null {
   return target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
@@ -11,7 +46,7 @@ export function eventElement(target: EventTarget | null): Element | null {
 
 export function isFileDrag(event: DragEvent) {
   const types = Array.from(event.dataTransfer?.types ?? []);
-  return !event.defaultPrevented && types.includes("Files") && !types.includes(BOT_DRAG);
+  return !event.defaultPrevented && types.includes("Files") && !types.includes(BOT_DRAG) && !types.includes(INTERNAL_DRAG);
 }
 
 export function composerBlocked(el: HTMLElement | null): boolean {
@@ -49,6 +84,7 @@ export function ComposerFileDrop({ textarea, onFiles, target, activate }: {
   }, [pending, textarea, activate]);
 
   useEffect(() => {
+    const releaseInternal = trackInternalDrags(window);
     let current: EventTarget | null = null;
     const clear = () => {
       current = null;
@@ -62,6 +98,15 @@ export function ComposerFileDrop({ textarea, onFiles, target, activate }: {
       const sheet = targetEl?.closest(".side-chat-sheet") ?? null;
       if (sheet !== el.closest(".side-chat-sheet")) return clear();
       if (!sheet && (useApp.getState().exchangeBotSlug || targetEl?.closest(".bot-exchange"))) return clear();
+
+      // Keep drops outside the chat pane (such as Details or ComputerDock) from attaching here
+      // or navigating the tab to file://.
+      const scope = el.closest(".side-chat-sheet") ?? el.closest(".chat-view");
+      if (scope && targetEl && !scope.contains(targetEl)) {
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+        return clear();
+      }
 
       event.preventDefault();
       if (event.type === "drop") {
@@ -84,7 +129,10 @@ export function ComposerFileDrop({ textarea, onFiles, target, activate }: {
     window.addEventListener("dragleave", leave, { signal });
     window.addEventListener("dragend", clear, { signal });
     window.addEventListener("blur", clear, { signal });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      releaseInternal();
+    };
   }, [textarea]);
 
   // Cover embedded HTML frames once the parent document sees a drag event so they can't take the drop away from the chat.
