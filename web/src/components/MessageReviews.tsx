@@ -64,8 +64,10 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
   const api = useMemo(() => source ? reviewClient(source) : null, [source]);
   const ticket = useRef(0);
   const visibleIdsRef = useRef<readonly string[]>([]);
+  const decisionSeqRef = useRef(0);
+  const latestDecisionRef = useRef<Map<string, number>>(new Map());
   /** Locally initiated settling decisions, so dropped POSTs reconcile only matching settled states via refresh. */
-  const initiatedRef = useRef<Map<string, { intent: "send" | "decline"; revision: number; seen: ReadonlySet<string> }>>(new Map());
+  const initiatedRef = useRef<Map<string, { token: number; intent: "send" | "decline"; revision: number; seen: ReadonlySet<string> }>>(new Map());
   /** Unanchored IDs dismissed or superseded during this visit; late POST responses must not resurrect them. */
   const clearedRef = useRef<Set<string>>(new Set());
   const refresh = useCallback(async () => {
@@ -107,6 +109,7 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
     } catch { /* Older and temporarily unavailable gateways still have normal chat. */ }
   }, [api, offline]);
   useEffect(() => {
+    latestDecisionRef.current.clear();
     initiatedRef.current.clear();
     clearedRef.current.clear();
     setSettled(current => current.size ? new Map() : current);
@@ -140,9 +143,6 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
   }, []);
   const syncVisible = useCallback((ids: readonly string[]) => {
     visibleIdsRef.current = ids;
-    for (const [id, entry] of initiatedRef.current) {
-      if (hasMessageAfter(ids, entry.seen)) clearedRef.current.add(id);
-    }
     setSettled(current => {
       if (!current.size) return current;
       let changed = false;
@@ -157,18 +157,23 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
       return changed ? next : current;
     });
   }, []);
-  const onDecide = useCallback((id: string, phase: "send" | "decline" | "rejected", revision = 0) => {
+  const onDecide = useCallback((id: string, phase: "send" | "decline" | "rejected", revision = 0, token?: number) => {
     if (phase === "rejected") {
-      initiatedRef.current.delete(id);
+      if (token !== undefined && latestDecisionRef.current.get(id) !== token) return;
+      if (token === undefined || initiatedRef.current.get(id)?.token === token) initiatedRef.current.delete(id);
       setSettled(current => {
         if (!current.has(id)) return current;
         const next = new Map(current);
         next.delete(id);
         return next;
       });
-    } else {
-      initiatedRef.current.set(id, { intent: phase, revision, seen: new Set(visibleIdsRef.current) });
+      return;
     }
+    const nextToken = ++decisionSeqRef.current;
+    latestDecisionRef.current.set(id, nextToken);
+    clearedRef.current.delete(id);
+    initiatedRef.current.set(id, { token: nextToken, intent: phase, revision, seen: new Set(visibleIdsRef.current) });
+    return nextToken;
   }, []);
   const cards = useMemo(() => ({ rows, settled, open, dismiss, syncVisible }), [rows, settled, dismiss, syncVisible]);
   const launch = useCallback((itemId: string, text: string) => {

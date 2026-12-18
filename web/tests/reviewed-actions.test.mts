@@ -380,11 +380,59 @@ test("a local Send racing with a remote Decline (409) never pins a Declined card
     await act(async () => { sendBtn.click(); });
     // Racing refresh observes remote Decline while local Send POST is still in flight.
     await ui.replace([{ ...handoff, state: "declined", revision: 2 }]);
+    assert.doesNotMatch(ui.host.textContent, /Declined|Sent · Beta/, "racing refresh with remote Decline does not pin a card before 409 arrives");
     // Local Send POST comes back 409 Conflict.
     await act(async () => { resolvePost(Response.json({ error: "This draft changed." }, { status: 409 })); });
     const closeBtn = dialog()?.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
     if (closeBtn) await act(async () => closeBtn.click());
     assert.doesNotMatch(ui.host.textContent, /Declined|Sent · Beta/);
+  } finally { await ui.dispose(); }
+});
+
+test("a stale 409 from an older Send after a newer Decline does not erase the Decline confirmation", async () => {
+  const handoff = {
+    ...single(), id: "bot-stale-409", itemId: null, state: "draft", sender: "threebot", updatedAt: "2026-03-01T10:00:00Z",
+    content: { kind: "bot", to: { slug: "beta", name: "Beta", threadId: "b", environmentId: "local" }, text: "Check" },
+  };
+  let resolveSend!: (res: Response) => void;
+  const ui = await mount([handoff], "a", "ok", [{ kind: "bot", id: "m" }], {
+    postResponse: (op, id) => op === "send" && id === handoff.id
+      ? new Promise(resolve => { resolveSend = resolve; })
+      : null,
+  });
+  try {
+    await click("Review draft");
+    const sendBtn = button("Send");
+    await act(async () => { sendBtn.click(); });
+    // A newer revision arrives while Send is still in flight; the user opens the latest revision and declines it.
+    await ui.replace([{ ...handoff, revision: 2, content: { ...handoff.content, text: "Edited" } }]);
+    await click("Review latest");
+    await click("Decline");
+    assert.match(ui.host.textContent, /Declined · Beta/);
+    // Now the stale Send from revision 1 rejects with 409: it must NOT erase the newer Decline confirmation.
+    await act(async () => { resolveSend(Response.json({ error: "This draft changed." }, { status: 409 })); });
+    assert.match(ui.host.textContent, /Declined · Beta/);
+  } finally { await ui.dispose(); }
+});
+
+test("a new chat message arriving during a 429-failed Send does not suppress a subsequent Decline confirmation", async () => {
+  const proposal = { ...single("email", "draft"), id: "bot-429-retry", itemId: null, updatedAt: "2026-03-01T10:00:00Z" };
+  let resolveSend!: (res: Response) => void;
+  const ui = await mount([proposal], "a", "ok", [{ kind: "bot", id: "m" }], {
+    postResponse: (op, id) => op === "send" && id === proposal.id
+      ? new Promise(resolve => { resolveSend = resolve; })
+      : null,
+  });
+  try {
+    await click("Review draft");
+    const sendBtn = button("Send");
+    await act(async () => { sendBtn.click(); });
+    // A newer chat message arrives while Send is in flight, then Send fails with 429.
+    await ui.setVisible([{ kind: "bot", id: "m" }, { kind: "user", id: "m2" }]);
+    await act(async () => { resolveSend(Response.json({ error: "Too many drafts." }, { status: 429 })); });
+    // Draft remains active; a subsequent Decline must still display its confirmation.
+    await click("Decline");
+    assert.match(ui.host.textContent, /Declined · a@example\.com/);
   } finally { await ui.dispose(); }
 });
 
