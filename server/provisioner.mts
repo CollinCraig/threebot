@@ -5,7 +5,7 @@
 //   existing project, whose project stays as the user named it.
 import { randomUUID } from "node:crypto";
 import { isT3Timeout, T3Client } from "./t3rpc.mts";
-import { createThrottledLog, isTransientT3Error } from "./t3-transient.mts";
+import { createThrottledLog, isTransientT3Error, t3CauseHas } from "./t3-transient.mts";
 import { syncBotProject } from "./bot-avatar.mts";
 import { hasProviderReport, parseModelSelection, resolveTargetModel, targetModelError, type ModelSelection } from "./target-model.mts";
 import type { T3ProviderSummary } from "./t3-setup.mts";
@@ -94,19 +94,9 @@ const briefOperation = (value: unknown): BriefOperation | null => {
 // T3 keeps a refusal against its command ID and replays it for every retry. Only that replay, or an ID reused on another
 // thread, proves the saved ID can never work; any other T3 error can follow a commit, so the ID is kept (T3 replays the result).
 // Both checks read the error class names (`name` or `_tag`) T3 keeps in the wire cause, never its message text.
-const causeHas = (error: unknown, names: string[]) => {
-  const seen = new Set<unknown>();
-  const has = (value: unknown): boolean => {
-    if (!value || typeof value !== "object" || seen.has(value)) return false;
-    seen.add(value);
-    const { name, _tag } = value as { name?: unknown; _tag?: unknown };
-    return names.includes(name as string) || names.includes(_tag as string) || Object.values(value).some(has);
-  };
-  return has((error as { cause?: unknown })?.cause);
-};
-const refused = (error: unknown) => causeHas(error, ["OrchestratorCommandPreviouslyRejectedError", "OrchestratorCommandIdConflictError"]);
+const refused = (error: unknown) => t3CauseHas(error, ["OrchestratorCommandPreviouslyRejectedError", "OrchestratorCommandIdConflictError"]);
 // T3 answers this for a thread that was never created and for one that was deleted (it hides deleted threads).
-const threadNotFound = (error: unknown) => causeHas(error, ["ProjectionStoreThreadNotFoundError"]);
+const threadNotFound = (error: unknown) => t3CauseHas(error, ["ProjectionStoreThreadNotFoundError"]);
 
 /**
  * How long T3 must keep saying a reserved thread is not there before its launch is given up. A launch
