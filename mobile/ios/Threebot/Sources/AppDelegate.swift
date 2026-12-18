@@ -3,7 +3,9 @@ import UIKit
 import UserNotifications
 
 /// The UIKit callbacks SwiftUI doesn't offer: the APNs device token, background pushes, and the
-/// notification center's foreground and tap events. Each one is handed to `PushController`.
+/// notification center's foreground and tap events. Each one is handed to `PushController`. A
+/// notification's `userInfo` (`[AnyHashable: Any]`, not Sendable) is read into a `PushNotice` where
+/// it arrives, and only that crosses to the main actor.
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         // Set before launch ends, so a tap that launched the app still reaches didReceive.
@@ -22,19 +24,20 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     /// A background push (`content-available`): the gateway says a waiting request was answered.
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        await PushController.shared.resolve(userInfo) ? .newData : .noData
+        let notice = PushNotice(userInfo: userInfo)
+        return await PushController.shared.resolve(notice) ? .newData : .noData
     }
 
     // MARK: UNUserNotificationCenterDelegate
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        let userInfo = notification.request.content.userInfo
-        return await MainActor.run { PushController.shared.presentation(for: userInfo) }
+        let notice = PushNotice(userInfo: notification.request.content.userInfo)
+        return await MainActor.run { PushController.shared.presentation(for: notice) }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
-        let userInfo = response.notification.request.content.userInfo
-        await MainActor.run { PushController.shared.open(userInfo) }
+        let notice = PushNotice(userInfo: response.notification.request.content.userInfo)
+        await MainActor.run { PushController.shared.open(notice) }
     }
 }

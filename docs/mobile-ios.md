@@ -125,9 +125,17 @@ APNS_BUNDLE_ID=com.example.threebot             # the app's bundle ID (THREEBOT_
 
 Restart the gateway. The log says `apns: sending to the iPhone app <bundle id>`. If a value is missing or the key doesn't load, the log says which, and the gateway keeps sending Web Push only. `GET /api/push` reports `apnsConfigured`.
 
-Build the app with the same bundle ID and team: copy `mobile/ios/Config/Local.xcconfig.example` to `Local.xcconfig` (git-ignored) and set `THREEBOT_BUNDLE_ID` and `THREEBOT_DEVELOPMENT_TEAM`. Enable the Push Notifications capability for that App ID in the developer account. Debug builds are signed with `aps-environment` `development` and get sandbox tokens. Release builds use `production`. The app tells the gateway which one it has, and the gateway picks `api.sandbox.push.apple.com` or `api.push.apple.com` to match.
+Build the app with the same bundle ID and team: copy `mobile/ios/Config/Local.xcconfig.example` to `Local.xcconfig` (git-ignored) and set `THREEBOT_BUNDLE_ID` and `THREEBOT_DEVELOPMENT_TEAM`. Enable the Push Notifications capability for that App ID in the developer account. Debug builds are signed with `aps-environment` `development` and get sandbox tokens. Release builds use `production`. The app reads the value from its embedded provisioning profile (falling back to the build configuration when there is none, as in the Simulator), tells the gateway which one it has, and the gateway picks `api.sandbox.push.apple.com` or `api.push.apple.com` to match.
 
 Notifications follow the same rules as Web Push: one per Bot for completions, one per conversation for waiting requests, nothing for what the iPhone has on screen, and secrets are masked. When a waiting request is answered elsewhere, the gateway sends a silent background push and the app removes that notice. iOS can delay those or skip them after the app is force-quit, so an answered notice may stay until you open the app. A token that Apple reports as `Unregistered` or `BadDeviceToken` is removed.
+
+Each notification shows the Bot's own avatar, through iOS Communication Notifications and a small Notification Service extension (`ThreebotNotificationService`). The app keeps the gateway's Bot avatars in a shared App Group, and the extension falls back to a compact picture in the push itself. Each push names the gateway address the iPhone registered from, so a notice from another gateway never shows this one's avatars, and the app neither opens nor clears it. In a self-hosted build, set these up in the developer account for your `THREEBOT_BUNDLE_ID`:
+
+- An App Group named `group.<bundle id>`, enabled on the app's App ID.
+- The Communication Notifications capability on the app's App ID.
+- A second App ID, `<bundle id>.NotificationService`, for the extension, with the same App Group.
+
+With automatic signing, Xcode can register these for your team. With manual signing, add them and their provisioning profiles before you build.
 
 ### Build, Test, and Try on macOS
 

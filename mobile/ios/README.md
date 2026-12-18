@@ -158,20 +158,26 @@ nothing changes on the gateway and Settings › Notifications offers the Home Sc
 
 How the app takes part:
 
-1. After the page loads, the app asks `GET /api/push?apnsToken=<token>` whether the gateway can send
-   (`apnsConfigured`) and whether it holds this iPhone (`apnsRegistered`). Only for a gateway that can
-   send does it ask iOS for permission, once.
+1. After the page loads, the app asks `GET /api/push?apnsToken=<token>&apnsOriginHash=<key>` whether
+   the gateway can send (`apnsConfigured`) and whether it holds this iPhone under this address
+   (`apnsRegistered`; a record without the address reads as not registered, so the app registers
+   again and the record gains it). Only for a gateway that can send does it ask iOS for permission,
+   once.
 2. With permission it registers for remote notifications and posts the token to
-   `POST /api/push/apns/register` (`{ token, environment, bundleId }`). Every request carries the
+   `POST /api/push/apns/register` (`{ token, environment, bundleId, originHash }`). The app keeps the
+   token each gateway accepted, so it can unregister before iOS hands the token over again. Every request carries the
    page's own cookies (`GatewayCookies`), so Cloudflare Access, Tailscale and password sign-in work
    with no extra credential. After a sign-in, the next page load registers again.
 3. While in front, it reports what the page shows to `POST /api/push/apns/presence` every 15 seconds,
    so the gateway holds back a push about it. A notice that still arrives for the open conversation
    stays quiet (`willPresent`).
 4. A tap opens the notification's `url` (checked to be a gateway path) or the route its `bot`, `room`
-   and `thread` name. A silent "resolved" push removes the delivered notice with the same `tag`.
-5. **Change Server…** calls `POST /api/push/apns/unregister` on the old gateway (after any
-   registration still in flight) and clears its delivered notices. **Sign Out** unregisters first,
+   and `thread` name. A push compacted to fit 4 KB carries no `url`, so the tap rebuilds the Bot or
+   room route. A silent "resolved" push removes the delivered notice with the same `tag`.
+5. **Change Server…** calls `POST /api/push/apns/unregister` on the old gateway (a registration in
+   flight is stopped before it registers, and cancelled after 20 seconds) and clears its delivered
+   notices. Cancelling Change Server meanwhile keeps the old gateway, and the app registers with it
+   again. **Sign Out** unregisters first,
    with that gateway's cookies, then removes its cookies and site storage (the web app's offline
    copy) and reloads. If the gateway can't be reached, Sign Out says so and asks before going ahead.
    After a sign-out the app doesn't register with that gateway again until Settings › Turn On
@@ -190,7 +196,10 @@ reason when nothing was sent (for example `DeviceTokenNotForTopic` when the bund
    ID and `THREEBOT_DEVELOPMENT_TEAM` to your team. `Local.xcconfig` is git-ignored.
 3. On the gateway, set the four `APNS_*` values to the key, its ID, the team and the same bundle ID.
 4. `xcodegen generate`, then run on an iPhone from Xcode. Debug builds use the APNs sandbox
-   (`aps-environment` `development`); Release and archive builds use production.
+   (`aps-environment` `development`); Release and archive builds use production. The app reads the
+   value its provisioning profile grants (`embedded.mobileprovision`), so a Release build signed
+   with a development profile still registers as sandbox; without a profile (the Simulator) it
+   follows the build configuration.
 
 ## Limitations
 

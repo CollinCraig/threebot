@@ -22,18 +22,29 @@ final class PushController {
     /// The running check-and-register pass. Unregistering waits for it, so a registration still in
     /// flight can't land after the gateway was told to forget this iPhone.
     @ObservationIgnored private var syncTask: Task<Void, Never>?
+    /// Monotonic id for the active `syncTask`, so a timed-out pass retired early can't overwrite a newer one.
+    @ObservationIgnored private var syncGeneration: UInt64 = 0
     /// Something changed while a pass ran (a token arrived, a page loaded): run once more after it.
     @ObservationIgnored private var syncAgain = false
+    /// Gateways being left (Change Server, Forget, Sign Out): no pass registers with them meanwhile.
+    @ObservationIgnored private var leaving: Set<ObjectIdentifier> = []
     /// A tapped notification that arrived before the web view existed (a cold launch).
-    @ObservationIgnored private var pendingOpen: [AnyHashable: Any]?
+    @ObservationIgnored private var pendingOpen: PushNotice?
     @ObservationIgnored private var presenceTask: Task<Void, Never>?
     @ObservationIgnored private var reportedView: String??
     @ObservationIgnored private var isActive = false
     @ObservationIgnored private let pauses = PushPauses()
+    @ObservationIgnored private let registrations = PushRegistrations()
 
-    /// Follows the `aps-environment` entitlement (Info.plist `ThreebotAPSEnvironment`), so the token
-    /// and the host the gateway picks always agree.
+    /// Which APNs host this build's tokens belong to, so the token and the host the gateway picks
+    /// always agree. The embedded provisioning profile's `aps-environment` decides, since that is
+    /// what the signature grants (a Release build signed with a development profile still gets
+    /// sandbox tokens). Without a profile (the Simulator, tests) the entitlement the build asked for
+    /// (Info.plist `ThreebotAPSEnvironment`), then the build configuration.
     let environment: APNsEnvironment = {
+        if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let data = try? Data(contentsOf: url),
+           let value = APNsEnvironment(provisioningProfile: data) { return value }
         if let value = APNsEnvironment(apsEnvironment: Bundle.main.object(forInfoDictionaryKey: "ThreebotAPSEnvironment") as? String) { return value }
         #if DEBUG
         return .sandbox
@@ -41,6 +52,9 @@ final class PushController {
         return .production
         #endif
     }()
+
+    /// The open gateway's key, as the avatar cache and the gateway's pushes name it.
+    private var originHash: String? { web.map { BotSwitcher.originHash(for: $0.origin.url) } }
 
     private init() {}
 
@@ -143,25 +157,63 @@ final class PushController {
         requestSync()
     }
 
-    /// Before Change Server or Sign Out: this gateway stops sending to this iPhone. Uses that
+    /// Before Change Server, Forget or Sign Out: this gateway stops sending to this iPhone. Uses that
     /// gateway's own cookies, so it must run before they go. `pause` (Sign Out) also keeps the app
-    /// from registering with it again on its own. Throws when the gateway could not be told.
+    /// from registering with it again on its own. Throws when the gateway could not be told, or
+    /// when it holds this iPhone and the app no longer knows the token to name.
     func unregister(from web: WebController, pause: Bool) async throws {
         if pause {
             pauses.pause(web.origin)
             if self.web === web { status.paused = true }
         }
-        // A registration still in flight would otherwise land after this.
-        await syncTask?.value
-        guard let token = status.token else { return }
-        try await GatewayClient(origin: web.origin).unregisterPush(token: token, cookieHeader: await web.cookieHeader(for: "/api/push/apns/unregister"))
+        // No pass registers with this gateway from here on, and one in flight stops before it
+        // registers; it gets 20 seconds, then it is cancelled and no longer waited on, so leaving a
+        // gateway that stopped answering can't hang.
+        let id = ObjectIdentifier(web)
+        leaving.insert(id)
+        defer { leaving.remove(id) }
+        await finishSync(within: .seconds(20))
+        // The token this gateway last accepted, kept between launches: iOS may not have handed the
+        // app its token again yet. Also the current one, if iOS has rotated it since.
+        var tokens = tokensToUnregister(from: web)
+        if tokens.isEmpty && self.web === web {
+            // A cold launch: the permission may not be read yet and iOS may not have handed the token
+            // over. Give it a moment before deciding there is nothing to name.
+            await refreshPermission(registerIfAllowed: status.token == nil)
+            if status.permission == .allowed { await waitForToken(within: .seconds(3)) }
+            tokens = tokensToUnregister(from: web)
+        }
+        guard !tokens.isEmpty else {
+            if self.web === web && status.mayHoldRegistrationWithoutToken { throw UnregisterProblem.noToken }
+            return
+        }
+        let client = GatewayClient(origin: web.origin)
+        for token in tokens {
+            try await client.unregisterPush(token: token, cookieHeader: await web.cookieHeader(for: "/api/push/apns/unregister"))
+        }
+        registrations.forget(web.origin)
         if self.web === web { status.registered = false }
+    }
+
+    enum UnregisterProblem: LocalizedError {
+        case noToken
+        var errorDescription: String? {
+            "This iPhone doesn’t have its notification token yet, so the server couldn’t be told to stop. Try again in a moment."
+        }
     }
 
     /// The sign-out was called off: register with this gateway as before.
     func undoPause(for web: WebController) {
         pauses.resume(web.origin)
         if self.web === web { status.paused = false }
+    }
+
+    /// Change Server or Forget was cancelled while this gateway was being told to stop: the app stays
+    /// on it, which may have just forgotten this iPhone, so check and register again.
+    func stayed(on web: WebController) {
+        guard self.web === web else { return }
+        status.registered = false
+        requestSync()
     }
 
     /// After Change Server: notices from the old gateway would open their routes on the new one.
@@ -172,21 +224,24 @@ final class PushController {
     // MARK: Delivered notifications
 
     /// While the app is in front, a notice about what the page already shows stays quiet.
-    func presentation(for userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions {
-        if let web, let view = PushView.current(page: web.pageURL, on: web.origin), view.shows(userInfo) { return [] }
+    func presentation(for notice: PushNotice) -> UNNotificationPresentationOptions {
+        if let web, let view = PushView.current(page: web.pageURL, on: web.origin), view.shows(notice.userInfo) { return [] }
         return [.banner, .list, .sound]
     }
 
-    /// A tapped notification opens its conversation on the gateway the app shows.
-    func open(_ userInfo: [AnyHashable: Any]) {
-        guard let web else { pendingOpen = userInfo; return }
-        open(userInfo, in: web)
+    /// A tapped notification opens its conversation on the gateway the app shows, never one that
+    /// came from another gateway.
+    func open(_ notice: PushNotice) {
+        guard let web else { pendingOpen = notice; return }
+        open(notice, in: web)
     }
 
     /// A "resolved" background push: the request was answered, so its notice goes away. Only notices
-    /// delivered before the gateway sent it, so a late one keeps a newer request's notice.
-    func resolve(_ userInfo: [AnyHashable: Any]) async -> Bool {
-        guard NotificationLink.isResolution(userInfo) else { return false }
+    /// delivered before the gateway sent it, so a late one keeps a newer request's notice, and only
+    /// when it came from the gateway the app shows.
+    func resolve(_ notice: PushNotice) async -> Bool {
+        let userInfo = notice.userInfo
+        guard NotificationLink.isResolution(userInfo), NotificationLink.belongs(userInfo, toOriginHash: originHash) else { return false }
         let center = UNUserNotificationCenter.current()
         let ids = await center.deliveredNotifications()
             .filter { NotificationLink.resolution(userInfo, removes: $0.request.content.userInfo, deliveredAt: $0.date) }
@@ -197,8 +252,52 @@ final class PushController {
 
     // MARK: Private
 
-    private func open(_ userInfo: [AnyHashable: Any], in web: WebController) {
+    private func open(_ notice: PushNotice, in web: WebController) {
+        let userInfo = notice.userInfo
+        guard NotificationLink.belongs(userInfo, toOriginHash: BotSwitcher.originHash(for: web.origin.url)) else { return }
         if let target = NotificationLink.target(for: userInfo, on: web.origin) { web.load(target) }
+    }
+
+    private func isLeaving(_ web: WebController) -> Bool { leaving.contains(ObjectIdentifier(web)) }
+
+    private func tokensToUnregister(from web: WebController) -> [String] {
+        let stored = registrations.token(for: web.origin)
+        let current = self.web === web ? status.token : nil
+        return [stored, current].compactMap { $0 }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+    }
+
+    /// Waits for the running check-and-register pass for at most `limit`. Past it the pass is
+    /// cancelled (its request with it) and retired immediately so a later sync starts fresh.
+    private func finishSync(within limit: Duration) async {
+        guard let task = syncTask else { return }
+        let generation = syncGeneration
+        let once = FinishOnce()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Task { @MainActor in
+                await task.value
+                if once.claim() { continuation.resume() }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                guard once.claim() else { return }
+                task.cancel()
+                if self.syncGeneration == generation {
+                    self.syncGeneration &+= 1
+                    self.syncTask = nil
+                    self.syncAgain = false
+                }
+                continuation.resume()
+            }
+        }
+    }
+
+    /// Waits up to `limit` for iOS to hand over the device token.
+    private func waitForToken(within limit: Duration) async {
+        let clock = ContinuousClock()
+        let end = clock.now.advanced(by: limit)
+        while status.token == nil && clock.now < end && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     private func refreshPermission(registerIfAllowed: Bool) async {
@@ -215,34 +314,57 @@ final class PushController {
 
     /// Starts a check-and-register pass, or asks the running one to go round once more.
     private func requestSync() {
+        // Leaving this gateway: registering with it now would undo that.
+        if let web, isLeaving(web) { return }
         guard syncTask == nil else { syncAgain = true; return }
+        syncGeneration &+= 1
+        let generation = syncGeneration
         syncTask = Task {
             repeat {
+                guard self.syncGeneration == generation else { return }
                 syncAgain = false
                 await syncOnce()
-            } while syncAgain
-            syncTask = nil
+            } while self.syncGeneration == generation && syncAgain && !Task.isCancelled
+            if self.syncGeneration == generation {
+                syncTask = nil
+            }
         }
     }
 
-    /// Asks the gateway whether it can send to the app and whether it holds this token, then asks
-    /// for permission or registers as `PushStatus` says.
+    /// Asks the gateway whether it can send to the app and whether it holds this token under this
+    /// address, then asks for permission or registers as `PushStatus` says. A record without the
+    /// address (from before the app sent one, or from another address of the same gateway) reads as
+    /// not registered, so the app registers again and the record gains it.
     private func syncOnce() async {
-        guard let client, let web else { return }
+        guard let client, let web, !isLeaving(web) else { return }
+        let originHash = BotSwitcher.originHash(for: web.origin.url)
         do {
-            let support = try await client.pushSupport(token: status.token, cookieHeader: await web.cookieHeader(for: "/api/push"))
-            guard self.client === client else { return }
+            let token = status.token
+            let supportCookies = await web.cookieHeader(for: "/api/push")
+            guard self.client === client, self.web === web, !Task.isCancelled, !isLeaving(web) else { return }
+            let support = try await client.pushSupport(token: token, originHash: originHash, cookieHeader: supportCookies)
+            guard self.client === client, self.web === web, !Task.isCancelled, !isLeaving(web) else { return }
             status.gateway = support.apnsConfigured ? .supported : .unsupported
-            status.registered = support.apnsRegistered
+            status.registered = support.apnsRegistered && token != nil && token == status.token
+            // The gateway holds this token: keep it, so leaving can name it even before iOS hands
+            // the token over again on a later launch.
+            if status.registered, let token, registrations.token(for: web.origin) != token { registrations.remember(token, for: web.origin) }
             status.failure = nil
             if status.shouldAskPermission {
                 // enable() asks iOS once and requests a token; the token's arrival runs another pass.
                 await enable()
                 return
             }
-            guard status.needsRegistration, let token = status.token else { return }
+            guard status.needsRegistration, status.token != nil, !isLeaving(web) else { return }
+            let registerCookies = await web.cookieHeader(for: "/api/push/apns/register")
+            // Recheck cancellation, client/web identity, token and leaving state right before the
+            // network call so leaving started during the async cookie lookup cannot race past.
+            guard self.client === client, self.web === web, !Task.isCancelled, !isLeaving(web),
+                  status.needsRegistration, let token = status.token else { return }
             let result = try await client.registerPush(token: token, environment: environment, bundleId: Bundle.main.bundleIdentifier,
-                                                       cookieHeader: await web.cookieHeader(for: "/api/push/apns/register"))
+                                                       originHash: originHash, cookieHeader: registerCookies)
+            // Kept before anything else: even if the app moved on meanwhile, this gateway now holds the token.
+            if case .registered = result { registrations.remember(token, for: web.origin) }
             guard self.client === client else { return }
             switch result {
             case .registered:
@@ -252,9 +374,11 @@ final class PushController {
                 status.gateway = .unsupported
             }
         } catch let failure as GatewayClient.Failure {
-            if self.client === client { status.failure = failure.message }
+            if self.client === client, !Task.isCancelled { status.failure = failure.message }
+        } catch is CancellationError {
+            // Cancelled by an unregister that stopped waiting: not a failure to show.
         } catch {
-            if self.client === client { status.failure = error.localizedDescription }
+            if self.client === client, !Task.isCancelled { status.failure = error.localizedDescription }
         }
     }
 
@@ -269,5 +393,16 @@ final class PushController {
         Task {
             try? await client.reportPresence(token: token, view: view, cookieHeader: await web.cookieHeader(for: "/api/push/apns/presence"))
         }
+    }
+}
+
+/// Lets exactly one of two racing tasks finish a wait. Both run on the main actor.
+@MainActor
+private final class FinishOnce {
+    private var done = false
+    func claim() -> Bool {
+        if done { return false }
+        done = true
+        return true
     }
 }

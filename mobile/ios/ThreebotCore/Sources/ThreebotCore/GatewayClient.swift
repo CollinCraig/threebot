@@ -49,6 +49,8 @@ public final class GatewayClient: @unchecked Sendable {
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 15
+        // The request above is an inactivity limit; this one bounds the whole exchange.
+        configuration.timeoutIntervalForResource = 30
         session = URLSession(configuration: configuration, delegate: RedirectRefuser(origin: origin), delegateQueue: nil)
     }
 
@@ -88,15 +90,19 @@ public final class GatewayClient: @unchecked Sendable {
     }
 
     /// What `GET /api/push` says about native push: whether the gateway has an APNs key, and
-    /// whether it holds this iPhone's token.
+    /// whether it holds this iPhone's token (with `originHash`, only a record that also names this
+    /// address, so a record from before the app sent one reads as not registered).
     public struct PushSupport: Equatable, Sendable {
         public let apnsConfigured: Bool
         public let apnsRegistered: Bool
     }
 
-    public func pushSupport(token: String?, cookieHeader: String?) async throws -> PushSupport {
+    public func pushSupport(token: String?, originHash: String? = nil, cookieHeader: String?) async throws -> PushSupport {
         var path = "/api/push"
-        if let token, token.allSatisfy(\.isHexDigit) { path += "?apnsToken=\(token)" }
+        if let token, !token.isEmpty, token.allSatisfy(\.isHexDigit) {
+            path += "?apnsToken=\(token)"
+            if let originHash, NotificationLink.isOriginHash(originHash) { path += "&apnsOriginHash=\(originHash)" }
+        }
         let (data, response) = try await get(path, cookieHeader: cookieHeader, accept: "application/json")
         try check(response)
         struct Body: Decodable { let apnsConfigured: Bool?; let apnsRegistered: Bool? }
@@ -112,9 +118,12 @@ public final class GatewayClient: @unchecked Sendable {
     }
 
     /// `POST /api/push/apns/register`. The gateway refuses a bundle ID it doesn't send for.
-    public func registerPush(token: String, environment: APNsEnvironment, bundleId: String?, cookieHeader: String?) async throws -> PushRegistration {
+    public func registerPush(token: String, environment: APNsEnvironment, bundleId: String?, originHash: String? = nil,
+                             cookieHeader: String?) async throws -> PushRegistration {
         var body: [String: String] = ["token": token, "environment": environment.rawValue]
         if let bundleId { body["bundleId"] = bundleId }
+        // The gateway puts it on every push, so the app can tell this gateway's notices from another's.
+        if let originHash, NotificationLink.isOriginHash(originHash) { body["originHash"] = originHash }
         let (data, response) = try await post("/api/push/apns/register", body: body, cookieHeader: cookieHeader)
         if response.statusCode == 409 { return .unsupported }
         try check(response, data: data)
@@ -181,21 +190,72 @@ public final class GatewayClient: @unchecked Sendable {
         return try await perform(request)
     }
 
+    /// Runs the request. Cancelling the calling task cancels the request itself and throws
+    /// `CancellationError`, so a caller with a deadline never waits on a gateway that stopped answering.
     private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let call = DataTaskCall()
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await withCheckedThrowingContinuation { continuation in
-                session.dataTask(with: request) { data, response, error in
-                    if let error { continuation.resume(throwing: error) }
-                    else if let response { continuation.resume(returning: (data ?? Data(), response)) }
-                    else { continuation.resume(throwing: URLError(.badServerResponse)) }
-                }.resume()
+            (data, response) = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data, URLResponse), Error>) in
+                    let task = session.dataTask(with: request) { data, response, error in
+                        if let error { call.finish(.failure(error)) }
+                        else if let response { call.finish(.success((data ?? Data(), response))) }
+                        else { call.finish(.failure(URLError(.badServerResponse))) }
+                    }
+                    call.start(task, continuation: continuation)
+                }
+            } onCancel: {
+                call.cancel()
             }
         } catch {
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
             throw Failure.unreachable(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else { throw Failure.notThreebot }
         return (data, http)
+    }
+}
+
+/// One request's task and continuation, shared by URLSession's completion handler and the task
+/// cancellation handler, which may run on any thread. The continuation is resumed exactly once, and
+/// a cancel that comes before the task starts means it never starts.
+final class DataTaskCall: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+    private var cancelled = false
+
+    func start(_ task: URLSessionDataTask, continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        self.task = task
+        self.continuation = continuation
+        lock.unlock()
+        task.resume()
+    }
+
+    func finish(_ result: Result<(Data, URLResponse), Error>) {
+        lock.lock()
+        let continuation = self.continuation
+        self.continuation = nil
+        task = nil
+        lock.unlock()
+        continuation?.resume(with: result)
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let task = self.task
+        lock.unlock()
+        task?.cancel()
+        // Not left to URLSession's own completion (NSURLErrorCancelled), which a later finish ignores.
+        finish(.failure(CancellationError()))
     }
 }
 

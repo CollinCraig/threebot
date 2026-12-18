@@ -14,6 +14,22 @@ public enum APNsEnvironment: String, Sendable, Equatable {
         default: return nil
         }
     }
+
+    /// From the app's embedded provisioning profile (`embedded.mobileprovision`), the signature the
+    /// token actually follows: a Release build signed with a development profile still gets sandbox
+    /// tokens. The profile is a signed CMS envelope around a plain XML property list, so the value is
+    /// read from the `aps-environment` key's `<string>` without decoding the signature. nil when the
+    /// data is not a profile or names no environment (the Simulator and tests have none).
+    public init?(provisioningProfile data: Data) {
+        // ISO Latin 1 maps every byte to one character, so the binary envelope never stops the search.
+        guard let text = String(data: data, encoding: .isoLatin1),
+              let key = text.range(of: "<key>aps-environment</key>") else { return nil }
+        let rest = text[key.upperBound...]
+        guard let open = rest.range(of: "<string>"),
+              rest[rest.startIndex..<open.lowerBound].allSatisfy(\.isWhitespace),
+              let close = rest.range(of: "</string>", range: open.upperBound..<rest.endIndex) else { return nil }
+        self.init(apsEnvironment: String(rest[open.upperBound..<close.lowerBound]))
+    }
 }
 
 /// The device token as the gateway stores it: lowercase hex, two characters per byte.
@@ -60,6 +76,27 @@ public enum NotificationLink {
         return tag
     }
 
+    /// The gateway address a notification came from (`originHash`: 16 lowercase hex characters, the
+    /// app's own key for a gateway), or nil when it carries none or a malformed one.
+    public static func originHash(in userInfo: [AnyHashable: Any]) -> String? {
+        guard let value = userInfo["originHash"] as? String, isOriginHash(value) else { return nil }
+        return value
+    }
+
+    /// Whether a notification may act on the gateway the app shows (whose key is `originHash`): open
+    /// its route, or take back a notice. One from an older gateway carries no `originHash` and may.
+    /// One that names another gateway, or carries a malformed value, may not.
+    public static func belongs(_ userInfo: [AnyHashable: Any], toOriginHash originHash: String?) -> Bool {
+        guard userInfo["originHash"] != nil else { return true }
+        guard let own = self.originHash(in: userInfo), let originHash else { return false }
+        return own == originHash
+    }
+
+    /// 16 lowercase hex characters, as the gateway checks it.
+    public static func isOriginHash(_ value: String) -> Bool {
+        value.utf8.count == 16 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
     /// A background push that says a waiting request was answered: remove the notice with its tag.
     public static func isResolution(_ userInfo: [AnyHashable: Any]) -> Bool {
         userInfo["kind"] as? String == "resolved" && tag(in: userInfo) != nil
@@ -71,11 +108,13 @@ public enum NotificationLink {
         return Date(timeIntervalSince1970: value.doubleValue / 1_000)
     }
 
-    /// Whether a resolution takes back this delivered notice: the same tag, delivered before the
-    /// resolution was sent. iOS may hold a background push for a while, so a late one must not
-    /// remove a newer request in the same conversation (same tag, delivered after `sentAt`).
+    /// Whether a resolution takes back this delivered notice: the same tag from the same gateway,
+    /// delivered before the resolution was sent. iOS may hold a background push for a while, so a
+    /// late one must not remove a newer request in the same conversation (same tag, delivered after
+    /// `sentAt`).
     public static func resolution(_ resolution: [AnyHashable: Any], removes delivered: [AnyHashable: Any], deliveredAt: Date) -> Bool {
         guard isResolution(resolution), let tag = tag(in: resolution), self.tag(in: delivered) == tag else { return false }
+        guard originHash(in: resolution) == originHash(in: delivered) else { return false }
         guard let sentAt = sentAt(in: resolution) else { return true }
         return deliveredAt <= sentAt
     }
@@ -89,6 +128,41 @@ public enum NotificationLink {
 
     static func matches(_ value: String, _ pattern: NSRegularExpression) -> Bool {
         pattern.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
+    }
+}
+
+/// A notification's routing fields, read once from its `userInfo`. A `[AnyHashable: Any]` can't
+/// cross from the notification center's callbacks to the main actor under Swift 6; this can. Fields
+/// that are not strings are left out, as `NotificationLink` would ignore them, except `originHash`:
+/// one that is present but not a string stays present (as "") so it still reads as malformed.
+public struct PushNotice: Equatable, Sendable {
+    public var url: String?
+    public var bot: String?
+    public var room: String?
+    public var thread: String?
+    public var tag: String?
+    public var kind: String?
+    public var originHash: String?
+    public var sentAt: Double?
+
+    public init(userInfo: [AnyHashable: Any]) {
+        url = userInfo["url"] as? String
+        bot = userInfo["bot"] as? String
+        room = userInfo["room"] as? String
+        thread = userInfo["thread"] as? String
+        tag = userInfo["tag"] as? String
+        kind = userInfo["kind"] as? String
+        originHash = userInfo["originHash"].map { $0 as? String ?? "" }
+        sentAt = (userInfo["sentAt"] as? NSNumber)?.doubleValue
+    }
+
+    /// The same fields as a `userInfo`, for `NotificationLink` and `PushView`.
+    public var userInfo: [AnyHashable: Any] {
+        var info: [AnyHashable: Any] = [:]
+        let strings: [(String, String?)] = [("url", url), ("bot", bot), ("room", room), ("thread", thread), ("tag", tag), ("kind", kind), ("originHash", originHash)]
+        for (key, value) in strings { if let value { info[key] = value } }
+        if let sentAt { info["sentAt"] = NSNumber(value: sentAt) }
+        return info
     }
 }
 
@@ -176,6 +250,10 @@ public struct PushStatus: Equatable, Sendable {
     /// The app may ask iOS for permission: only for a gateway that can send to it, and only once.
     public var shouldAskPermission: Bool { !paused && permission == .notDetermined && gateway == .supported }
     public var canSendTest: Bool { permission == .allowed && registered }
+    /// With no token to name, whether the gateway may still hold this iPhone: it said so, or
+    /// notifications are allowed and iOS hasn't handed the token over yet (a cold launch), so the app
+    /// can't tell. Leaving the gateway then must not pass for done.
+    public var mayHoldRegistrationWithoutToken: Bool { registered || (permission == .allowed && token == nil) }
     /// Settings points to the Home Screen web app only when the gateway can't send to this app.
     public var showsWebAppFallback: Bool { gateway == .unsupported }
 
@@ -216,4 +294,33 @@ public struct PushPauses {
     }
 
     private var stored: [String] { defaults.stringArray(forKey: PushPauses.key) ?? [] }
+}
+
+/// The device token each gateway last accepted, kept between launches: Change Server, Forget or Sign
+/// Out can then tell a gateway to forget this iPhone even before iOS hands the app its token again.
+public struct PushRegistrations {
+    static let key = "pushRegisteredTokens"
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public func token(for origin: GatewayOrigin) -> String? {
+        stored[origin.url.absoluteString]
+    }
+
+    public func remember(_ token: String, for origin: GatewayOrigin) {
+        var tokens = stored
+        tokens[origin.url.absoluteString] = token
+        defaults.set(tokens, forKey: PushRegistrations.key)
+    }
+
+    public func forget(_ origin: GatewayOrigin) {
+        var tokens = stored
+        tokens.removeValue(forKey: origin.url.absoluteString)
+        defaults.set(tokens, forKey: PushRegistrations.key)
+    }
+
+    private var stored: [String: String] { defaults.dictionary(forKey: PushRegistrations.key) as? [String: String] ?? [:] }
 }

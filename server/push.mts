@@ -36,6 +36,8 @@ export type ApnsDeviceRecord = {
   token: string;
   /** Which APNs host the token belongs to: Debug builds get sandbox tokens. */
   environment: ApnsEnvironment;
+  /** The gateway address the app registered from (see ORIGIN_HASH); older apps send none. */
+  originHash?: string;
   createdAt: string;
 };
 
@@ -57,6 +59,10 @@ export type PushPayload = {
   bot?: string;
   /** The room this push is about. A room push is held back on the device looking at that room. */
   room?: string;
+  /** The speaking Bot slug inside a room push, so native notifications identify the speaker. */
+  speaker?: string;
+  /** Display name of the speaking Bot inside a room push. */
+  speakerName?: string;
   /** The conversation this push is about, when it is not the Bot's chat. Presence is compared per thread. */
   thread?: string;
   /** The Bot's picture or drawn avatar, served by the gateway. */
@@ -111,12 +117,22 @@ function record(value: unknown): PushSubscriptionRecord | null {
   return { endpoint: candidate.endpoint, keys: { p256dh: candidate.keys.p256dh, auth: candidate.keys.auth }, createdAt: "" };
 }
 
+/**
+ * Which gateway address an iPhone registered from: the first 16 hex characters of the SHA-256 of
+ * the address, as the app's avatar cache names it (`active-origin.txt`). Pushes carry it back so
+ * the app never shows another gateway's avatar on this one's notice, nor opens or clears a notice
+ * that came from another gateway.
+ */
+const ORIGIN_HASH = /^[0-9a-f]{16}$/u;
+
 function apnsRecord(value: unknown): ApnsDeviceRecord | null {
   if (!value || typeof value !== "object") return null;
-  const candidate = value as { token?: unknown; environment?: unknown; createdAt?: unknown };
+  const candidate = value as { token?: unknown; environment?: unknown; originHash?: unknown; createdAt?: unknown };
   if (!validApnsToken(candidate.token)) return null;
   if (candidate.environment !== "production" && candidate.environment !== "sandbox") return null;
-  return { token: candidate.token, environment: candidate.environment, createdAt: typeof candidate.createdAt === "string" ? candidate.createdAt : "" };
+  // A malformed origin is dropped, as from an older app: the device then gets pushes without one.
+  const originHash = typeof candidate.originHash === "string" && ORIGIN_HASH.test(candidate.originHash) ? candidate.originHash : undefined;
+  return { token: candidate.token, environment: candidate.environment, ...(originHash ? { originHash } : {}), createdAt: typeof candidate.createdAt === "string" ? candidate.createdAt : "" };
 }
 
 /** Presence and the send loop key every device the same way: a Web Push endpoint, or `apns:<token>`. */
@@ -183,7 +199,7 @@ function mustShow(endpoint: string): boolean {
   try { return /(^|\.)push\.services\.mozilla\.com$/u.test(new URL(endpoint).hostname); } catch { return false; }
 }
 
-// APNs refuses a payload over 4 KB. Only text and routing go to the iPhone; the app has its own icon.
+// APNs refuses a payload over 4 KB. Alerts carry text, routing, and an optional compact iconData fallback for the iOS Notification Service Extension.
 const MAX_APNS_PAYLOAD = 4_096;
 const APNS_TTL_S = 3_600;
 
@@ -194,37 +210,83 @@ const APNS_TTL_S = 3_600;
  * background push that wakes the app, which then removes the notice with that tag. iOS may delay or
  * drop background pushes (and never delivers them after a force quit), so a stale notice can stay
  * until the app opens, as on Safari.
+ *
+ * Both kinds carry the tag in its short form (pushTopic, the collapse id), so a resolution always
+ * names the notice it takes back, and both stay within Apple's 4 KB. `originHash` is the address
+ * the device registered from, when it sent one.
  */
-export function apnsRequest(payload: PushPayload, nowMs = Date.now()): ApnsRequest {
+export function apnsRequest(payload: PushPayload, nowMs = Date.now(), originHash?: string): ApnsRequest {
   const expiration = String(Math.floor(nowMs / 1000) + APNS_TTL_S);
-  const route = {
-    ...(payload.bot ? { bot: payload.bot } : {}),
-    ...(payload.room ? { room: payload.room } : {}),
-    ...(payload.thread ? { thread: payload.thread } : {}),
-    tag: payload.tag,
-  };
+  const tag = pushTopic(payload.tag);
+  const origin = originHash && ORIGIN_HASH.test(originHash) ? { originHash } : {};
+  const fits = (json: string) => Buffer.byteLength(json) <= MAX_APNS_PAYLOAD;
   if (payload.kind === "resolved") {
     // `sentAt`: iOS may hold a background push for a while. The app removes only notices delivered
     // before this, so a late resolution never takes back a newer request in the same conversation.
+    // The app needs only kind, tag and sentAt; the route goes first when the payload is too big.
+    const body = (route: boolean) => JSON.stringify({
+      aps: { "content-available": 1 },
+      ...(route && payload.bot ? { bot: payload.bot } : {}),
+      ...(route && payload.room ? { room: payload.room } : {}),
+      ...(route && payload.thread ? { thread: payload.thread } : {}),
+      tag,
+      kind: "resolved",
+      sentAt: nowMs,
+      ...origin,
+    });
+    const full = body(true);
     return {
       headers: { "apns-push-type": "background", "apns-priority": "5", "apns-expiration": expiration },
-      body: JSON.stringify({ aps: { "content-available": 1 }, ...route, kind: "resolved", sentAt: nowMs }),
+      body: fits(full) ? full : body(false),
     };
   }
   const threadId = payload.room ? `room:${payload.room}` : payload.bot ? `bot:${payload.bot}` : undefined;
-  const body = (title: string, text: string) => JSON.stringify({
-    aps: { alert: { title, body: text }, sound: "default", ...(threadId ? { "thread-id": threadId } : {}) },
-    url: payload.url,
-    ...route,
+  const body = (title: string, text: string, includeIconData: boolean, compactRoute = false) => JSON.stringify({
+    aps: {
+      alert: { title, body: text },
+      sound: "default",
+      "mutable-content": 1,
+      ...(threadId ? { "thread-id": threadId } : {}),
+    },
+    // Compacted: no url, so the app rebuilds the Bot or room route from what is left.
+    ...(!compactRoute && payload.url ? { url: payload.url } : {}),
+    ...(payload.bot ? { bot: payload.bot } : {}),
+    ...(payload.room ? { room: payload.room } : {}),
+    ...(!compactRoute && payload.thread ? { thread: payload.thread } : {}),
+    tag,
+    ...(!compactRoute && payload.speaker ? { speaker: payload.speaker } : {}),
+    ...(!compactRoute && payload.speakerName ? { speakerName: payload.speakerName } : {}),
     ...(payload.kind ? { kind: payload.kind } : {}),
+    ...origin,
+    ...(includeIconData && payload.iconData ? { iconData: payload.iconData } : {}),
   });
-  let json = body(payload.title, payload.body);
-  for (const length of [80, 24]) {
-    if (Buffer.byteLength(json) <= MAX_APNS_PAYLOAD) break;
-    json = body(clipText(payload.title, length), clipText(payload.body, length));
+  // Over 4 KB: the embedded iconData goes first (the app's own avatar cache usually has the face),
+  // then the text is clipped, then the routing is compacted to the Bot or room.
+  let json = body(payload.title, payload.body, true);
+  for (const [length, compactRoute] of [
+    [null, false],
+    [80, false],
+    [24, false],
+    [24, true],
+  ] as Array<[number | null, boolean]>) {
+    if (fits(json)) break;
+    json = body(
+      length === null ? payload.title : clipText(payload.title, length),
+      length === null ? payload.body : clipText(payload.body, length),
+      false,
+      compactRoute,
+    );
+  }
+  if (!fits(json)) {
+    json = JSON.stringify({
+      aps: { alert: { title: clipText(payload.title, 24), body: clipText(payload.body, 24) }, sound: "default" },
+      url: "/",
+      tag,
+      ...origin,
+    });
   }
   return {
-    headers: { "apns-push-type": "alert", "apns-priority": "10", "apns-expiration": expiration, "apns-collapse-id": pushTopic(payload.tag) },
+    headers: { "apns-push-type": "alert", "apns-priority": "10", "apns-expiration": expiration, "apns-collapse-id": tag },
     body: json,
   };
 }
@@ -374,8 +436,15 @@ export function createPushStore({
       return (await load()).apns?.length ?? 0;
     },
 
-    async hasApns(token: unknown): Promise<boolean> {
-      return validApnsToken(token) && !!(await load()).apns?.some((device) => device.token === token);
+    /**
+     * Whether this gateway holds the token. With `originHash`, only when the record also carries that
+     * same address: a record from before the app sent one, or from another address of this gateway,
+     * answers false, so the app registers again and the record gains the address its pushes need.
+     */
+    async hasApns(token: unknown, originHash?: unknown): Promise<boolean> {
+      if (!validApnsToken(token)) return false;
+      if (originHash !== undefined && (typeof originHash !== "string" || !ORIGIN_HASH.test(originHash))) return false;
+      return !!(await load()).apns?.some((device) => device.token === token && (originHash === undefined || device.originHash === originHash));
     },
 
     /**
@@ -385,8 +454,8 @@ export function createPushStore({
     async registerApns(value: unknown): Promise<{ ok: true; devices: number } | { ok: false; message: string; unconfigured?: true }> {
       const loc = await resolveLocale();
       if (!apns) return { ok: false, message: tr(loc, "gateway.error.apnsUnconfigured"), unconfigured: true };
-      const body = (value && typeof value === "object" ? value : {}) as { token?: unknown; environment?: unknown; bundleId?: unknown };
-      const item = apnsRecord({ token: typeof body.token === "string" ? body.token.toLowerCase() : body.token, environment: body.environment });
+      const body = (value && typeof value === "object" ? value : {}) as { token?: unknown; environment?: unknown; bundleId?: unknown; originHash?: unknown };
+      const item = apnsRecord({ token: typeof body.token === "string" ? body.token.toLowerCase() : body.token, environment: body.environment, originHash: body.originHash });
       if (!item) return { ok: false, message: tr(loc, "gateway.error.apnsInvalidToken") };
       if (body.bundleId !== undefined && body.bundleId !== apns.bundleId) {
         return { ok: false, message: tr(loc, "gateway.error.apnsWrongApp", { bundleId: apns.bundleId }) };
@@ -431,7 +500,7 @@ export function createPushStore({
      */
     async send(message: PushPayload, options?: { endpoint?: string; apnsToken?: string }): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
       const masked: PushPayload = maskText
-        ? { ...message, title: maskText(message.title), body: maskText(message.body) }
+        ? { ...message, title: maskText(message.title), body: maskText(message.body), ...(message.speakerName ? { speakerName: maskText(message.speakerName) } : {}) }
         : message;
       const payload = fitPayload(masked);
       const current = await load();
@@ -508,8 +577,14 @@ export function createPushStore({
   /** The same loop for iPhones: Apple's 410 Unregistered or 400 BadDeviceToken forgets the token. */
   async function sendApns(current: PushState, payload: PushPayload, onlyToken?: string): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
     if (!apns || !current.apns?.length) return { sent: 0, removed: 0, watching: 0 };
-    const request = apnsRequest(payload, now().getTime());
     const time = now().getTime();
+    // One request per gateway address the iPhones registered from: each carries its own originHash.
+    const requests = new Map<string, ApnsRequest>();
+    const requestFor = (originHash = "") => {
+      let request = requests.get(originHash);
+      if (!request) requests.set(originHash, request = apnsRequest(payload, time, originHash || undefined));
+      return request;
+    };
     const gone = new Set<ApnsDeviceRecord>();
     let sent = 0;
     let skipped = 0;
@@ -523,7 +598,7 @@ export function createPushStore({
         continue;
       }
       try {
-        const result = await apns.send(device, request);
+        const result = await apns.send(device, requestFor(device.originHash));
         if (result.status === 200) sent += 1;
         else if (apnsTokenGone(result)) {
           // Forgotten, and the reason kept: a Settings test then says why nothing arrived.

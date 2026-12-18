@@ -46,30 +46,76 @@ final class AppModel {
     var origin: GatewayOrigin? { web?.origin }
     var lastEnteredAddress: String { origin?.displayName ?? store.lastEntered ?? "" }
 
-    func connect(_ origin: GatewayOrigin) {
+    /// Opens this gateway. Leaving another one first tells it to stop sending to this iPhone (after
+    /// any registration still in flight), as Sign Out does: when it can't be told, nothing changes
+    /// unless `anyway`, and the reason is returned, since its cookies are what a later attempt needs.
+    /// Cancelling the calling task (Cancel in Change Server) while that runs changes nothing either.
+    func connect(_ origin: GatewayOrigin, anyway: Bool = false) async -> String? {
+        if let web, web.origin == origin {
+            store.save(origin)
+            saved = store.saved
+            web.retry()
+            isChangingServer = false
+            return nil
+        }
+        if let old = web {
+            switch await leave(old, anyway: anyway) {
+            case .failed(let problem): return problem
+            case .cancelled: return nil
+            case .left: break
+            }
+        }
         store.save(origin)
         saved = store.saved
-        if let web, web.origin == origin {
-            web.retry()
-        } else {
-            // The old gateway stops sending to this iPhone (after any registration still in flight), and
-            // its notices go: tapping one would open its route on the new gateway.
-            if let old = web { Task { try? await PushController.shared.unregister(from: old, pause: false) } }
-            PushController.shared.removeDeliveredNotifications()
-            web = WebController(origin: origin)
-        }
+        web = WebController(origin: origin)
         isChangingServer = false
+        return nil
     }
 
-    func forget(_ item: GatewayOrigin) {
-        store.forget(item)
-        saved = store.saved
+    /// Forgets a saved gateway. Forgetting the open one first tells it to stop sending here, with
+    /// the same rule as `connect`.
+    func forget(_ item: GatewayOrigin, anyway: Bool = false) async -> String? {
         if let old = web, old.origin == item {
-            // Forgetting the open gateway: it stops sending here and its notices go, as when changing server.
-            Task { try? await PushController.shared.unregister(from: old, pause: false) }
-            PushController.shared.removeDeliveredNotifications()
+            switch await leave(old, anyway: anyway) {
+            case .failed(let problem): return problem
+            case .cancelled: return nil
+            case .left: break
+            }
             web = nil
         }
+        store.forget(item)
+        saved = store.saved
+        return nil
+    }
+
+    private enum Leaving {
+        case left
+        case failed(String)
+        /// The person cancelled while the old gateway was being told: the app stays on it.
+        case cancelled
+    }
+
+    /// The open gateway stops sending to this iPhone, then its cached avatars and delivered notices
+    /// go: tapping one would open its route on the next gateway. Checked for cancellation before
+    /// anything is committed, so a cancelled change keeps the old gateway as it was.
+    private func leave(_ old: WebController, anyway: Bool) async -> Leaving {
+        do {
+            try await PushController.shared.unregister(from: old, pause: false)
+        } catch {
+            if Task.isCancelled || error is CancellationError {
+                PushController.shared.stayed(on: old)
+                return .cancelled
+            }
+            guard anyway else { return .failed((error as? GatewayClient.Failure)?.message ?? error.localizedDescription) }
+        }
+        if Task.isCancelled {
+            // The gateway may have just forgotten this iPhone: register with it again.
+            PushController.shared.stayed(on: old)
+            return .cancelled
+        }
+        old.bots.clearAvatarCache()
+        PushController.shared.removeDeliveredNotifications()
+        return .left
     }
 
     /// Settings › Sign Out: this gateway stops sending here, then everything the page kept for it is

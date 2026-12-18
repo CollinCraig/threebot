@@ -29,6 +29,42 @@ final class PushNotificationsTests: XCTestCase {
         XCTAssertEqual(APNsEnvironment.sandbox.rawValue, "sandbox")
     }
 
+    func testEnvironmentComesFromTheProvisioningProfile() {
+        // A profile is binary CMS around an XML plist; the bytes around it must not matter.
+        let profile = { (plist: String) in Data([0x30, 0x82, 0x0b, 0x00, 0xff, 0x00]) + Data(plist.utf8) + Data([0x00, 0xa0, 0xff]) }
+        let entitlements = { (value: String) in
+            "<?xml version=\"1.0\"?><plist><dict><key>Entitlements</key><dict>\n\t\t<key>aps-environment</key>\n\t\t<string>\(value)</string>\n</dict></dict></plist>"
+        }
+        XCTAssertEqual(APNsEnvironment(provisioningProfile: profile(entitlements("development"))), .sandbox)
+        XCTAssertEqual(APNsEnvironment(provisioningProfile: profile(entitlements("production"))), .production)
+        XCTAssertNil(APNsEnvironment(provisioningProfile: profile(entitlements("staging"))))
+        XCTAssertNil(APNsEnvironment(provisioningProfile: profile("<plist><dict><key>get-task-allow</key><true/></dict></plist>")), "no push entitlement")
+        XCTAssertNil(APNsEnvironment(provisioningProfile: profile("<key>aps-environment</key><true/><string>production</string>")), "the value must follow its key")
+        XCTAssertNil(APNsEnvironment(provisioningProfile: profile("<key>aps-environment</key><string>production")), "an unclosed value")
+        XCTAssertNil(APNsEnvironment(provisioningProfile: Data()))
+    }
+
+    // MARK: Which gateway a notification came from
+
+    func testANotificationActsOnlyOnTheGatewayItCameFrom() {
+        let own = "0123456789abcdef"
+        XCTAssertTrue(NotificationLink.belongs(["originHash": own, "bot": "ada"], toOriginHash: own))
+        XCTAssertFalse(NotificationLink.belongs(["originHash": "fedcba9876543210"], toOriginHash: own), "another gateway's notice")
+        XCTAssertFalse(NotificationLink.belongs(["originHash": own], toOriginHash: nil), "no gateway open")
+        XCTAssertFalse(NotificationLink.belongs(["originHash": "0123456789ABCDEF"], toOriginHash: own), "a malformed value")
+        XCTAssertFalse(NotificationLink.belongs(["originHash": 42], toOriginHash: own))
+        XCTAssertTrue(NotificationLink.belongs(["bot": "ada"], toOriginHash: own), "an older gateway sends none")
+        XCTAssertTrue(NotificationLink.belongs(["bot": "ada"], toOriginHash: nil))
+        XCTAssertEqual(NotificationLink.originHash(in: ["originHash": own]), own)
+        XCTAssertNil(NotificationLink.originHash(in: ["originHash": "0123"]))
+
+        // A resolution takes back only its own gateway's notice.
+        let resolution: [AnyHashable: Any] = ["kind": "resolved", "tag": "abc", "originHash": own]
+        XCTAssertTrue(NotificationLink.resolution(resolution, removes: ["tag": "abc", "originHash": own], deliveredAt: .distantPast))
+        XCTAssertFalse(NotificationLink.resolution(resolution, removes: ["tag": "abc", "originHash": "fedcba9876543210"], deliveredAt: .distantPast))
+        XCTAssertFalse(NotificationLink.resolution(resolution, removes: ["tag": "abc"], deliveredAt: .distantPast))
+    }
+
     // MARK: Tapping a notification
 
     func testATapOpensTheGatewayPathItCarries() {
@@ -156,6 +192,21 @@ final class PushNotificationsTests: XCTestCase {
         XCTAssertFalse(pauses.isPaused(origin))
     }
 
+    func testTheLastAcceptedTokenIsKeptPerGatewayUntilForgotten() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "threebot-tests-\(UUID().uuidString)"))
+        let registrations = PushRegistrations(defaults: defaults)
+        let origin = try GatewayOrigin.parse("https://bot.example.com", allowInsecureLoopback: false)
+        let other = try GatewayOrigin.parse("https://other.example.com", allowInsecureLoopback: false)
+        XCTAssertNil(registrations.token(for: origin))
+        registrations.remember("aa", for: origin)
+        registrations.remember("bb", for: other)
+        registrations.remember("cc", for: origin)
+        XCTAssertEqual(PushRegistrations(defaults: defaults).token(for: origin), "cc", "kept between launches, newest wins")
+        registrations.forget(origin)
+        XCTAssertNil(registrations.token(for: origin))
+        XCTAssertEqual(registrations.token(for: other), "bb")
+    }
+
     func testSignOutClearsOnlyTheGatewaysSiteData() throws {
         let gateway = try XCTUnwrap(URL(string: "https://bot.example.com/"))
         XCTAssertTrue(GatewayCookies.siteRecord(named: "example.com", matches: gateway))
@@ -164,6 +215,61 @@ final class PushNotificationsTests: XCTestCase {
         XCTAssertFalse(GatewayCookies.siteRecord(named: "ample.com", matches: gateway))
         XCTAssertFalse(GatewayCookies.siteRecord(named: "other.example", matches: gateway))
         XCTAssertFalse(GatewayCookies.siteRecord(named: "", matches: gateway))
+    }
+
+    // MARK: Compacted pushes and the Sendable notice
+
+    func testACompactedNoticeOpensItsBotOrRoomInsteadOfTheHomePage() {
+        // server/push.mts drops url (and thread) when compacting under 4 KB; the app rebuilds the route.
+        let own = "0123456789abcdef"
+        let bot: [AnyHashable: Any] = ["aps": ["alert": ["title": "T", "body": "B"]], "bot": "ada", "tag": "abc", "originHash": own]
+        XCTAssertEqual(NotificationLink.target(for: bot, on: origin)?.absoluteString, "https://bot.example.com/?bot=ada")
+        XCTAssertTrue(NotificationLink.belongs(bot, toOriginHash: own))
+        let room: [AnyHashable: Any] = ["room": "standup", "bot": "ada", "tag": "abc", "originHash": own]
+        XCTAssertEqual(NotificationLink.target(for: room, on: origin)?.absoluteString, "https://bot.example.com/?room=standup")
+        // Through PushNotice, as the app delegate hands it over.
+        XCTAssertEqual(NotificationLink.target(for: PushNotice(userInfo: bot).userInfo, on: origin)?.absoluteString, "https://bot.example.com/?bot=ada")
+        XCTAssertEqual(NotificationLink.target(for: PushNotice(userInfo: room).userInfo, on: origin)?.absoluteString, "https://bot.example.com/?room=standup")
+    }
+
+    func testPushNoticeKeepsWhatTheRulesReadAndAMalformedOriginHash() {
+        let own = "0123456789abcdef"
+        let info: [AnyHashable: Any] = ["url": "/?bot=ada&thread=t-1", "bot": "ada", "thread": "t-1", "tag": "waiting:ada:t-1", "kind": "resolved",
+                                        "originHash": own, "sentAt": 1_700_000_000_000, "aps": ["content-available": 1], "iconData": "data:x"]
+        let notice = PushNotice(userInfo: info)
+        XCTAssertEqual(notice, PushNotice(userInfo: notice.userInfo), "round-trips")
+        XCTAssertEqual(notice.url, "/?bot=ada&thread=t-1")
+        XCTAssertEqual(notice.originHash, own)
+        XCTAssertEqual(notice.sentAt, 1_700_000_000_000)
+        XCTAssertTrue(NotificationLink.isResolution(notice.userInfo))
+        XCTAssertEqual(NotificationLink.sentAt(in: notice.userInfo), NotificationLink.sentAt(in: info))
+        XCTAssertTrue(NotificationLink.resolution(notice.userInfo, removes: ["tag": "waiting:ada:t-1", "originHash": own], deliveredAt: Date(timeIntervalSince1970: 1_000)))
+        XCTAssertEqual(NotificationLink.target(for: notice.userInfo, on: origin), NotificationLink.target(for: info, on: origin))
+
+        // An originHash that is there but not a string stays malformed, never absent.
+        let odd = PushNotice(userInfo: ["bot": "ada", "originHash": 42, "thread": 7])
+        XCTAssertEqual(odd.originHash, "")
+        XCTAssertNil(odd.thread)
+        XCTAssertFalse(NotificationLink.belongs(odd.userInfo, toOriginHash: own))
+        XCTAssertNil(PushNotice(userInfo: ["bot": "ada"]).originHash)
+        XCTAssertTrue(NotificationLink.belongs(PushNotice(userInfo: ["bot": "ada"]).userInfo, toOriginHash: own), "an older gateway sends none")
+    }
+
+    func testLeavingWithoutATokenIsNotDoneWhenTheGatewayMayHoldThisIPhone() {
+        XCTAssertTrue(PushStatus(permission: .allowed, gateway: .supported, token: "ab", registered: true).mayHoldRegistrationWithoutToken)
+        XCTAssertTrue(PushStatus(permission: .allowed, gateway: .unknown).mayHoldRegistrationWithoutToken, "a cold launch before iOS hands the token over")
+        XCTAssertTrue(PushStatus(permission: .denied, registered: true).mayHoldRegistrationWithoutToken)
+        XCTAssertFalse(PushStatus(permission: .notDetermined).mayHoldRegistrationWithoutToken, "never allowed, so never registered")
+        XCTAssertFalse(PushStatus(permission: .denied).mayHoldRegistrationWithoutToken)
+        XCTAssertFalse(PushStatus(permission: .allowed, gateway: .supported, token: "ab").mayHoldRegistrationWithoutToken, "the gateway said it holds none")
+    }
+
+    func testARecordWithoutThisAddressNeedsRegisteringAgain() {
+        // GET /api/push with apnsOriginHash answers apnsRegistered: false for a record without it.
+        var status = PushStatus(permission: .allowed, gateway: .supported, token: "ab", registered: true)
+        XCTAssertFalse(status.needsRegistration)
+        status.registered = false
+        XCTAssertTrue(status.needsRegistration)
     }
 
     func testDeniedPermissionAndFailuresReadPlainly() {
@@ -214,6 +320,18 @@ final class GatewayClientPushTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "threebot_session=abc")
     }
 
+    func testPushSupportNamesTheAddressWithTheToken() async throws {
+        StubProtocol.table.replies["/api/push"] = .init(status: 200, body: #"{"apnsConfigured":true,"apnsRegistered":false}"#)
+        let support = try await client().pushSupport(token: token, originHash: "0123456789abcdef", cookieHeader: nil)
+        XCTAssertEqual(support, .init(apnsConfigured: true, apnsRegistered: false))
+        _ = try await client().pushSupport(token: token, originHash: "../etc", cookieHeader: nil)
+        _ = try await client().pushSupport(token: nil, originHash: "0123456789abcdef", cookieHeader: nil)
+        let requests = StubProtocol.table.requests
+        XCTAssertEqual(requests[0].url?.query, "apnsToken=\(token)&apnsOriginHash=0123456789abcdef")
+        XCTAssertEqual(requests[1].url?.query, "apnsToken=\(token)", "a malformed address is not sent")
+        XCTAssertNil(requests[2].url?.query, "no token, nothing to ask about")
+    }
+
     func testAnOlderGatewayHasNoNativePush() async throws {
         StubProtocol.table.replies["/api/push"] = .init(status: 200, body: #"{"publicKey":"k","devices":2}"#)
         let support = try await client().pushSupport(token: nil, cookieHeader: nil)
@@ -231,6 +349,15 @@ final class GatewayClientPushTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"), "s=1")
         XCTAssertNil(request.value(forHTTPHeaderField: "Origin"))
         XCTAssertEqual(body(of: request), ["token": token, "environment": "sandbox", "bundleId": "dev.threebot.mobile"])
+    }
+
+    func testRegisterSendsTheGatewaysOriginHashWhenWellFormed() async throws {
+        StubProtocol.table.replies["/api/push/apns/register"] = .init(status: 200, body: #"{"ok":true,"devices":1}"#)
+        _ = try await client().registerPush(token: token, environment: .production, bundleId: nil, originHash: "0123456789abcdef", cookieHeader: nil)
+        _ = try await client().registerPush(token: token, environment: .production, bundleId: nil, originHash: "not-a-hash", cookieHeader: nil)
+        let requests = StubProtocol.table.requests
+        XCTAssertEqual(body(of: requests[0]), ["token": token, "environment": "production", "originHash": "0123456789abcdef"])
+        XCTAssertEqual(body(of: requests[1]), ["token": token, "environment": "production"])
     }
 
     func testRegisterReportsAGatewayWithoutAPNsAndTheGatewaysReasons() async throws {
@@ -276,5 +403,101 @@ final class GatewayClientPushTests: XCTestCase {
         StubProtocol.table.replies["/api/push/apns/unregister"] = .init(status: 200, body: #"{"ok":true,"devices":0}"#)
         try await client().unregisterPush(token: token, cookieHeader: "s=1")
         XCTAssertEqual(body(of: try XCTUnwrap(StubProtocol.table.requests.first)), ["token": token])
+    }
+}
+
+/// Starts every request and never answers, and records when the request is stopped.
+final class HangingProtocol: URLProtocol {
+    final class Events: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _started = 0
+        private var _stopped = 0
+        var started: Int { lock.lock(); defer { lock.unlock() }; return _started }
+        var stopped: Int { lock.lock(); defer { lock.unlock() }; return _stopped }
+        func start() { lock.lock(); _started += 1; lock.unlock() }
+        func stop() { lock.lock(); _stopped += 1; lock.unlock() }
+        func reset() { lock.lock(); _started = 0; _stopped = 0; lock.unlock() }
+    }
+    static let events = Events()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { HangingProtocol.events.start() }
+    override func stopLoading() { HangingProtocol.events.stop() }
+}
+
+/// A caller with a deadline (leaving a gateway) cancels its task: the request must stop with it.
+final class GatewayClientCancellationTests: XCTestCase {
+    private let origin = try! GatewayOrigin.parse("https://bot.example.com", allowInsecureLoopback: false)
+    private let token = String(repeating: "ab", count: 32)
+
+    private func client() -> GatewayClient {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HangingProtocol.self]
+        return GatewayClient(origin: origin, configuration: configuration)
+    }
+
+    override func setUp() {
+        HangingProtocol.events.reset()
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<500 where !condition() { try await Task.sleep(nanoseconds: 10_000_000) }
+    }
+
+    func testCancellingTheCallingTaskCancelsTheRequestInFlight() async throws {
+        let client = client(), token = token
+        let call = Task { try await client.registerPush(token: token, environment: .production, bundleId: nil, cookieHeader: nil) }
+        try await waitUntil { HangingProtocol.events.started > 0 }
+        XCTAssertEqual(HangingProtocol.events.started, 1, "the request went out and hangs")
+        let began = Date()
+        call.cancel()
+        do {
+            _ = try await call.value
+            XCTFail("expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(began), 2, "returns at once, not after a timeout")
+        try await waitUntil { HangingProtocol.events.stopped > 0 }
+        XCTAssertEqual(HangingProtocol.events.stopped, 1, "the URLSession task itself was cancelled")
+    }
+
+    func testACallCancelledBeforeItStartsNeverReachesTheGateway() async throws {
+        let client = client(), token = token
+        let call = Task { () async throws -> GatewayClient.PushSupport in
+            while !Task.isCancelled { await Task.yield() }
+            return try await client.pushSupport(token: token, cookieHeader: nil)
+        }
+        call.cancel()
+        do {
+            _ = try await call.value
+            XCTFail("expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(HangingProtocol.events.started, 0)
+    }
+
+    func testDataTaskCallResumesOnceWhateverFinishesFirst() async throws {
+        // The completion handler arriving after a cancel (NSURLErrorCancelled) is ignored.
+        let call = DataTaskCall()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [HangingProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let request = URLRequest(url: URL(string: "https://bot.example.com/")!)
+        do {
+            _ = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data, URLResponse), Error>) in
+                call.start(session.dataTask(with: request), continuation: continuation)
+                call.cancel()
+                call.finish(.failure(URLError(.cancelled)))
+                call.finish(.success((Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)))
+            }
+            XCTFail("expected cancellation")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
     }
 }

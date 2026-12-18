@@ -98,6 +98,7 @@ final class WebController: NSObject {
     /// Cloudflare Access's) and the site's storage, where the web app keeps its offline copy of
     /// conversations (what the page's own sign-out clears with forgetDeviceCopy).
     func removeGatewayData() async {
+        bots.clearAvatarCache()
         for cookie in await cookieStore.allCookies() where GatewayCookies.belongs(cookie, to: origin.url) {
             await cookieStore.deleteCookie(cookie)
         }
@@ -203,7 +204,12 @@ extension WebController: WKNavigationDelegate {
     func webView(_ view: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         if response.isForMainFrame, let url = response.response.url {
             if view === webView {
-                if origin.matches(url) { signingIn = false } else if policy.isSignInPage(url) { signingIn = true }
+                if origin.matches(url) {
+                    if signingIn { bots.resetSignOutCooldown() }
+                    signingIn = false
+                } else if policy.isSignInPage(url) {
+                    signingIn = true
+                }
             }
             let decision = policy.decideResponse(url: url, userInitiated: userNavigation, inSignInFlow: view === webView && signingIn)
             guard decision == .allow else {
@@ -224,8 +230,15 @@ extension WebController: WKNavigationDelegate {
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
         guard view === webView else { return }
         userNavigation = false
-        // Back on the gateway, perhaps just signed in: native push can register now.
-        if let url = view.url, origin.matches(url) { PushController.shared.pageLoaded() }
+        // Back on the gateway, perhaps just signed in: native push can register now, and warm the
+        // shared Bot avatar cache for Communication Notifications without hammering signed-out pages.
+        if let url = view.url, origin.matches(url) {
+            PushController.shared.pageLoaded()
+            let cooledDown = bots.lastSignedOutAt.map { Date().timeIntervalSince($0) > 15 } ?? true
+            if bots.bots.isEmpty && bots.state != .loading && (bots.state != .signedOut || cooledDown) {
+                Task { await bots.refresh() }
+            }
+        }
     }
 
     func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(view, error) }

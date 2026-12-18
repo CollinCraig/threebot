@@ -17,7 +17,7 @@ export type PushStoreLike = {
   unsubscribe: (endpoint: unknown) => Promise<{ ok: true; subscriptions: number }>;
   apnsConfigured: () => boolean;
   apnsDevices: () => Promise<number>;
-  hasApns: (token: unknown) => Promise<boolean>;
+  hasApns: (token: unknown, originHash?: unknown) => Promise<boolean>;
   registerApns: (value: unknown) => Promise<{ ok: true; devices: number } | { ok: false; message: string; unconfigured?: true }>;
   unregisterApns: (token: unknown) => Promise<{ ok: true; devices: number }>;
   apnsPresence: (token: unknown, bot: unknown, room?: unknown, thread?: unknown) => Promise<{ ok: true; watching: boolean } | { ok: false; message: string }>;
@@ -42,16 +42,19 @@ export function createPushRoutes({
 
   router.get("/api/push", async ({ res, url }) => {
     // With ?endpoint=, also whether the gateway holds this device's subscription (it may have refused it).
-    // With ?apnsToken=, the same for the iPhone app. apnsConfigured tells the app whether to offer push.
+    // With ?apnsToken=, the same for the iPhone app, and with &apnsOriginHash= only when the record
+    // also names that address (a record without it reads as not registered, so the app registers
+    // again). apnsConfigured tells the app whether to offer push.
     const endpoint = url.searchParams.get("endpoint");
     const apnsToken = url.searchParams.get("apnsToken");
+    const apnsOriginHash = url.searchParams.get("apnsOriginHash") ?? undefined;
     return send(res, 200, {
       publicKey: await pushStore.publicKey(),
       devices: await pushStore.devices(),
       ...(endpoint ? { registered: await pushStore.has(endpoint) } : {}),
       apnsConfigured: pushStore.apnsConfigured(),
       apnsDevices: await pushStore.apnsDevices(),
-      ...(apnsToken ? { apnsRegistered: await pushStore.hasApns(apnsToken.toLowerCase()) } : {}),
+      ...(apnsToken ? { apnsRegistered: await pushStore.hasApns(apnsToken.toLowerCase(), apnsOriginHash) } : {}),
     }, { "cache-control": "no-store" });
   });
 

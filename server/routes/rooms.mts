@@ -60,6 +60,8 @@ export function createGatewayRooms({
       const bot = speaker ? await getBot(speaker).catch(() => null) : null;
       await sendPush({
         ...payload,
+        ...(speaker ? { speaker } : {}),
+        ...(bot?.name ? { speakerName: bot.name } : {}),
         tag: payload.url,
         ...await roomIdentity(bot),
         timestamp: Date.now(),

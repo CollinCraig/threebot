@@ -56,6 +56,11 @@
 	<array>
 		<string>remote-notification</string>
 	</array>
+	<!-- Required for iOS Communication Notifications (per-Bot avatar icons via INSendMessageIntent). -->
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+	</array>
 	<!-- The aps-environment entitlement's value, so the app knows which APNs host its token is for. -->
 	<key>ThreebotAPSEnvironment</key>
 	<string>$(APS_ENVIRONMENT)</string>

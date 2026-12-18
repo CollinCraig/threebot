@@ -15,6 +15,14 @@ struct SetupView: View {
     @State private var candidate: GatewayOrigin?
     @State private var scanned: String?
     @State private var attempt: Task<Void, Never>?
+    /// The open gateway couldn't be told to stop notifications: what was being done, and why.
+    @State private var leaving: (action: Leave, problem: String)?
+
+    /// Changing to another gateway or forgetting the open one, which first unregisters from it.
+    enum Leave {
+        case connect(GatewayOrigin)
+        case forget(GatewayOrigin)
+    }
 
     init(initialAddress: String) {
         _address = State(initialValue: initialAddress)
@@ -48,7 +56,7 @@ struct SetupView: View {
                 if let problem {
                     Section {
                         Text(problem).foregroundStyle(.red)
-                        if let unreachable { Button("Use This Address Anyway") { model.connect(unreachable) } }
+                        if let unreachable { Button("Use This Address Anyway") { start(.connect(unreachable)) } }
                     }
                 }
                 if !model.saved.isEmpty {
@@ -58,7 +66,7 @@ struct SetupView: View {
                                 Label(item.displayName, systemImage: item == model.origin ? "checkmark.circle.fill" : "desktopcomputer")
                             }
                             .swipeActions {
-                                Button("Forget", role: .destructive) { model.forget(item) }
+                                Button("Forget", role: .destructive) { start(.forget(item)) }
                             }
                         }
                     }
@@ -102,6 +110,12 @@ struct SetupView: View {
                     Text("Check that \(item.displayName) matches the address on your computer.")
                 }
             }
+            .alert("Notifications may continue", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving) { item in
+                Button("Continue Anyway", role: .destructive) { start(item.action, anyway: true) }
+                Button("Cancel", role: .cancel) {}
+            } message: { item in
+                Text("The current server couldn’t be told to stop sending notifications to this iPhone. \(item.problem) If you continue, it may keep sending them until it is reachable and you sign in and out again.")
+            }
             .onDisappear { attempt?.cancel(); nearby.stop() }
         }
     }
@@ -132,6 +146,29 @@ struct SetupView: View {
         catch { problem = error.localizedDescription }
     }
 
+    /// Runs `leave` as the current attempt, so Cancel (and leaving this screen) cancels it and the
+    /// server change is not committed.
+    private func start(_ action: Leave, anyway: Bool = false) {
+        guard !checking else { return }
+        checking = true
+        attempt?.cancel()
+        attempt = Task {
+            defer { checking = false }
+            await leave(action, anyway: anyway)
+        }
+    }
+
+    /// Connects or forgets; when the open gateway can't be told to stop notifications, asks whether
+    /// to go ahead anyway.
+    private func leave(_ action: Leave, anyway: Bool = false) async {
+        let problem: String?
+        switch action {
+        case .connect(let origin): problem = await model.connect(origin, anyway: anyway)
+        case .forget(let origin): problem = await model.forget(origin, anyway: anyway)
+        }
+        if let problem, !Task.isCancelled { leaving = (action, problem) }
+    }
+
     private func connect(_ origin: GatewayOrigin) {
         guard !checking else { return }
         checking = true
@@ -141,7 +178,7 @@ struct SetupView: View {
             defer { checking = false }
             do {
                 _ = try await GatewayClient(origin: origin).probe()
-                if !Task.isCancelled { model.connect(origin) }
+                if !Task.isCancelled { await leave(.connect(origin)) }
             } catch let failure as GatewayClient.Failure {
                 problem = failure.message
                 if case .unreachable = failure, origin.certificateHash == nil { unreachable = origin }

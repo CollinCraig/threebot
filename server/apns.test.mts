@@ -148,17 +148,22 @@ test("an alert maps title, body, collapse id, thread id and routing fields", () 
     "apns-collapse-id": pushTopic("waiting:ada:thread-1"),
   });
   assert.deepEqual(JSON.parse(request.body), {
-    aps: { alert: { title: "Ada", body: "Done" }, sound: "default", "thread-id": "bot:ada" },
+    aps: { alert: { title: "Ada", body: "Done" }, sound: "default", "mutable-content": 1, "thread-id": "bot:ada" },
     url: "/?bot=ada&thread=thread-1",
     bot: "ada",
     thread: "thread-1",
-    tag: "waiting:ada:thread-1",
+    // The short form, the same as the collapse id, so a resolution names exactly this notice.
+    tag: pushTopic("waiting:ada:thread-1"),
     kind: "waiting",
+    iconData: "data:image/png;base64,AAAA",
   });
-  // A room groups by room; images never go to APNs.
-  const room = JSON.parse(apnsRequest({ title: "Room", body: "Hi", tag: "room:r1", url: "/?room=r1", room: "r1" }).body);
+  // A room groups by room, carries speaker identity when present, and omits iconData when absent.
+  const room = JSON.parse(apnsRequest({ title: "Room", body: "Hi", tag: "room:r1", url: "/?room=r1", room: "r1", speaker: "bambi", speakerName: "Bambi" }).body);
   assert.equal(room.aps["thread-id"], "room:r1");
+  assert.equal(room.aps["mutable-content"], 1);
   assert.equal(room.room, "r1");
+  assert.equal(room.speaker, "bambi");
+  assert.equal(room.speakerName, "Bambi");
   assert.equal("icon" in room || "iconData" in room, false);
 });
 
@@ -169,12 +174,86 @@ test("a resolution is a background push with no alert, and a long text is clippe
   assert.equal(resolved.headers["apns-collapse-id"], undefined);
   const body = JSON.parse(resolved.body);
   assert.equal(typeof body.sentAt, "number");
-  assert.deepEqual({ ...body, sentAt: 0 }, { aps: { "content-available": 1 }, bot: "ada", tag: "waiting:ada:t", kind: "resolved", sentAt: 0 });
+  assert.deepEqual({ ...body, sentAt: 0 }, { aps: { "content-available": 1 }, bot: "ada", tag: pushTopic("waiting:ada:t"), kind: "resolved", sentAt: 0 });
   assert.equal(JSON.parse(apnsRequest({ title: "A", body: "B", tag: "t", url: "/", kind: "resolved" }, 1234).body).sentAt, 1234);
 
   const long = apnsRequest({ title: "T".repeat(3000), body: "B".repeat(3000), tag: "ada", url: "/", bot: "ada" });
   assert.ok(Buffer.byteLength(long.body) <= 4096);
   assert.equal([...JSON.parse(long.body).aps.alert.title].length, 80);
+
+  // Oversized iconData is dropped while keeping full short alert text.
+  const hugeIcon = apnsRequest({ title: "Ada", body: "Done", tag: "ada", url: "/?bot=ada", bot: "ada", iconData: "data:image/png;base64," + "A".repeat(5000) });
+  assert.ok(Buffer.byteLength(hugeIcon.body) <= 4096);
+  const hugeIconParsed = JSON.parse(hugeIcon.body);
+  assert.equal("iconData" in hugeIconParsed, false);
+  assert.equal(hugeIconParsed.aps.alert.body, "Done");
+
+  // Multibyte emoji and CJK text plus oversized synthetic URL stay strictly under 4 KB.
+  const multibyte = apnsRequest({ title: "🤖".repeat(1200), body: "日本語テスト".repeat(900), tag: "t".repeat(500), url: "/?q=" + "x".repeat(4500), bot: "ada" });
+  assert.ok(Buffer.byteLength(multibyte.body) <= 4096);
+
+  // iconData goes before any text is clipped: dropping it alone is enough here, so the long title stays whole.
+  const longTitle = "Ada finished the nightly build and wrote up every failing test with a suggested fix for each one";
+  const iconFirst = JSON.parse(apnsRequest({ title: longTitle, body: "Done", tag: "ada", url: "/?bot=ada", bot: "ada", iconData: "data:image/png;base64," + "A".repeat(3900) }).body);
+  assert.equal("iconData" in iconFirst, false);
+  assert.equal(iconFirst.aps.alert.title, longTitle);
+});
+
+test("an alert and its resolution share one short tag and stay within 4 KB, even for a 2,100-character thread id", () => {
+  const thread = "t".repeat(2_100);
+  const tag = `waiting:ada:${thread}`;
+  const base = { title: "Ada", body: "Needs you", tag, url: `/?bot=ada&thread=${thread}`, bot: "ada", thread };
+  for (const originHash of [undefined, "0123456789abcdef"]) {
+    const alert = apnsRequest({ ...base, kind: "waiting", iconData: "data:image/png;base64," + "A".repeat(1500) }, 1_000, originHash);
+    const resolved = apnsRequest({ ...base, kind: "resolved" }, 2_000, originHash);
+    assert.ok(Buffer.byteLength(alert.body) <= 4096, "alert fits");
+    assert.ok(Buffer.byteLength(resolved.body) <= 4096, "resolution fits");
+    const alertBody = JSON.parse(alert.body);
+    const resolvedBody = JSON.parse(resolved.body);
+    assert.equal(alertBody.tag, pushTopic(tag));
+    assert.equal(alert.headers["apns-collapse-id"], pushTopic(tag));
+    assert.equal(resolvedBody.tag, alertBody.tag, "the resolution names the notice it removes");
+    assert.ok(resolvedBody.tag.length <= 32);
+    assert.equal(resolvedBody.kind, "resolved");
+    assert.equal(resolvedBody.sentAt, 2_000);
+    assert.equal(resolvedBody.originHash, originHash);
+    assert.equal(alertBody.originHash, originHash);
+  }
+  // A thread id too long for any route: the resolution keeps only what the app needs.
+  const huge = "h".repeat(5_000);
+  const resolved = apnsRequest({ title: "Ada", body: "x", tag: `waiting:ada:${huge}`, url: "/", bot: "ada", thread: huge, kind: "resolved" }, 3_000, "0123456789abcdef");
+  assert.ok(Buffer.byteLength(resolved.body) <= 4096);
+  assert.deepEqual(JSON.parse(resolved.body), { aps: { "content-available": 1 }, tag: pushTopic(`waiting:ada:${huge}`), kind: "resolved", sentAt: 3_000, originHash: "0123456789abcdef" });
+});
+
+test("originHash rides on every alert and resolution, through compaction, and is left out when not given", () => {
+  const originHash = "0123456789abcdef";
+  const plain = JSON.parse(apnsRequest({ title: "Ada", body: "Done", tag: "ada", url: "/?bot=ada", bot: "ada" }, 0, originHash).body);
+  assert.equal(plain.originHash, originHash);
+  const resolved = JSON.parse(apnsRequest({ title: "Ada", body: "x", tag: "ada", url: "/", bot: "ada", kind: "resolved" }, 0, originHash).body);
+  assert.equal(resolved.originHash, originHash);
+  // Clipped text and compacted routing.
+  const compacted = apnsRequest({ title: "T".repeat(3000), body: "B".repeat(3000), tag: "ada", url: "/?q=" + "x".repeat(3900), bot: "ada", iconData: "data:image/png;base64," + "A".repeat(5000) }, 0, originHash);
+  assert.ok(Buffer.byteLength(compacted.body) <= 4096);
+  const compactedBody = JSON.parse(compacted.body);
+  // No url, so a tap rebuilds the Bot's route instead of opening "/".
+  assert.equal("url" in compactedBody, false);
+  assert.equal(compactedBody.bot, "ada");
+  assert.equal(compactedBody.originHash, originHash);
+  const compactedRoom = JSON.parse(apnsRequest({ title: "T".repeat(3000), body: "B".repeat(3000), tag: "r", url: "/?q=" + "x".repeat(3900), room: "standup", bot: "ada", thread: "t-1" }, 0, originHash).body);
+  assert.equal("url" in compactedRoom, false);
+  assert.equal(compactedRoom.room, "standup");
+  assert.equal("thread" in compactedRoom, false);
+  // The minimal fallback (routing that can't be compacted enough) keeps it too.
+  const minimal = apnsRequest({ title: "A", body: "B", tag: "a", url: "/", bot: "ada", speaker: "bambi", room: "r".repeat(4100) }, 0, originHash);
+  const minimalBody = JSON.parse(minimal.body);
+  assert.ok(Buffer.byteLength(minimal.body) <= 4096);
+  assert.equal(minimalBody.aps["mutable-content"], undefined, "this is the minimal fallback");
+  assert.equal(minimalBody.originHash, originHash);
+  // Older apps register without one, and a malformed value is never sent.
+  assert.equal("originHash" in JSON.parse(apnsRequest({ title: "A", body: "B", tag: "a", url: "/" }).body), false);
+  assert.equal("originHash" in JSON.parse(apnsRequest({ title: "A", body: "B", tag: "a", url: "/" }, 0, "../../etc").body), false);
+  assert.equal("originHash" in JSON.parse(apnsRequest({ title: "A", body: "B", tag: "a", url: "/", kind: "resolved" }).body), false);
 });
 
 test("the client picks the host by environment and sends Apple's headers", async (t) => {
@@ -389,6 +468,53 @@ test("without APNs configured, registration is refused and saved iPhones are kep
   assert.equal(calls, 1);
 });
 
+test("each iPhone's pushes carry the originHash it registered with; older apps get none", async (t) => {
+  const { apple, store, file } = await storeWithApple(t);
+  assert.deepEqual(await store.registerApns({ token: TOKEN_A, environment: "production", originHash: "0123456789abcdef" }), { ok: true, devices: 1 });
+  assert.deepEqual(await store.registerApns({ token: TOKEN_B, environment: "production" }), { ok: true, devices: 2 });
+  // A malformed value is dropped, as from an older app, rather than stored or sent.
+  assert.deepEqual(await store.registerApns({ token: TOKEN_C, environment: "production", originHash: "NOT-A-HASH" }), { ok: true, devices: 3 });
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  assert.deepEqual(saved.apns.map((device: { token: string; originHash?: string }) => [device.token, device.originHash]), [[TOKEN_A, "0123456789abcdef"], [TOKEN_B, undefined], [TOKEN_C, undefined]]);
+
+  // Kept across a restart.
+  const restarted = createPushStore({ file, sender: async () => {}, apns: { bundleId: BUNDLE, send: async () => ({ status: 200 }) } });
+  assert.equal(await restarted.apnsDevices(), 3);
+  assert.equal(JSON.parse(await readFile(file, "utf8")).apns[0].originHash, "0123456789abcdef");
+
+  const byToken = (path: string) => apple.seen.find((entry) => entry.headers[":path"] === path)!.body;
+  await store.send({ title: "Ada", body: "Done", tag: "waiting:ada:t", url: "/?bot=ada", bot: "ada", kind: "waiting" });
+  assert.equal(byToken(`/3/device/${TOKEN_A}`).originHash, "0123456789abcdef");
+  assert.equal("originHash" in byToken(`/3/device/${TOKEN_B}`), false);
+  assert.equal("originHash" in byToken(`/3/device/${TOKEN_C}`), false);
+  apple.seen.length = 0;
+  await store.send({ title: "Ada", body: "Answered", tag: "waiting:ada:t", url: "/?bot=ada", bot: "ada", kind: "resolved" });
+  assert.equal(byToken(`/3/device/${TOKEN_A}`).originHash, "0123456789abcdef");
+  assert.equal(byToken(`/3/device/${TOKEN_A}`).kind, "resolved");
+  assert.equal("originHash" in byToken(`/3/device/${TOKEN_B}`), false);
+  // Compacted under 4 KB, still bound to its gateway.
+  apple.seen.length = 0;
+  await store.send({ title: "T".repeat(3000), body: "B".repeat(3000), tag: "ada", url: "/?q=" + "x".repeat(3900), bot: "ada", iconData: "data:image/png;base64," + "A".repeat(5000) });
+  const compacted = byToken(`/3/device/${TOKEN_A}`);
+  assert.equal("url" in compacted, false);
+  assert.equal(compacted.bot, "ada");
+  assert.equal(compacted.originHash, "0123456789abcdef");
+});
+
+test("a room push masks a secret in speakerName on Web Push and APNs alike", async (t) => {
+  const { apple, store, webSent } = await storeWithApple(t, undefined, { maskText: (text) => text.replaceAll("sk-secret-123", "[redacted]") });
+  await store.subscribe({ endpoint: "https://push.example/sub/1", keys: { p256dh: "p256dh-value-1234567890", auth: "auth-value-1234" } });
+  await store.registerApns({ token: TOKEN_A, environment: "production" });
+  const result = await store.send({ title: "Room", body: "Hi", tag: "room:r1", url: "/?room=r1", room: "r1", speaker: "bambi", speakerName: "Bambi sk-secret-123" });
+  assert.equal(result.sent, 2);
+  assert.equal(webSent.length, 1);
+  assert.doesNotMatch(webSent[0]!, /sk-secret-123/u);
+  assert.equal(JSON.parse(webSent[0]!).speakerName, "Bambi [redacted]");
+  assert.equal(apple.seen.length, 1);
+  assert.equal(apple.seen[0]!.body.speakerName, "Bambi [redacted]");
+  assert.doesNotMatch(JSON.stringify(apple.seen[0]!.body), /sk-secret-123/u);
+});
+
 test("registration checks the token, environment and app, and keeps the device cap", async () => {
   const file = path.join(await tempDir(), "push.json");
   const store = createPushStore({ file, sender: async () => {}, apns: { bundleId: BUNDLE, send: async () => ({ status: 200 }) } });
@@ -432,7 +558,7 @@ test("the /api/push/apns routes register, report, test, track presence and unreg
   assert.deepEqual(await get("/api/push"), { publicKey: await store.publicKey(), devices: 0, apnsConfigured: true, apnsDevices: 0 });
   assert.equal((await post("/api/push/apns/register", { token: TOKEN_A, environment: "production" }, "text/plain")).status, 415);
   assert.equal((await post("/api/push/apns/register", { token: "nope", environment: "production" })).status, 400);
-  assert.deepEqual(await post("/api/push/apns/register", { token: TOKEN_A, environment: "sandbox", bundleId: BUNDLE }), { status: 200, body: { ok: true, devices: 1 } });
+  assert.deepEqual(await post("/api/push/apns/register", { token: TOKEN_A, environment: "sandbox", bundleId: BUNDLE, originHash: "fedcba9876543210" }), { status: 200, body: { ok: true, devices: 1 } });
   assert.equal((await get(`/api/push?apnsToken=${TOKEN_A.toUpperCase()}`)).apnsRegistered, true);
   assert.equal((await get(`/api/push?apnsToken=${TOKEN_B}`)).apnsRegistered, false);
   assert.equal((await get("/api/push")).apnsDevices, 1);
@@ -441,13 +567,35 @@ test("the /api/push/apns routes register, report, test, track presence and unreg
   const sent = await post("/api/push/apns/test", { token: TOKEN_A });
   assert.deepEqual(sent, { status: 200, body: { sent: 1, removed: 0, watching: 0 } });
   assert.equal(apple.seen.at(-1)!.host, "sandbox");
-  assert.equal(apple.seen.at(-1)!.body.tag, "test:notification");
+  assert.equal(apple.seen.at(-1)!.body.tag, pushTopic("test:notification"));
+  assert.equal(apple.seen.at(-1)!.body.originHash, "fedcba9876543210", "the route stores the origin the app sent");
 
   assert.deepEqual(await post("/api/push/apns/presence", { token: TOKEN_A, bot: "ada" }), { status: 200, body: { ok: true, watching: true } });
   assert.equal((await post("/api/push/apns/presence", { token: TOKEN_A, bot: "../etc" })).status, 400);
 
   assert.deepEqual(await post("/api/push/apns/unregister", { token: TOKEN_A }), { status: 200, body: { ok: true, devices: 0 } });
   assert.equal((await get(`/api/push?apnsToken=${TOKEN_A}`)).apnsRegistered, false);
+});
+
+test("apnsRegistered with apnsOriginHash needs the record to carry that address, so a legacy record registers again", async (t) => {
+  const { apple, store } = await storeWithApple(t);
+  const { post, get } = await routesServer(t, store);
+  const originHash = "fedcba9876543210";
+  // A record from before the app sent its address.
+  assert.equal((await post("/api/push/apns/register", { token: TOKEN_A, environment: "production" })).status, 200);
+  assert.equal((await get(`/api/push?apnsToken=${TOKEN_A}`)).apnsRegistered, true, "the token alone still matches");
+  assert.equal((await get(`/api/push?apnsToken=${TOKEN_A}&apnsOriginHash=${originHash}`)).apnsRegistered, false, "no address on the record");
+  // The app registers again with its address: the record gains it, still one device.
+  assert.deepEqual(await post("/api/push/apns/register", { token: TOKEN_A, environment: "production", originHash }), { status: 200, body: { ok: true, devices: 1 } });
+  assert.equal((await get(`/api/push?apnsToken=${TOKEN_A}&apnsOriginHash=${originHash}`)).apnsRegistered, true);
+  // Another address of the same gateway, or a malformed one, does not match.
+  assert.equal((await get(`/api/push?apnsToken=${TOKEN_A}&apnsOriginHash=0123456789abcdef`)).apnsRegistered, false);
+  assert.equal((await get(`/api/push?apnsToken=${TOKEN_A}&apnsOriginHash=..%2Fetc`)).apnsRegistered, false);
+  assert.equal(await store.hasApns(TOKEN_A, originHash), true);
+  assert.equal(await store.hasApns(TOKEN_A, "0123456789abcdef"), false);
+  // Pushes now carry the address the app registered from.
+  await store.send({ title: "A", body: "B", tag: "a", url: "/" });
+  assert.equal(apple.seen.at(-1)!.body.originHash, originHash);
 });
 
 test("a gateway without APNs answers 409 to registration, so the app offers the web app instead", async (t) => {
