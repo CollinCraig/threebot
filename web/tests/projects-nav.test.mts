@@ -225,6 +225,7 @@ test("on a narrow phone with an update notice, the toolbar wraps instead of sque
     assert.ok(toolbar().querySelector(".update-button"), "the update notice is in the toolbar");
     const updateBtn = toolbar().querySelector<HTMLElement>(".update-button")!;
     assert.equal(updateBtn.dataset.updateKind, "source");
+    assert.equal(updateBtn.dataset.updateStyle, undefined, "bordered update pills do not set data-update-style=solid");
     assert.ok(updateBtn.classList.contains("max-w-[200px]"), "mobile source update pill allows localized labels without premature truncation");
     assert.ok(updateBtn.classList.contains("min-w-0") && !updateBtn.classList.contains("shrink-0"), "mobile source update pill can shrink on 320px viewports when Projects is off");
     assert.ok(updateBtn.classList.contains("text-fg"), "source update pill uses text-fg for >= 4.5:1 contrast across all palettes");
