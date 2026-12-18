@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { test } from "node:test";
-import type { UsageRow } from "./bot-usage.mts";
+import { createUsageLedger, type UsageRow } from "./bot-usage.mts";
 import { createUsageDashboardRoutes, USAGE_SUMMARY_DENIED_TTL_MS } from "./routes/usage-dashboard.mts";
 import {
   buildUsageDashboard,
@@ -735,4 +738,29 @@ test("a usage summary refused for a missing permission is logged once and not as
   allow = true;
   assert.equal((await get()).accounts.available, true);
   assert.equal(summaryCalls, 5);
+});
+
+test("long dashboard windows include the first requested ledger day and exclude the day before", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "usage-dashboard-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ledger = createUsageLedger({ file: path.join(dir, "ledger.json"), now: () => NOW });
+  const routes = createUsageDashboardRoutes({
+    now: () => NOW,
+    getTimeZone: async () => "UTC",
+    readUsageRows: ledger.rows,
+    send: (res, status, body) => { Object.assign(res, { status, body }); },
+  });
+  const day = (back: number) => new Date(NOW - back * 86_400_000).toISOString().slice(0, 10);
+  await ledger.add(Array.from({ length: 91 }, (_, back) => ({
+    key: `thread:${back}`, day: day(back), bot: "scout", source: "you" as const,
+    model: "gpt-5", input: 1, output: 0, cached: 0, cacheWrite: 0,
+  })));
+  for (const days of [7, 30, 31, 60, 90]) {
+    const { req, res, url } = makeReq("GET", `/api/usage/dashboard?days=${days}`);
+    await routes.handle(req, res, url);
+    assert.equal(res.status, 200);
+    const { view } = res.body as UsageDashboardResponse;
+    assert.equal(view.days[0], day(days - 1));
+    assert.equal(view.totalTokens, days, `${days}-day window`);
+  }
 });

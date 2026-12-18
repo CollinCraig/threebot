@@ -59,14 +59,33 @@ test("snooze times fall back to the server's clock", () => {
   assert.match(render(), /"9am" in the server's local time/);
 });
 
-test("routines start fresh each run when T3 offers it, unless they need the conversation", () => {
-  assert.match(render(), /`schedule_task`: projectId p, threadId t \(runs post here\), `freshSession` true if offered unless a run needs the conversation so far/);
-  assert.match(render({ timezone: "Europe/Madrid" }), /timezone Europe\/Madrid\. Confirm what, when and where results go/);
+test("routines default to a dedicated background thread (bindToCurrentThread: false, freshSession: true) and drop non-existent threadId", () => {
+  const text = render();
+  const scheduleLine = text.split("\n").find((line) => line.includes("`schedule_task`")) ?? "";
+  assert.match(scheduleLine, /`schedule_task`: projectId p, `freshSession: true` if offered, `bindToCurrentThread: false` \(`true` only from main chat to post\/keep context; omit\/`false` `freshSession`\), title\. Interpret times in the server's local time; confirm what, when and where\./);
+  assert.doesNotMatch(scheduleLine, /threadId|timezone/u, "schedule_task takes bindToCurrentThread and schedule fields, not threadId or timezone");
+  assert.match(render({ timezone: "Europe/Madrid" }), /Interpret times in Europe\/Madrid; confirm what, when and where\./);
+  assert.match(renderAgentsMd({ bot: { name: "Roka", slug: "roka" }, settings: {}, botsRoot: "/bots" }), /`schedule_task`: projectId \(this project\), `freshSession: true` if offered, `bindToCurrentThread: false` \(`true` only from main chat to post\/keep context; omit\/`false` `freshSession`\)/);
+  const doc = guide("routines");
+  for (const phrase of [
+    "translates it into `schedule_task`'s `schedule` fields (fixed-time routines run on the scheduler's server clock — disclose if DST can shift the local hour)",
+    "checks `nextRunAt` before confirming",
+    "`bindToCurrentThread: false` and `freshSession: true` when offered",
+    "older T3 versions without `freshSession`",
+    "Set `bindToCurrentThread: true` — called from the Bot's main chat",
+    "Omit `freshSession` on creation, or set `freshSession: false` when updating an existing fresh-session task",
+    "first `bindToCurrentThread: false`, then `freshSession: true`",
+    "Memory → Tidy automatically",
+    "select **Link it to** `<Bot>`",
+    "turn on **Finished** in **Bot Details → Routines**",
+    "In the Bot's main chat, a `(pass)` reply remains visible in the transcript.",
+  ]) assert.ok(doc.includes(phrase), `routines guide covers: ${phrase}`);
+  assert.doesNotMatch(doc, /main thread ids \(runs post to its chat\)/u);
 });
 
 test("routines can end a quiet run with (pass) and keep one progress note between runs", () => {
   const text = render();
-  assert.match(text, /ends with `\(pass\)`, alone or after a short reason, and stays quiet; `- lint \(pass\)` is still a report/);
+  assert.match(text, /A background run with nothing to report ends with `\(pass\)`, alone or after a short reason, and stays quiet; `- lint \(pass\)` is still a report/);
   assert.match(text, /keeps one progress note: `routine_progress_read` first, `routine_progress_save` to replace it \(a position, never secrets\)/);
   // The note's location, id lookup and size cap live in the bundled routines guide.
   const doc = guide("routines");

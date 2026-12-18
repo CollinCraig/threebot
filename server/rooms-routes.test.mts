@@ -308,3 +308,34 @@ test("a room message carries its files, and an attachment-only message is allowe
   }
   await done();
 });
+
+test("start over preserves the room on an inconclusive read and repairs a confirmed missing thread", async (t) => {
+  const { routes, rooms, done } = await setup();
+  const original = rpc.call;
+  t.after(async () => { rpc.call = original; await done(); });
+  const created = await call(routes, request({ method: "POST", body: { name: "Retry", members: ["alpha", "beta"] } }), "/api/rooms");
+  const { id, members } = (created.res.body as any).room;
+  const before = await rooms.appendTurn(id, {
+    id: "turn", at: new Date().toISOString(), text: "Keep me", status: "done", mentions: [], replyTo: null, runs: [],
+  });
+  launched.length = 0;
+  const reset = () => call(routes, request({ method: "POST", body: {} }), `/api/rooms/${id}/reset`);
+  let failure = new Error("read timed out");
+  rpc.call = async (tag, payload) => {
+    if (tag === "orchestration.getThreadProjection" && payload.threadId === members[1].threadId) throw failure;
+    return original(tag, payload);
+  };
+  assert.equal((await reset()).res.status, 503);
+  assert.deepEqual(await rooms.get(id), before);
+  assert.equal(launched.length, 0);
+
+  failure = new Error("projection failed", {
+    cause: [{ _tag: "Fail", error: { cause: { name: "ProjectionStoreThreadNotFoundError" } } }],
+  });
+  assert.equal((await reset()).res.status, 200);
+  assert.equal(launched.length, 1);
+  const repaired = (await rooms.get(id))!;
+  assert.equal(repaired.members[0].threadId, members[0].threadId);
+  assert.equal(repaired.members[1].threadId, launched[0].threadId);
+  assert.deepEqual(repaired.turns, []);
+});

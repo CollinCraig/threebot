@@ -15,7 +15,7 @@ globalThis.MessageChannel = class extends MessageChannel {
   constructor() { super(); channels.push(this); }
 };
 const window = domWindow(new Window({ url: "http://room-composer.test", width: 390, height: 844 }));
-for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "localStorage", "requestAnimationFrame", "cancelAnimationFrame"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "localStorage", "requestAnimationFrame", "cancelAnimationFrame", "IntersectionObserver", "ResizeObserver", "MutationObserver", "location"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -34,6 +34,7 @@ const bundle = await buildOnce({
       export { createElement, act, StrictMode } from "react";
       export { createRoot } from "react-dom/client";
       export { RoomComposer } from ${JSON.stringify(roomView)};
+      export { Sidebar } from ${JSON.stringify(`${src}components/Sidebar.tsx`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};
       export { readRoomDraft } from ${JSON.stringify(`${src}lib/roomDrafts.ts`)};
@@ -127,6 +128,50 @@ const mount = async () => {
   const { RoomComposer } = await loaded;
   await runtime.act(async () => root.render(runtime.createElement(RoomComposer, props)));
 };
+
+test("a file dropped outside the room composer attaches to its draft", async () => {
+  await mount();
+  const drop = Object.assign(new window.Event("drop", { bubbles: true, cancelable: true }), {
+    dataTransfer: { types: ["Files"], files: [file()] },
+  });
+  await runtime.act(async () => { host.dispatchEvent(drop); });
+  assert.ok(drop.defaultPrevented);
+  assert.equal(pending().length, 1);
+  assert.equal(uploads.length, 1);
+});
+
+async function dropOnRoom() {
+  const { useApp, createElement: h, Sidebar } = runtime;
+  const room = { id: props.roomId, name: "Team", members, mode: "panel" };
+  useApp.setState({ rooms: { [room.id]: room }, settings: { sections: [] }, sidebarCompact: true });
+  await runtime.act(async () => root.render(h(Sidebar)));
+  const row = host.querySelector('[data-drop-room="room-1"]');
+  const drop = Object.assign(new window.Event("drop", { bubbles: true, cancelable: true }), {
+    dataTransfer: { types: ["Files"], files: [file()] },
+  });
+  await runtime.act(async () => { row.dispatchEvent(drop); });
+  assert.ok(drop.defaultPrevented);
+  assert.equal(useApp.getState().selectedRoom, room.id);
+  assert.equal(uploads.length, 0);
+}
+
+test("a Sidebar Room drop waits for its composer and focuses it once", async () => {
+  const { useApp, createElement: h, StrictMode, RoomComposer } = runtime;
+  await dropOnRoom();
+  await runtime.act(async () => root.render(h(StrictMode, null, h(RoomComposer, props))));
+  assert.equal(pending().length, 1);
+  assert.equal(uploads.length, 1);
+  assert.equal(document.activeElement, textarea());
+  useApp.setState({ page: null, selectedRoom: null, sidebarCompact: false });
+});
+
+test("leaving a loading Room cancels its drop before a later visit", async () => {
+  await dropOnRoom();
+  await runtime.act(async () => runtime.useApp.setState({ page: null, selectedRoom: null, sidebarCompact: false }));
+  await mount();
+  assert.equal(pending().length, 0);
+  assert.equal(uploads.length, 0);
+});
 
 test("a draft keeps a file whose upload was interrupted", async () => {
   localStorage.setItem("threebot.room.draft.room-1", JSON.stringify({

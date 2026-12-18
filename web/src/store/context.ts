@@ -128,6 +128,7 @@ export type State = {
   threadData: Record<string, ThreadData>;
   selected: string | null;
   selectedThreadId: string | null;
+  sidebarDrop?: { target: string; files: File[] };
   exchangeBotSlug: string | null;
   detailsOpen: boolean;
   sidebarCompact: boolean;
