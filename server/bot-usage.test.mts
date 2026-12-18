@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -174,6 +175,35 @@ test("the ledger file is written atomically, 0600, and reads back", async () => 
     assert.equal(rows.length, 1);
     assert.deepEqual([rows[0]!.bot, rows[0]!.input, rows[0]!.turns], ["scout", 10, 1]);
   } finally { await h.cleanup(); }
+});
+
+test("a transient ledger read failure is retried before merging new turns", async (t) => {
+  const h = await ledgerHarness();
+  t.after(h.cleanup);
+  await h.ledger.add([entry({ key: "old" })]);
+  await h.ledger.save();
+  const reopened = createUsageLedger({ file: h.file, now: () => NOW });
+  const failure = Object.assign(new Error("temporary read failure"), { code: "EIO" });
+  t.mock.method(fs, "readFile", async () => { throw failure; }, { times: 1 });
+  const incoming = entry({ key: "new" });
+  await assert.rejects(reopened.add([incoming]), { code: "EIO" });
+  await reopened.add([incoming]);
+  await reopened.save();
+  const saved = await createUsageLedger({ file: h.file, now: () => NOW }).load();
+  assert.deepEqual(saved.entries.map((item) => item.key), ["old", "new"]);
+});
+
+test("a failed backup leaves the damaged ledger in place for a retry", async (t) => {
+  const h = await ledgerHarness();
+  t.after(h.cleanup);
+  const backup = `${h.file}.broken`;
+  await mkdir(backup, { recursive: true });
+  await writeFile(h.file, "{not json");
+  await assert.rejects(h.ledger.add([entry({})]));
+  assert.equal(await readFile(h.file, "utf8"), "{not json");
+  await rm(backup, { recursive: true });
+  await h.ledger.add([entry({})]);
+  assert.equal(await readFile(backup, "utf8"), "{not json");
 });
 
 test("an unreadable ledger is kept aside, not overwritten", async () => {
