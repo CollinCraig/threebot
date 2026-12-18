@@ -29,6 +29,10 @@ function isActiveAction(action: ReviewedAction) {
   return canEditAction(action) || action.state === "sending" || action.state === "unknown";
 }
 
+function matchesIntent(intent: "send" | "decline", state: ReviewedAction["state"]) {
+  return intent === "decline" ? state === "declined" : state === "sent" || state === "external";
+}
+
 /** True iff a conversation message appeared after the tail of rows already present at settlement. */
 function hasMessageAfter(convoIds: readonly string[], seen: ReadonlySet<string>) {
   for (let i = convoIds.length - 1; i >= 0; i--) {
@@ -60,33 +64,38 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
   const api = useMemo(() => source ? reviewClient(source) : null, [source]);
   const ticket = useRef(0);
   const visibleIdsRef = useRef<readonly string[]>([]);
-  /** Locally initiated settling decisions (id -> still in-flight), so dropped POSTs still reconcile via refresh. */
-  const initiatedRef = useRef<Map<string, boolean>>(new Map());
+  /** Locally initiated settling decisions, so dropped POSTs reconcile only matching settled states via refresh. */
+  const initiatedRef = useRef<Map<string, { intent: "send" | "decline"; revision: number; seen: ReadonlySet<string> }>>(new Map());
+  /** Unanchored IDs dismissed or superseded during this visit; late POST responses must not resurrect them. */
+  const clearedRef = useRef<Set<string>>(new Set());
   const refresh = useCallback(async () => {
     if (!api || offline) return;
     const seq = ++ticket.current;
     try {
       const result = await api.list();
       if (ticket.current === seq && Array.isArray(result?.actions)) {
-        const reconciled: string[] = [];
+        const reconciled: Array<[string, ReadonlySet<string>]> = [];
+        const currentVisible = visibleIdsRef.current;
         for (const action of result.actions) {
-          const inFlight = initiatedRef.current.get(action.id);
-          if (inFlight === undefined) continue;
+          const entry = initiatedRef.current.get(action.id);
+          if (!entry) continue;
           if (action.itemId === null && !isActiveAction(action)) {
             initiatedRef.current.delete(action.id);
-            reconciled.push(action.id);
-          } else if (!inFlight && action.state !== "sending") {
+            if (matchesIntent(entry.intent, action.state) && !clearedRef.current.has(action.id)) {
+              if (hasMessageAfter(currentVisible, entry.seen)) clearedRef.current.add(action.id);
+              else reconciled.push([action.id, entry.seen]);
+            }
+          } else if (action.revision > entry.revision && action.state !== "sending") {
             initiatedRef.current.delete(action.id);
           }
         }
         if (reconciled.length) {
-          const snapshot = new Set(visibleIdsRef.current);
           setSettled(current => {
             let changed = false;
             const next = new Map(current);
-            for (const id of reconciled) {
-              if (!next.has(id)) {
-                next.set(id, snapshot);
+            for (const [id, seen] of reconciled) {
+              if (!next.has(id) && !clearedRef.current.has(id)) {
+                next.set(id, seen);
                 changed = true;
               }
             }
@@ -99,6 +108,7 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
   }, [api, offline]);
   useEffect(() => {
     initiatedRef.current.clear();
+    clearedRef.current.clear();
     setSettled(current => current.size ? new Map() : current);
   }, [source]);
   useEffect(() => {
@@ -120,6 +130,7 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
   }, [list]);
   const draft = editor?.draft;
   const dismiss = useCallback((id: string) => {
+    clearedRef.current.add(id);
     setSettled(current => {
       if (!current.has(id)) return current;
       const next = new Map(current);
@@ -129,12 +140,16 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
   }, []);
   const syncVisible = useCallback((ids: readonly string[]) => {
     visibleIdsRef.current = ids;
+    for (const [id, entry] of initiatedRef.current) {
+      if (hasMessageAfter(ids, entry.seen)) clearedRef.current.add(id);
+    }
     setSettled(current => {
       if (!current.size) return current;
       let changed = false;
       const next = new Map(current);
       for (const [id, seen] of current) {
         if (hasMessageAfter(ids, seen)) {
+          clearedRef.current.add(id);
           next.delete(id);
           changed = true;
         }
@@ -142,10 +157,18 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
       return changed ? next : current;
     });
   }, []);
-  const onDecide = useCallback((id: string, phase: "start" | "error" | "rejected") => {
-    if (phase === "start") initiatedRef.current.set(id, true);
-    else if (phase === "rejected") initiatedRef.current.delete(id);
-    else if (initiatedRef.current.has(id)) initiatedRef.current.set(id, false);
+  const onDecide = useCallback((id: string, phase: "send" | "decline" | "rejected", revision = 0) => {
+    if (phase === "rejected") {
+      initiatedRef.current.delete(id);
+      setSettled(current => {
+        if (!current.has(id)) return current;
+        const next = new Map(current);
+        next.delete(id);
+        return next;
+      });
+    } else {
+      initiatedRef.current.set(id, { intent: phase, revision, seen: new Set(visibleIdsRef.current) });
+    }
   }, []);
   const cards = useMemo(() => ({ rows, settled, open, dismiss, syncVisible }), [rows, settled, dismiss, syncVisible]);
   const launch = useCallback((itemId: string, text: string) => {
@@ -163,10 +186,15 @@ export function MessageReviews({ threadId, readOnly, children }: { threadId: str
         ticket.current++;
         // Needs you follows this decision even while the events channel is down.
         void loadPendingDrafts();
+        const initiated = initiatedRef.current.get(action.id);
         initiatedRef.current.delete(action.id);
-        if (action.itemId === null && !isActiveAction(action)) {
-          const snapshot = new Set(visibleIdsRef.current);
-          setSettled(current => current.has(action.id) ? current : new Map(current).set(action.id, snapshot));
+        if (action.itemId === null && !isActiveAction(action) && !clearedRef.current.has(action.id)) {
+          const seen = initiated?.seen ?? new Set(visibleIdsRef.current);
+          if (hasMessageAfter(visibleIdsRef.current, seen)) {
+            clearedRef.current.add(action.id);
+          } else {
+            setSettled(current => current.has(action.id) || clearedRef.current.has(action.id) ? current : new Map(current).set(action.id, seen));
+          }
         }
         setList(current => current && ({ ...current, actions: [...current.actions.filter(a => a.id !== action.id), action] }));
       }}
@@ -227,7 +255,9 @@ function CardList({ values, open, dismiss }: { values: ReviewedAction[]; open: (
         restoreFocusRef.current = true;
       } else {
         const chat = listRef.current.closest(".chat-view");
-        chat?.querySelector<HTMLElement>("textarea, [data-chat-entry]:last-of-type")?.focus({ preventScroll: true });
+        const fallback = chat?.querySelector<HTMLElement>("textarea")
+          ?? Array.from(chat?.querySelectorAll<HTMLElement>("[data-chat-entry]") ?? []).at(-1);
+        fallback?.focus({ preventScroll: true });
       }
     }
     dismiss?.(id);

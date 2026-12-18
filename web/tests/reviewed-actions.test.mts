@@ -54,7 +54,12 @@ const change = async (target: HTMLInputElement | HTMLTextAreaElement | HTMLSelec
   });
 };
 
-async function mount(initial: any[] = [], thread = "a", mode = "ok", initialVisible: any[] = [{ kind: "bot", id: "m" }], options: { dropPost?: (op: string, id?: string) => any[] | null; threadData?: Record<string, any> } = {}) {
+async function mount(initial: any[] = [], thread = "a", mode = "ok", initialVisible: any[] = [{ kind: "bot", id: "m" }], options: {
+  dropPost?: (op: string, id?: string) => any[] | null;
+  postResponse?: (op: string, id?: string) => Promise<Response> | null;
+  threadData?: Record<string, any>;
+  chatShell?: boolean;
+} = {}) {
   let rows = initial;
   let visible = initialVisible;
   const posts = [];
@@ -74,6 +79,8 @@ async function mount(initial: any[] = [], thread = "a", mode = "ok", initialVisi
     const id = match?.[1];
     const op = match?.[2] ?? "create";
     posts.push({ op, ...data });
+    const custom = options.postResponse?.(op, id);
+    if (custom) return await custom;
     const dropped = options.dropPost?.(op, id);
     if (dropped) {
       rows = dropped;
@@ -88,11 +95,21 @@ async function mount(initial: any[] = [], thread = "a", mode = "ok", initialVisi
     rows = previous ? rows.map(row => row.id === previous.id ? next : row) : [...rows, next];
     return Response.json(next);
   };
-  const render = () => act(async () => root.render(h(MessageReviews, { threadId:thread, readOnly:false },
-    h(ChatMessageActions, { itemId:"m", threadId:thread, text:"Send this", onReply:()=>{}, side:"bot" },
-      h("p", null, "Send this")),
-    h(ReviewCards, { itemId:"m" }), h(ReviewCards, { visible })
-  )));
+  const render = () => act(async () => root.render(options.chatShell
+    ? h("section", { className: "chat-view" },
+        h(MessageReviews, { threadId: thread, readOnly: false },
+          h("div", { className: "chat-messages" },
+            h("div", { className: "chat-entry", "data-chat-entry": "m", tabIndex: -1 },
+              h(ChatMessageActions, { itemId: "m", threadId: thread, text: "Send this", onReply: () => {}, side: "bot" },
+                h("p", null, "Send this")),
+              h(ReviewCards, { itemId: "m" })),
+            h("div", { className: "trailing-panel" }, "Panel"),
+            h(ReviewCards, { visible }))))
+    : h(MessageReviews, { threadId:thread, readOnly:false },
+        h(ChatMessageActions, { itemId:"m", threadId:thread, text:"Send this", onReply:()=>{}, side:"bot" },
+          h("p", null, "Send this")),
+        h(ReviewCards, { itemId:"m" }), h(ReviewCards, { visible })
+      )));
   await render();
   return { host, paths, posts,
     async replace(action) {
@@ -343,5 +360,91 @@ test("a dropped local Send POST reconciles via refresh with live HandoffState, w
     assert.match(ui.host.textContent, /Sent · Beta · Replied/);
     assert.ok(ui.host.querySelector('[data-handoff="replied"]'), "live HandoffState renders on reconciled local receipt");
     assert.doesNotMatch(ui.host.textContent, /Declined|a@example\.com/, "remote-only settlement stays hidden");
+  } finally { await ui.dispose(); }
+});
+
+test("a local Send racing with a remote Decline (409) never pins a Declined card", async () => {
+  const handoff = {
+    ...single(), id: "bot-race-409", itemId: null, state: "draft", sender: "threebot", updatedAt: "2026-03-01T10:00:00Z",
+    content: { kind: "bot", to: { slug: "beta", name: "Beta", threadId: "b", environmentId: "local" }, text: "Check" },
+  };
+  let resolvePost!: (res: Response) => void;
+  const ui = await mount([handoff], "a", "ok", [{ kind: "bot", id: "m" }], {
+    postResponse: (op, id) => op === "send" && id === handoff.id
+      ? new Promise(resolve => { resolvePost = resolve; })
+      : null,
+  });
+  try {
+    await click("Review draft");
+    const sendBtn = button("Send");
+    await act(async () => { sendBtn.click(); });
+    // Racing refresh observes remote Decline while local Send POST is still in flight.
+    await ui.replace([{ ...handoff, state: "declined", revision: 2 }]);
+    // Local Send POST comes back 409 Conflict.
+    await act(async () => { resolvePost(Response.json({ error: "This draft changed." }, { status: 409 })); });
+    const closeBtn = dialog()?.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+    if (closeBtn) await act(async () => closeBtn.click());
+    assert.doesNotMatch(ui.host.textContent, /Declined|Sent · Beta/);
+  } finally { await ui.dispose(); }
+});
+
+test("a dropped POST followed by a stale draft GET still reconciles when a later GET observes settlement", async () => {
+  const proposal = { ...single("email", "draft"), id: "bot-stale-get", itemId: null, updatedAt: "2026-03-01T10:00:00Z" };
+  const ui = await mount([proposal], "a", "ok", [{ kind: "bot", id: "m" }], {
+    // Drop the POST while leaving the immediately refreshed GET on stale "draft" (rev 1).
+    dropPost: (op, id) => op === "decline" && id === proposal.id ? [proposal] : null,
+  });
+  try {
+    await click("Review draft");
+    await click("Decline");
+    const closeBtn = dialog().querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+    await act(async () => closeBtn.click());
+    assert.match(ui.host.textContent, /Review draft/);
+    // Second GET returns the committed declined revision.
+    await ui.replace([{ ...proposal, state: "declined", revision: 2 }]);
+    assert.match(ui.host.textContent, /Declined · a@example\.com/);
+  } finally { await ui.dispose(); }
+});
+
+test("a late POST response arriving after a newer message already superseded the card does not resurrect it", async () => {
+  const handoff = {
+    ...single(), id: "bot-late-post", itemId: null, state: "draft", sender: "threebot", updatedAt: "2026-03-01T10:00:00Z",
+    content: { kind: "bot", to: { slug: "beta", name: "Beta", threadId: "b", environmentId: "local" }, text: "Check" },
+  };
+  const settledRow = { ...handoff, state: "sent", revision: 2, receiptId: handoff.id };
+  let resolvePost!: (res: Response) => void;
+  const ui = await mount([handoff], "a", "ok", [{ kind: "bot", id: "m" }], {
+    postResponse: (op, id) => op === "send" && id === handoff.id
+      ? new Promise(resolve => { resolvePost = resolve; })
+      : null,
+  });
+  try {
+    await click("Review draft");
+    const sendBtn = button("Send");
+    await act(async () => { sendBtn.click(); });
+    // Refresh reconciles the sent receipt early, then a newer conversation message supersedes it.
+    await ui.replace([settledRow]);
+    assert.match(ui.host.textContent, /Sent · Beta/);
+    await ui.setVisible([{ kind: "bot", id: "m" }, { kind: "user", id: "m2" }]);
+    assert.doesNotMatch(ui.host.textContent, /Sent · Beta/);
+    // Now the late POST response finally resolves: it must NOT resurrect the superseded card.
+    await act(async () => { resolvePost(Response.json(settledRow)); });
+    assert.doesNotMatch(ui.host.textContent, /Sent · Beta/);
+  } finally { await ui.dispose(); }
+});
+
+test("dismissing the sole tray card in a composer-less chat focuses the last chat entry even with trailing sibling divs", async () => {
+  const proposal = { ...single("email", "draft"), id: "bot-sole-dismiss", itemId: null };
+  const ui = await mount([proposal], "a", "ok", [{ kind: "bot", id: "m" }], { chatShell: true });
+  try {
+    await click("Review draft");
+    await click("Decline");
+    const dismiss = ui.host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss"]');
+    assert.ok(dismiss);
+    dismiss.focus();
+    await act(async () => dismiss.click());
+    assert.doesNotMatch(ui.host.textContent, /Declined/);
+    const lastEntry = ui.host.querySelector('[data-chat-entry="m"]');
+    assert.equal(document.activeElement, lastEntry, "focus falls back to the last [data-chat-entry] despite trailing sibling divs");
   } finally { await ui.dispose(); }
 });

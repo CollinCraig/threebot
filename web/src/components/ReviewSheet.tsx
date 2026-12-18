@@ -26,7 +26,7 @@ const kinds = ["bot", "email", "sms"] as const;
 export function ReviewSheet({ editor, latest, list, api, readOnly, record, open, refresh, onDecide }: {
   editor: ReviewEditor; latest?: ReviewedAction; list: DraftList; api: ReturnType<typeof reviewClient>;
   readOnly: boolean; record: (action: ReviewedAction) => void; open: (editor: ReviewEditor | null) => void; refresh: () => Promise<void>;
-  onDecide?: (id: string, phase: "start" | "error" | "rejected") => void;
+  onDecide?: (id: string, phase: "send" | "decline" | "rejected", revision?: number) => void;
 }) {
   const t = useT();
   const bots = useApp(s => s.bots);
@@ -67,7 +67,7 @@ export function ReviewSheet({ editor, latest, list, api, readOnly, record, open,
     setPending(true);
     showError("");
     const settling = !!draft && draft.itemId === null && (command === "send" || command === "decline");
-    if (settling) onDecide?.(draft.id, "start");
+    if (settling) onDecide?.(draft.id, command, draft.revision);
     try {
       const result = draft ? await api.decide(draft, command === "save" ? "edit" : command, command === "save" ? save! : undefined)
         : await api.create(editor.itemId, save!);
@@ -76,7 +76,7 @@ export function ReviewSheet({ editor, latest, list, api, readOnly, record, open,
       else open({ draft: result });
     } catch (reason) {
       const code = (reason as { status?: number }).status;
-      if (settling) onDecide?.(draft.id, code && code >= 400 && code < 500 ? "rejected" : "error");
+      if (settling && code && code >= 400 && code < 500) onDecide?.(draft.id, "rejected");
       showError(code === 409 ? t("draft.changed") : code === 429 ? t("draft.limit") : t("draft.refresh"));
     } finally {
       busy.current = false;
