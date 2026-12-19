@@ -1,5 +1,5 @@
 import type { IncomingMessage } from "node:http";
-import type { Vault, VaultInput } from "../vault.mts";
+import { cleanSourceToken, type Vault, type VaultInput } from "../vault.mts";
 import { listVaults, pullVault, type OnePasswordVault, type PullResult } from "../vault-1password.mts";
 import { createRouter, type SendFn } from "./router.mts";
 
@@ -31,9 +31,9 @@ export function createVaultRoutes({ vault, send, readBody, requireJson, onePassw
   // One pull at a time: a double-click must not spend the service account's read limit twice.
   let pulling = false;
 
-  /** The token to use: the one just pasted, else the saved one. Never echoed back. */
+  /** The token to use: the one just pasted, else the saved one, checked before it reaches the CLI. */
   async function tokenFor(body: VaultInput): Promise<string | null> {
-    const submitted = typeof body.token === "string" ? body.token.trim() : "";
+    const submitted = typeof body.token === "string" && body.token.trim() ? cleanSourceToken(body.token) : "";
     return submitted || (await vault.sourceToken());
   }
 
@@ -77,18 +77,15 @@ export function createVaultRoutes({ vault, send, readBody, requireJson, onePassw
     const vaultId = String(body.vaultId ?? saved?.vaultId ?? "").trim();
     if (!vaultId) return send(res, 400, { error: "Pick a 1Password vault first." }, NO_STORE);
     if (pulling) return send(res, 409, { error: "A pull from 1Password is already running. Wait for it to finish." }, NO_STORE);
-    // What was saved when the pull started, so a disconnect or a newer token during it wins.
-    const tokenBefore = await vault.sourceToken();
+    // Taken here, with no await between the check above and this line, so two requests can't both run.
     pulling = true;
     try {
+      // Read before the pull: a disconnect while it runs bumps this, and the pull then leaves the
+      // connection alone instead of writing the deleted token back.
+      const revision = vault.sourceRevision();
       const { items, ignored } = await onePassword.pull({ token, vaultId });
-      const counts = await vault.importItems(items, { replacePasswords: true });
-      // A disconnect or a token swapped in while this pull ran wins: the old token is not saved again.
       const vaultName = typeof body.vaultName === "string" && body.vaultName ? body.vaultName : saved?.vaultId === vaultId ? saved.vaultName ?? "" : "";
-      const tokenNow = await vault.sourceToken();
-      const source = tokenNow === token || tokenNow === tokenBefore
-        ? await vault.setSource({ token, vaultId, vaultName, lastPullAt: new Date().toISOString() })
-        : (await vault.sources()).onepassword;
+      const { counts, source } = await vault.commitPull({ items, token, revision, vaultId, vaultName, lastPullAt: new Date().toISOString() });
       console.log(`vault: pulled 1Password vault ${vaultId}: ${counts.added} added, ${counts.updated} updated, ${counts.skipped} unchanged, ${ignored} ignored`);
       return send(res, 200, { ...counts, ignored, source }, NO_STORE);
     } finally {

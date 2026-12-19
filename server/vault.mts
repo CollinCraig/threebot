@@ -24,9 +24,13 @@ const MAX_ITEMS = 10000;
 
 export type VaultItemType = "login" | "contact";
 /** A saved item as stored (decrypted). Records written by older versions may lack newer fields. */
+/** Which upstream item a login was pulled from. Kept for matching only: redact() strips it. */
+export interface VaultItemSource { provider: "1password"; vaultId: string; itemId: string }
+
 export interface VaultItem {
   id: string;
   type: VaultItemType;
+  source?: VaultItemSource;
   createdAt?: string;
   updatedAt?: string;
   title?: string;
@@ -224,6 +228,12 @@ function normalize(input: VaultInput, existing: VaultItem | null = null): VaultI
     else if (f === "kind") out.kind = CONTACT_KINDS.includes(input.kind) ? input.kind : "other";
     else out[f] = clean(input[f]).trim();
   }
+  if (type === "login" && input.source && typeof input.source === "object") {
+    const source = input.source as Partial<VaultItemSource>;
+    if (source.provider === "1password" && typeof source.vaultId === "string" && typeof source.itemId === "string" && source.vaultId.length <= 200 && source.itemId.length <= 200) {
+      out.source = { provider: "1password", vaultId: source.vaultId, itemId: source.itemId };
+    }
+  }
   for (const field of type === "login" ? ["website"] as const : ["email", "phone"] as const) normalizeRepeated(input, out, field);
   if (type === "login") {
     if (!out.website && !out.title) throw httpError(400, "A login needs a website or a title.");
@@ -239,7 +249,7 @@ function normalize(input: VaultInput, existing: VaultItem | null = null): VaultI
 /** What the app list and Bots may see: everything except the password. */
 export function redact(item: VaultItem): RedactedItem {
   if (item.type !== "login") return { ...item };
-  const { password, ...rest } = item;
+  const { password, source: _source, ...rest } = item;
   return { ...rest, domain: siteDomain(item.website), hasPassword: Boolean(password) };
 }
 
@@ -266,12 +276,18 @@ export function cleanVaultId(v: unknown): string {
   return s;
 }
 
-function cleanToken(v: unknown): string {
+/**
+ * A service-account token: no whitespace and no control characters. A NUL would make Node's execFile
+ * throw with a message that quotes the value, so it is refused here before anything runs.
+ */
+export function cleanSourceToken(v: unknown): string {
   const s = typeof v === "string" ? v.trim() : "";
   if (!s) throw httpError(400, "Paste a 1Password service-account token.");
-  if (s.length > 2000 || /\s/.test(s)) throw httpError(400, "That doesn't look like a service-account token. Copy it whole from 1Password and paste it again.");
+  if (s.length > 2000 || /[\s\u0000-\u001f\u007f]/.test(s)) throw httpError(400, "That doesn't look like a service-account token. Copy it whole from 1Password and paste it again.");
   return s;
 }
+
+const cleanToken = cleanSourceToken;
 
 function isoTimestamp(v: unknown): string | null {
   if (typeof v !== "string" || !v) return null;
@@ -300,12 +316,74 @@ function readSources(raw: unknown): VaultSourceState {
  */
 type Mutation<T> = { next: VaultItem[]; nextSources?: VaultSourceState; result: T };
 
+/**
+ * Which saved login an imported one updates: the upstream item it came from first, then site and
+ * username. A blank username on a shared host is how two API credentials look, so only a matching
+ * title joins those.
+ */
+function matchLogin(all: VaultItem[], item: VaultItem): number {
+  if (item.source) {
+    const bySource = all.findIndex((x) => x.type === "login" && x.source?.provider === item.source!.provider && x.source.vaultId === item.source!.vaultId && x.source.itemId === item.source!.itemId);
+    if (bySource !== -1) return bySource;
+  }
+  const domain = siteDomain(item.website);
+  const sameSite = (x: VaultItem) => x.type === "login" && (domain ? repeatedValues(x, "website").some((site) => siteDomain(site) === domain) : !siteDomain(x.website));
+  const username = item.username ?? "";
+  if (!username) return all.findIndex((x) => sameSite(x) && (x.username ?? "") === "" && x.title === item.title);
+  return all.findIndex((x) => sameSite(x) && (x.username ?? "") === username);
+}
+
+/** Adds imported items to `all` in place: a matching login is updated, an identical one is skipped. */
+function importInto(all: VaultItem[], list: unknown[], replacePasswords: boolean) {
+  let added = 0, updated = 0, skipped = 0;
+  for (const raw of list.slice(0, MAX_ITEMS)) {
+    let item: VaultItem;
+    try {
+      item = normalize({ ...(raw as VaultInput), type: (raw as { type?: unknown })?.type === "contact" ? "contact" : "login" });
+    } catch {
+      skipped++;
+      continue;
+    }
+    if (item.type === "login") {
+      const same = matchLogin(all, item);
+      if (same !== -1) {
+        const prev = all[same];
+        if (replacePasswords && prev.botCanRead === true) {
+          skipped++;
+          continue;
+        }
+        // A pull says nothing about a password it doesn't carry; a field it holds empty is a clear.
+        const password = replacePasswords ? ("password" in (raw as object) ? item.password ?? "" : prev.password ?? "") : item.password || prev.password || "";
+        const websitesChanged = "websites" in (raw as object) && JSON.stringify(repeatedValues(prev, "website")) !== JSON.stringify(item.websites);
+        const hintsChanged = Boolean(item.hints) && prev.hints !== item.hints;
+        if ((prev.password ?? "") === password && !hintsChanged && !websitesChanged) skipped++;
+        else {
+          all[same] = normalize({ password, hints: item.hints || prev.hints, ...(websitesChanged ? { websites: (raw as { websites?: unknown }).websites } : {}) }, prev);
+          updated++;
+        }
+        continue;
+      }
+    } else {
+      const same = all.some((x) => x.type === "contact" && CONTACT_FIELDS.every((f) => f === "title" || (f === "emails" || f === "phones" ? JSON.stringify(repeatedValues(x, f === "emails" ? "email" : "phone")) === JSON.stringify(repeatedValues(item, f === "emails" ? "email" : "phone")) : JSON.stringify(x[f] ?? "") === JSON.stringify(item[f] ?? ""))));
+      if (same) {
+        skipped++;
+        continue;
+      }
+    }
+    all.push(item);
+    added++;
+  }
+  return { added, updated, skipped };
+}
+
 export type Vault = ReturnType<typeof createVault>;
 export function createVault({ file, keyFile }: { file: string; keyFile: string }) {
   let key: Buffer | null = null;
   let items: VaultItem[] | null = null;
   // Sources load and clear with items: a node-synced vault.enc must apply without a restart.
   let sources: VaultSourceState = {};
+  // Bumped whenever the saved source changes, so a pull in flight knows a disconnect beat it home.
+  let sourceRevision = 0;
   let queue: Promise<unknown> = Promise.resolve();
 
   function summaryOf(state: VaultSourceState): SourceSummary | null {
@@ -347,6 +425,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     await writeAtomic(file, JSON.stringify(envelope) + "\n");
     // Published only after the file is written: a failed write leaves both as they were.
     items = next;
+    if (nextSources !== sources) sourceRevision++;
     sources = nextSources;
   }
 
@@ -430,49 +509,25 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
      */
     importItems(list: unknown, { replacePasswords = false }: { replacePasswords?: boolean } = {}) {
       if (!Array.isArray(list)) throw httpError(400, "items must be a list");
+      return mutate((all) => ({ next: all, result: importInto(all, list, replacePasswords) }));
+    },
+    /**
+     * A source pull: the items and the connection are committed in one write. `revision` is
+     * sourceRevision() read before the pull started, so a disconnect or a token change that happened
+     * while it ran is not undone by it — the items still land, the connection is left as it is.
+     */
+    commitPull({ items, token, revision, vaultId, vaultName, lastPullAt }: {
+      items: unknown[]; token: string; revision: number; vaultId: string; vaultName: string; lastPullAt: string;
+    }) {
       return mutate((all) => {
-        let added = 0, updated = 0, skipped = 0;
-        for (const raw of list.slice(0, MAX_ITEMS)) {
-          let item: VaultItem;
-          try {
-            item = normalize({ ...raw, type: raw?.type === "contact" ? "contact" : "login" });
-          } catch {
-            skipped++;
-            continue;
-          }
-          if (item.type === "login") {
-            const domain = siteDomain(item.website);
-            const same = all.findIndex((x) => x.type === "login" && (domain ? repeatedValues(x, "website").some(site => siteDomain(site) === domain) : !siteDomain(x.website)) && (x.username ?? "") === (item.username ?? "") && (domain || x.title === item.title));
-            if (same !== -1) {
-              const prev = all[same];
-              if (replacePasswords && prev.botCanRead === true) {
-                skipped++;
-                continue;
-              }
-              // A pull says nothing about a password it doesn't carry; a field it holds empty is a clear.
-              const password = replacePasswords ? ("password" in (raw ?? {}) ? item.password ?? "" : prev.password ?? "") : item.password || prev.password || "";
-              const websitesChanged = "websites" in (raw ?? {}) && JSON.stringify(repeatedValues(prev, "website")) !== JSON.stringify(item.websites);
-              const hintsChanged = Boolean(item.hints) && prev.hints !== item.hints;
-              if ((prev.password ?? "") === password && !hintsChanged && !websitesChanged) skipped++;
-              else {
-                all[same] = normalize({ password, hints: item.hints || prev.hints, ...(websitesChanged ? { websites: raw.websites } : {}) }, prev);
-                updated++;
-              }
-              continue;
-            }
-          } else {
-            const same = all.some((x) => x.type === "contact" && CONTACT_FIELDS.every((f) => f === "title" || (f === "emails" || f === "phones" ? JSON.stringify(repeatedValues(x, f === "emails" ? "email" : "phone")) === JSON.stringify(repeatedValues(item, f === "emails" ? "email" : "phone")) : JSON.stringify(x[f] ?? "") === JSON.stringify(item[f] ?? ""))));
-            if (same) {
-              skipped++;
-              continue;
-            }
-          }
-          all.push(item);
-          added++;
-        }
-        return { next: all, result: { added, updated, skipped } };
+        const counts = importInto(all, items, true);
+        if (revision !== sourceRevision) return { next: all, result: { counts, source: summary() } };
+        const nextSources: VaultSourceState = { onepassword: { token: cleanToken(token), vaultId: cleanVaultId(vaultId), vaultName: clean(vaultName, 200).trim(), lastPullAt: isoTimestamp(lastPullAt) } };
+        return { next: all, nextSources, result: { counts, source: summaryOf(nextSources) } };
       });
     },
+    /** Changes whenever the saved source does, so a pull can tell whether a disconnect happened. */
+    sourceRevision: () => sourceRevision,
     /** CSV with passwords: logins in Chrome's format, or contact info in the Bot format. */
     async exportCsv(type = "login") {
       const all = await load();
@@ -516,7 +571,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     },
     /** Drop cached vault items, sources & key so a synced vault.enc / .vault-key takes effect without restart. */
     reload() {
-      const run = queue.then(async () => { items = null; sources = {}; key = null; });
+      const run = queue.then(async () => { items = null; sources = {}; sourceRevision++; key = null; });
       queue = run.catch(() => {});
       return run;
     },

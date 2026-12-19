@@ -129,7 +129,7 @@ test("the vault picker and a pull use the pasted token, else the saved one", asy
     },
     pull: async ({ token, vaultId }) => {
       used.push({ token, vaultId });
-      return { items: [{ type: "login", title: "GitHub", websites: ["https://github.com"], username: "octo", password: "gh-secret", hints: "work", botCanRead: false }], ignored: 3 };
+      return { items: [{ type: "login", title: "GitHub", websites: ["https://github.com"], username: "octo", password: "gh-secret", hints: "work", botCanRead: false, source: { provider: "1password", vaultId: VAULT_ID, itemId: "item-github" } }], ignored: 3 };
     },
   };
   const call = harness(vault, client);
@@ -161,6 +161,53 @@ test("the vault picker and a pull use the pasted token, else the saved one", asy
   assert.equal(second.status, 200);
   assert.deepEqual(used.at(-1), { token: TOKEN, vaultId: VAULT_ID }, "the saved token and vault are reused");
   assert.equal((await vault.list()).length, 1, "a second pull updates instead of adding");
+});
+
+test("two pulls fired at the same moment: one runs, the other is refused", async (t) => {
+  const vault = await tempVault(t);
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const call = harness(vault, {
+    listVaults: async () => [],
+    pull: async () => {
+      await gate;
+      return { items: [], ignored: 0 };
+    },
+  });
+  // Same tick, no await between them: this is the hole a double-click opens.
+  const both = Promise.all([
+    call("POST", "/api/vault/1password/pull", { token: TOKEN, vaultId: VAULT_ID }),
+    call("POST", "/api/vault/1password/pull", { token: TOKEN, vaultId: VAULT_ID }),
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  release();
+  const results = await both;
+  assert.deepEqual(results.map((result) => result.status).sort(), [200, 409], "only one pull runs");
+});
+
+test("a disconnect queued while a pull is running is not undone by it", async (t) => {
+  const vault = await tempVault(t);
+  await vault.setSource({ token: TOKEN, vaultId: VAULT_ID, vaultName: "Work" });
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const call = harness(vault, {
+    listVaults: async () => [],
+    pull: async () => {
+      await gate;
+      return { items: [{ type: "login", title: "Pulled", websites: ["https://pulled.test"], username: "ada", password: "pw", hints: "", botCanRead: false, source: { provider: "1password", vaultId: VAULT_ID, itemId: "item-pulled" } }], ignored: 0 };
+    },
+  });
+  const pending = call("POST", "/api/vault/1password/pull", {});
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // Queued behind the pull's own write, not awaited first: this is the ordering that used to restore it.
+  const disconnect = call("DELETE", "/api/vault/sources/1password");
+  release();
+  const done = await pending;
+  assert.equal((await disconnect).status, 200);
+  assert.equal(done.status, 200);
+  assert.equal(done.body.added, 1, "the logins it read still land");
+  assert.equal(done.body.source, null);
+  assert.deepEqual(await vault.sources(), { onepassword: null }, "the deleted token is not written back");
 });
 
 test("a double-click cannot start two pulls at once", async (t) => {
@@ -226,7 +273,7 @@ test("a disconnect during a pull is not undone when that pull finishes", async (
     listVaults: async () => [],
     pull: async () => {
       await gate;
-      return { items: [{ type: "login", title: "Pulled", websites: ["https://pulled.test"], username: "ada", password: "pw", hints: "", botCanRead: false }], ignored: 0 };
+      return { items: [{ type: "login", title: "Pulled", websites: ["https://pulled.test"], username: "ada", password: "pw", hints: "", botCanRead: false, source: { provider: "1password", vaultId: VAULT_ID, itemId: "item-pulled" } }], ignored: 0 };
     },
   });
   const pending = call("POST", "/api/vault/1password/pull", {});

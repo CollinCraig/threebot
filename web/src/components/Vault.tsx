@@ -614,9 +614,13 @@ function OnePasswordDialog({ onClose }: { onClose: () => void }) {
     return () => { active = false; };
   }, []);
 
-  // A dialog that closed must not set state from a late answer.
-  const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  // A dialog that closed must not set state from a late answer. React's Strict Mode mounts, cleans
+  // up and mounts again, so the flag is set in the effect body rather than only in the initializer.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   // List vaults only previews what the token can read: Pull is what saves the connection.
   const list = async () => {
@@ -642,11 +646,14 @@ function OnePasswordDialog({ onClose }: { onClose: () => void }) {
     setError("");
     try {
       const counts = await vaultSourceApi.pull({ ...(token.trim() ? { token: token.trim() } : {}), vaultId, vaultName: chosen?.name ?? (source?.vaultId === vaultId ? source.vaultName : "") });
+      // The Vault itself is shared state: it reloads even if this dialog closed mid-pull.
+      const refreshed = await vaultApi.list().catch(() => null);
+      if (refreshed) useApp.setState({ vault: refreshed });
+      else toast("Pulled, but couldn't refresh Vault. Reopen Vault to reload it.");
       if (!mounted.current) return;
       setPulled(counts);
       setSource(counts.source);
       setToken("");
-      try { useApp.setState({ vault: await vaultApi.list() }); } catch { toast("Pulled, but couldn't refresh Vault. Reopen Vault to reload it."); }
     } catch (e: any) {
       if (mounted.current) setError(e.message);
     } finally {

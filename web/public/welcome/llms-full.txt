@@ -2568,7 +2568,7 @@ Names, emails, phone numbers and addresses in the Vault are there for Bots to ty
 
 #### Pulling logins from 1Password (optional)
 
-Off until you connect an account, and it makes no network call until you press **Pull**. **Settings › Vault › New item › Pull from 1Password…** reads one vault through 1Password's own `op` command-line tool ([install it first](https://developer.1password.com/docs/cli/get-started/)) using a service-account token you paste in. Threebot then stores the logins in this Vault, like any other login.
+Off until you connect an account, and it makes no network call until you press **List vaults** or **Pull**. **Settings › Vault › New item › Pull from 1Password…** reads one vault through 1Password's own `op` command-line tool ([install it first](https://developer.1password.com/docs/cli/get-started/)) using a service-account token you paste in. Threebot then stores the logins in this Vault, like any other login.
 
 It is a read, not a live connection: nothing is written back to 1Password, no Bot ever contacts 1Password, and filling a password still comes from `vault.enc`. Service accounts can't read Personal, Private or Employee vaults, so connect a vault made for this.
 

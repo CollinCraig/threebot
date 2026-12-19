@@ -184,7 +184,9 @@ test("a pull maps 1Password items to Vault logins and counts what it left alone"
   assert.deepEqual(result.items.map((item) => item.title), ["GitHub", "Acme", "Acme API key", "Leaky"]);
 
   const [github, acme, apiKey, leaky] = result.items;
-  assert.deepEqual(github, { type: "login", title: "GitHub", websites: ["https://github.com"], username: "octo@example.com", password: "gh-website-secret", hints: "Use for work", botCanRead: false });
+  const { source, ...githubFields } = github;
+  assert.deepEqual(githubFields, { type: "login", title: "GitHub", websites: ["https://github.com"], username: "octo@example.com", password: "gh-website-secret", hints: "Use for work", botCanRead: false });
+  assert.deepEqual(source, { provider: "1password", vaultId: VAULT_ID, itemId: "item-github" }, "each login carries the item it came from");
   assert.deepEqual(acme.websites, ["https://acme.test", "https://app.acme.test", "https://admin.acme.test"], "the primary URL comes first and the rest keep their order");
   assert.deepEqual(apiKey.websites, ["https://api.acme.test"], "an API credential's host field is its site");
   assert.equal(apiKey.password, "api-token-secret", "an API credential's secret is its concealed credential field");
@@ -344,6 +346,18 @@ test("mapItem reads a real API credential, keeps a password verbatim and drops c
   assert.equal(credential.botCanRead, false);
 
   const padded = mapItem({ title: "P", urls: [{ href: "https://p.test" }], fields: [{ purpose: "PASSWORD", type: "CONCEALED", value: "  spaced  " }] })!;
+  assert.equal(padded.websites.length, 1);
+
+  // A custom field on a Login is information, not a place a Bot may fill the password.
+  const custom = mapItem({ title: "C", category: "LOGIN", urls: [{ href: "https://login.test", primary: true }], fields: [
+    { id: "extra", label: "server", type: "STRING", value: "https://elsewhere.test" },
+    { purpose: "PASSWORD", type: "CONCEALED", value: "pw" },
+  ] }, "LOGIN")!;
+  assert.deepEqual(custom.websites, ["https://login.test"], "an informational field never becomes a fill origin");
+
+  // An API credential with no urls[] of its own keeps its host field.
+  const credentialHost = mapItem({ title: "H", fields: [{ id: "hostname", label: "hostname", type: "STRING", value: "https://api.test" }, { id: "credential", type: "CONCEALED", value: "tok" }] }, "API_CREDENTIAL")!;
+  assert.deepEqual(credentialHost.websites, ["https://api.test"]);
   assert.equal(padded.password, "  spaced  ", "a password keeps its own edges");
 
   const empty = mapItem({ title: "E", urls: [{ href: "https://e.test" }], fields: [{ purpose: "PASSWORD", type: "CONCEALED", value: "" }] })!;
@@ -379,12 +393,43 @@ test("a pull never overwrites a login a Bot may read", async (t) => {
   assert.equal(after!.botCanRead, true);
 });
 
+test("a token with a control character is refused before the CLI is started", async (t) => {
+  const shim = await fakeOp(t);
+  for (const token of ["ops_WITHNUL\u0000TOKEN", "ops_WITH\nNEWLINE", "ops_WITH\u007fDEL"]) {
+    await assert.rejects(() => listVaults({ token, env: shim.env() }), (error: unknown) => {
+      assert.equal(statusOf(error), 400);
+      assert.ok(!messageOf(error).includes("ops_"), "the message never quotes what was pasted");
+      return true;
+    });
+  }
+  assert.deepEqual(await shim.calls(), [], "no process is started for a token that can't be one");
+});
+
 test("a pull stops at its own deadline instead of one call at a time", async (t) => {
   const shim = await fakeOp(t);
   await assert.rejects(() => pullVault({ token: TOKEN, vaultId: VAULT_ID, env: shim.env("slow"), timeoutMs: 5000, deadlineMs: 300 }), (error: unknown) => {
     assert.equal(statusOf(error), 504);
     return true;
   });
+});
+
+test("two items on one host with no username stay two logins across pulls", async (t) => {
+  const vault = await tempVault(t);
+  const staging = { type: "login" as const, title: "Acme staging key", websites: ["https://api.acme.test"], username: "", password: "staging-secret", hints: "", botCanRead: false as const, source: { provider: "1password" as const, vaultId: VAULT_ID, itemId: "item-staging" } };
+  const production = { ...staging, title: "Acme production key", password: "production-secret", source: { provider: "1password" as const, vaultId: VAULT_ID, itemId: "item-production" } };
+  assert.deepEqual(await vault.importItems([staging, production], { replacePasswords: true }), { added: 2, updated: 0, skipped: 0 });
+  const logins = (await vault.list()).filter((login) => login.type === "login");
+  assert.equal(logins.length, 2, "the second credential did not collapse into the first");
+  assert.deepEqual(logins.map((login) => login.title).sort(), ["Acme production key", "Acme staging key"]);
+  const secrets = await Promise.all(logins.map(async (login) => (await vault.get(login.id, { reveal: true }))!.password));
+  assert.deepEqual(secrets.sort(), ["production-secret", "staging-secret"], "each keeps its own secret");
+
+  // A re-pull matches on the item it came from, not on the shared host.
+  assert.deepEqual(await vault.importItems([{ ...staging, password: "staging-rotated" }, production], { replacePasswords: true }), { added: 0, updated: 1, skipped: 1 });
+  const rotated = (await vault.list()).find((login) => login.title === "Acme staging key")!;
+  assert.equal((await vault.get(rotated.id, { reveal: true }))!.password, "staging-rotated");
+  assert.equal((await vault.list()).find((login) => login.title === "Acme production key")!.hasPassword, true);
+  assert.ok(!JSON.stringify(await vault.list()).includes("1password"), "the upstream id is never part of what the app sees");
 });
 
 test("the service-account token never reaches the app, a Bot, a CSV export or the vault file", async (t) => {

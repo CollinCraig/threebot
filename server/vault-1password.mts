@@ -4,7 +4,7 @@
 // never process.env, never a returned message or a log line. Every call is bounded (timeout and
 // maxBuffer) and started with an argument array, never a shell.
 import { execFile, type ExecFileException } from "node:child_process";
-import { statSync } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import path from "node:path";
 
 /** Where to get the CLI when `op` isn't installed. */
@@ -22,7 +22,11 @@ const MAX_PULL_ITEMS = 500;
 const IMPORTED_CATEGORIES = new Set(["LOGIN", "PASSWORD", "API_CREDENTIAL"]);
 
 export interface OnePasswordVault { id: string; name: string }
-export interface PulledLogin { type: "login"; title: string; websites: string[]; username: string; password?: string; hints: string; botCanRead: false }
+export interface PulledLogin {
+  type: "login"; title: string; websites: string[]; username: string; password?: string; hints: string; botCanRead: false;
+  /** The item this came from, so a re-pull updates it and two items on one host stay apart. */
+  source: { provider: "1password"; vaultId: string; itemId: string };
+}
 /** What a pull read: the logins to import, and how many items it left alone. */
 export interface PullResult { items: PulledLogin[]; ignored: number }
 
@@ -63,7 +67,9 @@ export function findOp(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Pl
     for (const name of names) {
       const file = path.join(dir, name);
       try {
-        if (statSync(file).isFile()) return file;
+        if (!statSync(file).isFile()) continue;
+        if (platform !== "win32") accessSync(file, constants.X_OK);
+        return file;
       } catch {
         // A folder this process can't read is the same as a missing one.
       }
@@ -72,13 +78,27 @@ export function findOp(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Pl
   return null;
 }
 
+/** The command processor, by an absolute path: a bare "cmd.exe" would be found through PATH. */
+export function cmdShell(env: NodeJS.ProcessEnv = process.env): string {
+  const comspec = envValue(env, "ComSpec");
+  if (comspec && path.isAbsolute(comspec)) return comspec;
+  const systemRoot = envValue(env, "SystemRoot") || envValue(env, "windir");
+  const found = systemRoot ? path.join(systemRoot, "System32", "cmd.exe") : "";
+  try {
+    if (found && statSync(found).isFile()) return found;
+  } catch {
+    // Fall through to the name; cmd.exe is the one thing Windows always has on PATH.
+  }
+  return "cmd.exe";
+}
+
 /** Windows starts .cmd/.bat shims only through cmd.exe; the arguments stay a quoted array, never a shell string. */
 export function opCommand(bin: string, args: string[], platform: NodeJS.Platform = process.platform): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
   if (platform === "win32" && /\.(?:cmd|bat)$/i.test(bin)) {
     const quote = (value: string) => `"${value.replace(/"/g, '""')}"`;
     // cmd.exe strips the outer pair it sees when the line starts with a quote, so the line carries one.
     return {
-      command: process.env.ComSpec || "cmd.exe",
+      command: cmdShell(),
       args: ["/d", "/s", "/c", `"${[bin, ...args].map(quote).join(" ")}"`],
       windowsVerbatimArguments: true,
     };
@@ -130,12 +150,24 @@ export function childEnv(env: NodeJS.ProcessEnv, token: string): NodeJS.ProcessE
   return out;
 }
 
+/**
+ * A token that can be an environment value: no whitespace and no control characters. Checked here as
+ * well as where it is stored, because this is the last place before it reaches a child process.
+ */
+function assertToken(token: string): void {
+  if (!token || token.length > 2000 || /[\s\u0000-\u001f\u007f]/.test(token)) {
+    throw httpError(400, "That doesn't look like a service-account token. Copy it whole from 1Password and paste it again.");
+  }
+}
+
 async function runOp(args: string[], { token, env = process.env, platform = process.platform, timeoutMs = OP_TIMEOUT_MS }: OpOptions): Promise<string> {
+  assertToken(token);
   const bin = findOp(env, platform);
   if (!bin) throw notInstalled();
   const child = opCommand(bin, args, platform);
   return await new Promise<string>((resolve, reject) => {
-    execFile(
+    try {
+      execFile(
       child.command,
       child.args,
       {
@@ -147,11 +179,16 @@ async function runOp(args: string[], { token, env = process.env, platform = proc
         encoding: "utf8",
         ...(child.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       },
-      (error, stdout, stderr) => {
-        if (error) reject(opFailure(error, String(stderr ?? "")));
-        else resolve(String(stdout ?? ""));
-      },
-    );
+        (error, stdout, stderr) => {
+          if (error) reject(opFailure(error, String(stderr ?? "")));
+          else resolve(String(stdout ?? ""));
+        },
+      );
+    } catch {
+      // execFile can throw synchronously (a NUL in an argument, for instance) with a message that
+      // quotes its own arguments; ours says nothing about them.
+      reject(httpError(502, "Couldn't start 1Password CLI on this machine. Check that it runs, then try again."));
+    }
   });
 }
 
@@ -225,12 +262,18 @@ function fieldUrls(fields: OpField[]): string[] {
     .filter(Boolean);
 }
 
-/** The item's URLs, primary first, without duplicates. */
-function websitesOf(item: OpItem, fields: OpField[]): string[] {
+/**
+ * The item's URLs, primary first, without duplicates.
+ *
+ * A `vault_fill_password` trusts every site in `websites[]`, so only a Login's own urls[] count.
+ * An API credential keeps its host in a field instead, and only when it carries no urls[].
+ */
+function websitesOf(item: OpItem, fields: OpField[], category: string): string[] {
   const urls = Array.isArray(item.urls) ? item.urls : [];
   const ordered = [...urls.filter((url) => url?.primary === true), ...urls.filter((url) => url?.primary !== true)];
-  const values = [...ordered.map((url) => safeUrl(url?.href)), ...fieldUrls(fields)];
-  return [...new Set(values.filter(Boolean))];
+  const fromUrls = ordered.map((url) => safeUrl(url?.href)).filter(Boolean);
+  const values = fromUrls.length ? fromUrls : category === "API_CREDENTIAL" ? fieldUrls(fields) : [];
+  return [...new Set(values)];
 }
 
 /**
@@ -241,9 +284,9 @@ function websitesOf(item: OpItem, fields: OpField[]): string[] {
  * there but empty — so a password cleared in 1Password clears here, and an item that never had one
  * clears nothing. The value is handed over exactly as stored: a password's own edges are its own.
  */
-export function mapItem(item: OpItem): PulledLogin | null {
+export function mapItem(item: OpItem, category = ""): PulledLogin | null {
   const fields = Array.isArray(item.fields) ? item.fields : [];
-  const websites = websitesOf(item, fields);
+  const websites = websitesOf(item, fields, category);
   const title = text(item.title);
   if (!websites.length && !title) return null;
   // API credentials hold their secret in a field called "credential", with no purpose set.
@@ -256,6 +299,7 @@ export function mapItem(item: OpItem): PulledLogin | null {
     ...(password === null ? {} : { password }),
     hints: findField(fields, ["NOTES"], ["notesPlain", "notes"]) ?? "",
     botCanRead: false,
+    source: { provider: "1password", vaultId: "", itemId: "" },
   };
 }
 
@@ -280,8 +324,8 @@ export async function pullVault({ vaultId, deadlineMs = PULL_DEADLINE_MS, ...opt
   let ignored = listed.length - wanted.length;
   for (const row of wanted) {
     const item = parseJson(await run(["item", "get", row.id, "--vault", vaultId, "--format=json"]), "an item");
-    const login = item && typeof item === "object" ? mapItem(item as OpItem) : null;
-    if (login) items.push(login);
+    const login = item && typeof item === "object" ? mapItem(item as OpItem, text(row.category).toUpperCase()) : null;
+    if (login) items.push({ ...login, source: { provider: "1password", vaultId, itemId: row.id } });
     else ignored++;
   }
   return { items, ignored };
