@@ -16,7 +16,7 @@ const MAX_SCALE = 6;
 const DOUBLE_TAP_SCALE = 2.5;
 
 async function signedUrl(resource: LibraryResource, scopeThreadId: string | null) {
-  if (resource._tag === "workspace-file") workspaceClient(resource.threadId);
+  if (resource._tag !== "attachment") workspaceClient(resource.threadId);
   const url = await workspaceAssetUrl(resource, scopeThreadId);
   if (!url.startsWith("/t3/")) throw new Error("Invalid asset response");
   return url;

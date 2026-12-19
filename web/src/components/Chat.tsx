@@ -1,6 +1,6 @@
 import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
-import { defaultUrlTransform, type ExtraProps } from "react-markdown";
+import { defaultUrlTransform, type ExtraProps, type UrlTransform } from "react-markdown";
 import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Copy, Download, Globe, Monitor, Ellipsis, Share2, Sparkles } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
@@ -15,7 +15,7 @@ import { DevServerPill } from "./DevServers";
 import { ComputerReturnButton } from "./ComputerDock";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
 import { MessageReviews, ReviewCards } from "./MessageReviews";
-import { workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
+import { keepsLocalImageSrc, workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
 import { fileGlyphKind, fileTypeLabel, messageFileLinks, soloFileLinkParagraph, soloMarkdownLink, aboutFilePrompt } from "../lib/fileCards";
 import { FileCard as DocumentCard } from "./FileCard";
 import { MessageFileStack } from "./MessageFileStack";
@@ -978,9 +978,11 @@ const MessageContent = memo(function MessageContent({ text, isAnimating = false 
   // Bot polling replaces objects even when names have not changed. Markdown
   // parsing depends on those names, not on labels, run status or timestamps.
   const referencesKey = JSON.stringify(Object.values(bots).map((b) => ({ slug: b.slug, name: b.name })));
-  const urlTransform = useCallback(
-    (url: string) =>
-      parseThreadLink(url) || url.startsWith("bot:") || (workspace && workspaceLinkPath(url, workspace.workspaceRoot, workspace.fromPath))
+  // A workspace path stays as written for a link or a picture; a host path elsewhere only for a picture
+  // (`keepsLocalImageSrc`), never for a link.
+  const urlTransform = useCallback<UrlTransform>(
+    (url, key, node) =>
+      parseThreadLink(url) || url.startsWith("bot:") || (workspace && workspaceLinkPath(url, workspace.workspaceRoot, workspace.fromPath)) || keepsLocalImageSrc(url, key, node?.tagName)
         ? url
         : defaultUrlTransform(url),
     [workspace],

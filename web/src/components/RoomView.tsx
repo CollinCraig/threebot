@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import type { UrlTransform } from "react-markdown";
 import { ArrowUp, ChevronLeft, ChevronRight, RefreshCw, Square, Users, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { BotLink } from "./BotMention";
@@ -6,7 +7,10 @@ import { ApprovalCard, DateSep, MessageTime, QuestionCard, SecretCard } from "./
 import { RequestCard } from "./T3Cards";
 import { startsDay, useLocalCalendar } from "../lib/messageTime";
 import { MentionMenu } from "./MentionMenu";
-import { RichMarkdown } from "./RichMarkdown";
+import { DEFAULT_URL_TRANSFORM, RichMarkdown } from "./RichMarkdown";
+import { WorkspaceFileContext, WorkspaceMessageImage } from "./WorkspaceResource";
+import { MessageImages } from "./ImageViewer";
+import { localImagePath, workspaceLinkPath } from "../lib/workspaceLinks";
 import { RoomMembers } from "./RoomMembers";
 import { IconButton, Pill, Spinner } from "./ui";
 import { ChatAttachmentList, PendingAttachments } from "./ChatAttachments";
@@ -29,6 +33,27 @@ import { useT, type TranslateFn } from "../i18n";
 import "../mobile-chat.css";
 
 type Reply = RoomLine;
+
+const ROOM_REPLY_COMPONENTS = { a: BotLink, img: WorkspaceMessageImage };
+// A room reply opens no files: its links stay as they were. The context is there for its pictures.
+const openNoFile = () => {};
+
+/**
+ * One member's reply: its pictures load from that member's room thread, as they do in its own chat,
+ * whether a workspace file or (by absolute path) a picture elsewhere on its machine.
+ */
+export function RoomReplyMarkdown({ member, bots, children }: { member: MemberView; bots: { slug: string; name: string }[]; children: string }) {
+  const workspaceRoot = useApp((s) => (s.bots[member.slug] ?? Object.values(s.historicalBots).find((bot) => bot.slug === member.slug))?.workspaceRoot ?? "");
+  const workspace = useMemo(() => (member.threadId ? { workspaceRoot, threadId: member.threadId, openFile: openNoFile } : null), [workspaceRoot, member.threadId]);
+  // Only an image's source is kept as written: a link to a file stays plain, as before.
+  const urlTransform = useCallback<UrlTransform>((url, key, node) =>
+    key === "src" && node?.tagName === "img" && (localImagePath(url) || (workspace && workspaceLinkPath(url, workspace.workspaceRoot))) ? url : DEFAULT_URL_TRANSFORM(url, key, node), [workspace]);
+  return <WorkspaceFileContext value={workspace}>
+    <MessageImages>
+      <RichMarkdown bots={bots} components={ROOM_REPLY_COMPONENTS} urlTransform={urlTransform}>{children}</RichMarkdown>
+    </MessageImages>
+  </WorkspaceFileContext>;
+}
 type EventRow = { kind: "event"; id: string; at: string; text: string; tone?: "danger" };
 type TimelineRow =
   | { kind: "user"; id: string; at: string; turn: RoomTurn }
@@ -366,7 +391,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
                   <span className="text-[11px] text-faint"><MessageTime at={row.reply.at} />{row.reply.late ? t("rooms.lateSuffix") : ""}</span>
                 </div>
                 <div data-message-body="markdown" className="md bubble fade-up w-fit rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words">
-                  <RichMarkdown bots={botNames} components={{ a: BotLink }}>{row.reply.text}</RichMarkdown>
+                  <RoomReplyMarkdown member={row.reply.member} bots={botNames}>{row.reply.text}</RoomReplyMarkdown>
                 </div>
               </div>
             </div>

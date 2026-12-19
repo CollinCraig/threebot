@@ -48,6 +48,55 @@ export function workspaceLinkPath(href: string, workspaceRoot: string, fromPath?
   return parts?.length ? parts.join("/") : null;
 }
 
+/**
+ * The host file a Markdown image names by absolute path: `/…`, `C:\…`, `C:/…` or a local `file:///…`
+ * URL, as T3 Code draws it. Pictures only, and only for an image's `src`: never a link's `href`, so a
+ * message can't turn a host path into something to click.
+ *
+ * Markdown percent-encodes what it can't put in a URL (a space, a backslash), so the path is decoded
+ * once; a fragment is dropped. A query, a `file://` URL for another host, a `~` path, a control
+ * character, a double encoding or a name that isn't a picture are refused. T3 checks the file again
+ * before it signs a URL for it.
+ */
+export function localImagePath(src: string): string | null {
+  if (typeof src !== "string" || /[\x00-\x1f\x7f]/.test(src)) return null;
+  let source = src;
+  if (/^file:/i.test(source)) {
+    let url: URL;
+    try { url = new URL(source); } catch { return null; }
+    if (url.protocol !== "file:" || url.hostname || url.port || url.username || url.password || url.search) return null;
+    source = url.pathname;
+    // `file:///C:/x.png`: the drive follows the URL's leading slash.
+    if (/^\/[a-z]:/i.test(source)) source = source.slice(1);
+  } else {
+    source = source.split("#", 1)[0];
+    if (source.includes("?")) return null;
+  }
+  try { source = decodeURIComponent(source); } catch { return null; }
+  if (/[\x00-\x1f\x7f?#]/.test(source) || /%[\da-f]{2}/i.test(source)) return null;
+  let path: string | null = null;
+  const drive = /^([a-z]):[\\/]/i.exec(source);
+  if (drive) {
+    // Windows: either separator. A colon past the drive names an alternate data stream, not a file.
+    const rest = source.slice(3);
+    if (rest.includes(":") || /^[\\/]/.test(rest)) return null;
+    const parts = normalizePath(rest.replaceAll("\\", "/"));
+    path = parts?.length ? `${drive[1].toUpperCase()}:\\${parts.join("\\")}` : null;
+  } else if (source.startsWith("/") && !source.startsWith("//") && !source.includes("\\")) {
+    const parts = normalizePath(source);
+    path = parts?.length ? `/${parts.join("/")}` : null;
+  }
+  return path && workspaceFileKind(path) === "image" ? path : null;
+}
+
+/**
+ * Whether react-markdown's `urlTransform` should keep `url` as written: only an image's `src` naming a
+ * host picture. `key` and `tagName` are the attribute and element react-markdown passes in.
+ */
+export function keepsLocalImageSrc(url: string, key: string, tagName: string | undefined): boolean {
+  return key === "src" && tagName === "img" && localImagePath(url) !== null;
+}
+
 export function workspaceFileKind(path: string): "image" | "video" | "audio" | "html" | "pdf" | "sheet" | "doc" | "text" | "file" {
   if (/\.(png|jpe?g|gif|webp|svg|avif|bmp|ico|heic|tiff?)$/i.test(path)) return "image";
   if (/\.(mp4|webm|mov|m4v|ogv)$/i.test(path)) return "video";
@@ -61,4 +110,6 @@ export function workspaceFileKind(path: string): "image" | "video" | "audio" | "
 }
 
 export type WorkspaceResource = { _tag: "workspace-file"; threadId: string; path: string };
-export type LibraryResource = WorkspaceResource | { _tag: "attachment"; attachmentId: string; disposition?: "inline" | "attachment" };
+/** A picture on the host outside the workspace, by absolute path (see `localImagePath`). */
+export type MediaFileResource = { _tag: "media-file"; threadId: string; path: string };
+export type LibraryResource = WorkspaceResource | MediaFileResource | { _tag: "attachment"; attachmentId: string; disposition?: "inline" | "attachment" };
