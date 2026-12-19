@@ -150,7 +150,7 @@ extension AppDelegate {
             webView.stopLoading()
             for doc in documentWindows { doc.close() }
             for popup in Array(popupViews.values) { disposePopup(popup) }
-            notificationRequests.removeAll()
+            cancelAvatarLoads(notificationTracker.removeAll())
             if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
         }
         remote = server
