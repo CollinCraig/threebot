@@ -4,6 +4,7 @@ import { tagTask } from "./remoteTasks";
 import { validFailureCount } from "./routineAlerts";
 import { useApp } from "../store";
 import type { Bot, ModelSelection, ProjectShell, ScheduledTask, ThreadShell } from "./types";
+import type { GateTestResult } from "../../../shared/routine-advanced.mts";
 export { isRoutineRunning, reportedRoutineRunStatus, type ScheduledRunStatusFields } from "../../../shared/routine-status.mts";
 
 export type WorkspaceStrategy = { type: "root"; branch?: string } | { type: "existing_worktree"; worktreePath: string; branch?: string } | { type: "worktree"; baseRef: string; branch?: string; startFromOrigin?: boolean };
@@ -370,6 +371,38 @@ export async function clearRoutineProgress(slug: string, routineId: string, expe
     if (r.code === "running" || r.code === "remote" || r.code === "ambiguous") return { ok: false, code: r.code };
   }
   throw new Error(typeof r.error === "string" ? r.error : "Couldn't clear the progress note.");
+}
+
+/**
+ * Runs a draft gate script once on this machine for one of its routines (the editor's Test gate button).
+ * Refusals (another machine, a routine this gateway can't see, a test already running) come back as
+ * errors with the gateway's own message.
+ */
+export async function testRoutineGate(slug: string, routineId: string, script: string, signal?: AbortSignal): Promise<GateTestResult> {
+  const response = await fetch(`/api/bots/${encodeURIComponent(slug)}/routines/${encodeURIComponent(routineId)}/test-gate`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ script }),
+    cache: "no-store",
+    signal,
+  });
+  const r = record(await response.json().catch(() => ({})));
+  if (!response.ok) throw new Error(typeof r.error === "string" ? r.error : response.status === 404 ? "This gateway can't test gate scripts yet." : "Couldn't test the gate script.");
+  const exitCode = r.exitCode === null || (typeof r.exitCode === "number" && Number.isInteger(r.exitCode)) ? r.exitCode : undefined;
+  if (exitCode === undefined || typeof r.timedOut !== "boolean" || typeof r.wouldRun !== "boolean" || typeof r.durationMs !== "number" || typeof r.stdout !== "string" || typeof r.stderr !== "string") {
+    throw new Error("Invalid gate test result");
+  }
+  return {
+    exitCode,
+    signal: typeof r.signal === "string" ? r.signal : null,
+    timedOut: r.timedOut,
+    durationMs: Math.max(0, Math.round(r.durationMs)),
+    stdout: r.stdout,
+    stderr: r.stderr,
+    truncated: r.truncated === true,
+    wouldRun: r.wouldRun,
+    ...(typeof r.error === "string" && r.error ? { error: r.error } : {}),
+  };
 }
 
 export async function webhookDeliveries(id: string) {

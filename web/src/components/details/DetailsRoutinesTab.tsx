@@ -8,7 +8,7 @@ import type { Bot, ModelSelection, ScheduledTask } from "../../lib/types";
 import { pushDeviceStatus, type PushDeviceStatus } from "../../lib/push";
 import "../routines.css";
 import { anyAlert, effectiveAlerts, isLocalRoutineTask, observedFailureStreak, REPEATED_FAILURE_THRESHOLD, routineOwner, routinePlace } from "../../lib/routineAlerts";
-import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isLocalBot, isRoutineRunning, localDateTime, moveRoutineToChat, forgetRoutineChain, loadRoutineChains, readRoutineProgress, removeRoutine, reportedRoutineRunStatus, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
+import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isLocalBot, isRoutineRunning, localDateTime, moveRoutineToChat, forgetRoutineChain, loadRoutineChains, readRoutineProgress, removeRoutine, reportedRoutineRunStatus, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, testRoutineGate, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
 import { shellWithCard } from "../../lib/t3Cards";
 import { threadKey } from "../../lib/t3";
 import { useScopedModelLabelData } from "../../lib/useModelPickerData";
@@ -779,6 +779,10 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
               isWebhook={isWebhook}
               gateSupported={gateSupported}
               fallbacksSupported={nativeFallbacks || gatewayFallbacks}
+              // Only this machine's gateway can run a script, and only for its own Bots' routines (an
+              // ambiguous one is nobody's yet, so the gateway would refuse it).
+              testGate={local && !ambiguous && isLocalBot(bot, machines) ? (script, signal) => testRoutineGate(bot.slug, task.id, script, signal) : null}
+              testKey={identity}
             />
             {editorFooter()}
           </div>

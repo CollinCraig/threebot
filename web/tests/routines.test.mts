@@ -1215,6 +1215,144 @@ test('gate script capability and learned refusals are scoped per owning environm
  }
 });
 
+test('a Markdown-wrapped gate script gets a calm warning and saves exactly as typed',async()=>{
+ useApp.setState({runtimeFeatures:{...useApp.getState().runtimeFeatures,scheduledTaskGateScripts:true}});
+ transport=async(_tag,payload)=>({task:{...original,...payload}});
+ await mount(original);
+ await click(document.querySelector('[aria-label="Edit advanced options"]'));
+ const fenced='```sh\ntest -n "$(git status --porcelain)"\n```';
+ await typeInto(field('Gate script'),fenced);
+ assert.equal(document.querySelector('[data-gate-wrapping]')?.getAttribute('data-gate-wrapping'),'fence');
+ assert.match(host.textContent,/looks like a Markdown code block/);
+ assert.equal(field('Gate script')!.value,fenced,'the field is never rewritten');
+ await typeInto(field('Gate script'),'`exit 0`');
+ assert.equal(document.querySelector('[data-gate-wrapping]')?.getAttribute('data-gate-wrapping'),'inline');
+ await typeInto(field('Gate script'),'echo `date` > .bot/last-run');
+ assert.equal(document.querySelector('[data-gate-wrapping]'),null,'command substitution inside a command is fine');
+ await typeInto(field('Gate script'),fenced);
+ await click(button('Save'));
+ assert.equal(upserts().length,1,'a warning never blocks saving');
+ assert.equal(upserts()[0].payload.gateScript,fenced,'saved as typed, backticks included');
+});
+
+test('Test gate runs the draft on this machine, shows each verdict, and clears when the script changes',async()=>{
+ useApp.setState({runtimeFeatures:{...useApp.getState().runtimeFeatures,scheduledTaskGateScripts:true}});
+ const posts:{url:string;body:unknown}[]=[];
+ let reply:()=>Response|Promise<Response>=()=>new Response('{}',{status:404});
+ globalThis.fetch=async(url,init)=>{
+  const path=String(url);
+  if(path.endsWith('/test-gate')&&init?.method==='POST'){posts.push({url:path,body:JSON.parse(String(init.body))});return reply();}
+  return new Response('{}',{status:404});
+ };
+ const result=(patch:Record<string,unknown>)=>new Response(JSON.stringify({exitCode:0,signal:null,timedOut:false,durationMs:42,stdout:'',stderr:'',truncated:false,wouldRun:true,...patch}),{status:200,headers:{'content-type':'application/json'}});
+ await mount(original);
+ await click(document.querySelector('[aria-label="Edit advanced options"]'));
+ assert.equal(button('Test gate'),undefined,'nothing to test until there is a script');
+ await typeInto(field('Gate script'),'  exit 0  ');
+
+ // Exit 0, held open first to show the running state.
+ let release=()=>{};
+ const held=new Promise<void>(resolve=>{release=resolve;});
+ reply=async()=>{await held;return result({});};
+ await click(button('Test gate'));
+ const testing=button('Testing...');
+ assert.ok(testing,'the button says it is running');
+ assert.equal(testing!.disabled,true,'and cannot be pressed again');
+ await act(async()=>{release();await held;await new Promise(resolve=>setTimeout(resolve,0));});
+ assert.deepEqual(posts.at(-1),{url:`/api/bots/lab/routines/${original.id}/test-gate`,body:{script:'exit 0'}});
+ assert.match(host.textContent,/Exit 0 · would run the Bot/);
+ assert.match(host.textContent,/42 ms/);
+ assert.equal(document.querySelector('[data-gate-test] details'),null,'no output block when nothing was printed');
+
+ // A non-zero exit, with capped output.
+ reply=()=>result({exitCode:1,wouldRun:false,durationMs:1500,stdout:'no changes',stderr:'warn',truncated:true});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/Exit 1 · would skip \(0 tokens\)/);
+ assert.match(host.textContent,/1\.5 s/);
+ assert.equal(document.querySelector('[data-stream="stdout"]')?.textContent,'no changes');
+ assert.equal(document.querySelector('[data-stream="stderr"]')?.textContent,'warn');
+ assert.match(document.querySelector('[data-gate-test] summary')?.textContent??'',/first 8 KB of each stream/);
+ assert.equal(document.querySelector('[data-gate-test] [role="status"] details'),null,'live region covers verdict/error only, not script output');
+ assert.equal(document.querySelector('[data-stream="stdout"]')?.previousElementSibling?.textContent,'stdout','each stream is labeled');
+ assert.equal(document.querySelector('[data-stream="stderr"]')?.previousElementSibling?.textContent,'stderr');
+
+ // Editing the script drops the stale result, and testing saves nothing.
+ await typeInto(field('Gate script'),'exit 1');
+ assert.doesNotMatch(host.textContent,/would skip|would run/);
+ assert.equal(upserts().length,0,'a test never saves the routine');
+
+ reply=()=>result({exitCode:null,signal:'SIGKILL',timedOut:true,wouldRun:false,durationMs:30000});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/Test stopped after 30s\. Scheduled gates have 60s\./);
+
+ reply=()=>result({exitCode:null,wouldRun:false,durationMs:3,error:'spawn /bin/sh ENOENT'});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/Could not start/);
+ assert.match(host.textContent,/spawn \/bin\/sh ENOENT/);
+
+ reply=()=>new Response(JSON.stringify({code:'busy',error:'A gate test is already running. Try again when it finishes.'}),{status:429,headers:{'content-type':'application/json'}});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/A gate test is already running/);
+ assert.equal(button('Test gate')!.disabled,false,'ready to try again');
+
+ // Another routine starts clean.
+ reply=()=>result({});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/Exit 0 · would run the Bot/);
+ // The open editor stays open on the next routine, but the result belonged to the last one.
+ await mount({...original,id:'routine-2'});
+ assert.ok(field('Gate script'));
+ assert.doesNotMatch(host.textContent,/would run the Bot/);
+ globalThis.fetch=async()=>new Response('{}',{status:404});
+});
+
+test('Test gate is not offered for an ambiguous routine in a shared project',async()=>{
+ useApp.setState({runtimeFeatures:{...useApp.getState().runtimeFeatures,scheduledTaskGateScripts:true}});
+ const other={...bot,slug:'other',name:'Other',mainThreadId:'other-thread'};
+ const task={...original,id:'routine-shared',threadId:'shared-thread',threadMode:'continue',gateScript:'exit 0'};
+ useApp.setState({bots:{lab:bot,other},routineAlerts:{},threads:{'shared-thread':own('shared-thread')}});
+ try{
+  await mount(task);
+  assert.match(host.textContent,/Bot association unavailable/);
+  const edit=document.querySelector('[aria-label="Edit advanced options"]');
+  if(edit)await click(edit);
+  assert.equal(button('Test gate'),undefined,'the gateway would refuse it, so it is not offered');
+  assert.equal(document.querySelector('[data-gate-test]'),null);
+ }finally{
+  useApp.setState({bots:{lab:bot}});
+ }
+});
+
+test('Test gate is not offered for a routine on another machine',async()=>{
+ const baseMachine={status:'online' as const,lastSeenAt:null,t3Version:'0.1.16',threebotVersion:'0.1.46',laptop:false,paired:true,lastError:null};
+ const localMachine={...baseMachine,environmentId:'env-local',label:'Local',local:true,route:'local' as const,scheduledTaskGateScripts:true};
+ const remoteNew={...baseMachine,environmentId:'env-remote-new',label:'New Remote',local:false,route:'direct' as const,scheduledTaskGateScripts:true};
+ useApp.setState({machines:[localMachine,remoteNew],runtimeFeatures:{...useApp.getState().runtimeFeatures,scheduledTaskGateScripts:true}});
+ resetT3Features({routineGateScript:'supported'});
+ try{
+  await mount({...original,environmentId:'env-remote-new',gateScript:'exit 0'});
+  await click(document.querySelector('[aria-label="Edit advanced options"]'));
+  assert.ok(field('Gate script'),'the gate script is still editable there');
+  assert.equal(button('Test gate'),undefined,'but only its own machine can run it');
+  assert.equal(document.querySelector('[data-gate-test]'),null);
+
+  // This machine's routine of a Bot hosted on another machine is not offered either.
+  const savedBot=useApp.getState().bots.lab;
+  const remoteBot={...bot,activeEnvironmentId:'env-remote-new'};
+  useApp.setState({bots:{lab:remoteBot}});
+  useApp.setState({tasks:[structuredClone({...original,gateScript:'exit 0'})]});
+  await render(h(LiveRoutine,{bot:remoteBot,task:{...original,gateScript:'exit 0'}}));
+  const edit=document.querySelector('[aria-label="Edit advanced options"]');
+  if(edit)await click(edit);
+  assert.ok(field('Gate script'));
+  assert.equal(button('Test gate'),undefined);
+  useApp.setState({bots:{lab:savedBot}});
+ }finally{
+  useApp.setState({machines:null});
+  resetT3Features({});
+ }
+});
+
 test("a routine on another machine reads that machine's projection and opens the scoped thread", async () => {
   const task = { ...original, id: "shared-id", threadId: "same", threadMode: "continue", environmentId: "env-remote" };
   const key = r.routineThreadKey(task);

@@ -86,6 +86,7 @@ import { createPushRoutes } from "./routes/push.mts";
 import { createReadAloudRoutes } from "./routes/read-aloud.mts";
 import { createGatewayRooms } from "./routes/rooms.mts";
 import { createRoutineProgressRoutes } from "./routes/routine-progress.mts";
+import { createRoutineGateTestRoutes } from "./routes/routine-gate-test.mts";
 import { createRoutineHandoffRoutes } from "./routes/routine-handoffs.mts";
 import { createRoutineHandoffStore } from "./routine-handoffs.mts";
 import type { HttpError } from "./routes/router.mts";
@@ -726,19 +727,30 @@ const externalMemoryRoutes = createExternalMemoryRoutes({
 const routineFallbackRoutes = createRoutineFallbackRoutes({ store: routineFallbacks, readBody });
 const modelFailoverRoutes = createModelFailoverRoutes({ store: failoverStore });
 const routineAlertRoutes = createRoutineAlertRoutes({ store: routinePrefs, botExists: async (slug) => (await botWorkspace.getBot(slug)) !== null, readBody });
+/** This machine's T3 routines, fresh, with the fields the progress and gate test routes check. */
+const localRoutineTasks = async () => (await botEnvs.usageRoutines("local", { fresh: true, timeoutMs: 5_000 }))
+  .filter((task): task is typeof task & { id: string } => typeof task?.id === "string")
+  .map(({ id, projectId, threadId, lastRunStatus, lastRunQueued, lastRunInProgress, workspaceStrategy }) => ({
+    id,
+    projectId,
+    threadId,
+    lastRunStatus,
+    ...(typeof lastRunQueued === "boolean" ? { lastRunQueued } : {}),
+    ...(typeof lastRunInProgress === "boolean" ? { lastRunInProgress } : {}),
+    ...(workspaceStrategy && typeof workspaceStrategy === "object" && !Array.isArray(workspaceStrategy)
+      ? { workspaceStrategy: workspaceStrategy as { type?: string; worktreePath?: string | null } }
+      : {}),
+  }));
 const routineProgressRoutes = createRoutineProgressRoutes({
   getBot: botWorkspace.getBot, listBots: botWorkspace.listBots, records: () => routinePrefs.all(),
-  listTasks: async () => (await botEnvs.usageRoutines("local", { fresh: true, timeoutMs: 5_000 }))
-    .filter((task): task is typeof task & { id: string } => typeof task?.id === "string")
-    .map(({ id, projectId, threadId, lastRunStatus, lastRunQueued, lastRunInProgress }) => ({
-      id,
-      projectId,
-      threadId,
-      lastRunStatus,
-      ...(typeof lastRunQueued === "boolean" ? { lastRunQueued } : {}),
-      ...(typeof lastRunInProgress === "boolean" ? { lastRunInProgress } : {}),
-    })),
-  localEnvironmentId, readBody,
+  listTasks: localRoutineTasks, localEnvironmentId, readBody,
+});
+const routineGateTestRoutes = createRoutineGateTestRoutes({
+  getBot: botWorkspace.getBot, listBots: botWorkspace.listBots, records: () => routinePrefs.all(),
+  listTasks: localRoutineTasks, localEnvironmentId, readBody, requireJson, maskText: secretMasker.maskText,
+  maskOverlapBytes: () => Math.max(1024, secretMasker.maxSecretLength),
+  // Shell threads carry worktreePath: a bound routine's gate runs in its thread's worktree.
+  listThreads: () => botEnvs.shellThreads(false, "local", { fresh: true, timeoutMs: 5_000 }),
 });
 const routineHandoffRoutes = createRoutineHandoffRoutes({
   store: routineHandoffs, listBots: botWorkspace.listBots, instanceOf: botWorkspace.openTasksInstanceId,
@@ -903,7 +915,7 @@ const authenticatedHandlers = [
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
   readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
   settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle, externalMemoryRoutes.handle,
-  routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, routineHandoffRoutes.handle, openTasksRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
+  routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, routineGateTestRoutes.handle, routineHandoffRoutes.handle, openTasksRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
   catalogRoutes.handle, themeRoutes.handle, docsRoutes.handle, oauthProxyRoutes.handle,
   memoryGuardRoutes.handle, fileSnapshotRoutes.handle, botSkillsRoutes.handle, botRoutes.handle,
 ];
