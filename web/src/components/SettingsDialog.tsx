@@ -14,7 +14,7 @@ import { Group } from "./SettingsParts";
 import { SkillsView } from "./SkillsView";
 import { UsagePanel } from "./UsagePanel";
 import { useUsageLowestRemaining } from "./useUsagePeak";
-import { percentLeftText } from "../lib/usageLabels";
+import { lowestUsageDetailTitle, percentLeftText } from "../lib/usageLabels";
 import { VaultPane } from "./Vault";
 import { ProviderUsageLimits } from "./ProviderUsageLimits";
 import { Modal, Spinner } from "./ui";
@@ -257,11 +257,9 @@ function SettingsHome({ s, onPane: pane, query, onQuery, ...list }: PaneListStat
   const usageDetail = !lowest ? undefined : lowest.description.stale
     ? t("settings.usage.limitsNeedRefresh")
     : percentLeftText(lowest.description, t);
-  const usageTitle = lowest ? t("settings.usage.lowestDetail", {
-    account: lowest.providerName,
-    window: lowest.window.label,
-    value: percentLeftText(lowest.description, t),
-  }) : undefined;
+  const usageTitle = lowest
+    ? lowestUsageDetailTitle(lowest, t, "settings.usage.lowestDetail")
+    : undefined;
   const update = useUpdateNotice();
   const summary: Record<string, { description?: string; detail?: string; detailTitle?: string }> = {
     general: { detail: `${LOCALE_LIST.find((item) => item.code === locale)?.nativeName ?? locale} · ${timezone}` },

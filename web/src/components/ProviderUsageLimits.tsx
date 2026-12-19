@@ -31,7 +31,16 @@ const quotaWarn = (description: QuotaWindowDescription): boolean =>
   !description.stale && (description.level === "low" || description.exhausted);
 
 const quotaFillColor = (description: QuotaWindowDescription): string =>
-  quotaWarn(description) ? "var(--usage-warn)" : description.stale ? "var(--fg-muted)" : "var(--accent)";
+  description.stale
+    ? "var(--fg-faint)"
+    : description.exhausted
+      ? "var(--danger)"
+      : description.level === "low"
+        ? "var(--usage-warn)"
+        : "var(--accent)";
+
+const quotaStatusColor = (description: QuotaWindowDescription): string =>
+  description.exhausted ? "var(--danger)" : "var(--usage-warn)";
 
 export type ProviderUsageLimitsProps = {
   /** Pre-normalized providers from `UsageDashboardResponse`. When supplied, performs zero network fetches. */
@@ -219,7 +228,7 @@ export function ProviderUsageLimits({
                       <span className="usage-line-stats" data-usage-summary="true" data-usage-level={description.level} data-usage-stale={description.stale ? "true" : "false"}>
                         <span>{description.stale ? quotaVisibleText(description, t) : percentLeftText(description, t)}</span>
                         {status && (
-                          <span data-usage-warning="true" className="font-medium" style={{ color: "var(--usage-warn)" }}>
+                          <span data-usage-warning="true" className="font-medium" style={{ color: quotaStatusColor(description) }}>
                             {status}
                           </span>
                         )}
@@ -302,7 +311,7 @@ export function ProviderUsageLimits({
           <span className="usage-line-stats" data-usage-summary="true" data-usage-level={description.level} data-usage-stale={description.stale ? "true" : "false"}>
             <span>{description.stale ? quotaVisibleText(description, t) : percentLeftText(description, t)}</span>
             {status && (
-              <span data-usage-warning="true" data-usage-level={description.level} className="font-medium" style={{ color: "var(--usage-warn)" }}>
+              <span data-usage-warning="true" data-usage-level={description.level} className="font-medium" style={{ color: quotaStatusColor(description) }}>
                 {status}
               </span>
             )}

@@ -9,15 +9,7 @@ import { ActivityAvatar } from "./ActivityAvatar";
 import { Avatar } from "./Avatar";
 import { Menu, Modal, Pill, RoundButton, type MenuItem } from "./ui";
 import { useUsageLowestRemaining } from "./useUsagePeak";
-import { percentLeftText, type PercentLeftKeys } from "../lib/usageLabels";
-
-const NAV_PERCENT_LEFT_KEYS: PercentLeftKeys = {
-  percent: "nav.usagePercentLeft",
-  subOne: "nav.usageSubOneLeft",
-  low: "settings.usage.low",
-  staleValue: "settings.usage.lastReported",
-  awaiting: "settings.usage.awaitingRefresh",
-};
+import { lowestUsageDetailTitle, percentLeftText, type PercentLeftKeys } from "../lib/usageLabels";
 import { openUpdates, useUpdateNotice } from "./updates";
 import { optionalView } from "./optionalView";
 import { SidebarReminders } from "./SidebarReminders";
@@ -36,6 +28,14 @@ import { prefetchIntent } from "../lib/prefetchIntent";
 import { useGlobalShortcutsActive } from "../lib/shortcuts";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT, type TranslateFn } from "../i18n";
+
+const NAV_PERCENT_LEFT_KEYS: PercentLeftKeys = {
+  percent: "nav.usagePercentLeft",
+  subOne: "nav.usageSubOneLeft",
+  low: "settings.usage.low",
+  staleValue: "settings.usage.lastReported",
+  awaiting: "settings.usage.awaitingRefresh",
+};
 
 function preview(bot: Bot, status: BotStatus, t: TranslateFn) {
   const s = useApp.getState();
@@ -749,11 +749,9 @@ function AccountMenu({ x, y, onClose }: { x: number; y: number; onClose: () => v
   const usageDetail = !lowest ? undefined : lowest.description.stale
     ? t("nav.limitsNeedRefresh")
     : percentLeftText(lowest.description, t, NAV_PERCENT_LEFT_KEYS);
-  const usageTitle = lowest ? t("nav.usageLowestDetail", {
-    account: lowest.providerName,
-    window: lowest.window.label,
-    value: percentLeftText(lowest.description, t, NAV_PERCENT_LEFT_KEYS),
-  }) : undefined;
+  const usageTitle = lowest
+    ? lowestUsageDetailTitle(lowest, t, "nav.usageLowestDetail", NAV_PERCENT_LEFT_KEYS)
+    : undefined;
   return (
     <Menu
       x={x}

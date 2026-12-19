@@ -61,6 +61,22 @@ export function quotaAriaText(description: QuotaWindowDescription, t: TranslateF
   return status ? `${left}, ${status}` : left;
 }
 
+/** Accessible/tooltip detail for Sidebar and Settings: preserves stale context instead of reading 0% left as live. */
+export function lowestUsageDetailTitle(
+  match: { providerName: string; window: { label: string }; description: QuotaWindowDescription },
+  t: TranslateFn,
+  titleKey: MessageKey = "settings.usage.lowestDetail",
+  keys: PercentLeftKeys = SETTINGS_PERCENT_LEFT_KEYS,
+): string {
+  return t(titleKey, {
+    account: match.providerName,
+    window: match.window.label,
+    value: match.description.stale
+      ? quotaVisibleText(match.description, t, keys)
+      : percentLeftText(match.description, t, keys),
+  });
+}
+
 export function levelLabel(level: UsageLevel, t: TranslateFn): string | null {
   if (level === "exhausted") return t("settings.usage.limitReached");
   if (level === "warning") return t("settings.usage.almostUsed");

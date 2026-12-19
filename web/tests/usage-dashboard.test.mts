@@ -60,7 +60,7 @@ const bundle = await buildOnce({
             } from ${JSON.stringify(`${src}components/UsageDashboardCard.tsx`)};
             export { UsagePanel } from ${JSON.stringify(`${src}components/UsagePanel.tsx`)};
             export { ProviderUsageLimits, formatCountdown } from ${JSON.stringify(`${src}components/ProviderUsageLimits.tsx`)};
-            export { percentLeftText, quotaVisibleText, quotaAriaText, quotaStatusText } from ${JSON.stringify(`${src}lib/usageLabels.ts`)};
+            export { lowestUsageDetailTitle, percentLeftText, quotaVisibleText, quotaAriaText, quotaStatusText } from ${JSON.stringify(`${src}lib/usageLabels.ts`)};
             export { describeQuotaWindow, lowestRemaining } from ${JSON.stringify(`${src}lib/usageApi.ts`)};
             export { resetT3Features } from ${JSON.stringify(`${src}lib/t3Extensions.ts`)};
             export { clearUsageDashboardCache } from ${JSON.stringify(`${src}lib/usageApi.ts`)};
@@ -86,6 +86,7 @@ const {
   UsagePanel,
   ProviderUsageLimits,
   formatCountdown,
+  lowestUsageDetailTitle,
   percentLeftText,
   quotaVisibleText,
   quotaAriaText,
@@ -897,6 +898,17 @@ test("compact quota rows in English say <1% left · Low and 0% left · Limit rea
   assert.deepEqual([...stats("claude-work:5h").children].map((c) => c.textContent), ["<1% left", "Low", "Resets in 2h 10m"]);
   assert.deepEqual([...stats("claude-work:weekly").children].map((c) => c.textContent), ["0% left", "Limit reached", "Resets in 2d 4h"]);
   assert.deepEqual([...stats("claude-work-2:weekly").children].map((c) => c.textContent), ["60% left", "Resets in 5d 0h"]);
+  const lowStatus = host.querySelector<HTMLElement>('[data-limit-window="claude-work:5h"] [data-usage-warning="true"]')!;
+  assert.equal(lowStatus.style.color, "var(--usage-warn)");
+  const exhaustedStatus = host.querySelector<HTMLElement>('[data-limit-window="claude-work:weekly"] [data-usage-warning="true"]')!;
+  assert.equal(exhaustedStatus.style.color, "var(--danger)");
+  const exhaustedFill = host.querySelector<HTMLElement>('[data-limit-window="claude-work:weekly"] [role="meter"] > div')!;
+  assert.equal(exhaustedFill.style.width, "0%");
+  assert.equal(exhaustedFill.style.backgroundColor, "var(--danger)");
+  const layoutCss = await (await import("node:fs/promises")).readFile(fileURLToPath(new URL("../src/styles/layout.css", import.meta.url)), "utf8");
+  const barRule = layoutCss.match(/\.usage-bar i\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.ok(barRule, ".usage-bar i rule exists");
+  assert.doesNotMatch(barRule, /min-width:/, "exhausted 0% bars must not be forced to a 3px sliver");
 });
 
 test("stale windows keep their last value in neutral tone (Last reported · Awaiting refresh) in both modes", async () => {
@@ -930,6 +942,8 @@ test("stale windows keep their last value in neutral tone (Last reported · Awai
     assert.equal(meter.getAttribute("aria-label"), "Claude Weekly");
     assert.equal(meter.getAttribute("aria-valuetext"), "Last reported: 0% left, Awaiting refresh");
     assert.doesNotMatch(weekly.textContent ?? "", /Limit reached|Resets soon/);
+    const fill = meter.querySelector<HTMLElement>("i, div")!;
+    assert.equal(fill.style.backgroundColor, "var(--fg-faint)");
   }
 });
 
@@ -993,6 +1007,26 @@ test("lowest-remaining helpers feed the Sidebar/Settings detail: 19% left live, 
   assert.equal(quotaVisibleText(staleMatch.description, tEn), "Last reported: 0% left · Awaiting refresh");
   assert.equal(quotaAriaText(staleMatch.description, tEn), "Last reported: 0% left, Awaiting refresh");
   assert.equal(quotaVisibleText(staleMatch.description, tEs), "Último reporte: 0% restante · Esperando actualización");
+  // Tooltip and sr-only title preserve stale context instead of presenting 0% left as current.
+  assert.equal(lowestUsageDetailTitle(match, tEn, "settings.usage.lowestDetail"), "Lowest reported limit: Claude · Weekly · 19% left");
+  assert.equal(
+    lowestUsageDetailTitle(staleMatch, tEn, "settings.usage.lowestDetail"),
+    "Lowest reported limit: Claude · Weekly · Last reported: 0% left · Awaiting refresh",
+  );
+  assert.equal(
+    lowestUsageDetailTitle(staleMatch, tEn, "nav.usageLowestDetail", {
+      percent: "nav.usagePercentLeft",
+      subOne: "nav.usageSubOneLeft",
+      low: "settings.usage.low",
+      staleValue: "settings.usage.lastReported",
+      awaiting: "settings.usage.awaitingRefresh",
+    }),
+    "Lowest reported limit: Claude · Weekly · Last reported: 0% left · Awaiting refresh",
+  );
+  assert.equal(
+    lowestUsageDetailTitle(staleMatch, tEs, "settings.usage.lowestDetail"),
+    "Límite mínimo reportado: Claude · Weekly · Último reporte: 0% restante · Esperando actualización",
+  );
   // Sub-one-percent never collapses to 0 and never loses its Low status.
   const subOne = describeQuotaWindow({ usedPercent: 99.6, resetsAt: new Date(NOW + 3_600_000).toISOString() }, NOW)!;
   assert.equal(percentLeftText(subOne, tEn), "<1% left");
