@@ -207,8 +207,8 @@ test("prepare_apple.sh stages every mobile/ios/project.yml input without copying
 
   const lines = script.split(/\r?\n/);
   const start = lines.findIndex((line) => line.startsWith('mkdir -p "$mac/Resources"'));
-  const end = lines.findIndex((line, index) => index > start && line.startsWith("cp -R macos/"));
-  assert.ok(start >= 0 && end > start, "could not locate iOS staging lines in script/prepare_apple.sh");
+  const end = lines.findIndex((line, index) => index > start && line.startsWith('for file in "$mac/project.yml"'));
+  assert.ok(start >= 0 && end > start, "could not locate Apple staging lines in script/prepare_apple.sh");
   const stagingSnippet = lines.slice(start, end).join("\n");
 
   const repo = path.join(work, "prepare-apple-repo");
@@ -220,12 +220,20 @@ test("prepare_apple.sh stages every mobile/ios/project.yml input without copying
     const cp = spawnSync("cp", ["-R", src, dst], { encoding: "utf8" });
     assert.equal(cp.status, 0, cp.stderr);
   }
+  const macSrc = path.join(repo, "macos");
+  for (const rel of ["Distribution", "Sources/ThreebotMac", "Sources/ThreebotMacCore"]) {
+    const src = path.join(root, "macos", rel);
+    const dst = path.join(macSrc, rel);
+    mkdirSync(path.dirname(dst), { recursive: true });
+    const cp = spawnSync("cp", ["-R", src, dst], { encoding: "utf8" });
+    assert.equal(cp.status, 0, cp.stderr);
+  }
   write(path.join(iosSrc, "Config", "Local.xcconfig"), "THREEBOT_BUNDLE_ID = com.private.test\nTHREEBOT_DEVELOPMENT_TEAM = SECRET1234\n");
 
   const stage = path.join(work, "prepare-apple-stage");
   mkdirSync(stage, { recursive: true });
   const run = spawnSync("bash", ["-euo", "pipefail", "-c", `mac="$1/macOS"\nios="$1/iOS"\n${stagingSnippet}`, "_", stage], { cwd: repo, encoding: "utf8" });
-  assert.equal(run.status, 0, `iOS staging failed:\n${run.stdout}\n${run.stderr}`);
+  assert.equal(run.status, 0, `Apple staging failed:\n${run.stdout}\n${run.stderr}`);
 
   const stagedIos = path.join(stage, "iOS");
   assert.ok(existsSync(path.join(stagedIos, "project.yml")), "project.yml must be staged");
@@ -235,4 +243,7 @@ test("prepare_apple.sh stages every mobile/ios/project.yml input without copying
   for (const rel of referenced) {
     assert.ok(existsSync(path.join(stagedIos, rel)), `staged iOS folder is missing ${rel} referenced by mobile/ios/project.yml`);
   }
+  const stagedMac = path.join(stage, "macOS");
+  assert.ok(existsSync(path.join(stagedMac, "Sources", "NotificationParity.swift")), "ThreebotMacCore NotificationParity.swift must be staged into macOS/Sources");
+  assert.ok(existsSync(path.join(stagedMac, "Sources", "NotificationTracker.swift")), "ThreebotMacCore NotificationTracker.swift must be staged into macOS/Sources");
 });
