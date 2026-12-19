@@ -333,7 +333,7 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
         {state.kind === "loading" && <p role="status" className="image-viewer-note">Loading image…</p>}
         {state.kind === "error" && <div role="alert" className="image-viewer-note"><p>Couldn't open this image. It may be unavailable or access may have expired.</p><button type="button" className="image-viewer-retry" onClick={() => setAttempt((value) => value + 1)}>Retry</button></div>}
         {state.kind === "unavailable" && <div role="alert" className="image-viewer-note"><p>This file's saved snapshot is no longer available.</p></div>}
-        {state.kind === "missing" && <div role="alert" className="image-viewer-note"><p>This image isn't available on its computer anymore.</p></div>}
+        {state.kind === "missing" && <div role="alert" className="image-viewer-note"><p>This image isn't available: its computer can't find or show it.</p></div>}
         {state.kind === "ready" && <img ref={picture} key={state.url} src={state.url} alt={image.alt} draggable={false} className="image-viewer-image" data-gesturing={gesturing ? "" : undefined}
           style={{ transform: `translate3d(${view.x + swipe}px, ${view.y}px, 0) scale(${view.scale})` }} onError={() => {
             // A signed picture that will not load (offline, expired) is drawn from this device's copy once.

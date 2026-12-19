@@ -84,7 +84,7 @@ beforeEach(() => {
     return String(url) === "/api/file-snapshots" ? snapshotResponse() : new Response("<svg/>", { status: 200, headers: { "content-type": "image/svg+xml" } });
   });
   mock.method(window.HTMLAnchorElement.prototype, "click", function () { downloads.push({ href: this.getAttribute("href"), filename: this.download }); });
-  useApp.setState({ bots: { example: bot }, historicalBots: {}, threads: {}, threadData: {} });
+  useApp.setState({ bots: { example: bot }, historicalBots: {}, threads: {}, threadData: {}, machines: null });
   history.replaceState({ view: "chat" }, "", "/chat");
   host = document.createElement("main"); document.body.append(host); root = createRoot(host);
 });
@@ -127,7 +127,9 @@ test("localImagePath refuses anything that isn't a local picture by absolute pat
     "/tmp/a%252e.png", "/tmp/%ff.png", "/../shot.png", "/tmp/../../shot.png", "C:\\..\\shot.png", "C:%5C..%5C..%5Cshot.png", "C:\\Users\\me\\x:stream.png",
     "C:\\\\server\\shot.png", "/tmp/back\\slash.png", "/tmp/back%5Cslash.png",
     // C1 controls, line separators and bidirectional overrides, raw or encoded.
-    "/tmp/a\u0085b.png", "/tmp/%C2%85b.png", "/tmp/\u202Egnp.png", "/tmp/%E2%80%AEgnp.png", "/tmp/a\u2028b.png", "file:///tmp/%E2%81%A6x.png",
+    "/tmp/a\u0085b.png", "/tmp/%C2%85b.png", "/tmp/\u202Egnp.png", "/tmp/%E2%80%AEgnp.png", "/tmp/a\u2028b.png", "file:///tmp/%E2%81%A6x.png", "/tmp/a\u200bb.png", "/tmp/%E2%80%8Fx.png", "/tmp/\ufeffx.png",
+    // Absolute only as written: not after decoding, and not a file URL relative to nothing.
+    "%2Ftmp%2Fx.png", "C%3A%5Cx.png", "file:tmp/x.png", "file:C:/x.png",
   ]) assert.equal(localImagePath(source), null, JSON.stringify(source));
 });
 
@@ -292,15 +294,15 @@ test("a linked thread (no workspace scope) shows host pictures as alt text and w
 
 test("a room reply draws its member's pictures from that member's room thread; links stay as before", async () => {
   const member = { slug: "example", name: "Example", label: "", color: "teal", shape: "blob", avatarImage: null, threadId: "room-thread", status: "ready", model: null, runtimeMode: "full-access", lastTurnAt: null };
-  await render(h(RoomReplyMarkdown, { roomId: "room-1", member, bots: [{ slug: "example", name: "Example" }] }, `![Host](/tmp/host.png) ![Inside](${rootPath}/charts/inside.png) ![Url](file:///tmp/url.png) [link](file:///tmp/link.png) [shot](/tmp/foo.png) [passwd](/etc/passwd) [inside](${rootPath}/notes.md) [win](C:\\tmp\\a.png) [web](https://example.com/page) @Example`));
+  await render(h(RoomReplyMarkdown, { roomId: "room-1", member, bots: [{ slug: "example", name: "Example" }] }, `![Host](/tmp/host.png) ![Inside](${rootPath}/charts/inside.png) ![Url](file:///tmp/url.png) [link](file:///tmp/link.png) [shot](/tmp/foo.png) [passwd](/etc/passwd) [inside](${rootPath}/notes.md) [win](C:\\tmp\\a.png) [web](https://example.com/page) [mail](mailto:me@example.com) [section](#notes) [task](/?item=abcd1234) [thread](t3-thread://v1/other) @Example`));
   assert.deepEqual(signings().sort((a, b) => a.path.localeCompare(b.path)), [
     { _tag: "media-file", threadId: "room-thread", path: "/tmp/host.png" },
     { _tag: "media-file", threadId: "room-thread", path: "/tmp/url.png" },
     { _tag: "workspace-file", threadId: "room-thread", path: "charts/inside.png" },
   ]);
   for (const alt of ["Host", "Inside", "Url"]) assert.ok(buttonByLabel(`Open image: ${alt}`), alt);
-  assert.deepEqual([...host.querySelectorAll("a")].map((anchor) => anchor.getAttribute("href")), ["https://example.com/page"], "host and workspace paths are text, not links into this app");
-  assert.match(host.textContent, /link shot passwd inside win web/);
+  assert.deepEqual([...host.querySelectorAll("a")].map((anchor) => anchor.getAttribute("href")), ["https://example.com/page", "mailto:me@example.com", "#notes", "/?item=abcd1234", "t3-thread://v1/other"], "host and workspace paths are text, not links into this app; web, mail, anchor, app and thread links stay links");
+  assert.match(host.textContent, /link shot passwd inside win web mail section task thread/);
   assert.ok(host.querySelector(".bot-mention"), "Bot mentions still draw as chips");
   await click(buttonByLabel("Open image: Host"));
   assert.equal(viewer().querySelector(".image-viewer-count").textContent, "1 / 3", "one gallery per reply");
@@ -317,7 +319,7 @@ test("the viewer says a host picture T3 refuses for good is gone, with no retry"
   await render(message("![Overview](/tmp/overview.png)"));
   rpc = async () => { throw notFound(); };
   await click(buttonByLabel("Open image: Overview"));
-  assert.match(viewer().querySelector('[role="alert"]').textContent, /isn't available on its computer anymore/);
+  assert.match(viewer().querySelector('[role="alert"]').textContent, /This image isn't available/);
   assert.ok(!viewer().querySelector(".image-viewer-retry"), "nothing to retry");
 });
 
@@ -326,6 +328,7 @@ test("a report from another machine signs its pictures there and resolves no pat
   const remote = environmentT3("fixture-remote");
   const signed = [];
   mock.method(remote, "call", async (tag, payload) => { signed.push(payload.resource); return { relativeUrl: "/api/assets/remote" }; });
+  useApp.setState({ machines: [{ environmentId: "fixture-remote", route: "direct" }] });
   let opened = null;
   await render(h(WorkspaceFileContext, { value: { workspaceRoot: rootPath, threadId: "main", openFile: (path) => { opened = path; } } },
     h(ReportScope, { sender: { threadId: "worker", environmentId: "fixture-remote" } }, h(MessageImages, null, h(MessageContent, { text: `![Shot](/tmp/shot.png) [Notes](${rootPath}/notes.md)` })))));
@@ -342,4 +345,24 @@ test("on a Windows host, an absolute picture inside the workspace draws through 
   await render(message("![Chart](C:\\Users\\me\\bot\\charts\\weekly.png)", { workspaceRoot: "C:\\Users\\me\\bot", itemId: "reply-1" }));
   assert.deepEqual(signings(), [{ _tag: "media-file", threadId: "main", path: "C:\\Users\\me\\bot\\charts\\weekly.png" }]);
   assert.ok(buttonByLabel("Open image: Chart"));
+});
+
+test("a report from a machine reached only through T3's link shows its pictures as alt text", async () => {
+  for (const route of ["linked", "none", undefined]) {
+    useApp.setState({ machines: route ? [{ environmentId: "fixture-linked", route }] : null });
+    await render(h(WorkspaceFileContext, { value: { workspaceRoot: rootPath, threadId: "main", openFile() {} } },
+      h(ReportScope, { sender: { threadId: "worker", environmentId: "fixture-linked" } }, h(MessageImages, null, h(MessageContent, { text: "![Shot](/tmp/shot.png)" })))));
+    assert.equal(host.querySelectorAll("img").length, 0, String(route));
+    assert.equal(host.textContent, "Shot", String(route));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("a report from this machine keeps the conversation's workspace scope", async () => {
+  let opened = null;
+  await render(h(WorkspaceFileContext, { value: { workspaceRoot: rootPath, threadId: "main", openFile: (path) => { opened = path; } } },
+    h(ReportScope, { sender: null }, h(MessageImages, null, h(MessageContent, { text: `![Shot](/tmp/shot.png) [Notes](${rootPath}/notes.md)` })))));
+  assert.deepEqual(signings(), [{ _tag: "media-file", threadId: "main", path: "/tmp/shot.png" }]);
+  await click(buttonByText("Notes"));
+  assert.equal(opened, "notes.md");
 });

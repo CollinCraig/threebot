@@ -40,7 +40,8 @@ type Reply = RoomLine;
  * else (a host or workspace path, a stripped `file:` URL) is its text, never a link into this app.
  */
 function RoomLink({ href, children, node, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
-  if (href && (href.startsWith("bot:") || parseThreadLink(href) || /^(https?:|mailto:|tel:)/i.test(href) || href.startsWith("//") || href.startsWith("#"))) return <BotLink {...rest} node={node} href={href}>{children}</BotLink>;
+  // This app's own query routes (`/?item=…` board links, `?bot=…`) are links too; its paths are not.
+  if (href && (href.startsWith("bot:") || parseThreadLink(href) || /^\/?\?/.test(href) || /^(https?:|mailto:|tel:)/i.test(href) || href.startsWith("//") || href.startsWith("#"))) return <BotLink {...rest} node={node} href={href}>{children}</BotLink>;
   return <>{children}</>;
 }
 

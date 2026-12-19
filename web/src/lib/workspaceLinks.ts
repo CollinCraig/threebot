@@ -49,7 +49,7 @@ export function workspaceLinkPath(href: string, workspaceRoot: string, fromPath?
 }
 
 /** Control characters (C0, DEL, C1), line separators and bidirectional overrides: never in a path we show or sign. */
-const UNSAFE_PATH_CHARACTERS = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+const UNSAFE_PATH_CHARACTERS = /[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/;
 
 /**
  * The host file a Markdown image names by absolute path: `/…`, `C:\…`, `C:/…` or a local `file:///…`
@@ -65,6 +65,8 @@ export function localImagePath(src: string): string | null {
   if (typeof src !== "string" || UNSAFE_PATH_CHARACTERS.test(src)) return null;
   let source = src;
   if (/^file:/i.test(source)) {
+    // `file:tmp/x.png` would parse as `/tmp/x.png`: a file URL must name its path from the root.
+    if (!/^file:\//i.test(source)) return null;
     let url: URL;
     try { url = new URL(source); } catch { return null; }
     if (url.protocol !== "file:" || url.hostname || url.port || url.username || url.password || url.search) return null;
@@ -72,6 +74,8 @@ export function localImagePath(src: string): string | null {
     // `file:///C:/x.png`: the drive follows the URL's leading slash.
     if (/^\/[a-z]:/i.test(source)) source = source.slice(1);
   } else {
+    // Absolute as written: an encoded slash or drive (`%2Ftmp`, `C%3A`) is not a way in.
+    if (!/^(\/|[a-z]:)/i.test(source)) return null;
     source = source.split("#", 1)[0];
     if (source.includes("?")) return null;
   }

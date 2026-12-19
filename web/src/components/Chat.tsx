@@ -742,7 +742,9 @@ const openNoReportFile = () => {};
 function ReportScope({ sender, children }: { sender: { threadId: string; environmentId: string | null } | null; children: React.ReactNode }) {
   // What it keeps belongs to the conversation showing it, so deleting that takes the copies too.
   const viewer = useContext(WorkspaceFileContext)?.threadId;
-  const scope = useMemo(() => sender ? { workspaceRoot: "", threadId: threadKey({ threadId: sender.threadId, environmentId: sender.environmentId ?? undefined }), ...(viewer ? { assetOwner: `view:${viewer}` } : {}), openFile: openNoReportFile } : null, [sender?.threadId, sender?.environmentId, viewer]);
+  // Only a machine paired directly signs files: through T3's link (or none) its pictures are alt text.
+  const signs = useApp((s) => !!sender?.environmentId && s.machines?.find((machine) => machine.environmentId === sender.environmentId)?.route === "direct");
+  const scope = useMemo(() => sender ? { workspaceRoot: "", threadId: signs ? threadKey({ threadId: sender.threadId, environmentId: sender.environmentId ?? undefined }) : null, ...(viewer ? { assetOwner: `view:${viewer}` } : {}), openFile: openNoReportFile } : null, [sender?.threadId, sender?.environmentId, viewer, signs]);
   return scope ? <WorkspaceFileContext value={scope}>{children}</WorkspaceFileContext> : <>{children}</>;
 }
 
