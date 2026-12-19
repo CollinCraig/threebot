@@ -81,10 +81,25 @@ final class NotificationParityTests: XCTestCase {
         XCTAssertEqual(NotificationParity.threadIdentifier(url: "./", tag: "waiting:Bad Slug:t", avatarSlug: "UPPER"), "")
     }
 
-    func testRequestIdentifierReusesTags() {
+    func testRequestIdentifierReusesTags() throws {
         XCTAssertEqual(NotificationParity.requestIdentifier(id: "p-1", tag: ""), "threebot-p-1")
         XCTAssertEqual(NotificationParity.requestIdentifier(id: "p-1", tag: "bambi"), "threebot-tag-bambi")
         XCTAssertEqual(NotificationParity.requestIdentifier(id: "p-2", tag: "bambi"), NotificationParity.requestIdentifier(id: "p-1", tag: "bambi"))
+        let localHash = try XCTUnwrap(NotificationParity.originHash(for: local))
+        let remoteHash = try XCTUnwrap(NotificationParity.originHash(for: remote))
+        XCTAssertEqual(NotificationParity.requestIdentifier(id: "p-1", tag: "", originHash: localHash), "threebot-\(localHash)-p-1")
+        XCTAssertEqual(NotificationParity.requestIdentifier(id: "p-1", tag: "bambi", originHash: localHash), "threebot-\(localHash)-tag-bambi")
+        XCTAssertEqual(
+            NotificationParity.requestIdentifier(id: "p-2", tag: "bambi", originHash: localHash),
+            NotificationParity.requestIdentifier(id: "p-1", tag: "bambi", originHash: localHash)
+        )
+        // Two servers sharing a Bot slug/tag never collide on OS request identifiers.
+        XCTAssertNotEqual(
+            NotificationParity.requestIdentifier(id: "p-1", tag: "waiting:bambi:t1", originHash: localHash),
+            NotificationParity.requestIdentifier(id: "p-1", tag: "waiting:bambi:t1", originHash: remoteHash)
+        )
+        // Malformed originHash is ignored rather than injected into the identifier.
+        XCTAssertEqual(NotificationParity.requestIdentifier(id: "p-1", tag: "bambi", originHash: "../bad"), "threebot-tag-bambi")
     }
 
     // MARK: Avatar source
@@ -234,6 +249,22 @@ final class NotificationParityTests: XCTestCase {
         XCTAssertEqual(NotificationParity.obsoleteCacheFiles(entries, slug: "../bambi", keeping: nil), [])
     }
 
+    func testCacheGenerationTrackerRejectsStaleCommitAfterFreshHit() {
+        var tracker = NotificationParity.CacheGenerationTracker()
+        let key = "0123456789abcdef/bambi"
+        let olderFetch = tracker.advance(for: key)
+        XCTAssertTrue(tracker.isCurrent(olderFetch, for: key))
+        // A newer request hits a fresh cached version and advances the generation.
+        let newerHit = tracker.advance(for: key)
+        XCTAssertTrue(tracker.isCurrent(newerHit, for: key))
+        // When the older in-flight fetch later finishes, it must not overwrite or prune the newer cache.
+        XCTAssertFalse(tracker.isCurrent(olderFetch, for: key))
+        // Other Bots remain independent.
+        let other = tracker.advance(for: "0123456789abcdef/career")
+        XCTAssertTrue(tracker.isCurrent(other, for: "0123456789abcdef/career"))
+        XCTAssertTrue(tracker.isCurrent(newerHit, for: key))
+    }
+
     func testNotificationClickRequiresMatchingGateway() throws {
         let localHash = try XCTUnwrap(NotificationParity.originHash(for: local))
         let remoteHash = try XCTUnwrap(NotificationParity.originHash(for: remote))
@@ -351,6 +382,23 @@ final class NotificationParityTests: XCTestCase {
         var resized = whole
         resized.replaceSubrange(16..<20, with: bigEndian(32))
         XCTAssertFalse(NotificationParity.isValidAvatarPNG(resized))
+
+        // Single-frame PNG built via CGImageDestination passes, while a 2-frame APNG is rejected.
+        let space = CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let frame = try XCTUnwrap(ctx.makeImage())
+        let singleData = NSMutableData()
+        let singleDest = try XCTUnwrap(CGImageDestinationCreateWithData(singleData, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(singleDest, frame, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(singleDest))
+        XCTAssertTrue(NotificationParity.isValidAvatarPNG(singleData as Data))
+        let apngData = NSMutableData()
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithData(apngData, "public.png" as CFString, 2, nil))
+        CGImageDestinationAddImage(dest, frame, nil)
+        CGImageDestinationAddImage(dest, frame, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+        XCTAssertFalse(NotificationParity.isValidAvatarPNG(apngData as Data))
     }
 
     // MARK: Deadline
@@ -421,25 +469,25 @@ final class NotificationParityTests: XCTestCase {
     func testEarlierNoticeStaysCloseableWhileItsReplacementLoads() {
         var tracker = NotificationTracker()
         let first = tracker.show(id: "p-1", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(first.ticket))
+        XCTAssertEqual(tracker.beginAdd(first.ticket), NotificationTracker.BeginAdd(replacedOwner: nil))
         XCTAssertEqual(tracker.finishAdd(first.ticket, identifier: tag, succeeded: true), nil)
         let second = tracker.show(id: "p-2", identifier: tag)
         XCTAssertEqual(second.cancelled, [])
         // While p-2's avatar loads, macOS still shows p-1, and the page can still close it.
         XCTAssertEqual(tracker.owner(of: tag), "p-1")
         XCTAssertEqual(tracker.pending(of: tag), "p-2")
-        XCTAssertEqual(tracker.close(id: "p-1"), NotificationTracker.Closed(cancelled: nil, remove: tag))
+        XCTAssertEqual(tracker.close(id: "p-1"), NotificationTracker.Closed(cancelled: nil, remove: tag, dropped: []))
         XCTAssertEqual(tracker.pending(of: tag), "p-2")
-        XCTAssertTrue(tracker.beginAdd(second.ticket))
+        XCTAssertEqual(tracker.beginAdd(second.ticket), NotificationTracker.BeginAdd(replacedOwner: nil))
         XCTAssertEqual(tracker.owner(of: tag), "p-2")
     }
 
     func testReplacementTakesOverWhenHandedToMacOS() {
         var tracker = NotificationTracker()
         let first = tracker.show(id: "p-1", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(first.ticket))
+        XCTAssertEqual(tracker.beginAdd(first.ticket), NotificationTracker.BeginAdd(replacedOwner: nil))
         let second = tracker.show(id: "p-2", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(second.ticket))
+        XCTAssertEqual(tracker.beginAdd(second.ticket), NotificationTracker.BeginAdd(replacedOwner: "p-1"))
         XCTAssertFalse(tracker.tracks(id: "p-1"))
         // p-1's notice was replaced by macOS; closing it now must not remove p-2's.
         XCTAssertEqual(tracker.close(id: "p-1"), .none)
@@ -450,10 +498,10 @@ final class NotificationParityTests: XCTestCase {
     func testReplacementClosedWhileLoadingTakesTheEarlierNoticeToo() {
         var tracker = NotificationTracker()
         let first = tracker.show(id: "p-1", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(first.ticket))
+        XCTAssertNotNil(tracker.beginAdd(first.ticket))
         let second = tracker.show(id: "p-2", identifier: tag)
-        XCTAssertEqual(tracker.close(id: "p-2"), NotificationTracker.Closed(cancelled: "p-2", remove: tag))
-        XCTAssertFalse(tracker.beginAdd(second.ticket))
+        XCTAssertEqual(tracker.close(id: "p-2"), NotificationTracker.Closed(cancelled: "p-2", remove: tag, dropped: ["p-1"]))
+        XCTAssertNil(tracker.beginAdd(second.ticket))
         XCTAssertFalse(tracker.tracks(id: "p-1"))
         XCTAssertNil(tracker.owner(of: tag))
         XCTAssertNil(tracker.pending(of: tag))
@@ -462,11 +510,11 @@ final class NotificationParityTests: XCTestCase {
     func testReplacementThenCloseAfterItShows() {
         var tracker = NotificationTracker()
         let first = tracker.show(id: "p-1", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(first.ticket))
+        XCTAssertNotNil(tracker.beginAdd(first.ticket))
         let second = tracker.show(id: "p-2", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(second.ticket))
+        XCTAssertEqual(tracker.beginAdd(second.ticket), NotificationTracker.BeginAdd(replacedOwner: "p-1"))
         XCTAssertNil(tracker.finishAdd(second.ticket, identifier: tag, succeeded: true))
-        XCTAssertEqual(tracker.close(id: "p-2"), NotificationTracker.Closed(cancelled: nil, remove: tag))
+        XCTAssertEqual(tracker.close(id: "p-2"), NotificationTracker.Closed(cancelled: nil, remove: tag, dropped: []))
         XCTAssertNil(tracker.owner(of: tag))
         XCTAssertEqual(tracker.close(id: "p-2"), .none)
     }
@@ -476,18 +524,18 @@ final class NotificationParityTests: XCTestCase {
         let first = tracker.show(id: "p-1", identifier: tag)
         let second = tracker.show(id: "p-2", identifier: tag)
         XCTAssertEqual(second.cancelled, ["p-1"])
-        XCTAssertFalse(tracker.beginAdd(first.ticket))
+        XCTAssertNil(tracker.beginAdd(first.ticket))
         XCTAssertEqual(tracker.close(id: "p-1"), .none)
-        XCTAssertTrue(tracker.beginAdd(second.ticket))
+        XCTAssertNotNil(tracker.beginAdd(second.ticket))
         XCTAssertEqual(tracker.owner(of: tag), "p-2")
     }
 
     func testFailedSchedulingRemovesTheNoticeItReplaced() {
         var tracker = NotificationTracker()
         let first = tracker.show(id: "p-1", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(first.ticket))
+        XCTAssertNotNil(tracker.beginAdd(first.ticket))
         let second = tracker.show(id: "p-2", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(second.ticket))
+        XCTAssertEqual(tracker.beginAdd(second.ticket), NotificationTracker.BeginAdd(replacedOwner: "p-1"))
         // Retried without the avatar while still the owner, then refused again.
         XCTAssertTrue(tracker.isOwner(second.ticket))
         XCTAssertEqual(tracker.finishAdd(second.ticket, identifier: tag, succeeded: false), tag)
@@ -499,7 +547,7 @@ final class NotificationParityTests: XCTestCase {
     func testFailedSchedulingAfterACloseRemovesNothing() {
         var tracker = NotificationTracker()
         let first = tracker.show(id: "p-1", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(first.ticket))
+        XCTAssertNotNil(tracker.beginAdd(first.ticket))
         XCTAssertEqual(tracker.close(id: "p-1").remove, tag)
         // No retry for a closed notice.
         XCTAssertFalse(tracker.isOwner(first.ticket))
@@ -509,14 +557,14 @@ final class NotificationParityTests: XCTestCase {
     func testNoticeAddedAfterItsCloseIsRemovedAgain() {
         var tracker = NotificationTracker()
         let first = tracker.show(id: "p-1", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(first.ticket))
+        XCTAssertNotNil(tracker.beginAdd(first.ticket))
         XCTAssertEqual(tracker.close(id: "p-1").remove, tag)
         XCTAssertEqual(tracker.finishAdd(first.ticket, identifier: tag, succeeded: true), tag)
         // Unless a newer notice already owns the identifier.
         let second = tracker.show(id: "p-2", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(second.ticket))
+        XCTAssertNotNil(tracker.beginAdd(second.ticket))
         let third = tracker.show(id: "p-3", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(third.ticket))
+        XCTAssertEqual(tracker.beginAdd(third.ticket), NotificationTracker.BeginAdd(replacedOwner: "p-2"))
         XCTAssertNil(tracker.finishAdd(second.ticket, identifier: tag, succeeded: true))
         XCTAssertNil(tracker.finishAdd(second.ticket, identifier: tag, succeeded: false))
     }
@@ -526,8 +574,8 @@ final class NotificationParityTests: XCTestCase {
         let one = tracker.show(id: "p-1", identifier: "threebot-p-1")
         let two = tracker.show(id: "p-2", identifier: "threebot-p-2")
         XCTAssertEqual(two.cancelled, [])
-        XCTAssertTrue(tracker.beginAdd(one.ticket))
-        XCTAssertTrue(tracker.beginAdd(two.ticket))
+        XCTAssertNotNil(tracker.beginAdd(one.ticket))
+        XCTAssertNotNil(tracker.beginAdd(two.ticket))
         XCTAssertEqual(tracker.close(id: "p-1").remove, "threebot-p-1")
         XCTAssertEqual(tracker.owner(of: "threebot-p-2"), "p-2")
     }
@@ -535,20 +583,20 @@ final class NotificationParityTests: XCTestCase {
     func testClickedNoticeCancelsPendingReplacementBeforeJSReplies() {
         var tracker = NotificationTracker()
         let first = tracker.show(id: "a-1", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(first.ticket))
+        XCTAssertNotNil(tracker.beginAdd(first.ticket))
         XCTAssertNil(tracker.finishAdd(first.ticket, identifier: tag, succeeded: true))
         let second = tracker.show(id: "a-2", identifier: tag)
         // Clicking a-1 cancels its pending replacement synchronously before JS runs.
         XCTAssertEqual(tracker.clicked(id: "a-1"), ["a-2"])
         // Even if a-2's avatar finishes before JS returns false, it cannot promote to owner.
-        XCTAssertFalse(tracker.beginAdd(second.ticket))
+        XCTAssertNil(tracker.beginAdd(second.ticket))
         XCTAssertFalse(tracker.tracks(id: "a-2"))
         XCTAssertNil(tracker.owner(of: tag))
         XCTAssertNil(tracker.pending(of: tag))
         // The new page's notice with the same tag shows normally.
         let next = tracker.show(id: "b-1", identifier: tag)
         XCTAssertEqual(next.cancelled, [])
-        XCTAssertTrue(tracker.beginAdd(next.ticket))
+        XCTAssertNotNil(tracker.beginAdd(next.ticket))
         XCTAssertEqual(tracker.owner(of: tag), "b-1")
     }
 
@@ -565,29 +613,29 @@ final class NotificationParityTests: XCTestCase {
     func testClickedNoticePreservesUnrelatedPendingBotAlert() {
         var tracker = NotificationTracker()
         let school = tracker.show(id: "s-1", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(school.ticket))
+        XCTAssertNotNil(tracker.beginAdd(school.ticket))
         let schoolReplacement = tracker.show(id: "s-2", identifier: tag)
         let bench = tracker.show(id: "b-1", identifier: "threebot-tag-waiting:x500-bench:t2")
         // Clicking School cancels School's pending replacement, but never drops Bench's alert.
         XCTAssertEqual(tracker.clicked(id: "s-1"), ["s-2"])
-        XCTAssertFalse(tracker.beginAdd(schoolReplacement.ticket))
+        XCTAssertNil(tracker.beginAdd(schoolReplacement.ticket))
         XCTAssertEqual(tracker.pending(of: "threebot-tag-waiting:x500-bench:t2"), "b-1")
-        XCTAssertTrue(tracker.beginAdd(bench.ticket))
+        XCTAssertNotNil(tracker.beginAdd(bench.ticket))
         XCTAssertEqual(tracker.owner(of: "threebot-tag-waiting:x500-bench:t2"), "b-1")
     }
 
     func testServerSwitchDropsEverythingAndOldTicketsStayDead() {
         var tracker = NotificationTracker()
         let owned = tracker.show(id: "p-1", identifier: tag)
-        XCTAssertTrue(tracker.beginAdd(owned.ticket))
+        XCTAssertNotNil(tracker.beginAdd(owned.ticket))
         let loading = tracker.show(id: "p-2", identifier: "threebot-tag-other")
         XCTAssertEqual(tracker.removeAll(), ["p-2"])
-        XCTAssertFalse(tracker.beginAdd(loading.ticket))
+        XCTAssertNil(tracker.beginAdd(loading.ticket))
         XCTAssertFalse(tracker.isOwner(owned.ticket))
         // The same page id on the new server gets a newer generation, so the old load can't claim it.
         let again = tracker.show(id: "p-2", identifier: "threebot-tag-other")
         XCTAssertGreaterThan(again.ticket.generation, loading.ticket.generation)
-        XCTAssertFalse(tracker.beginAdd(loading.ticket))
-        XCTAssertTrue(tracker.beginAdd(again.ticket))
+        XCTAssertNil(tracker.beginAdd(loading.ticket))
+        XCTAssertNotNil(tracker.beginAdd(again.ticket))
     }
 }

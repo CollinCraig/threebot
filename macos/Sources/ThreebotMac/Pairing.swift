@@ -5,6 +5,7 @@ import ServiceManagement
 import WebKit
 #if SWIFT_PACKAGE
 import ThreebotCore
+import ThreebotMacCore
 #endif
 
 extension AppDelegate {
@@ -146,20 +147,40 @@ extension AppDelegate {
             question.addButton(withTitle: "Stop Hosting")
             if question.runModal() == .alertSecondButtonReturn { host.stop() }
         }
-        if target != gateway {
+        if gatewayReady && target != gateway {
             webView.stopLoading()
             for doc in documentWindows { doc.close() }
             for popup in Array(popupViews.values) { disposePopup(popup) }
+            pendingNotificationClick = nil
             cancelAvatarLoads(notificationTracker.removeAll())
-            if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
+            if Bundle.main.bundleIdentifier != nil {
+                let center = UNUserNotificationCenter.current()
+                center.removeAllPendingNotificationRequests()
+                center.removeAllDeliveredNotifications()
+            }
         }
         remote = server
         gateway = target
+        gatewayReady = true
         signingIn = false
         UserDefaults.standard.set(server?.url.absoluteString ?? "local", forKey: "serverChoice")
         window.contentView = webView
         busy = false
-        webView.load(URLRequest(url: target))
+        let initialURL: URL
+        if let pending = pendingNotificationClick {
+            pendingNotificationClick = nil
+            if NotificationParity.canOpenNotification(noticeOriginHash: pending.originHash, currentGateway: target, startGateway: target),
+               !pending.path.isEmpty,
+               let resolved = URL(string: pending.path, relativeTo: target)?.absoluteURL,
+               isSameOrigin(resolved) {
+                initialURL = resolved
+            } else {
+                initialURL = target
+            }
+        } else {
+            initialURL = target
+        }
+        webView.load(URLRequest(url: initialURL))
     }
 
     func showProblem(_ detail: String, retry: GatewayOrigin? = nil) {

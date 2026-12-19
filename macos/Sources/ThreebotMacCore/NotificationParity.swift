@@ -64,9 +64,11 @@ public enum NotificationParity {
         return ""
     }
 
-    /// The macOS request a page notice becomes. A reused tag replaces the earlier notice.
-    public static func requestIdentifier(id: String, tag: String) -> String {
-        tag.isEmpty ? "threebot-\(id)" : "threebot-tag-\(tag)"
+    /// The macOS request a page notice becomes. A reused tag replaces the earlier notice, and an
+    /// `originHash` scopes the identifier to one gateway so server switches never collide on shared tags.
+    public static func requestIdentifier(id: String, tag: String, originHash: String? = nil) -> String {
+        let scope = originHash.flatMap { isOriginHash($0) ? "\($0)-" : nil } ?? ""
+        return tag.isEmpty ? "threebot-\(scope)\(id)" : "threebot-\(scope)tag-\(tag)"
     }
 
     // MARK: Avatar source
@@ -203,6 +205,23 @@ public enum NotificationParity {
         }
     }
 
+    /// Tracks monotonic per-key cache generations so an older in-flight avatar fetch cannot overwrite
+    /// or prune a newer version (even when the newer request was served from a fresh cache hit).
+    public struct CacheGenerationTracker: Sendable {
+        private var generations: [String: UInt64] = [:]
+        public init() {}
+
+        public mutating func advance(for key: String) -> UInt64 {
+            let next = (generations[key] ?? 0) &+ 1
+            generations[key] = next
+            return next
+        }
+
+        public func isCurrent(_ generation: UInt64, for key: String) -> Bool {
+            generations[key] == generation
+        }
+    }
+
     /// Whether a clicked notification may route in the currently active gateway.
     /// Rejects notices tagged with another server's originHash and any click whose active gateway
     /// changed while waiting on the page's async click handler.
@@ -284,6 +303,7 @@ public enum NotificationParity {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, options),
               CGImageSourceGetType(source) as String? == UTType.png.identifier,
+              CGImageSourceGetCount(source) == 1,
               CGImageSourceGetStatus(source) == .statusComplete,
               let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return false }
         return image.width == size.width && image.height == size.height

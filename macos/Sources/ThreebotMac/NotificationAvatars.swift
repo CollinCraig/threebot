@@ -31,6 +31,8 @@ final class NotificationAvatars: @unchecked Sendable {
     private let attachmentsDirectory: URL
     /// Serializes cache reads, writes, and obsolete-version pruning so concurrent fetches never delete each other's files.
     private let cacheQueue = DispatchQueue(label: "tools.swk.threebot.notification-avatars.cache")
+    /// Monotonic per-(originHash, slug) generation so a slower older fetch never overwrites or prunes a newer one (hits included).
+    private var cacheGenerations = NotificationParity.CacheGenerationTracker()
 
     init() {
         let configuration = URLSessionConfiguration.ephemeral
@@ -59,7 +61,13 @@ final class NotificationAvatars: @unchecked Sendable {
         guard let directory = NotificationParity.cacheDirectory(cachesRoot: cachesRoot, originHash: originHash),
               let file = NotificationParity.cacheFile(directory: directory, slug: slug, version: version) else { return nil }
         let now = Date()
-        let cached = cacheQueue.sync { readCached(file) }
+        let key = "\(originHash)/\(slug)"
+        // Advance generation atomically with cache lookup so even a fresh cache hit invalidates any
+        // older in-flight fetch for the same (originHash, slug).
+        let (generation, cached): (UInt64, (data: Data, modified: Date)?) = cacheQueue.sync {
+            let next = cacheGenerations.advance(for: key)
+            return (next, readCached(file))
+        }
         if let cached, !NotificationParity.needsRefresh(cachedAt: cached.modified, now: now, maxAge: Self.refreshAge) {
             return cached.data
         }
@@ -69,6 +77,7 @@ final class NotificationAvatars: @unchecked Sendable {
         switch outcome {
         case .image(let fresh):
             cacheQueue.sync {
+                guard cacheGenerations.isCurrent(generation, for: key) else { return }
                 if store(fresh, at: file, in: directory) {
                     pruneCache(in: directory, slug: slug, keeping: file)
                 }
@@ -77,6 +86,7 @@ final class NotificationAvatars: @unchecked Sendable {
         case .failed(let reason):
             if reason == .notFound || reason == .unauthorized {
                 cacheQueue.sync {
+                    guard cacheGenerations.isCurrent(generation, for: key) else { return }
                     try? FileManager.default.removeItem(at: file)
                     pruneCache(in: directory, slug: slug, keeping: nil)
                 }
@@ -88,7 +98,10 @@ final class NotificationAvatars: @unchecked Sendable {
                 return cached.data
             }
             if checkTime.timeIntervalSince(cached.modified) > Self.maxStaleAge {
-                cacheQueue.sync { try? FileManager.default.removeItem(at: file) }
+                cacheQueue.sync {
+                    guard cacheGenerations.isCurrent(generation, for: key) else { return }
+                    try? FileManager.default.removeItem(at: file)
+                }
             }
             return nil
         }

@@ -131,10 +131,13 @@ kill profile-free `distribute.sh` builds (both `--local` ad-hoc and Developer ID
 at launch (measured exit 137 on macOS 27.2).
 
 `NotificationTracker` in `ThreebotMacCore` coordinates same-tag replacements
-while an avatar loads: the earlier notice stays tracked until replaced, a newer
-same-tag notice cancels an in-flight load, clicking a notice synchronously
-cancels any pending same-tag replacement before JS runs without affecting
-unrelated Bots, and document reloads flush remaining pending notices text-only.
+while an avatar loads: OS request identifiers include the gateway `originHash`,
+WebKit's `shown` map drops replaced/cancelled/failed ids in lockstep with native
+promotion so clicking a visible earlier notice still fires `onclick`, clicking a
+notice validates `originHash` before mutating tracker state and queues cold-launch
+clicks until `launch()` resolves the saved server, server switches clear both
+pending and delivered requests, and document reloads flush remaining pending
+notices text-only.
 
 Verified on macOS 15.7 with an ad-hoc signed bundle opened from Finder: macOS
 asked for permission, then showed both the page and service worker

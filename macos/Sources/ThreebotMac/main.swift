@@ -60,8 +60,8 @@ private let notificationScript = """
       this.onclick = this.onclose = this.onerror = this.onshow = null;
       this.id = page + "-" + (++next);
       if (permission !== "granted") { setTimeout(() => this.dispatchEvent(new Event("error"))); return; }
-      // A reused tag replaces the earlier notice, so getNotifications() never lists both.
-      if (this.tag) for (const [key, other] of shown) if (other.tag === this.tag) shown.delete(key);
+      // Keep any earlier same-tag entry until native promotes or cancels the replacement, so
+      // clicking the visible earlier notice still fires onclick and cancelled pending ids are dropped.
       shown.set(this.id, this);
       const url = typeof this.data?.url === "string" ? this.data.url : "";
       const icon = typeof options.icon === "string" ? options.icon : "";
@@ -97,10 +97,15 @@ private let notificationScript = """
     // false: the app opens the notification's URL itself, as the service worker would.
     clicked(id) {
       const notification = shown.get(id);
-      if (!notification || notification.fromWorker) return false;
+      if (!notification) return false;
       shown.delete(id);
+      if (notification.fromWorker) return false;
       notification.dispatchEvent(new Event("click"));
       return true;
+    },
+    drop(ids) {
+      if (!Array.isArray(ids)) return;
+      for (const id of ids) shown.delete(id);
     },
     setPermission(value) { permission = value; },
   };
@@ -111,6 +116,8 @@ private let notificationScript = """
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate,
     WKScriptMessageHandlerWithReply, UNUserNotificationCenterDelegate, NSWindowDelegate {
     var gateway = gatewayURL()
+    var gatewayReady = false
+    var pendingNotificationClick: (id: String, path: String, originHash: String?)?
     let host = LocalHost()
     var remote: GatewayOrigin?
     var statusItem: NSStatusItem?
@@ -242,20 +249,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             content.body = body["body"] as? String ?? ""
             content.sound = .default
             content.threadIdentifier = NotificationParity.threadIdentifier(url: url, tag: tag, avatarSlug: avatar?.slug)
+            let originHash = NotificationParity.originHash(for: gateway)
             var userInfo: [AnyHashable: Any] = ["id": id, "url": url]
-            if let originHash = NotificationParity.originHash(for: gateway) {
+            if let originHash {
                 userInfo["originHash"] = originHash
             }
             content.userInfo = userInfo
-            let identifier = NotificationParity.requestIdentifier(id: id, tag: tag)
+            let identifier = NotificationParity.requestIdentifier(id: id, tag: tag, originHash: originHash)
             let shown = notificationTracker.show(id: id, identifier: identifier)
             cancelAvatarLoads(shown.cancelled)
+            dropShownNotifications(shown.cancelled)
             replyHandler(nil, nil)
             showNotification(ticket: shown.ticket, identifier: identifier, content: content, avatar: avatar)
         case "close":
             if let id = body["id"] as? String {
                 let closed = notificationTracker.close(id: id)
                 cancelAvatarLoads(closed.cancelled.map { [$0] } ?? [])
+                dropShownNotifications(closed.dropped)
                 if let identifier = closed.remove {
                     center.removePendingNotificationRequests(withIdentifiers: [identifier])
                     center.removeDeliveredNotifications(withIdentifiers: [identifier])
@@ -298,7 +308,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func deliver(ticket: NotificationTracker.Ticket, identifier: String, content: UNMutableNotificationContent,
                          png: Data?, avatarURL: URL?, gateway start: URL) async {
         // Closed, replaced by a newer notice with the same tag, or the server changed meanwhile.
-        guard gateway == start, notificationTracker.beginAdd(ticket) else { return }
+        guard gateway == start, let started = notificationTracker.beginAdd(ticket) else { return }
+        if let replaced = started.replacedOwner { dropShownNotifications([replaced]) }
         let center = UNUserNotificationCenter.current()
         // A server switch while the avatar loaded: that gateway's image stays off this one's notices.
         let attachment = png.flatMap { data in avatarURL.flatMap { isSameOrigin($0) ? notificationAvatars.attachment(png: data) : nil } }
@@ -311,6 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 added = await addNotification(identifier: identifier, content: content, center: center)
             }
         }
+        if !added { dropShownNotifications([ticket.id]) }
         if let stale = notificationTracker.finishAdd(ticket, identifier: identifier, succeeded: added) {
             center.removePendingNotificationRequests(withIdentifiers: [stale])
             center.removeDeliveredNotifications(withIdentifiers: [stale])
@@ -342,6 +354,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         for id in ids { avatarLoads.removeValue(forKey: id)?.task.cancel() }
     }
 
+    /// Removes replaced, cancelled, or failed notice ids from the page's `shown` map.
+    private func dropShownNotifications(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        webView.callAsyncJavaScript("window.__threebotNotifications?.drop(ids)", arguments: ["ids": ids], in: nil, in: .page) { _ in }
+    }
+
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         // The page already skips notifications for the Bot on screen.
         [.banner, .list, .sound]
@@ -356,14 +374,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func openNotification(id: String, path: String, originHash: String?) {
-        // macOS removes the clicked notice itself; cancel any same-tag replacement before asking JS
-        // so it cannot promote to owner during the async round-trip.
-        cancelAvatarLoads(notificationTracker.clicked(id: id))
         NSApp.activate(ignoringOtherApps: true)
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
+        // Cold launch from a remote notification fires before startup() resolves the saved server;
+        // hold the click until launch() sets the resolved gateway.
+        guard gatewayReady else {
+            pendingNotificationClick = (id: id, path: path, originHash: originHash)
+            return
+        }
         let startGateway = gateway
         guard NotificationParity.canOpenNotification(noticeOriginHash: originHash, currentGateway: startGateway, startGateway: startGateway) else { return }
+        // macOS removes the clicked notice itself; cancel any same-tag replacement before asking JS
+        // so it cannot promote to owner during the async round-trip.
+        let cancelled = notificationTracker.clicked(id: id)
+        cancelAvatarLoads(cancelled)
+        dropShownNotifications(cancelled)
         webView.callAsyncJavaScript("return window.__threebotNotifications?.clicked(id) ?? false", arguments: ["id": id], in: nil, in: .page) { [weak self] result in
             guard let self else { return }
             if case .success(let handled) = result, handled as? Bool == true { return }

@@ -28,7 +28,15 @@ public struct NotificationTracker: Sendable {
         public var cancelled: String?
         /// The macOS request identifier to remove from pending and delivered notices.
         public var remove: String?
-        public static let none = Closed(cancelled: nil, remove: nil)
+        /// Other page ids dropped from tracking alongside this close (e.g. an earlier owner whose
+        /// pending replacement was closed), so WebKit's `shown` map stays in sync.
+        public var dropped: [String]
+        public static let none = Closed(cancelled: nil, remove: nil, dropped: [])
+    }
+
+    public struct BeginAdd: Equatable, Sendable {
+        /// An earlier owner replaced by this ticket when it promotes to active, if any.
+        public let replacedOwner: String?
     }
 
     private struct Slot {
@@ -62,15 +70,19 @@ public struct NotificationTracker: Sendable {
         return Shown(ticket: ticket, cancelled: cancelled)
     }
 
-    /// Whether a pending notice may go to macOS now (not closed, superseded or reset), and if so
-    /// makes it the identifier's owner. The earlier owner is dropped: macOS replaces its notice.
-    public mutating func beginAdd(_ ticket: Ticket) -> Bool {
-        guard let identifier = identifiers[ticket.id], var slot = slots[identifier], slot.pending == ticket else { return false }
-        if let owner = slot.owner, owner.id != ticket.id { identifiers[owner.id] = nil }
+    /// Promotes a pending notice to owner if it was not closed, superseded or reset. Returns non-nil
+    /// when it may go to macOS now, along with any earlier owner id it replaced.
+    public mutating func beginAdd(_ ticket: Ticket) -> BeginAdd? {
+        guard let identifier = identifiers[ticket.id], var slot = slots[identifier], slot.pending == ticket else { return nil }
+        var replaced: String?
+        if let owner = slot.owner, owner.id != ticket.id {
+            identifiers[owner.id] = nil
+            replaced = owner.id
+        }
         slot.owner = ticket
         slot.pending = nil
         slots[identifier] = slot
-        return true
+        return BeginAdd(replacedOwner: replaced)
     }
 
     /// Whether `ticket` still owns its identifier: handed to macOS and not closed, clicked or replaced.
@@ -99,11 +111,14 @@ public struct NotificationTracker: Sendable {
     /// was replacing, as it would have gone at once without an avatar to wait for.
     public mutating func close(id: String) -> Closed {
         guard let identifier = identifiers.removeValue(forKey: id), var slot = slots[identifier] else { return .none }
-        var result = Closed(cancelled: nil, remove: identifier)
+        var result = Closed(cancelled: nil, remove: identifier, dropped: [])
         if slot.pending?.id == id {
             slot.pending = nil
             result.cancelled = id
-            if let owner = slot.owner, owner.id != id { identifiers[owner.id] = nil }
+            if let owner = slot.owner, owner.id != id {
+                identifiers[owner.id] = nil
+                result.dropped.append(owner.id)
+            }
             slot.owner = nil
         }
         if slot.owner?.id == id { slot.owner = nil }
