@@ -36,10 +36,10 @@ const bundle = await buildOnce({
       export { WorkspaceFileContext, WorkspaceMessageImage } from ${JSON.stringify(src("components/WorkspaceResource.tsx"))};
       export { RichMarkdown } from ${JSON.stringify(src("components/RichMarkdown.tsx"))};
       export { RoomReplyMarkdown } from ${JSON.stringify(src("components/RoomView.tsx"))};
-      export { MessageContent } from ${JSON.stringify(chat)};
+      export { MessageContent, ReportScope } from ${JSON.stringify(chat)};
       export { useApp } from ${JSON.stringify(src("store.ts"))};
       export { t3, T3Client, T3RpcError, environmentT3, threadKey } from ${JSON.stringify(src("lib/t3.ts"))};` : undefined,
-    transform: (code, id) => isModule(id, chat) ? { code: code + "\nexport { MessageContent };", map: null } : undefined,
+    transform: (code, id) => isModule(id, chat) ? { code: code + "\nexport { MessageContent, ReportScope };", map: null } : undefined,
   }],
   ssr: { noExternal: true }, build: { ssr: "virtual:local-images", write: false, rollupOptions: { output: { entryFileNames: "local-images.mjs", chunkFileNames: "[name]-[hash].mjs" } } },
 });
@@ -52,7 +52,7 @@ for (const output of bundle.output) {
 const loaded = await import(pathToFileURL(join(directory, "local-images.mjs")).href);
 const {
   createElement: h, act, createRoot, localImagePath, keepsLocalImageSrc, workspaceLinkPath, isPermanentAssetError, workspaceAssetUrl, assetKey, resetAssetCopies,
-  resetFileSnapshots, MessageImages, WorkspaceFileContext, WorkspaceMessageImage, RichMarkdown, RoomReplyMarkdown, MessageContent, useApp, t3, T3Client, T3RpcError, environmentT3, threadKey,
+  resetFileSnapshots, ReportScope, MessageImages, WorkspaceFileContext, WorkspaceMessageImage, RichMarkdown, RoomReplyMarkdown, MessageContent, useApp, t3, T3Client, T3RpcError, environmentT3, threadKey,
 } = loaded;
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(directory, { recursive: true }); });
 
@@ -106,6 +106,10 @@ test("localImagePath reads absolute host pictures in every form T3 Code draws", 
     ["D:%5CShots%5C..%5Cfinal.png#top", "D:\\final.png"],
     ["file:///C:/Users/me/shot.png", "C:\\Users\\me\\shot.png"],
     ["file:///C:%5CUsers%5Cme%5Cmy%20shot.png", "C:\\Users\\me\\my shot.png"],
+    // Markdown leaves a `%` that starts no escape as written; only whole escapes decode.
+    ["/tmp/50%off.png", "/tmp/50%off.png"],
+    ["/tmp/%broken.png", "/tmp/%broken.png"],
+    ["/tmp/100%25.png", "/tmp/100%.png"],
   ]) assert.equal(localImagePath(source), expected, source);
 });
 
@@ -120,8 +124,10 @@ test("localImagePath refuses anything that isn't a local picture by absolute pat
     "blob:https://bot.example/1234", "javascript:alert(1)//.png", "t3-thread:abc.png", "bot:example.png",
     // Queries, control characters, double or broken encodings, escapes above the root, data streams.
     "/tmp/shot.png?size=2", "file:///tmp/shot.png?size=2", "/tmp/sh%3Fot.png", "/tmp/sh\u0000ot.png", "/tmp/sh%00ot.png", "/tmp/sh%0aot.png", "/tmp/sh\u007fot.png",
-    "/tmp/a%252e.png", "/tmp/%broken.png", "/../shot.png", "/tmp/../../shot.png", "C:\\..\\shot.png", "C:%5C..%5C..%5Cshot.png", "C:\\Users\\me\\x:stream.png",
+    "/tmp/a%252e.png", "/tmp/%ff.png", "/../shot.png", "/tmp/../../shot.png", "C:\\..\\shot.png", "C:%5C..%5C..%5Cshot.png", "C:\\Users\\me\\x:stream.png",
     "C:\\\\server\\shot.png", "/tmp/back\\slash.png", "/tmp/back%5Cslash.png",
+    // C1 controls, line separators and bidirectional overrides, raw or encoded.
+    "/tmp/a\u0085b.png", "/tmp/%C2%85b.png", "/tmp/\u202Egnp.png", "/tmp/%E2%80%AEgnp.png", "/tmp/a\u2028b.png", "file:///tmp/%E2%81%A6x.png",
   ]) assert.equal(localImagePath(source), null, JSON.stringify(source));
 });
 
@@ -144,6 +150,7 @@ test("permanent T3 asset refusals are told apart from failures a retry may fix",
   assert.equal(isPermanentAssetError(new T3RpcError("x", { _tag: "Fail", error: { _tag: "AssetPreviewTypeValidationError" } })), true);
   assert.equal(isPermanentAssetError(new T3RpcError("x", { _tag: "Sequential", left: { _tag: "Interrupt" }, right: { _tag: "Fail", error: { _tag: "AssetWorkspacePathValidationError" } } })), true);
   assert.equal(isPermanentAssetError(new T3RpcError("x", [{ _tag: "Fail", error: { _tag: "AssetWorkspaceAssetNotFoundError" } }])), true);
+  assert.equal(isPermanentAssetError(new T3RpcError("x", { reasons: [{ _tag: "Fail", error: { _tag: "AssetWorkspaceAssetNotFoundError" } }] })), true);
   for (const error of [new T3RpcError("connection lost"), new Error("Signing timed out"), new T3RpcError("x", { _tag: "Fail", error: { _tag: "AssetWorkspaceAssetInspectionError" } }), new T3RpcError("x", { _tag: "Die", defect: "boom" }), null, undefined, "AssetWorkspaceAssetNotFoundError"]) {
     assert.equal(isPermanentAssetError(error), false, String(error));
   }
@@ -285,14 +292,15 @@ test("a linked thread (no workspace scope) shows host pictures as alt text and w
 
 test("a room reply draws its member's pictures from that member's room thread; links stay as before", async () => {
   const member = { slug: "example", name: "Example", label: "", color: "teal", shape: "blob", avatarImage: null, threadId: "room-thread", status: "ready", model: null, runtimeMode: "full-access", lastTurnAt: null };
-  await render(h(RoomReplyMarkdown, { member, bots: [{ slug: "example", name: "Example" }] }, `![Host](/tmp/host.png) ![Inside](${rootPath}/charts/inside.png) ![Url](file:///tmp/url.png) [link](file:///tmp/link.png) @Example`));
+  await render(h(RoomReplyMarkdown, { roomId: "room-1", member, bots: [{ slug: "example", name: "Example" }] }, `![Host](/tmp/host.png) ![Inside](${rootPath}/charts/inside.png) ![Url](file:///tmp/url.png) [link](file:///tmp/link.png) [shot](/tmp/foo.png) [passwd](/etc/passwd) [inside](${rootPath}/notes.md) [win](C:\\tmp\\a.png) [web](https://example.com/page) @Example`));
   assert.deepEqual(signings().sort((a, b) => a.path.localeCompare(b.path)), [
     { _tag: "media-file", threadId: "room-thread", path: "/tmp/host.png" },
     { _tag: "media-file", threadId: "room-thread", path: "/tmp/url.png" },
     { _tag: "workspace-file", threadId: "room-thread", path: "charts/inside.png" },
   ]);
   for (const alt of ["Host", "Inside", "Url"]) assert.ok(buttonByLabel(`Open image: ${alt}`), alt);
-  assert.equal(host.querySelectorAll('a[href^="file:"]').length, 0, "a file:// link is not kept");
+  assert.deepEqual([...host.querySelectorAll("a")].map((anchor) => anchor.getAttribute("href")), ["https://example.com/page"], "host and workspace paths are text, not links into this app");
+  assert.match(host.textContent, /link shot passwd inside win web/);
   assert.ok(host.querySelector(".bot-mention"), "Bot mentions still draw as chips");
   await click(buttonByLabel("Open image: Host"));
   assert.equal(viewer().querySelector(".image-viewer-count").textContent, "1 / 3", "one gallery per reply");
@@ -300,7 +308,38 @@ test("a room reply draws its member's pictures from that member's room thread; l
 
 test("a room member with no thread yet shows pictures as alt text", async () => {
   const member = { slug: "example", name: "Example", label: "", color: "teal", shape: "blob", avatarImage: null, threadId: null, status: "pending", model: null, runtimeMode: "full-access", lastTurnAt: null };
-  await render(h(RoomReplyMarkdown, { member, bots: [] }, "![Host](/tmp/host.png)"));
+  await render(h(RoomReplyMarkdown, { roomId: "room-1", member, bots: [] }, "![Host](/tmp/host.png)"));
   assert.equal(host.querySelectorAll("img").length, 0);
   assert.equal(calls.length, 0);
+});
+
+test("the viewer says a host picture T3 refuses for good is gone, with no retry", async () => {
+  await render(message("![Overview](/tmp/overview.png)"));
+  rpc = async () => { throw notFound(); };
+  await click(buttonByLabel("Open image: Overview"));
+  assert.match(viewer().querySelector('[role="alert"]').textContent, /isn't available on its computer anymore/);
+  assert.ok(!viewer().querySelector(".image-viewer-retry"), "nothing to retry");
+});
+
+test("a report from another machine signs its pictures there and resolves no paths against this workspace", async () => {
+  mock.method(T3Client.prototype, "connect", () => {});
+  const remote = environmentT3("fixture-remote");
+  const signed = [];
+  mock.method(remote, "call", async (tag, payload) => { signed.push(payload.resource); return { relativeUrl: "/api/assets/remote" }; });
+  let opened = null;
+  await render(h(WorkspaceFileContext, { value: { workspaceRoot: rootPath, threadId: "main", openFile: (path) => { opened = path; } } },
+    h(ReportScope, { sender: { threadId: "worker", environmentId: "fixture-remote" } }, h(MessageImages, null, h(MessageContent, { text: `![Shot](/tmp/shot.png) [Notes](${rootPath}/notes.md)` })))));
+  assert.deepEqual(signed, [{ _tag: "media-file", threadId: "worker", path: "/tmp/shot.png" }]);
+  assert.equal(calls.length, 0, "never this machine");
+  assert.equal(buttonByLabel("Open image: Shot").querySelector("img").getAttribute("src"), "/t3/environments/fixture-remote/api/assets/remote");
+  assert.ok(!buttonByText("Notes"), "this Bot's workspace path is not that machine's file");
+  assert.equal(opened, null);
+});
+
+test("on a Windows host, an absolute picture inside the workspace draws through media-file", async () => {
+  // workspaceLinkPath only resolves POSIX workspace roots, so a Windows workspace's absolute picture is
+  // read live by path (no message snapshot), as T3 Code reads it.
+  await render(message("![Chart](C:\\Users\\me\\bot\\charts\\weekly.png)", { workspaceRoot: "C:\\Users\\me\\bot", itemId: "reply-1" }));
+  assert.deepEqual(signings(), [{ _tag: "media-file", threadId: "main", path: "C:\\Users\\me\\bot\\charts\\weekly.png" }]);
+  assert.ok(buttonByLabel("Open image: Chart"));
 });

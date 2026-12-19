@@ -48,6 +48,9 @@ export function workspaceLinkPath(href: string, workspaceRoot: string, fromPath?
   return parts?.length ? parts.join("/") : null;
 }
 
+/** Control characters (C0, DEL, C1), line separators and bidirectional overrides: never in a path we show or sign. */
+const UNSAFE_PATH_CHARACTERS = /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+
 /**
  * The host file a Markdown image names by absolute path: `/…`, `C:\…`, `C:/…` or a local `file:///…`
  * URL, as T3 Code draws it. Pictures only, and only for an image's `src`: never a link's `href`, so a
@@ -59,7 +62,7 @@ export function workspaceLinkPath(href: string, workspaceRoot: string, fromPath?
  * before it signs a URL for it.
  */
 export function localImagePath(src: string): string | null {
-  if (typeof src !== "string" || /[\x00-\x1f\x7f]/.test(src)) return null;
+  if (typeof src !== "string" || UNSAFE_PATH_CHARACTERS.test(src)) return null;
   let source = src;
   if (/^file:/i.test(source)) {
     let url: URL;
@@ -72,8 +75,9 @@ export function localImagePath(src: string): string | null {
     source = source.split("#", 1)[0];
     if (source.includes("?")) return null;
   }
-  try { source = decodeURIComponent(source); } catch { return null; }
-  if (/[\x00-\x1f\x7f?#]/.test(source) || /%[\da-f]{2}/i.test(source)) return null;
+  // Markdown leaves a `%` that isn't an escape (`50%off.png`) as written: only whole escapes decode.
+  source = source.replace(/(?:%[\da-f]{2})+/gi, (run) => { try { return decodeURIComponent(run); } catch { return run; } });
+  if (UNSAFE_PATH_CHARACTERS.test(source) || /[?#]/.test(source) || /%[\da-f]{2}/i.test(source)) return null;
   let path: string | null = null;
   const drive = /^([a-z]):[\\/]/i.exec(source);
   if (drive) {

@@ -721,7 +721,7 @@ function ThreadReport({ entry, bot }: { entry: Extract<Entry, { kind: "thread-re
       </button>
       {open && (
         <div id={bodyId} className="mt-2 w-full max-w-[640px] min-w-0 rounded-2xl bg-card px-3.5 py-2.5 text-left">
-          <div className="md text-[14px] leading-[22px] text-fg [overflow-wrap:anywhere]"><MessageImages><MessageContent text={entry.text} /></MessageImages></div>
+          <div className="md text-[14px] leading-[22px] text-fg [overflow-wrap:anywhere]"><ReportScope sender={remote && entry.sender ? entry.sender : null}><MessageImages><MessageContent text={entry.text} /></MessageImages></ReportScope></div>
           <div className="mt-1.5 flex items-center justify-between gap-3 text-[12px]">
             <MessageTime at={entry.at} />
             {entry.sender && <ReportThreadLink bot={bot} sender={entry.sender} title={entry.title} />}
@@ -730,6 +730,20 @@ function ThreadReport({ entry, bot }: { entry: Extract<Entry, { kind: "thread-re
       )}
     </div>
   );
+}
+
+const openNoReportFile = () => {};
+
+/**
+ * A report from another machine names that machine's files: its pictures are signed by its own thread
+ * there, and its paths never resolve against this Bot's workspace. A report from this machine keeps
+ * the conversation's scope.
+ */
+function ReportScope({ sender, children }: { sender: { threadId: string; environmentId: string | null } | null; children: React.ReactNode }) {
+  // What it keeps belongs to the conversation showing it, so deleting that takes the copies too.
+  const viewer = useContext(WorkspaceFileContext)?.threadId;
+  const scope = useMemo(() => sender ? { workspaceRoot: "", threadId: threadKey({ threadId: sender.threadId, environmentId: sender.environmentId ?? undefined }), ...(viewer ? { assetOwner: `view:${viewer}` } : {}), openFile: openNoReportFile } : null, [sender?.threadId, sender?.environmentId, viewer]);
+  return scope ? <WorkspaceFileContext value={scope}>{children}</WorkspaceFileContext> : <>{children}</>;
 }
 
 /** Opens the sending thread beside this Bot; a machine the gateway can't reach hands off to T3 Code. */

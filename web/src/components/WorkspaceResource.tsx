@@ -10,13 +10,15 @@ import { optionalView } from "./optionalView";
 import { ImageViewer, useOpenImage, type ViewerImage } from "./ImageViewer";
 import "./PageCard.css";
 
-export const WorkspaceFileContext = createContext<{ workspaceRoot: string; threadId: string | null; itemId?: string; fromPath?: string; openFile: (path: string, options?: { itemId?: string }) => void } | null>(null);
+/** `assetOwner`: whose deletion takes the pictures this scope keeps (default: the conversation, `view:<thread>`). */
+export const WorkspaceFileContext = createContext<{ workspaceRoot: string; threadId: string | null; itemId?: string; fromPath?: string; assetOwner?: string; openFile: (path: string, options?: { itemId?: string }) => void } | null>(null);
 
 export function WorkspaceMessageImage({ src, alt }: { src?: string | Blob; alt?: string }) {
   const workspace = useContext(WorkspaceFileContext);
   const path = typeof src === "string" && workspace ? workspaceLinkPath(src, workspace.workspaceRoot, workspace.fromPath) : null;
   const threadId = workspace?.threadId;
   const itemId = workspace?.itemId;
+  const assetOwner = workspace?.assetOwner;
   // A picture elsewhere on the host (a screenshot in /tmp, say) is read through T3's media-file grant,
   // as T3 Code draws it. It has no message snapshot: T3 only keeps those for workspace files.
   const hostPath = !path && typeof src === "string" && threadId ? localImagePath(src) : null;
@@ -49,7 +51,7 @@ export function WorkspaceMessageImage({ src, alt }: { src?: string | Blob; alt?:
       // An inline picture is kept on sight: one request, and it is there on the next cold start.
       const resource = path ? { _tag: "workspace-file" as const, threadId, path } : { _tag: "media-file" as const, threadId, path: hostPath! };
       const sign = () => workspaceAssetUrl(resource).catch((err: unknown) => { signFailure = err; throw err; });
-      return assetSource(sign, assetKey(resource, threadId), { owner: `view:${threadId}` });
+      return assetSource(sign, assetKey(resource, threadId), { owner: assetOwner ?? `view:${threadId}` });
     }).then((source) => {
       if (!isAssetSource(source)) throw new Error("Invalid asset response");
       if (live) setUrl(source);
@@ -59,7 +61,7 @@ export function WorkspaceMessageImage({ src, alt }: { src?: string | Blob; alt?:
       setError((err as { unavailable?: boolean })?.unavailable ? "unavailable" : hostPath && isPermanentAssetError(signFailure) ? "missing" : "error");
     });
     return () => { live = false; };
-  }, [path, hostPath, threadId, itemId, workspace?.workspaceRoot, attempt]);
+  }, [path, hostPath, threadId, itemId, workspace?.workspaceRoot, assetOwner, attempt]);
   if ((!path && !hostPath) || !workspace) {
     if (!remote) return <span>{alt ?? "Image unavailable"}</span>;
     return <InlineImage buttonRef={ref} src={remote} alt={alt} onOpen={open} viewer={viewer} />;

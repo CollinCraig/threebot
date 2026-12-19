@@ -34,8 +34,8 @@ export function isPermanentAssetError(error: unknown): boolean {
     if (Array.isArray(value)) return value.some((entry) => visit(entry, depth + 1));
     const record = value as Record<string, unknown>;
     if (typeof record._tag === "string" && PERMANENT_ASSET_ERRORS.has(record._tag)) return true;
-    // Effect's cause tree: Fail carries `error`; Sequential and Parallel carry `left`/`right`; errors chain `cause`.
-    return [record.error, record.cause, record.left, record.right, record.failures].some((entry) => visit(entry, depth + 1));
+    // Effect's cause tree: Fail carries `error`; Sequential and Parallel carry `left`/`right` (or `reasons`); errors chain `cause`.
+    return [record.error, record.cause, record.left, record.right, record.failures, record.reasons].some((entry) => visit(entry, depth + 1));
   };
   return visit(error, 0);
 }
