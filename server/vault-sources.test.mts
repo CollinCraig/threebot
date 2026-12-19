@@ -2,7 +2,7 @@
 // reload, and never hand its token to the app. The routes are driven directly here.
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -184,4 +184,79 @@ test("a double-click cannot start two pulls at once", async (t) => {
   release();
   assert.equal((await first).status, 200);
   assert.equal(pulls, 1, "only one pull ran");
+});
+
+test("a failed write leaves the cached source as it was", async (t) => {
+  const vault = await tempVault(t);
+  const source = { id: "1password", vaultId: VAULT_ID, vaultName: "Work", lastPullAt: null };
+  await vault.setSource({ token: TOKEN, vaultId: VAULT_ID, vaultName: "Work" });
+  // Turn the vault file into a directory, so the rename the next write needs cannot land.
+  await rm(path.join(vault.dir, "vault.enc"));
+  await mkdir(path.join(vault.dir, "vault.enc"));
+  await assert.rejects(() => vault.clearSource());
+  assert.deepEqual(await vault.sources(), { onepassword: source }, "sources are published only once the file is written");
+  assert.equal(await vault.sourceToken(), TOKEN);
+});
+
+test("a pull that fails answers with no-store, like every other source route", async (t) => {
+  const vault = await tempVault(t);
+  const call = harness(vault, {
+    listVaults: async () => [],
+    pull: async () => {
+      throw Object.assign(new Error("1Password's read limit for this service account was reached."), { status: 429 });
+    },
+  });
+  const failed = await call("POST", "/api/vault/1password/pull", { token: TOKEN, vaultId: VAULT_ID });
+  assert.equal(failed.status, 429);
+  assert.equal(failed.headers["cache-control"], "no-store", "an error body is not cacheable either");
+  assert.match(failed.body.error, /read limit/);
+  assert.ok(!JSON.stringify(failed.body).includes(TOKEN));
+
+  const listFailed = await call("POST", "/api/vault/1password/vaults", {});
+  assert.equal(listFailed.status, 400);
+  assert.equal(listFailed.headers["cache-control"], "no-store");
+});
+
+test("a disconnect during a pull is not undone when that pull finishes", async (t) => {
+  const vault = await tempVault(t);
+  await vault.setSource({ token: TOKEN, vaultId: VAULT_ID, vaultName: "Work" });
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const call = harness(vault, {
+    listVaults: async () => [],
+    pull: async () => {
+      await gate;
+      return { items: [{ type: "login", title: "Pulled", websites: ["https://pulled.test"], username: "ada", password: "pw", hints: "", botCanRead: false }], ignored: 0 };
+    },
+  });
+  const pending = call("POST", "/api/vault/1password/pull", {});
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal((await call("DELETE", "/api/vault/sources/1password")).status, 200);
+  release();
+  const done = await pending;
+  assert.equal(done.status, 200);
+  assert.equal(done.body.added, 1, "the logins it read still land");
+  assert.equal(done.body.source, null);
+  assert.deepEqual(await vault.sources(), { onepassword: null }, "the disconnected token is not saved again");
+  assert.equal(await vault.sourceToken(), null);
+});
+
+test("a pull in flight never re-saves a token that was swapped underneath it", async (t) => {
+  const vault = await tempVault(t);
+  await vault.setSource({ token: TOKEN, vaultId: VAULT_ID, vaultName: "Work" });
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const call = harness(vault, {
+    listVaults: async () => [],
+    pull: async () => {
+      await gate;
+      return { items: [], ignored: 0 };
+    },
+  });
+  const pending = call("POST", "/api/vault/1password/pull", {});
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await vault.setSource({ token: "ops_NEWERTOKEN0123456789abcdef", vaultName: "Newer" });
+  release();
+  assert.equal((await pending).status, 200);
+  assert.equal(await vault.sourceToken(), "ops_NEWERTOKEN0123456789abcdef", "the newer token stays");
 });

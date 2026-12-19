@@ -146,6 +146,7 @@ When you do, the gateway runs 1Password's own `op` command-line tool on this mac
 - **What 1Password sees:** a service-account read of one vault, and the IP address it came from. Service-account reads are rate-limited hourly and daily per token.
 - **What stays local:** the token, the vault id and the logins the pull maps are saved in the same AES-256-GCM `vault.enc` as every other Vault secret, and are encrypted with the key in `VAULT_KEY_FILE`. Neither the token nor a password is written to `settings.json`, `bot.json`, a log line, an error message, a CSV export, `vault_list` or a Bot's context. The app is never sent the token again after it is pasted.
 - **What is written to 1Password:** nothing.
+- **Linked nodes:** `vault.enc` syncs to the other Threebot nodes you have linked, so the saved service-account token replicates with it (encrypted, as the ciphertext of the same file). Those nodes hold the same credential and can pull from 1Password the same way. A CSV export never contains the token, but the logins a pull saved are exported like any other Vault login, passwords included.
 
 Every pull is started by a button press, one at a time, and each `op` call has a timeout. Disconnecting (**Disconnect** in the same panel) wipes the token from `vault.enc`; it keeps the logins that were already pulled, since those are ordinary Vault items by then. Removing an item in 1Password does not remove the copy here, so pull again or delete it in the Vault. Walkthrough: [docs/vault.md](docs/vault.md#pulling-logins-from-1password-optional).
 

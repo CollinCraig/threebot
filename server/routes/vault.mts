@@ -17,6 +17,8 @@ const defaultSource: OnePasswordSource = {
 /** Nothing about a connected source is cacheable: it holds a credential's status and counts. */
 const NO_STORE = { "cache-control": "no-store" };
 
+type HttpError = Error & { status?: number };
+
 export function createVaultRoutes({ vault, send, readBody, requireJson, onePassword = defaultSource }: {
   vault: Vault;
   send: SendFn;
@@ -35,44 +37,64 @@ export function createVaultRoutes({ vault, send, readBody, requireJson, onePassw
     return submitted || (await vault.sourceToken());
   }
 
+  /**
+   * Source routes answer their own failures with no-store, so even an error body never lands in a cache.
+   */
+  function guarded(handler: (ctx: Parameters<Parameters<typeof router.get>[1]>[0]) => Promise<unknown>) {
+    return async (ctx: Parameters<Parameters<typeof router.get>[1]>[0]) => {
+      try {
+        return await handler(ctx);
+      } catch (error) {
+        const status = (error as HttpError).status ?? 500;
+        return send(ctx.res, status, { error: String((error as HttpError)?.message ?? error) }, NO_STORE);
+      }
+    };
+  }
+
   // Sources come before the item routes: "sources" is not an item id.
-  router.get("/api/vault/sources", async ({ res }) => send(res, 200, await vault.sources(), NO_STORE));
-  router.put("/api/vault/sources/1password", async ({ req, res }) => {
+  router.get("/api/vault/sources", guarded(async ({ res }) => send(res, 200, await vault.sources(), NO_STORE)));
+  router.put("/api/vault/sources/1password", guarded(async ({ req, res }) => {
     requireJson(req);
     return send(res, 200, await vault.setSource(await readBody(req)), NO_STORE);
-  });
-  router.delete("/api/vault/sources/1password", async ({ res }) => send(res, 200, await vault.clearSource(), NO_STORE));
+  }));
+  router.delete("/api/vault/sources/1password", guarded(async ({ res }) => send(res, 200, await vault.clearSource(), NO_STORE)));
 
-  router.post("/api/vault/1password/vaults", async ({ req, res }) => {
+  router.post("/api/vault/1password/vaults", guarded(async ({ req, res }) => {
     requireJson(req);
     const body = await readBody(req);
     const token = await tokenFor(body);
     if (!token) return send(res, 400, { error: "Paste a 1Password service-account token first." }, NO_STORE);
     const vaults = await onePassword.listVaults({ token });
     return send(res, 200, { vaults }, NO_STORE);
-  });
+  }));
 
-  router.post("/api/vault/1password/pull", async ({ req, res }) => {
+  router.post("/api/vault/1password/pull", guarded(async ({ req, res }) => {
     requireJson(req);
+    const body = await readBody(req);
+    const token = await tokenFor(body);
+    if (!token) return send(res, 400, { error: "Paste a 1Password service-account token first." }, NO_STORE);
+    const saved = (await vault.sources()).onepassword;
+    const vaultId = String(body.vaultId ?? saved?.vaultId ?? "").trim();
+    if (!vaultId) return send(res, 400, { error: "Pick a 1Password vault first." }, NO_STORE);
     if (pulling) return send(res, 409, { error: "A pull from 1Password is already running. Wait for it to finish." }, NO_STORE);
+    // What was saved when the pull started, so a disconnect or a newer token during it wins.
+    const tokenBefore = await vault.sourceToken();
     pulling = true;
     try {
-      const body = await readBody(req);
-      const token = await tokenFor(body);
-      if (!token) return send(res, 400, { error: "Paste a 1Password service-account token first." }, NO_STORE);
-      const saved = (await vault.sources()).onepassword;
-      const vaultId = String(body.vaultId ?? saved?.vaultId ?? "").trim();
-      if (!vaultId) return send(res, 400, { error: "Pick a 1Password vault first." }, NO_STORE);
       const { items, ignored } = await onePassword.pull({ token, vaultId });
       const counts = await vault.importItems(items, { replacePasswords: true });
-      const vaultName = typeof body.vaultName === "string" ? body.vaultName : saved?.vaultName ?? "";
-      const source = await vault.setSource({ token, vaultId, vaultName, lastPullAt: new Date().toISOString() });
+      // A disconnect or a token swapped in while this pull ran wins: the old token is not saved again.
+      const vaultName = typeof body.vaultName === "string" && body.vaultName ? body.vaultName : saved?.vaultId === vaultId ? saved.vaultName ?? "" : "";
+      const tokenNow = await vault.sourceToken();
+      const source = tokenNow === token || tokenNow === tokenBefore
+        ? await vault.setSource({ token, vaultId, vaultName, lastPullAt: new Date().toISOString() })
+        : (await vault.sources()).onepassword;
       console.log(`vault: pulled 1Password vault ${vaultId}: ${counts.added} added, ${counts.updated} updated, ${counts.skipped} unchanged, ${ignored} ignored`);
       return send(res, 200, { ...counts, ignored, source }, NO_STORE);
     } finally {
       pulling = false;
     }
-  });
+  }));
 
   router.get("/api/vault", async ({ res }) => send(res, 200, { items: await vault.list() }, { "cache-control": "no-store" }));
   router.post("/api/vault", async ({ req, res }) => {

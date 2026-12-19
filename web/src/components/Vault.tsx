@@ -614,22 +614,25 @@ function OnePasswordDialog({ onClose }: { onClose: () => void }) {
     return () => { active = false; };
   }, []);
 
+  // A dialog that closed must not set state from a late answer.
+  const mounted = useRef(true);
+  useEffect(() => () => { mounted.current = false; }, []);
+
+  // List vaults only previews what the token can read: Pull is what saves the connection.
   const list = async () => {
     setBusy("list");
     setError("");
     setPulled(null);
     try {
       const found = await vaultSourceApi.vaults(token.trim() || undefined);
+      if (!mounted.current) return;
       setVaults(found);
-      if (found.length === 1) setVaultId(found[0].id);
-      const chosen = found.find((v) => v.id === (vaultId || found[0]?.id));
-      // A token that lists vaults is worth keeping even before the first pull.
-      if (token.trim() && chosen) setSource(await vaultSourceApi.save({ token: token.trim(), vaultId: chosen.id, vaultName: chosen.name }));
+      setVaultId((current) => (found.some((v) => v.id === current) ? current : found.length === 1 ? found[0].id : ""));
       if (!found.length) setError("That token can't see any vaults. Service accounts don't reach Personal, Private or Employee vaults.");
     } catch (e: any) {
-      setError(e.message);
+      if (mounted.current) setError(e.message);
     } finally {
-      setBusy("");
+      if (mounted.current) setBusy("");
     }
   };
 
@@ -638,15 +641,16 @@ function OnePasswordDialog({ onClose }: { onClose: () => void }) {
     setBusy("pull");
     setError("");
     try {
-      const counts = await vaultSourceApi.pull({ ...(token.trim() ? { token: token.trim() } : {}), vaultId, vaultName: chosen?.name ?? source?.vaultName ?? "" });
+      const counts = await vaultSourceApi.pull({ ...(token.trim() ? { token: token.trim() } : {}), vaultId, vaultName: chosen?.name ?? (source?.vaultId === vaultId ? source.vaultName : "") });
+      if (!mounted.current) return;
       setPulled(counts);
       setSource(counts.source);
       setToken("");
       try { useApp.setState({ vault: await vaultApi.list() }); } catch { toast("Pulled, but couldn't refresh Vault. Reopen Vault to reload it."); }
     } catch (e: any) {
-      setError(e.message);
+      if (mounted.current) setError(e.message);
     } finally {
-      setBusy("");
+      if (mounted.current) setBusy("");
     }
   };
 
@@ -655,15 +659,17 @@ function OnePasswordDialog({ onClose }: { onClose: () => void }) {
     setError("");
     try {
       await vaultSourceApi.disconnect();
+      if (!mounted.current) return;
       setSource(null);
+      setToken("");
       setVaults(null);
       setVaultId("");
       setPulled(null);
       toast("Disconnected 1Password. Vault items it pulled stay.");
     } catch (e: any) {
-      setError(e.message);
+      if (mounted.current) setError(e.message);
     } finally {
-      setBusy("");
+      if (mounted.current) setBusy("");
     }
   };
 

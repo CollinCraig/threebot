@@ -429,6 +429,28 @@ test("Vault pulls a 1Password vault through the saved connection and reports wha
   assert.match(document.body.textContent, /3 items Threebot doesn't keep/);
   assert.ok(!requests.some((request) => JSON.stringify(request).includes("ops_")), "the panel sends a token only when one is pasted");
   assert.deepEqual(requests.filter((request) => request.url === "/api/vault/1password/pull").map((request) => JSON.parse(request.body)), [{ vaultId: "vault-work", vaultName: "Work" }]);
+  assert.ok(!requests.some((request) => request.url === "/api/vault/sources/1password"), "listing vaults previews, it never saves");
+});
+
+test("Vault's List vaults is a preview: two vaults need a pick before Pull", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  handleRequest = async (url) => {
+    if (url === "/api/vault") return Response.json({ items: [] });
+    if (url === "/api/vault/sources") return Response.json({ onepassword: null });
+    if (url === "/api/vault/1password/vaults") return Response.json({ vaults: [{ id: "vault-work", name: "Work" }, { id: "vault-home", name: "Home" }] });
+    throw new Error(`Unexpected request: ${url}`);
+  };
+  await render();
+  await click(button("New item"));
+  await click(button("Pull from 1Password…"));
+  const sheet = [...document.querySelectorAll('[role="dialog"]')].at(-1);
+  await input(sheet.querySelector('input[type="password"]'), "ops_PASTEDTOKEN0123456789abcdef");
+  await click(button("List vaults"));
+  assert.equal(labeled<HTMLSelectElement>("1Password vault").value, "", "two vaults: nothing is picked for you");
+  assert.equal(button("Pull").disabled, true, "Pull waits for a pick");
+  await select("1Password vault", "vault-home");
+  assert.equal(button("Pull").disabled, false);
+  assert.ok(!requests.some((request) => request.url === "/api/vault/sources/1password"), "the token is saved by Pull, not by listing");
 });
 
 test("Modal portals outside transformed parents, traps focus and closes only the nested layer", async () => {

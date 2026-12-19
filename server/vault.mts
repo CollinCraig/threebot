@@ -262,7 +262,7 @@ export const CONTACT_CSV_HEADER = ["label", "name", "email", "phone", "street", 
 export function cleanVaultId(v: unknown): string {
   const s = clean(v, 200).trim();
   if (!s) throw httpError(400, "Pick a 1Password vault first.");
-  if (s.startsWith("-") || !/^[\w-]+$/.test(s)) throw httpError(400, "That isn't a 1Password vault id.");
+  if (s.startsWith("-") || !/^[\w-]{1,64}$/.test(s)) throw httpError(400, "That isn't a 1Password vault id.");
   return s;
 }
 
@@ -294,8 +294,11 @@ function readSources(raw: unknown): VaultSourceState {
 }
 
 // ---------- the store ----------
-/** What a mutation hands back: the next item list and the caller's result. */
-type Mutation<T> = { next: VaultItem[]; result: T };
+/**
+ * What a mutation hands back: the next item list, the sources to store beside it, and the caller's
+ * result. Sources are only published once the write lands, so memory never runs ahead of the file.
+ */
+type Mutation<T> = { next: VaultItem[]; nextSources?: VaultSourceState; result: T };
 
 export type Vault = ReturnType<typeof createVault>;
 export function createVault({ file, keyFile }: { file: string; keyFile: string }) {
@@ -305,10 +308,11 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
   let sources: VaultSourceState = {};
   let queue: Promise<unknown> = Promise.resolve();
 
-  function summary(): SourceSummary | null {
-    const source = sources.onepassword;
+  function summaryOf(state: VaultSourceState): SourceSummary | null {
+    const source = state.onepassword;
     return source ? { id: "1password", vaultId: source.vaultId, vaultName: source.vaultName, lastPullAt: source.lastPullAt } : null;
   }
+  const summary = () => summaryOf(sources);
 
   async function load(): Promise<VaultItem[]> {
     if (items) return items;
@@ -337,20 +341,22 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     return items;
   }
 
-  async function save(next: VaultItem[]) {
+  async function save(next: VaultItem[], nextSources: VaultSourceState = sources) {
     // load() always runs first (in mutate), so the key is set.
-    const envelope = encrypt(key!, { items: next, ...(sources.onepassword ? { sources } : {}), updatedAt: new Date().toISOString() });
+    const envelope = encrypt(key!, { items: next, ...(nextSources.onepassword ? { sources: nextSources } : {}), updatedAt: new Date().toISOString() });
     await writeAtomic(file, JSON.stringify(envelope) + "\n");
+    // Published only after the file is written: a failed write leaves both as they were.
     items = next;
+    sources = nextSources;
   }
 
   /** Runs fn(items) → next items under a lock and persists the result. */
   function mutate<T>(fn: (items: VaultItem[]) => Mutation<T>): Promise<T> {
     const run = queue.then(async () => {
       const current = await load();
-      const { next, result } = await fn(current.slice());
+      const { next, nextSources, result } = await fn(current.slice());
       if (next.length > MAX_ITEMS) throw httpError(400, `The vault holds at most ${MAX_ITEMS} items.`);
-      await save(next);
+      await save(next, nextSources ?? sources);
       return result;
     });
     queue = run.catch(() => {});
@@ -418,7 +424,9 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
      * (password and hints); an identical one is skipped.
      *
      * `replacePasswords` is for a source pull: the incoming password is authoritative, so a password
-     * cleared where the pull came from clears here too instead of keeping the old one.
+     * cleared where the pull came from clears here too instead of keeping the old one, and a login a
+     * Bot may read is left alone — swapping a readable token's secret for a pulled password would
+     * make that password readable.
      */
     importItems(list: unknown, { replacePasswords = false }: { replacePasswords?: boolean } = {}) {
       if (!Array.isArray(list)) throw httpError(400, "items must be a list");
@@ -437,9 +445,17 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
             const same = all.findIndex((x) => x.type === "login" && (domain ? repeatedValues(x, "website").some(site => siteDomain(site) === domain) : !siteDomain(x.website)) && (x.username ?? "") === (item.username ?? "") && (domain || x.title === item.title));
             if (same !== -1) {
               const prev = all[same];
-              if ((prev.password ?? "") === (item.password ?? "") && (!item.hints || prev.hints === item.hints) && (!("websites" in raw) || JSON.stringify(repeatedValues(prev, "website")) === JSON.stringify(item.websites))) skipped++;
+              if (replacePasswords && prev.botCanRead === true) {
+                skipped++;
+                continue;
+              }
+              // A pull says nothing about a password it doesn't carry; a field it holds empty is a clear.
+              const password = replacePasswords ? ("password" in (raw ?? {}) ? item.password ?? "" : prev.password ?? "") : item.password || prev.password || "";
+              const websitesChanged = "websites" in (raw ?? {}) && JSON.stringify(repeatedValues(prev, "website")) !== JSON.stringify(item.websites);
+              const hintsChanged = Boolean(item.hints) && prev.hints !== item.hints;
+              if ((prev.password ?? "") === password && !hintsChanged && !websitesChanged) skipped++;
               else {
-                all[same] = normalize({ password: replacePasswords ? item.password ?? "" : item.password || prev.password, hints: item.hints || prev.hints, ...("websites" in raw ? { websites: raw.websites } : {}) }, prev);
+                all[same] = normalize({ password, hints: item.hints || prev.hints, ...(websitesChanged ? { websites: raw.websites } : {}) }, prev);
                 updated++;
               }
               continue;
@@ -483,7 +499,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     setSource(input: VaultInput = {}) {
       return mutate((all) => {
         const prev = sources.onepassword;
-        sources = {
+        const nextSources: VaultSourceState = {
           onepassword: {
             token: "token" in input ? cleanToken(input.token) : (prev?.token ?? cleanToken(undefined)),
             vaultId: "vaultId" in input ? cleanVaultId(input.vaultId) : prev?.vaultId ?? "",
@@ -491,15 +507,12 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
             lastPullAt: "lastPullAt" in input ? isoTimestamp(input.lastPullAt) : prev?.lastPullAt ?? null,
           },
         };
-        return { next: all, result: summary() };
+        return { next: all, nextSources, result: summaryOf(nextSources) };
       });
     },
     /** Disconnects the source and wipes its token from the vault file. */
     clearSource() {
-      return mutate((all) => {
-        delete sources.onepassword;
-        return { next: all, result: { ok: true } };
-      });
+      return mutate((all) => ({ next: all, nextSources: {}, result: { ok: true } }));
     },
     /** Drop cached vault items, sources & key so a synced vault.enc / .vault-key takes effect without restart. */
     reload() {
