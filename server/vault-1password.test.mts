@@ -310,7 +310,9 @@ test("findOp only takes an absolute PATH entry that is a regular file", async (t
   const binFile = path.join(bin, windows ? "op.cmd" : "op");
   await writeFile(binFile, windows ? "@echo off\r\n" : "#!/bin/sh\n", "utf8");
   if (!windows) await chmod(binFile, 0o755);
-  assert.equal(findOp({ PATH: path.relative(process.cwd(), bin) }), null, "a relative PATH entry is ignored, even with a file in it");
+  // A relative entry that names this very folder is still ignored. (Computed from the temp root, so it
+  // stays relative on Windows too, where the working directory can be on another drive.)
+  assert.equal(findOp({ PATH: path.relative(path.dirname(root), bin) }), null, "a relative PATH entry is ignored, even with a file in it");
   assert.equal(findOp({ PATH: `${root}${path.delimiter}${bin}` }), binFile);
   assert.ok(statSync(findOp({ PATH: bin })!).isFile());
 });
