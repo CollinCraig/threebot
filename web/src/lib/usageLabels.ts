@@ -1,6 +1,6 @@
 import { formatDate } from "../../../shared/i18n/format.mts";
-import type { Formatters, TranslateFn } from "../../../shared/i18n/types.mts";
-import type { CountdownPart, UsageLevel } from "../../../shared/usage.mts";
+import type { Formatters, MessageKey, TranslateFn } from "../../../shared/i18n/types.mts";
+import type { CountdownPart, QuotaWindowDescription, UsageLevel } from "../../../shared/usage.mts";
 
 /** Ledger days are UTC dates. Provider reset timestamps use the dashboard's time zone. */
 export function usageDay(value: string, locale: string, timeZone = "UTC"): string {
@@ -11,6 +11,54 @@ export function usageDay(value: string, locale: string, timeZone = "UTC"): strin
   } catch {
     return formatDate(ms, locale, { month: "short", day: "numeric", timeZone: "UTC" });
   }
+}
+
+/** Localized "% left" keys for one surface (`settings.usage.*` or `nav.*`). */
+export type PercentLeftKeys = {
+  percent: MessageKey;
+  subOne: MessageKey;
+  low: MessageKey;
+  staleValue: MessageKey;
+  awaiting: MessageKey;
+};
+
+export const SETTINGS_PERCENT_LEFT_KEYS: PercentLeftKeys = {
+  percent: "settings.usage.percentLeft",
+  subOne: "settings.usage.percentLeftSubOne",
+  low: "settings.usage.low",
+  staleValue: "settings.usage.lastReported",
+  awaiting: "settings.usage.awaitingRefresh",
+};
+
+/** `58% left`, or `<1% left` when a positive remainder rounds below one percent. */
+export function percentLeftText(description: QuotaWindowDescription, t: TranslateFn, keys: PercentLeftKeys = SETTINGS_PERCENT_LEFT_KEYS): string {
+  return description.isSubOnePercent
+    ? t(keys.subOne)
+    : t(keys.percent, { percent: description.remainingPercent });
+}
+
+/** Visible status suffix for a live window: `Low` / `Limit reached`, never for ok or stale windows. */
+export function quotaStatusText(description: QuotaWindowDescription, t: TranslateFn, keys: PercentLeftKeys = SETTINGS_PERCENT_LEFT_KEYS): string | null {
+  if (description.stale) return null;
+  if (description.level === "exhausted" || description.exhausted) return t("settings.usage.limitReached");
+  if (description.level === "low") return t(keys.low);
+  return null;
+}
+
+/** Full visible quota text, keeping the last reported value (neutral tone) once a window is stale. */
+export function quotaVisibleText(description: QuotaWindowDescription, t: TranslateFn, keys: PercentLeftKeys = SETTINGS_PERCENT_LEFT_KEYS): string {
+  const left = percentLeftText(description, t, keys);
+  if (description.stale) return `${t(keys.staleValue, { value: left })} · ${t(keys.awaiting)}`;
+  const status = quotaStatusText(description, t, keys);
+  return status ? `${left} · ${status}` : left;
+}
+
+/** Screen-reader meter value text: the same facts without repeating the percentage in the label. */
+export function quotaAriaText(description: QuotaWindowDescription, t: TranslateFn, keys: PercentLeftKeys = SETTINGS_PERCENT_LEFT_KEYS): string {
+  const left = percentLeftText(description, t, keys);
+  if (description.stale) return `${t(keys.staleValue, { value: left })}, ${t(keys.awaiting)}`;
+  const status = quotaStatusText(description, t, keys);
+  return status ? `${left}, ${status}` : left;
 }
 
 export function levelLabel(level: UsageLevel, t: TranslateFn): string | null {

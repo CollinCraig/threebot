@@ -17,6 +17,7 @@ import {
 } from "./usage-dashboard.mts";
 import {
   describeQuotaWindow,
+  groupProviderLimitsByAccount,
   isWindowExhausted,
   isWindowStale,
   LOW_REMAINING_PERCENT,
@@ -190,15 +191,15 @@ test("parseProviderUsageLimits decodes T3 config & providerUsageLimits safely an
   assert.deepEqual(parseProviderUsageLimits({ providers: "bad" }), []);
 });
 
-test("scales local You/Routines and per-Bot usage into exact weekly limit percentages over T3 reset window", () => {
+test("Bot usage totals You/Routines and per-Bot tokens over the rolling 7-day window, decoupled from the provider reset", () => {
   const rows: UsageRow[] = [
     // Day 2026-12-08: 100k You (scout), 150k Routine (chief)
     row({ day: "2026-12-08", bot: "scout", source: "you", model: "claude-opus-5-5", input: 80_000, output: 20_000 }),
     row({ day: "2026-12-08", bot: "chief", source: "routine", model: "claude-sonnet-4-5", input: 100_000, cached: 30_000, output: 20_000 }),
-    // Day 2026-12-10: 344k You (scout), 406k Routine (scribe) -> total 1,000,000 tokens
+    // Day 2026-12-10: 344k You (scout), 406k Routine (scribe)
     row({ day: "2026-12-10", bot: "scout", source: "you", model: "claude-opus-5-5", input: 300_000, output: 44_000 }),
     row({ day: "2026-12-10", bot: "scribe", source: "routine", model: "claude-opus-5-5", input: 356_000, output: 50_000 }),
-    // Out-of-window row before Dec 8 must be excluded
+    // Dec 5 is inside the rolling Dec 5–11 window, so these 600k tokens count.
     row({ day: "2026-12-05", bot: "scout", source: "you", model: "claude-opus-5-5", input: 500_000, output: 100_000 }),
   ];
 
@@ -228,36 +229,34 @@ test("scales local You/Routines and per-Bot usage into exact weekly limit percen
     now: NOW,
   });
 
-  // Uses T3's Dec 8 - Dec 15 weekly reset window!
-  assert.equal(dashboard.view.windowMode, "provider_reset");
-  assert.equal(dashboard.view.since, "2026-12-08");
-  assert.equal(dashboard.view.until, "2026-12-15");
-  assert.equal(dashboard.view.days[0], "2026-12-08");
-  assert.equal(dashboard.view.days[dashboard.view.days.length - 1], "2026-12-15");
-  assert.equal(dashboard.view.hasLimit, true);
-  assert.equal(dashboard.view.limitPercent, 36);
-  assert.equal(dashboard.view.totalTokens, 1_000_000);
+  // Rolling Dec 5–11 window; the provider's Dec 15 reset never anchors Bot usage.
+  assert.equal(dashboard.view.windowMode, "rolling");
+  assert.equal(dashboard.view.since, "2026-12-05");
+  assert.equal(dashboard.view.until, "2026-12-11");
+  assert.equal(dashboard.view.days[0], "2026-12-05");
+  assert.equal(dashboard.view.days[dashboard.view.days.length - 1], "2026-12-11");
+  assert.equal(dashboard.view.hasLimit, false);
+  assert.equal(dashboard.view.limitPercent, null);
+  assert.equal(dashboard.view.resetsAt, null);
+  assert.equal(dashboard.view.totalTokens, 1_600_000);
 
-  // Only active lab (Anthropic) + All appear in labs; Google/OpenAI/xAI/Other are omitted.
+  // Only labs with ledger rows (Anthropic) + All appear in labs.
   assert.deepEqual(dashboard.labs.map((t) => t.id), ["all", "anthropic"]);
 
-  // By source: You = 44.4% * 36 = 15.98%, Routines = 55.6% * 36 = 20.02%
+  // By source: You = 1,044,000 tokens (65.25%), Routines = 556,000 (34.75%); no limit overlay.
   const bySource = dashboard.view.groups.source;
   assert.deepEqual(bySource.slices.map((s) => s.id), ["you", "routine"]);
   assert.equal(bySource.slices[0]!.color, SOURCE_META.you.color);
   assert.equal(bySource.slices[1]!.color, SOURCE_META.routine.color);
-  assert.equal(bySource.slices[0]!.limitPercent, 15.98);
-  assert.equal(bySource.slices[1]!.limitPercent, 20.02);
-  assert.equal(
-    Math.round((bySource.slices[0]!.limitPercent! + bySource.slices[1]!.limitPercent!) * 100) / 100,
-    36,
-  );
-  // Daily points on Dec 8 (index 0): You = 10% * 36 = 3.6%, Routine = 15% * 36 = 5.4%, total = 9%
-  assert.equal(bySource.slices[0]!.dailyLimitPercent![0], 3.6);
-  assert.equal(bySource.slices[1]!.dailyLimitPercent![0], 5.4);
-  assert.equal(bySource.dailyTotalLimitPercent![0], 9);
-  // Daily points on Dec 10 (index 2): total = 75% * 36 = 27%
-  assert.equal(bySource.dailyTotalLimitPercent![2], 27);
+  assert.deepEqual(bySource.slices.map((s) => [s.tokens, s.sharePercent, s.limitPercent]), [
+    [1_044_000, 65.25, null],
+    [556_000, 34.75, null],
+  ]);
+  assert.equal(bySource.dailyTotalLimitPercent, null);
+  assert.ok(bySource.slices.every((s) => s.dailyLimitPercent === null));
+  // Daily token points: Dec 5 (index 0) = 600k You; Dec 10 (index 5) = 750k total.
+  assert.equal(bySource.slices[0]!.dailyTokens[0], 600_000);
+  assert.equal(bySource.dailyTotalTokens[5], 750_000);
 
   // By Bot uses real Threebot accent colors from bot metadata!
   const byBot = dashboard.view.groups.bot;
@@ -270,7 +269,7 @@ test("scales local You/Routines and per-Bot usage into exact weekly limit percen
   assert.equal(byBot.slices[2]!.color, "#FF6700"); // orange
 });
 
-test("combines multiple limited labs cleanly while preserving exact per-lab views and filtering out inactive labs", () => {
+test("combines multiple labs with exact per-lab token views and filtering out labs without rows", () => {
   const rows: UsageRow[] = [
     row({ day: "2026-12-09", bot: "scout", source: "you", model: "claude-opus-5-5", input: 50_000, output: 50_000 }),
     row({ day: "2026-12-10", bot: "scout", source: "routine", model: "claude-opus-5-5", input: 50_000, output: 50_000 }),
@@ -301,33 +300,82 @@ test("combines multiple limited labs cleanly while preserving exact per-lab view
     now: NOW,
   });
 
-  // Only All, Anthropic, OpenAI are shown (Google, xAI, Other hidden automatically).
+  // Only All, Anthropic, OpenAI are shown (Google, xAI, Other hidden: no ledger rows).
   assert.deepEqual(dashboard.labs.map((t) => t.id), ["all", "anthropic", "openai"]);
+  assert.ok(dashboard.labs.every((t) => t.hasLimit === false && t.limitPercent === null && t.resetsAt === null));
 
-  // Combined All view: (36 + 24) / 2 = 30% -> Anthropic contributes 18%, OpenAI contributes 12%.
-  assert.equal(dashboard.view.hasLimit, true);
-  assert.equal(dashboard.view.limitPercent, 30);
+  // Combined All view is tokens only: Anthropic 200k (33.33%), OpenAI 400k (66.67%).
+  assert.equal(dashboard.view.hasLimit, false);
+  assert.equal(dashboard.view.limitPercent, null);
   const byLab = dashboard.view.groups.lab.slices;
-  assert.deepEqual(byLab.map((s) => [s.id, s.limitPercent]), [
-    ["anthropic", 18],
-    ["openai", 12],
+  assert.deepEqual(byLab.map((s) => [s.id, s.tokens, s.sharePercent, s.limitPercent]), [
+    ["openai", 400_000, 66.67, null],
+    ["anthropic", 200_000, 33.33, null],
   ]);
+  // Live provider quotas are untouched by the decoupling.
+  assert.deepEqual(dashboard.providers.map((p) => p.windows[0]!.usedPercent), [36, 24]);
 
-  // Individual lab views keep their exact weekly caps and reset dates.
+  // Individual lab views share the same rolling window (ends Dec 11, not provider resets).
   const anthropic = dashboard.views.anthropic!;
-  assert.equal(anthropic.limitPercent, 36);
-  assert.equal(anthropic.until, "2026-12-15");
-  assert.deepEqual(anthropic.groups.source.slices.map((s) => [s.id, s.limitPercent]), [
-    ["you", 18],
-    ["routine", 18],
+  assert.equal(anthropic.limitPercent, null);
+  assert.equal(anthropic.until, "2026-12-11");
+  assert.deepEqual(anthropic.groups.source.slices.map((s) => [s.id, s.tokens]), [
+    ["you", 100_000],
+    ["routine", 100_000],
   ]);
 
   const openai = dashboard.views.openai!;
-  assert.equal(openai.limitPercent, 24);
-  assert.equal(openai.until, "2026-12-16");
-  assert.deepEqual(openai.groups.source.slices.map((s) => [s.id, s.limitPercent]), [
-    ["you", 24],
+  assert.equal(openai.limitPercent, null);
+  assert.equal(openai.until, "2026-12-11");
+  assert.deepEqual(openai.groups.source.slices.map((s) => [s.id, s.tokens]), [
+    ["you", 400_000],
   ]);
+});
+
+test("Bot usage is decoupled from provider limits: rolling 7/30d tokens and cost only, tabs come from rows, providers stay complete", () => {
+  const dashboard = buildUsageDashboard({
+    rows: [
+      row({ day: "2026-12-09", bot: "scout", source: "you", model: "claude-opus-5-5", input: 100_000, output: 20_000 }),
+      row({ day: "2026-12-10", bot: "codex-bot", source: "you", model: "gpt-6.1-sol", input: 80_000, output: 20_000 }),
+      row({ day: "2026-12-10", bot: "ops", source: "routine", model: "deepseek-r1", input: 45_000, output: 5_000 }),
+      row({ day: "2026-12-05", bot: "scout", source: "you", model: "claude-opus-5-5", input: 900_000, output: 100_000 }),
+    ],
+    providerUsageLimits: {
+      providers: [
+        { instanceId: "claude-main", driver: "claudeAgent", displayName: "Claude", enabled: true, usageLimits: { windows: [{ id: "weekly", label: "Weekly", usedPercent: 36, resetsAt: "2026-12-15T00:00:00Z" }] } },
+        { instanceId: "anti-1", driver: "antigravity", displayName: "Antigravity", enabled: true, usageLimits: { windows: [{ id: "weekly", label: "Weekly", usedPercent: 58, resetsAt: "2026-12-15T00:00:00Z" }] } },
+        { instanceId: "grok-1", driver: "grok", displayName: "Grok", enabled: true, usageLimits: { windows: [{ id: "weekly", label: "Weekly", usedPercent: 12, resetsAt: "2026-12-15T00:00:00Z" }] } },
+      ],
+    },
+    timeZone: "UTC",
+    now: NOW,
+  });
+
+  // Bot usage: strictly rolling last 7 days (Dec 5–11), no provider-reset anchoring, no limit overlay.
+  assert.equal(dashboard.view.windowMode, "rolling");
+  assert.equal(dashboard.view.since, "2026-12-05");
+  assert.equal(dashboard.view.until, "2026-12-11");
+  assert.equal(dashboard.view.resetsAt, null);
+  assert.equal(dashboard.view.hasLimit, false);
+  assert.equal(dashboard.view.limitPercent, null);
+  assert.equal(dashboard.view.limitLabel, null);
+  assert.equal(dashboard.view.groups.source.dailyTotalLimitPercent, null);
+  assert.ok(dashboard.view.groups.source.slices.every((s) => s.limitPercent === null && s.dailyLimitPercent === null));
+  assert.equal(dashboard.view.totalTokens, 1_270_000);
+
+  // Tabs are model families from the rows only: no google/xai tabs just because those providers report limits.
+  assert.deepEqual(dashboard.labs.map((t) => t.id), ["all", "anthropic", "openai", "other"]);
+  assert.ok(dashboard.labs.every((t) => t.hasLimit === false && t.limitPercent === null && t.resetsAt === null));
+  assert.equal(dashboard.labs.find((t) => t.id === "other")!.shortLabel, "Other models");
+
+  // Per-lab views are equally decoupled.
+  assert.equal(dashboard.views.anthropic!.hasLimit, false);
+  assert.equal(dashboard.views.anthropic!.limitPercent, null);
+  assert.equal(dashboard.views.anthropic!.windowMode, "rolling");
+
+  // Provider limits still ship complete for the Provider limits section (additive shape).
+  assert.deepEqual(dashboard.providers.map((p) => p.id), ["claude-main", "anti-1", "grok-1"]);
+  assert.ok(dashboard.view.limitBars.length >= 3);
 });
 
 test("falls back gracefully to token/USD totals and relative % share when T3 limits are absent", () => {
@@ -381,11 +429,14 @@ test("handles provider limits with zero local Bot turns without NaN or errors", 
     now: NOW,
   });
 
-  assert.equal(dashboard.view.hasLimit, true);
-  assert.equal(dashboard.view.limitPercent, 42);
+  assert.equal(dashboard.view.hasLimit, false);
+  assert.equal(dashboard.view.limitPercent, null);
   assert.equal(dashboard.view.totalTokens, 0);
   assert.deepEqual(dashboard.view.groups.source.slices, []);
-  assert.ok(dashboard.view.groups.source.dailyTotalLimitPercent?.every((v) => Number.isFinite(v)));
+  assert.equal(dashboard.view.groups.source.dailyTotalLimitPercent, null);
+  // No rows -> no lab tabs, but the provider limit still ships for Provider limits.
+  assert.deepEqual(dashboard.labs, []);
+  assert.equal(dashboard.providers[0]!.windows[0]!.usedPercent, 42);
 });
 
 test("createUsageDashboardRoutes serves GET /api/usage/dashboard, caches T3 RPC calls, validates params, and degrades on RPC failures", async () => {
@@ -439,9 +490,11 @@ test("createUsageDashboardRoutes serves GET /api/usage/dashboard, caches T3 RPC 
   assert.equal(req1.res.headers["cache-control"], "no-store");
   const payload1 = req1.res.body as UsageDashboardResponse;
   assert.equal(payload1.activeLab, "anthropic");
-  assert.equal(payload1.view.limitPercent, 30);
-  assert.equal(payload1.view.groups.source.slices[0]!.limitPercent, 12); // 120k / 300k * 30%
-  assert.equal(payload1.view.groups.source.slices[1]!.limitPercent, 18); // 180k / 300k * 30%
+  assert.equal(payload1.view.hasLimit, false);
+  assert.equal(payload1.view.limitPercent, null);
+  assert.equal(payload1.view.groups.source.slices[0]!.limitPercent, null);
+  assert.equal(payload1.view.groups.source.slices[0]!.tokens, 120_000);
+  assert.equal(payload1.view.groups.source.slices[1]!.tokens, 180_000);
   assert.equal(payload1.view.groups.bot.slices[0]!.color, "#9159FE"); // violet
 
   // 2. Rapid follow-up hits cache (zero wasted T3 RPC calls!)
@@ -548,8 +601,9 @@ test("groups usage by model, preserves cache/in-out breakdown, folds tail models
   assert.equal(models.slices[0]!.cachedTokens, 300_000);
   assert.equal(models.slices[0]!.cacheWriteTokens, 50_000);
   assert.equal(models.slices[0]!.outputTokens, 50_000);
-  assert.equal(models.slices[0]!.dailyInputTokens![0], 450_000);
-  assert.equal(models.slices[0]!.dailyOutputTokens![0], 50_000);
+  // Rolling window starts Dec 5, so Dec 8 is index 3.
+  assert.equal(models.slices[0]!.dailyInputTokens![3], 450_000);
+  assert.equal(models.slices[0]!.dailyOutputTokens![3], 50_000);
   assert.equal(models.slices[6]!.id, "other");
   assert.equal(models.slices[6]!.tokens, 12_000);
 
@@ -979,6 +1033,52 @@ test("lowestRemaining spans providers with the same preference, omits unavailabl
     qp([qw({ usedPercent: 42 })], { id: "g", name: "Gemini", driver: "", lab: "google" }),
   ], QNOW);
   assert.equal(inferred?.driver, "antigravity");
+});
+
+test("groupProviderLimitsByAccount groups by real driver, keeps every window urgent-first, and flags attention", () => {
+  const antiWindows = (prefix: string): ProviderLimitWindow[] => [
+    qw({ id: `${prefix}-weekly`, label: "Weekly", kind: "weekly", usedPercent: 42, resetsAt: QFUTURE }),
+    qw({ id: `${prefix}-session`, label: "Session", kind: "session", usedPercent: 81, resetsAt: QFUTURE }),
+    qw({ id: `${prefix}-stale`, label: "Stale bucket", kind: "other", usedPercent: 99, resetsAt: QPAST }),
+    qw({ id: `${prefix}-daily`, label: "Daily", kind: "daily", usedPercent: 10, resetsAt: QFUTURE }),
+  ];
+  const providers: ParsedProviderLimit[] = [
+    qp(antiWindows("a1"), { id: "anti-1", name: "Cristian", driver: "antigravity", lab: "google", checkedAt: "2026-12-19T11:00:00Z", resetCredits: 2, resetCreditReadOnly: true, externalUrl: "https://example.test/usage" }),
+    qp(antiWindows("a2"), { id: "anti-2", name: "Work", driver: "antigravity", lab: "google" }),
+    qp([qw({ id: "oc-weekly", usedPercent: 5 })], { id: "oc-1", name: "OpenCode Go", driver: "opencode", lab: "other" }),
+    qp([qw({ id: "cx-weekly", usedPercent: 100 })], { id: "cx-1", name: "Codex", driver: "codex", lab: "openai" }),
+    qp([], { id: "off-1", name: "Local Ollama", driver: "opencode", lab: "other", unavailable: true }),
+    qp([qw({ id: "g-weekly", usedPercent: 3 })], { id: "g-1", name: "Gemini", driver: "", lab: "google" }),
+  ];
+
+  const groups = groupProviderLimitsByAccount(providers, QNOW);
+
+  // Appearance order preserved; empty driver falls back to the lab driver (google -> antigravity group).
+  assert.deepEqual(groups.map((g) => [g.driver, g.providerName, g.accountCount]), [
+    ["antigravity", "Antigravity", 3],
+    ["opencode", "OpenCode", 2],
+    ["codex", "Codex", 1],
+  ]);
+  const anti = groups[0]!;
+  assert.equal(anti.needsAttention, true, "low (81% used = 19% left) and stale windows need attention");
+  assert.deepEqual(anti.accounts.map((a) => a.provider.id), ["anti-1", "anti-2", "g-1"]);
+  // Vigentes primero por menor restante, stale al final; las 4 ventanas se conservan.
+  assert.deepEqual(anti.accounts[0]!.windows.map((w) => w.window.id), ["a1-session", "a1-weekly", "a1-daily", "a1-stale"]);
+  assert.equal(anti.accounts[0]!.windows[0]!.description.remainingPercent, 19);
+  assert.equal(anti.accounts[0]!.windows[0]!.description.level, "low");
+  assert.equal(anti.accounts[0]!.windows[3]!.description.stale, true);
+  // Account metadata rides along untouched.
+  assert.equal(anti.accounts[0]!.provider.resetCredits, 2);
+  assert.equal(anti.accounts[0]!.provider.resetCreditReadOnly, true);
+  assert.equal(anti.accounts[0]!.provider.externalUrl, "https://example.test/usage");
+  assert.equal(anti.accounts[0]!.provider.checkedAt, "2026-12-19T11:00:00Z");
+
+  assert.equal(groups[1]!.needsAttention, false, "healthy and unavailable-only groups do not flag attention by themselves");
+  assert.equal(groups[1]!.accounts[1]!.provider.unavailable, true);
+  assert.deepEqual(groups[1]!.accounts[1]!.windows, []);
+  assert.equal(groups[2]!.needsAttention, true, "100% used live window is exhausted -> attention");
+
+  assert.deepEqual(groupProviderLimitsByAccount([], QNOW), []);
 });
 
 test("parseProviderUsageLimits respects structured kind and derives windowDays from windowDurationMins", () => {
