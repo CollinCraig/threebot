@@ -2,9 +2,10 @@
 // draft gate script once and answers with its verdict (see runGateTest). The request proves the Bot and
 // the routine first, exactly as the progress note route does: a Bot hosted on another machine, a routine
 // this machine's T3 doesn't list, or one that is ambiguous or another Bot's is refused without running
-// anything. The script runs where T3 runs the routine's gate: the worktree of the thread it is bound to
-// when that thread is in the Bot's project and its folder is on disk, else the Bot's own folder. Both
-// are chosen here; a request never names a folder.
+// anything. The script runs where T3 runs the routine's gate: for a bound routine, the thread must still
+// exist (otherwise fail closed) and its worktree is used when in the Bot's project and on disk; for an
+// unbound routine, an existing_worktree strategy's absolute on-disk path is used; else the Bot's own
+// folder. Every candidate comes from T3 or the Bot record; a request never names a folder.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { promises as fs } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -17,6 +18,10 @@ import type { ProgressRoutineTask } from "./routine-progress.mts";
 type ReadBody = (req: IncomingMessage, limit?: number) => Promise<any>;
 /** The fields of a T3 thread this route reads. */
 export type GateTestThread = { id: string; projectId?: string | null; worktreePath?: string | null };
+/** The fields of a T3 routine task this route reads. */
+export type GateTestRoutineTask = ProgressRoutineTask & {
+  workspaceStrategy?: { type?: string; worktreePath?: string | null } | null;
+};
 
 const SLUG = "[a-z0-9][a-z0-9-]{0,62}";
 const PATH = new RegExp(`^/api/bots/(${SLUG})/routines/([^/]+)/test-gate$`, "u");
@@ -29,6 +34,7 @@ const MAX_RUNNING = 3;
 export const REMOTE_GATE_TEST = "This routine runs on another machine. Test its gate script there.";
 export const BUSY_GATE_TEST = "A gate test is already running. Try again when it finishes.";
 export const AMBIGUOUS_GATE_TEST = "This project is shared, so it isn't clear which Bot owns this routine.";
+export const MISSING_THREAD_GATE_TEST = "Could not find the thread for the gate script.";
 
 export function createRoutineGateTestRoutes({
   getBot,
@@ -41,18 +47,27 @@ export function createRoutineGateTestRoutes({
   requireJson,
   runGate = (options) => runGateTest(options),
   maskText,
+  maskOverlapBytes,
 }: {
   getBot: (slug: string) => Promise<Bot | null>;
   listBots: () => Promise<Bot[]>;
   records: () => Promise<Record<string, RoutineRecord>>;
-  listTasks: () => Promise<ProgressRoutineTask[]>;
+  listTasks: () => Promise<GateTestRoutineTask[]>;
   /** This machine's T3 threads, to find the worktree of the thread a routine is bound to. */
   listThreads: () => Promise<GateTestThread[]>;
   localEnvironmentId: () => Promise<string | null>;
   readBody: ReadBody;
   requireJson: (req: IncomingMessage) => void;
-  runGate?: (options: { script: string; cwd: string; signal: AbortSignal; maskText?: (text: string) => string }) => Promise<GateTestResult>;
+  runGate?: (options: {
+    script: string;
+    cwd: string;
+    signal: AbortSignal;
+    maskText?: (text: string) => string;
+    maskOverlapBytes?: number;
+  }) => Promise<GateTestResult>;
   maskText?: (text: string) => string;
+  /** Returns the dynamic tail-overlap byte count for secret masking (for example, secretMasker.maxSecretLength). */
+  maskOverlapBytes?: () => number;
 }) {
   const running = new Set<string>();
   const isDirectory = (folder: string | null | undefined) => folder
@@ -92,7 +107,7 @@ export function createRoutineGateTestRoutes({
     }
     if (!script) return answer(res, 400, { error: "Enter a gate script to test." });
 
-    let tasks: ProgressRoutineTask[];
+    let tasks: GateTestRoutineTask[];
     try { tasks = await listTasks(); }
     catch { return answer(res, 503, { error: "The routine list is unavailable. Try again in a moment." }); }
     // Only this machine's T3 is listed, so another machine's routine is never found here.
@@ -102,22 +117,33 @@ export function createRoutineGateTestRoutes({
     if (owner === "ambiguous") return answer(res, 409, { code: "ambiguous", error: AMBIGUOUS_GATE_TEST });
     if (!owner || owner.slug !== bot.slug || (task.projectId && task.projectId !== bot.projectId)) return answer(res, 404, { error: "Routine not found" });
 
-    // T3 runs a bound routine's gate in its thread's worktree, else in the project folder.
+    // Match T3's ScheduledTaskService.checkGate cwd resolution:
+    // - Bound routine: fail closed if the bound thread is missing; otherwise use its worktree when in
+    //   the Bot's project and on disk, else the Bot's project folder.
+    // - Unbound routine: use workspaceStrategy.worktreePath for existing_worktree when absolute and on
+    //   disk, else the Bot's project folder.
     let cwd = bot.workspaceRoot;
     if (task.threadId) {
       let threads: GateTestThread[];
       try { threads = await listThreads(); }
       catch { return answer(res, 503, { error: "The thread list is unavailable. Try again in a moment." }); }
       const bound = threads.find((thread) => thread?.id === task.threadId);
+      if (!bound) return answer(res, 409, { code: "missing_thread", error: MISSING_THREAD_GATE_TEST });
       if (
-        bound
-        && typeof bot.projectId === "string" && bot.projectId.length > 0
+        typeof bot.projectId === "string" && bot.projectId.length > 0
         && bound.projectId === bot.projectId
         && typeof bound.worktreePath === "string" && isAbsolute(bound.worktreePath)
         && await isDirectory(bound.worktreePath)
       ) {
         cwd = bound.worktreePath;
       }
+    } else if (
+      task.workspaceStrategy?.type === "existing_worktree"
+      && typeof task.workspaceStrategy.worktreePath === "string"
+      && isAbsolute(task.workspaceStrategy.worktreePath)
+      && await isDirectory(task.workspaceStrategy.worktreePath)
+    ) {
+      cwd = task.workspaceStrategy.worktreePath;
     }
     if (!cwd || !(await isDirectory(cwd))) {
       return answer(res, 409, { code: "missing_folder", error: "The Bot's folder isn't on this machine." });
@@ -128,7 +154,14 @@ export function createRoutineGateTestRoutes({
     running.add(bot.slug);
     try {
       // The editor that asked went away (closed, navigated, edited the script): the script stops with it.
-      return answer(res, 200, await runGate({ script, cwd, signal: disconnected, ...(maskText ? { maskText } : {}) }));
+      const overlap = maskOverlapBytes ? maskOverlapBytes() : undefined;
+      return answer(res, 200, await runGate({
+        script,
+        cwd,
+        signal: disconnected,
+        ...(maskText ? { maskText } : {}),
+        ...(overlap !== undefined ? { maskOverlapBytes: overlap } : {}),
+      }));
     } catch {
       return answer(res, 500, { error: "The gate test couldn't run." });
     } finally {

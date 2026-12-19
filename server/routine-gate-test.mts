@@ -13,8 +13,10 @@ import { GATE_TEST_OUTPUT_BYTES, GATE_TEST_TIMEOUT_SECONDS, type GateTestResult 
 /** The gateway's own credentials and config prefixes, matching server/mcp-verify.mts plus EXECUTOR_*. */
 const GATEWAY_SECRET = /^(T3_|THREEBOT_|BOT_|EXECUTOR_|VAULT_|CF_ACCESS_|VAPID_)/iu;
 
-/** Extra tail bytes buffered past `maxBytes` so a secret straddling the cap is masked before cutting. */
+/** Minimum tail bytes buffered past `maxBytes` so a secret straddling the cap is masked before cutting. */
 const MASK_OVERLAP_BYTES = 1024;
+/** Upper bound on tail overlap so even multi-KB PEM secrets are masked without unbounded buffering. */
+const MAX_MASK_OVERLAP_BYTES = 64 * 1024;
 
 /** The environment a test run gets: this process's, minus the gateway's credentials. */
 export function gateTestEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -44,9 +46,12 @@ export function trimPartialUtf8(bytes: Buffer): Buffer {
   return bytes;
 }
 
-/** Keeps up to `limit + MASK_OVERLAP_BYTES` of a stream, masks secrets, then cuts cleanly at `limit`. */
-function capped(limit: number) {
-  const bufferLimit = limit + MASK_OVERLAP_BYTES;
+/** Keeps up to `limit + overlapBytes` of a stream, masks secrets, then cuts cleanly at `limit`. */
+function capped(limit: number, overlapBytes = MASK_OVERLAP_BYTES) {
+  const overlap = Number.isFinite(overlapBytes)
+    ? Math.max(MASK_OVERLAP_BYTES, Math.min(MAX_MASK_OVERLAP_BYTES, Math.ceil(overlapBytes)))
+    : MASK_OVERLAP_BYTES;
+  const bufferLimit = limit + overlap;
   const chunks: Buffer[] = [];
   let kept = 0;
   let overflowed = false;
@@ -151,6 +156,8 @@ export type GateTestOptions = {
   env?: NodeJS.ProcessEnv;
   /** Hides known secrets in what the script printed before it leaves the gateway. */
   maskText?: (text: string) => string;
+  /** Extra tail bytes buffered past `maxBytes` before masking (clamped between 1 KB and 64 KB). */
+  maskOverlapBytes?: number;
   /** Stops the run early (the editor that asked went away); the process tree is killed as on a timeout. */
   signal?: AbortSignal;
   /** After a kill, how long to wait for the streams to close before answering anyway. */
@@ -168,6 +175,7 @@ export function runGateTest({
   maxBytes = GATE_TEST_OUTPUT_BYTES,
   env = gateTestEnv(),
   maskText = (text) => text,
+  maskOverlapBytes = MASK_OVERLAP_BYTES,
   signal,
   platform = process.platform,
   closeGraceMs = platform === "win32" ? 5_000 : 2_000,
@@ -179,8 +187,8 @@ export function runGateTest({
   // A little before the shell starts, so Windows' orphan sweep matches everything it started.
   const startedAt = new Date(Date.now() - 1_000);
   const shell = gateShell(script, platform, env);
-  const stdout = capped(maxBytes);
-  const stderr = capped(maxBytes);
+  const stdout = capped(maxBytes, maskOverlapBytes);
+  const stderr = capped(maxBytes, maskOverlapBytes);
   return new Promise((resolve) => {
     let child: ChildProcess;
     let timedOut = false;

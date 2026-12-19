@@ -9,8 +9,15 @@ import type { Bot } from "./main-bot.mts";
 import type { RoutineRecord } from "./routine-alerts.mts";
 import { GATE_TEST_OUTPUT_BYTES, MAX_GATE_SCRIPT_BYTES, gateScriptWrapping, type GateTestResult } from "../shared/routine-advanced.mts";
 import { gateShell, gateTestEnv, killGateTree, runGateTest, trimPartialUtf8 } from "./routine-gate-test.mts";
-import { AMBIGUOUS_GATE_TEST, BUSY_GATE_TEST, REMOTE_GATE_TEST, createRoutineGateTestRoutes, type GateTestThread } from "./routes/routine-gate-test.mts";
-import type { ProgressRoutineTask } from "./routes/routine-progress.mts";
+import {
+  AMBIGUOUS_GATE_TEST,
+  BUSY_GATE_TEST,
+  MISSING_THREAD_GATE_TEST,
+  REMOTE_GATE_TEST,
+  createRoutineGateTestRoutes,
+  type GateTestRoutineTask,
+  type GateTestThread,
+} from "./routes/routine-gate-test.mts";
 
 async function folder(t: TestContext): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "routine-gate-test-"));
@@ -132,6 +139,21 @@ test("a secret straddling the output cap is masked before truncating", async (t)
   assert.equal(result.truncated, true);
   assert.equal(result.stdout, "a".repeat(20) + "[hidde");
   assert.ok(!result.stdout.includes("sk-"), "secret prefix must not leak across the byte cut");
+
+  // Secrets longer than the 1 KB default overlap (e.g., PEM keys) stay masked when maskOverlapBytes tracks them.
+  const longSecret = `-----BEGIN KEY-----${"K".repeat(1800)}-----END KEY-----`;
+  const longScript = await nodeScript(cwd, "long-straddle.cjs", `process.stdout.write("b".repeat(20) + ${JSON.stringify(longSecret)} + "z".repeat(2048));`);
+  const longResult = await runGateTest({
+    script: longScript,
+    cwd,
+    maxBytes: 28,
+    maskOverlapBytes: longSecret.length,
+    maskText: (text) => text.replaceAll(longSecret, "[REDACTED]"),
+  });
+  assert.equal(longResult.exitCode, 0);
+  assert.equal(longResult.truncated, true);
+  assert.equal(longResult.stdout, "b".repeat(20) + "[REDACTE");
+  assert.ok(!longResult.stdout.includes("BEGIN KEY"), "multi-KB secret prefix must not leak when overlap covers maxSecretLength");
 });
 
 test("masked expansion and invalid UTF-8 output still honor the final byte cap", async (t) => {
@@ -337,16 +359,17 @@ const requireJson = (req: IncomingMessage) => {
 
 const ok = (patch: Partial<GateTestResult> = {}): GateTestResult => ({ exitCode: 0, signal: null, timedOut: false, durationMs: 5, stdout: "", stderr: "", truncated: false, wouldRun: true, ...patch });
 
-function routesFor({ bots, tasks, threads = [], records = {}, localId = "local", body = { script: "exit 0" }, runGate }: {
+function routesFor({ bots, tasks, threads = [], records = {}, localId = "local", body = { script: "exit 0" }, runGate, maskOverlapBytes }: {
   bots: TestBot[];
-  tasks: ProgressRoutineTask[];
+  tasks: GateTestRoutineTask[];
   threads?: GateTestThread[];
   records?: Record<string, RoutineRecord>;
   localId?: string | null;
   body?: unknown;
-  runGate?: (options: { script: string; cwd: string; signal: AbortSignal }) => Promise<GateTestResult>;
+  runGate?: (options: { script: string; cwd: string; signal: AbortSignal; maskOverlapBytes?: number }) => Promise<GateTestResult>;
+  maskOverlapBytes?: () => number;
 }) {
-  const runs: { script: string; cwd: string }[] = [];
+  const runs: { script: string; cwd: string; maskOverlapBytes?: number }[] = [];
   const routes = createRoutineGateTestRoutes({
     getBot: async (slug) => (bots.find((bot) => bot.slug === slug) ?? null) as Bot | null,
     listBots: async () => bots as Bot[],
@@ -356,12 +379,16 @@ function routesFor({ bots, tasks, threads = [], records = {}, localId = "local",
     localEnvironmentId: async () => localId,
     readBody: async () => body,
     requireJson,
-    runGate: async (options) => { runs.push({ script: options.script, cwd: options.cwd }); return runGate ? runGate(options) : ok(); },
+    ...(maskOverlapBytes ? { maskOverlapBytes } : {}),
+    runGate: async (options) => {
+      runs.push({ script: options.script, cwd: options.cwd, ...(options.maskOverlapBytes !== undefined ? { maskOverlapBytes: options.maskOverlapBytes } : {}) });
+      return runGate ? runGate(options) : ok();
+    },
   });
   return { routes, runs };
 }
 
-const task = (patch: Partial<ProgressRoutineTask> = {}): ProgressRoutineTask => ({ id: "task-1", projectId: "project", threadId: null, ...patch });
+const task = (patch: Partial<GateTestRoutineTask> = {}): GateTestRoutineTask => ({ id: "task-1", projectId: "project", threadId: null, ...patch });
 
 test("POST runs the script in the Bot's own folder and returns the verdict", async (t) => {
   const directory = await folder(t);
@@ -374,12 +401,14 @@ test("POST runs the script in the Bot's own folder and returns the verdict", asy
   assert.match(res.headers["cache-control"], /no-store/u);
 });
 
-test("POST runs a bound routine's gate in its thread's worktree, else in the Bot's folder", async (t) => {
+test("POST matches T3 cwd resolution for bound threads, missing bound threads, and unbound existing_worktree", async (t) => {
   const workspaceRoot = await folder(t);
   const worktreePath = path.join(await folder(t), "wt");
   await mkdir(worktreePath);
+  const strategyWorktree = path.join(await folder(t), "existing-wt");
+  await mkdir(strategyWorktree);
   const bot = botOf("lab", workspaceRoot);
-  const ranIn = async (patch: Partial<ProgressRoutineTask>, threads: GateTestThread[]) => {
+  const ranIn = async (patch: Partial<GateTestRoutineTask>, threads: GateTestThread[]) => {
     const { routes, runs } = routesFor({ bots: [bot], tasks: [task(patch)], threads, body: { script: "exit 0", cwd: "/etc" } });
     const res = response();
     await routes.handle(request(), res, url("lab", "task-1"));
@@ -389,11 +418,52 @@ test("POST runs a bound routine's gate in its thread's worktree, else in the Bot
   const bound = { threadId: "thread-wt" };
   assert.equal(await ranIn(bound, [{ id: "thread-wt", projectId: "project", worktreePath }]), worktreePath, "the bound thread's worktree");
   assert.equal(await ranIn(bound, [{ id: "thread-wt", projectId: "project", worktreePath: null }]), workspaceRoot, "a thread in the project folder");
-  assert.equal(await ranIn(bound, []), workspaceRoot, "a bound thread T3 no longer lists");
   assert.equal(await ranIn({ threadId: null }, [{ id: "thread-wt", projectId: "project", worktreePath }]), workspaceRoot, "an unbound routine");
   assert.equal(await ranIn(bound, [{ id: "thread-wt", projectId: "other-project", worktreePath }]), workspaceRoot, "a thread in another project");
   assert.equal(await ranIn(bound, [{ id: "thread-wt", projectId: "project", worktreePath: path.join(worktreePath, "gone") }]), workspaceRoot, "a worktree that isn't on disk");
   assert.equal(await ranIn(bound, [{ id: "thread-wt", projectId: "project", worktreePath: "." }]), workspaceRoot, "a relative worktree path is ignored");
+
+  // Unbound routine with workspaceStrategy existing_worktree uses that worktree when absolute and on disk.
+  assert.equal(
+    await ranIn({ threadId: null, workspaceStrategy: { type: "existing_worktree", worktreePath: strategyWorktree } }, []),
+    strategyWorktree,
+    "unbound existing_worktree uses strategy worktreePath",
+  );
+  assert.equal(
+    await ranIn({ threadId: null, workspaceStrategy: { type: "existing_worktree", worktreePath: path.join(strategyWorktree, "missing") } }, []),
+    workspaceRoot,
+    "unbound existing_worktree falls back to Bot folder when worktree is missing on disk",
+  );
+  assert.equal(
+    await ranIn({ threadId: null, workspaceStrategy: { type: "existing_worktree", worktreePath: "." } }, []),
+    workspaceRoot,
+    "unbound existing_worktree ignores relative worktreePath",
+  );
+  assert.equal(
+    await ranIn({ threadId: null, workspaceStrategy: { type: "root", worktreePath: strategyWorktree } }, []),
+    workspaceRoot,
+    "non-existing_worktree strategy stays in Bot folder",
+  );
+  assert.equal(
+    await ranIn({ threadId: "thread-wt", workspaceStrategy: { type: "existing_worktree", worktreePath: strategyWorktree } }, [{ id: "thread-wt", projectId: "project", worktreePath }]),
+    worktreePath,
+    "bound routine prefers its thread worktree over workspaceStrategy",
+  );
+
+  // Bound routine whose thread T3 no longer lists fails closed instead of falling back to the Bot folder.
+  const missingThread = routesFor({ bots: [bot], tasks: [task(bound)], threads: [] });
+  const missingThreadRes = response();
+  await missingThread.routes.handle(request(), missingThreadRes, url("lab", "task-1"));
+  assert.equal(missingThreadRes.status, 409, "missing bound thread fails closed");
+  assert.deepEqual(JSON.parse(missingThreadRes.body), { code: "missing_thread", error: MISSING_THREAD_GATE_TEST });
+  assert.equal(missingThread.runs.length, 0);
+
+  // Dynamic maskOverlapBytes getter is forwarded to runGate.
+  const withOverlap = routesFor({ bots: [bot], tasks: [task()], maskOverlapBytes: () => 4096 });
+  const overlapRes = response();
+  await withOverlap.routes.handle(request(), overlapRes, url("lab", "task-1"));
+  assert.equal(overlapRes.status, 200);
+  assert.equal(withOverlap.runs[0]?.maskOverlapBytes, 4096);
 
   // Two null/missing project IDs must never match as the same project.
   const noProjectBot = botOf("lab", workspaceRoot, { projectId: null as unknown as string });

@@ -1272,6 +1272,7 @@ test('Test gate runs the draft on this machine, shows each verdict, and clears w
  assert.equal(document.querySelector('[data-stream="stdout"]')?.textContent,'no changes');
  assert.equal(document.querySelector('[data-stream="stderr"]')?.textContent,'warn');
  assert.match(document.querySelector('[data-gate-test] summary')?.textContent??'',/first 8 KB of each stream/);
+ assert.equal(document.querySelector('[data-gate-test] [role="status"] details'),null,'live region covers verdict/error only, not script output');
  assert.equal(document.querySelector('[data-stream="stdout"]')?.previousElementSibling?.textContent,'stdout','each stream is labeled');
  assert.equal(document.querySelector('[data-stream="stderr"]')?.previousElementSibling?.textContent,'stderr');
 

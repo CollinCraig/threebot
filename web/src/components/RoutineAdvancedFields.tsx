@@ -159,31 +159,33 @@ export function RoutineAdvancedFields({ value, onChange, providers, primary, isW
                 {test.state === "running" ? "Testing..." : "Test gate"}
               </button>
               <p id={`${id}-gate-test-note`} className="sr-only">Runs this script once on this machine now. Nothing is saved.</p>
-              <div role="status" aria-live="polite" className="text-[12px]">
-                {test.state === "done" && (
-                  <div className="space-y-1">
-                    <p><span className="font-medium">{gateTestVerdict(test.result)}</span> <span className="text-muted">· {duration(test.result.durationMs)}</span></p>
-                    {test.result.error && <p className="text-muted">{test.result.error}</p>}
-                    {(test.result.stdout || test.result.stderr) && (
-                      <details>
-                        <summary className="cursor-pointer text-muted">Output{test.result.truncated ? ` (first ${GATE_TEST_OUTPUT_BYTES / 1024} KB of each stream)` : ""}</summary>
-                        {test.result.stdout && (
-                          <div className="mt-1">
-                            <p className="font-mono text-[11px] text-muted">stdout</p>
-                            <pre data-stream="stdout" aria-label="stdout" className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-hover px-2 py-1 font-mono text-[11.5px]">{test.result.stdout}</pre>
-                          </div>
-                        )}
-                        {test.result.stderr && (
-                          <div className="mt-1">
-                            <p className="font-mono text-[11px] text-muted">stderr</p>
-                            <pre data-stream="stderr" aria-label="stderr" className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-hover px-2 py-1 font-mono text-[11.5px] text-muted">{test.result.stderr}</pre>
-                          </div>
-                        )}
-                      </details>
+              <div className="space-y-1 text-[12px]">
+                <div role="status" aria-live="polite" className="space-y-1">
+                  {test.state === "done" && (
+                    <>
+                      <p><span className="font-medium">{gateTestVerdict(test.result)}</span> <span className="text-muted">· {duration(test.result.durationMs)}</span></p>
+                      {test.result.error && <p className="text-muted">{test.result.error}</p>}
+                    </>
+                  )}
+                  {test.state === "failed" && <p className="text-danger">{test.message}</p>}
+                </div>
+                {test.state === "done" && (test.result.stdout || test.result.stderr) && (
+                  <details>
+                    <summary className="cursor-pointer text-muted">Output{test.result.truncated ? ` (first ${GATE_TEST_OUTPUT_BYTES / 1024} KB of each stream)` : ""}</summary>
+                    {test.result.stdout && (
+                      <div className="mt-1">
+                        <p className="font-mono text-[11px] text-muted">stdout</p>
+                        <pre data-stream="stdout" aria-label="stdout" className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-hover px-2 py-1 font-mono text-[11.5px]">{test.result.stdout}</pre>
+                      </div>
                     )}
-                  </div>
+                    {test.result.stderr && (
+                      <div className="mt-1">
+                        <p className="font-mono text-[11px] text-muted">stderr</p>
+                        <pre data-stream="stderr" aria-label="stderr" className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-hover px-2 py-1 font-mono text-[11.5px] text-muted">{test.result.stderr}</pre>
+                      </div>
+                    )}
+                  </details>
                 )}
-                {test.state === "failed" && <p className="text-danger">{test.message}</p>}
               </div>
             </div>
           )}

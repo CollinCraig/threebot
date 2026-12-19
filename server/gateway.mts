@@ -730,13 +730,16 @@ const routineAlertRoutes = createRoutineAlertRoutes({ store: routinePrefs, botEx
 /** This machine's T3 routines, fresh, with the fields the progress and gate test routes check. */
 const localRoutineTasks = async () => (await botEnvs.usageRoutines("local", { fresh: true, timeoutMs: 5_000 }))
   .filter((task): task is typeof task & { id: string } => typeof task?.id === "string")
-  .map(({ id, projectId, threadId, lastRunStatus, lastRunQueued, lastRunInProgress }) => ({
+  .map(({ id, projectId, threadId, lastRunStatus, lastRunQueued, lastRunInProgress, workspaceStrategy }) => ({
     id,
     projectId,
     threadId,
     lastRunStatus,
     ...(typeof lastRunQueued === "boolean" ? { lastRunQueued } : {}),
     ...(typeof lastRunInProgress === "boolean" ? { lastRunInProgress } : {}),
+    ...(workspaceStrategy && typeof workspaceStrategy === "object" && !Array.isArray(workspaceStrategy)
+      ? { workspaceStrategy: workspaceStrategy as { type?: string; worktreePath?: string | null } }
+      : {}),
   }));
 const routineProgressRoutes = createRoutineProgressRoutes({
   getBot: botWorkspace.getBot, listBots: botWorkspace.listBots, records: () => routinePrefs.all(),
@@ -745,6 +748,7 @@ const routineProgressRoutes = createRoutineProgressRoutes({
 const routineGateTestRoutes = createRoutineGateTestRoutes({
   getBot: botWorkspace.getBot, listBots: botWorkspace.listBots, records: () => routinePrefs.all(),
   listTasks: localRoutineTasks, localEnvironmentId, readBody, requireJson, maskText: secretMasker.maskText,
+  maskOverlapBytes: () => Math.max(1024, secretMasker.maxSecretLength),
   // Shell threads carry worktreePath: a bound routine's gate runs in its thread's worktree.
   listThreads: () => botEnvs.shellThreads(false, "local", { fresh: true, timeoutMs: 5_000 }),
 });
