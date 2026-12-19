@@ -644,7 +644,7 @@ function ProviderTabStrip({ s, panelId, tabId }: { s: PickerState; panelId: stri
               <span className="truncate">{meta.tabLabel}</span>
               {meta.availability !== "ready"
                 ? <span className={clsx("model-status-dot", `is-${meta.availability}`)} aria-hidden="true" />
-                : quota && <span className={clsx("model-tab-quota", quotaTone(quota.primary))}>{quota.primary.remainingPercent}%</span>}
+                : quota && !quota.primary.stale && <span className={clsx("model-tab-quota", quotaTone(quota.primary))}>{quota.primary.isSubOnePercent ? "<1%" : `${quota.primary.remainingPercent}%`}</span>}
             </button>
           );
         })}
