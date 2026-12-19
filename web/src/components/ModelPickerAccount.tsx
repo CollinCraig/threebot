@@ -73,8 +73,7 @@ export function formatQuotaWindowText(window: AccountQuotaWindowSummary, t: Tran
 }
 
 export function formatResetCountdown(window: AccountQuotaWindowSummary, t: TranslateFn): string | null {
-  if (window.stale || window.resetMs === null) return null;
-  if (window.resetMs <= 0) return t("modelPicker.resetsSoon");
+  if (window.stale || window.resetMs === null || window.resetMs <= 0) return null;
   return t("modelPicker.resetsIn", { time: formatCountdown(window.resetMs) });
 }
 
@@ -181,8 +180,7 @@ export function ProviderAccountBanner({
 }) {
   const isReady = meta.availability === "ready";
   const canSignIn = meta.availability === "sign-in" && (!isRemote || Boolean(onSignIn));
-  const [expandedFor, setExpandedFor] = useState<string | null>(null);
-  const expanded = expandedFor === provider.instanceId;
+  const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   const primary = quota?.primary;
   const showStrip = compact && isReady && Boolean(quota && primary);
@@ -243,7 +241,7 @@ export function ProviderAccountBanner({
                 data-quota-limits-toggle={provider.instanceId}
                 aria-expanded={expanded}
                 aria-controls={detailsId}
-                onClick={() => setExpandedFor((prev) => (prev === provider.instanceId ? null : provider.instanceId))}
+                onClick={() => setExpanded((prev) => !prev)}
               >
                 {expanded ? t("modelPicker.hideLimits") : t("modelPicker.showAllLimits")}
               </button>
@@ -257,6 +255,8 @@ export function ProviderAccountBanner({
             <div
               id={detailsId}
               className="model-quota-details"
+              role="region"
+              aria-label={`${meta.tabLabel} — ${t("modelPicker.showAllLimits")}`}
               data-account-quota-details={provider.instanceId}
               hidden={!expanded}
               tabIndex={0}

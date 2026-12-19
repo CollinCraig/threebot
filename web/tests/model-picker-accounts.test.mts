@@ -573,7 +573,15 @@ test("ModelPicker strip explains the tab pill's lowest window and inline Show al
     displayName: "Codex",
     enabled: true,
     status: "ready",
+    accountEmail: "codex@example.com",
     models: [{ slug: "gpt-6.1-sol", name: "GPT-6.1 Sol" }],
+    usageLimits: {
+      checkedAt: new Date(Date.now() - 60_000).toISOString(),
+      windows: [
+        { id: "session", label: "Session", kind: "session", usedPercent: 12, resetsAt: futureIso(2 * HOUR) },
+        { id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 25, resetsAt: futureIso(5 * DAY) },
+      ],
+    },
   };
   useApp.setState({ allProviders: [antigravity, codex], providers: [antigravity, codex] });
 
@@ -620,8 +628,11 @@ test("ModelPicker strip explains the tab pill's lowest window and inline Show al
   const weeklyRow = details.querySelector('[data-quota-window="antigravity-cristian:weekly"] [role="meter"]')!;
   assert.equal(weeklyRow.getAttribute("aria-valuetext"), "56% left");
 
-  // Switching tabs away and back collapses the disclosure again.
+  // Switching tabs away through another account that ALSO renders a banner and back collapses the disclosure again.
   await click(document.querySelector('[data-provider-tab="codex-main"]'));
+  assert.ok(document.querySelector('[data-account-banner="codex-main"]'), "second tab keeps banner mounted");
+  const codexToggle = document.querySelector<HTMLButtonElement>('[data-quota-limits-toggle="codex-main"]')!;
+  assert.equal(codexToggle.getAttribute("aria-expanded"), "false");
   await click(document.querySelector('[data-provider-tab="antigravity-cristian"]'));
   const bannerAgain = document.querySelector('[data-account-banner="antigravity-cristian"]')!;
   const toggleAgain = bannerAgain.querySelector<HTMLButtonElement>('[data-quota-limits-toggle="antigravity-cristian"]')!;

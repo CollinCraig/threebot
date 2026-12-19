@@ -2669,7 +2669,7 @@ export const catalog: MessageCatalog = {
   "modelPicker.quotaMeterAria": "{account} {window}",
   "modelPicker.quotaSubOneLeft": "<1% restante",
   "modelPicker.quotaLow": "Bajo",
-  "modelPicker.lowestReportedLimit": "Límite más bajo reportado",
+  "modelPicker.lowestReportedLimit": "Límite mínimo reportado",
   "modelPicker.showAllLimits": "Mostrar todos los límites",
   "modelPicker.hideLimits": "Ocultar límites",
   "modelPicker.lastReportedLeft": "Último reporte: {percent}% restante",

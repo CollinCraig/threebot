@@ -473,6 +473,7 @@ function ModelPanel({
         >
           {s.showBanner && s.activeProvider && s.activeMeta && (
             <ProviderAccountBanner
+              key={s.activeProvider.instanceId}
               provider={s.activeProvider}
               meta={s.activeMeta}
               quota={s.activeQuota}
