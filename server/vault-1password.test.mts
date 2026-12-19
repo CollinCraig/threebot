@@ -303,13 +303,14 @@ test("findOp only takes an absolute PATH entry that is a regular file", async (t
   const root = await mkdtemp(path.join(tmpdir(), "op-path-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const bin = path.join(root, "bin");
-  await mkdir(path.join(bin, "nested"), { recursive: true });
-  await mkdir(path.join(bin, "op"));
-  assert.equal(findOp({ PATH: bin }), null, "a directory named op is not the CLI");
-  assert.equal(findOp({ PATH: `.${path.delimiter}${bin}` }), null, "a relative PATH entry is ignored, even with a file in it");
+  const folders = path.join(root, "folders");
+  await mkdir(bin, { recursive: true });
+  await mkdir(path.join(folders, "op"), { recursive: true });
+  assert.equal(findOp({ PATH: folders }), null, "a directory named op is not the CLI");
   const binFile = path.join(bin, windows ? "op.cmd" : "op");
   await writeFile(binFile, windows ? "@echo off\r\n" : "#!/bin/sh\n", "utf8");
   if (!windows) await chmod(binFile, 0o755);
+  assert.equal(findOp({ PATH: path.relative(process.cwd(), bin) }), null, "a relative PATH entry is ignored, even with a file in it");
   assert.equal(findOp({ PATH: `${root}${path.delimiter}${bin}` }), binFile);
   assert.ok(statSync(findOp({ PATH: bin })!).isFile());
 });
