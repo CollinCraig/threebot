@@ -97,6 +97,8 @@ function SideChatRows({ chats, current, onOpen }: { chats: ThreadShell[]; curren
   </ul>;
 }
 
+const hasActiveModal = () => Boolean(document.querySelector('[data-bot-modal], [aria-modal="true"]'));
+
 /**
  * Every side chat of a conversation and a button for a new one, in a small non-modal popover
  * anchored to the control that opened it. Escape or a click elsewhere closes it.
@@ -113,7 +115,7 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose, onR
   close.current = onClose;
 
   useLayoutEffect(() => {
-    onReady?.();
+    if (!hasActiveModal()) onReady?.();
   }, [onReady]);
 
   // Below the anchor, right-aligned with it; above it when there is no room below (the pill over the composer).
@@ -153,15 +155,22 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose, onR
   }, [anchor, chats.length]);
 
   useEffect(() => {
+    // If a modal dialog (e.g. Search via Ctrl/Cmd+K) opened while this popover's chunk was
+    // loading, dismiss immediately without stealing focus or Escape from the active modal.
+    if (hasActiveModal()) {
+      close.current();
+      return;
+    }
     box.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
     const outside = (event: PointerEvent) => {
       const target = event.target;
       if (target instanceof Node && (box.current?.contains(target) || anchor?.contains(target))) return;
       close.current();
     };
-    // Escape closes this popover only, not the side-chat sheet listening on the window.
+    // Escape closes this popover only, not the side-chat sheet listening on the window,
+    // and yields whenever a real modal dialog is active on top.
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented || hasActiveModal()) return;
       event.preventDefault();
       event.stopPropagation();
       close.current();

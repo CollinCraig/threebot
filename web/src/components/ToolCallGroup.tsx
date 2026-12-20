@@ -625,21 +625,27 @@ export const ToolCallGroup = memo(function ToolCallGroup({
   entry,
   onOpenFile,
   resolveImage,
+  defaultCollapsed = false,
 }: {
   entry: ToolCallGroupEntry;
   threadId?: string | null;
   onOpenFile?: (path: string) => void;
   resolveImage?: ToolImageResolver;
+  /** Keep error calls collapsed on initial mount when hydrating an already-painted placeholder slot. */
+  defaultCollapsed?: boolean;
 }) {
   const ordered = useMemo(() => orderToolCallsErrorsFirst(entry.calls), [entry.calls]);
   const failedCalls = useMemo(() => ordered.filter((call) => call.status === "failed"), [ordered]);
   const completedCalls = useMemo(() => ordered.filter((call) => call.status !== "failed"), [ordered]);
   const hasErrors = failedCalls.length > 0;
   const errorsOnly = hasErrors && completedCalls.length === 0;
+  const autoExpandErrors = !defaultCollapsed;
 
   // Groups with only failed calls open immediately; mixed groups surface errors immediately
-  // while keeping completed steps collapsible under the summary toggle.
-  const [expanded, setExpanded] = useState(errorsOnly);
+  // while keeping completed steps collapsible under the summary toggle. When hydrating a slot
+  // that already painted as a 36px placeholder after a slow load, stay collapsed until clicked
+  // so no expanded error panel shifts messages below it.
+  const [expanded, setExpanded] = useState(errorsOnly && autoExpandErrors);
   const listId = useId();
 
   const summary = useMemo(() => formatToolGroupSummary(entry.calls), [entry.calls]);
@@ -656,8 +662,9 @@ export const ToolCallGroup = memo(function ToolCallGroup({
   if (!entry.calls.length) return null;
 
   const primaryCategory = ordered[0].category;
+  const showMixedErrorSurface = hasErrors && !errorsOnly && autoExpandErrors;
   const showCompleted = expanded && completedCalls.length > 0;
-  const showErrorsOnlyList = errorsOnly && expanded;
+  const showFailedInList = expanded && hasErrors && !showMixedErrorSurface;
 
   return (
     <section
@@ -697,7 +704,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({
       </button>
 
       {/* Mixed group: errors surface first, visibly expanded even while completed steps stay collapsed. */}
-      {hasErrors && !errorsOnly && (
+      {showMixedErrorSurface && (
         <div className="tool-error-surface" data-tool-error-surface="true">
           {failedCalls.map((call) => (
             <ToolCallRow
@@ -711,10 +718,10 @@ export const ToolCallGroup = memo(function ToolCallGroup({
         </div>
       )}
 
-      {/* Controlled expandable region for completed steps (or errors-only groups). */}
-      {(showCompleted || showErrorsOnlyList) && (
+      {/* Controlled expandable region for completed steps (or errors-only / placeholder-hydrated groups). */}
+      {(showCompleted || showFailedInList) && (
         <div id={listId} className="tool-group-list">
-          {showErrorsOnlyList &&
+          {showFailedInList &&
             failedCalls.map((call) => (
               <ToolCallRow
                 key={call.id}

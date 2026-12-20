@@ -52,7 +52,9 @@ export function useSideChats(parentThreadId: string) {
  */
 function useLazyPopover(open: boolean, setOpen: (value: boolean) => void, anchor: RefObject<HTMLElement | null>) {
   const [ready, setReady] = useState(false);
+  const dialog = useApp((s) => s.dialog);
   useEffect(() => { if (!open) setReady(false); }, [open]);
+  useEffect(() => { if (dialog) setOpen(false); }, [dialog, setOpen]);
   useEffect(() => {
     if (!open || ready) return;
     const onPointerDown = (event: PointerEvent) => {

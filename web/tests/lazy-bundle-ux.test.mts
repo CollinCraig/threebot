@@ -781,7 +781,55 @@ test("slow or stalled tool-activity download shows messages promptly with in-pla
   assert.ok(container.textContent?.includes("Read 1 file"));
 });
 
-test("pending lazy loading views yield Escape to an active Modal dialog", async () => {
+test("slow tool-activity hydration keeps failed and mixed tool groups collapsed to match the 36px placeholder until expanded", async () => {
+  const stalled = deferred();
+  gates.toolActivity = { next: () => stalled.promise };
+  (globalThis as { __toolActivityWaitMs?: number }).__toolActivityWaitMs = 30;
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threadData: {
+      main: {
+        loaded: true,
+        items: {
+          "m-1": { id: "m-1", type: "assistant_message", ordinal: 1, text: "Running check", startedAt: at, updatedAt: at, status: "completed" },
+          "f-1": { id: "f-1", type: "command_execution", ordinal: 2, command: "npm test", status: "failed", exitCode: 1, stderr: "boom", startedAt: at, updatedAt: at },
+          "m-2": { id: "m-2", type: "assistant_message", ordinal: 3, text: "Retrying", startedAt: at, updatedAt: at, status: "completed" },
+          "f-2": { id: "f-2", type: "command_execution", ordinal: 4, command: "npm run lint", status: "failed", exitCode: 1, stderr: "lint err", startedAt: at, updatedAt: at },
+          "ok-1": { id: "ok-1", type: "dynamic_tool", ordinal: 5, toolName: "read_file", status: "completed", input: { path: "/repo/a.ts" }, startedAt: at, updatedAt: at },
+          "m-3": { id: "m-3", type: "assistant_message", ordinal: 6, text: "Done", startedAt: at, updatedAt: at, status: "completed" },
+        },
+        runs: {},
+        requests: {},
+        subagents: {},
+      },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+  await settle();
+  const pendingIds = Array.from(container.querySelectorAll<HTMLElement>(".chat-entry")).map((el) => el.dataset.chatEntry);
+  assert.equal(container.querySelectorAll('[data-tool-group-pending="true"]').length, 2);
+
+  stalled.resolve();
+  await settle();
+  const hydratedIds = Array.from(container.querySelectorAll<HTMLElement>(".chat-entry")).map((el) => el.dataset.chatEntry);
+  assert.deepEqual(hydratedIds, pendingIds);
+  // Both all-failed and mixed groups stay collapsed (no expanded error list/surface shifting messages below).
+  const triggers = Array.from(container.querySelectorAll<HTMLButtonElement>(".tool-group-trigger"));
+  assert.equal(triggers.length, 2);
+  assert.ok(triggers.every((btn) => btn.getAttribute("aria-expanded") === "false"), "placeholder-hydrated error groups stay collapsed until clicked");
+  assert.equal(container.querySelector(".tool-error-surface"), null, "no auto-expanded error surface shifts messages below");
+  assert.equal(container.querySelector(".tool-group-list"), null, "no auto-expanded group list shifts messages below");
+  assert.equal(container.querySelectorAll('[data-error-count="1"]').length, 2, "red failure badges remain visible on both triggers");
+
+  // Clicking the mixed group's trigger expands both the failed call and the completed call cleanly.
+  await act(async () => { triggers[1]!.click(); });
+  assert.equal(triggers[1]!.getAttribute("aria-expanded"), "true");
+  assert.equal(container.querySelectorAll(".tool-group-list .tool-row").length, 2);
+});
+
+test("pending and late-mounting lazy views yield focus and Escape to an active Modal dialog", async () => {
   const pendingSheet = deferred();
   const pendingPopover = deferred();
   gates.sideChatSheet = { next: () => pendingSheet.promise };
@@ -802,7 +850,7 @@ test("pending lazy loading views yield Escape to an active Modal dialog", async 
     return h("div", {},
       h(Chat, { bot, threadId: "main" }),
       h(SideChatsButton, { bot, threadId: "main" }),
-      showModal ? h(Modal, { title: "Search", onClose: () => { modalClosed++; } }, h("input", { type: "text" })) : null,
+      showModal ? h(Modal, { title: "Search", onClose: () => { modalClosed++; } }, h("input", { id: "search-input", type: "text" })) : null,
     );
   }
 
@@ -820,24 +868,29 @@ test("pending lazy loading views yield Escape to an active Modal dialog", async 
   assert.equal(useApp.getState().sideChat?.threadId, "side-1");
   assert.equal(trigger.getAttribute("aria-busy"), "true");
 
-  // Open an active Modal on top (e.g. Ctrl/Cmd+K Search) and press Escape.
+  // Open an active Modal on top (e.g. Ctrl/Cmd+K Search) and focus its input.
   await draw(true);
+  const searchInput = document.querySelector<HTMLInputElement>("#search-input")!;
+  searchInput.focus();
+  assert.equal(document.activeElement, searchInput);
+
+  // Resolve the popover chunk WHILE the Modal is open: it must NOT steal focus or stay mounted.
+  pendingPopover.resolve();
+  await settle();
+  assert.equal(document.activeElement, searchInput, "late-mounting popover never steals focus from active Modal");
+  assert.equal(document.querySelector(".side-chats-popover"), null, "late-mounting popover dismisses itself under active Modal");
+
+  // Dispatch Escape on the focused input inside Modal (exercising document capture AND window bubble).
   await act(async () => {
-    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    searchInput.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   });
   assert.equal(modalClosed, 1, "active Modal receives Escape and closes");
   assert.equal(useApp.getState().sideChat?.threadId, "side-1", "pending side chat did not swallow Escape from Modal");
-  assert.equal(trigger.getAttribute("aria-busy"), "true", "pending popover did not swallow Escape from Modal");
 
-  // Once the Modal is gone, Escape cancels the pending popover first (without cancelling the sheet? or cancels pending views cleanly).
+  // Once the Modal is gone, Escape cancels the pending side chat cleanly.
   await draw(false);
   await act(async () => {
-    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  });
-  assert.equal(trigger.getAttribute("aria-busy"), null, "with no Modal open, Escape cancels the pending popover");
-
-  await act(async () => {
-    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   });
   assert.equal(useApp.getState().sideChat, null, "with no Modal open, Escape cancels the pending side chat");
 });

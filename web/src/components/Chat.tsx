@@ -353,6 +353,10 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const activeThreadKey = threadId ?? `bot:${bot.slug}`;
   const paintedThread = useRef<string | null>(null);
   const paintedOfflineThread = useRef<string | null>(null);
+  const pendingSlots = useRef<{ threadKey: string; ids: Set<string> }>({ threadKey: activeThreadKey, ids: new Set() });
+  if (pendingSlots.current.threadKey !== activeThreadKey || !showToolActivity) {
+    pendingSlots.current = { threadKey: activeThreadKey, ids: new Set() };
+  }
   const calendar = useLocalCalendar();
   // Entries that did not change keep their objects, so memoized rows skip while the last message streams.
   // A new time zone, locale or day changes rows' labels without changing an entry, so it starts afresh.
@@ -372,6 +376,11 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     const previous = previousEntries.current;
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
+    if (pendingToolGroups) {
+      for (const entry of next) {
+        if (entry.kind === "tool-group-pending") pendingSlots.current.ids.add(entry.id);
+      }
+    }
     return { entries: next, waitingForToolActivity: false };
   }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.holdingPaint, toolActivity.loading, toolCallSummary]);
   const transcriptLoaded = data?.loaded === true && !waitingForToolActivity;
@@ -645,7 +654,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           {openDay?.kind === "date" && <DateSep at={openDay.at} />}
           {visibleEntries.map((e, i) => (
             <div key={e.id} className="chat-entry" data-chat-entry={e.id} tabIndex={-1}>
-              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} toolActivity={toolActivityModule} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
+              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} toolActivity={toolActivityModule} collapseHydratedToolGroup={e.kind === "tool-group" && pendingSlots.current.ids.has(e.id)} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
               {(e.kind === "bot" || e.kind === "user") && <ReviewCards itemId={e.id} />}
             </div>
           ))}
@@ -825,7 +834,7 @@ function duration(seconds: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk, toolActivity, onRevert }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void>; toolActivity: ToolActivity | null; onRevert?: (entryId: string) => void }) {
+const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk, toolActivity, collapseHydratedToolGroup, onRevert }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void>; toolActivity: ToolActivity | null; collapseHydratedToolGroup?: boolean; onRevert?: (entryId: string) => void }) {
   const tight = prevKind === entry.kind && (entry.kind === "bot" || entry.kind === "user");
   switch (entry.kind) {
     case "date":
@@ -907,7 +916,7 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
     case "unknown":
       return <UnknownItemLine entry={entry} threadId={threadId} />;
     case "tool-group":
-      return toolActivity ? <ChatToolCallGroup view={toolActivity} entry={entry} threadId={threadId} onOpenFile={onOpenFile} /> : null;
+      return toolActivity ? <ChatToolCallGroup view={toolActivity} entry={entry} threadId={threadId} onOpenFile={onOpenFile} defaultCollapsed={collapseHydratedToolGroup} /> : null;
     case "tool-group-pending":
       return (
         <div
@@ -928,11 +937,13 @@ const ChatToolCallGroup = memo(function ChatToolCallGroup({
   entry,
   threadId,
   onOpenFile,
+  defaultCollapsed = false,
 }: {
   view: ToolActivity;
   entry: Extract<Entry, { kind: "tool-group" }>;
   threadId: string;
   onOpenFile: (path: string) => void;
+  defaultCollapsed?: boolean;
 }) {
   const resolveImage = useCallback<ToolImageResolver>(
     async (image) => {
@@ -962,7 +973,7 @@ const ChatToolCallGroup = memo(function ChatToolCallGroup({
     },
     [threadId, view],
   );
-  return <view.ToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} resolveImage={resolveImage} />;
+  return <view.ToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} resolveImage={resolveImage} defaultCollapsed={defaultCollapsed} />;
 });
 
 function BotReplyRow({
