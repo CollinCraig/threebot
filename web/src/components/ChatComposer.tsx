@@ -32,7 +32,7 @@ import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type
 import "../mobile-chat.css";
 import { useT } from "../i18n";
 
-export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[] }) {
+export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots, suppressEntryFocus }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[]; suppressEntryFocus?: () => boolean }) {
   const t = useT();
   const draft = chatDraft(bot, threadId);
   const { text, attachments: atts, sending, failed, replyTo, fresh } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
@@ -245,8 +245,10 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   }, [setText]);
   const focusRef = useRef(focus);
   focusRef.current = focus;
+  const suppressEntryFocusRef = useRef(suppressEntryFocus);
+  suppressEntryFocusRef.current = suppressEntryFocus;
   useEffect(() => {
-    focus.onEntry(ta.current, { blocked: composerBlocked(ta.current) || hasBlockingOverlay() });
+    focus.onEntry(ta.current, { blocked: Boolean(suppressEntryFocusRef.current?.()) || composerBlocked(ta.current) || hasBlockingOverlay() });
   }, [draft, focus]);
   const replying = !!replyTo;
   useEffect(() => {

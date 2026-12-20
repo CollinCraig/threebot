@@ -76,9 +76,12 @@ function onPendingEscape(event: KeyboardEvent) {
  * synchronously during the same commit that mounts the loaded view, its `useLayoutEffect` cleanup
  * detaches before the loaded view's `useEffect` autofocus runs.
  */
-export function PendingCancel({ onCancel, outside = false, ignore }: { onCancel: () => void; outside?: boolean; ignore?: RefObject<HTMLElement | null> }) {
+export function PendingCancel({ onCancel, outside = false, ignore, onInteract }: { onCancel: () => void; outside?: boolean; ignore?: RefObject<HTMLElement | null>; onInteract?: (target: EventTarget | null) => void }) {
   const cancel = useRef(onCancel);
   cancel.current = onCancel;
+  const interact = useRef(onInteract);
+  interact.current = onInteract;
+  const watchInteract = Boolean(onInteract);
   useLayoutEffect(() => {
     const entry: PendingEntry = {
       cancel: () => cancel.current(),
@@ -94,24 +97,27 @@ export function PendingCancel({ onCancel, outside = false, ignore }: { onCancel:
       cancel.current();
     };
     const onFocusIn = (event: FocusEvent) => {
-      if (!outside) return;
       const target = event.target;
       if (target instanceof Node && ignore?.current?.contains(target)) return;
-      cancel.current();
+      if (outside) cancel.current();
+      else interact.current?.(target);
     };
-    if (outside) {
-      window.addEventListener("pointerdown", onPointerDown);
-      document.addEventListener("focusin", onFocusIn);
-    }
+    const onInput = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && ignore?.current?.contains(target)) return;
+      interact.current?.(target);
+    };
+    if (outside) window.addEventListener("pointerdown", onPointerDown);
+    if (outside || watchInteract) document.addEventListener("focusin", onFocusIn);
+    if (watchInteract) document.addEventListener("input", onInput);
     return () => {
       const idx = pendingStack.lastIndexOf(entry);
       if (idx >= 0) pendingStack.splice(idx, 1);
       if (pendingStack.length === 0) document.removeEventListener("keydown", onPendingEscape);
-      if (outside) {
-        window.removeEventListener("pointerdown", onPointerDown);
-        document.removeEventListener("focusin", onFocusIn);
-      }
+      if (outside) window.removeEventListener("pointerdown", onPointerDown);
+      if (outside || watchInteract) document.removeEventListener("focusin", onFocusIn);
+      if (watchInteract) document.removeEventListener("input", onInput);
     };
-  }, [outside, ignore]);
+  }, [outside, ignore, watchInteract]);
   return null;
 }

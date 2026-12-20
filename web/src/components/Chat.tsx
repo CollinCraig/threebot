@@ -230,7 +230,7 @@ const ArtifactPlan = memo(function ArtifactPlan({ threadId, plan, inTranscript }
   );
 });
 
-export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded = false }: { bot: Bot; threadId?: string | null; onBack?: () => void; embedded?: boolean }) {
+export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded = false, suppressEntryFocus }: { bot: Bot; threadId?: string | null; onBack?: () => void; embedded?: boolean; suppressEntryFocus?: () => boolean }) {
   const t = useT();
   useEffect(() => (threadId ? watchThread(threadId) : undefined), [threadId]);
   const data = useApp((s) => (threadId ? s.threadData[threadId] : undefined));
@@ -329,6 +329,13 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   }, [data?.items, data?.subagents, data?.runs, data?.hasMoreHistory, threadId]);
   const providers = useApp((s) => s.providers);
   const sideChat = useApp((s) => s.sideChat);
+  const openSideChatId = !embedded && threadId && sideChat?.parentThreadId === threadId ? sideChat.threadId : null;
+  const sideChatInteracted = useRef<string | null>(null);
+  const prevSideChatId = useRef<string | null>(null);
+  if (prevSideChatId.current !== openSideChatId) {
+    prevSideChatId.current = openSideChatId;
+    sideChatInteracted.current = null;
+  }
   const runs = useMemo(() => Object.values(data?.runs ?? {}), [data?.runs]);
   const switches = useMemo(() => modelSwitches(runs, (selection) => {
     const provider = providers.find((p) => p.instanceId === selection.instanceId);
@@ -749,7 +756,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           onNotify={toast}
         />
       )}
-      {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">{t("chat.archivedReadOnly")}</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} restoreTo={restoreTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat || startingVoiceChat} onVoiceChat={async () => {
+      {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">{t("chat.archivedReadOnly")}</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} restoreTo={restoreTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat || startingVoiceChat} suppressEntryFocus={suppressEntryFocus} onVoiceChat={async () => {
         if (!threadId || voiceChat || startingVoiceChat || !voiceChatSupported()) return;
         const token = ++voiceChatToken.current;
         setStartingVoiceChat(true);
@@ -767,7 +774,26 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       {openFile && <FileViewer bot={bot} threadId={threadId} path={openFile.path} itemId={openFile.itemId} onOpenFile={openWorkspaceFile} onClose={() => setOpenFile(null)} onAsk={archived ? undefined : askAboutFile} />}
       </div>
       {exchangeBot && !embedded && <BotExchange bot={bot} other={exchangeBot} loading={<section className="bot-exchange absolute inset-0 z-30 bg-chat" aria-busy="true" aria-label={`Bot exchange between ${bot.name} and ${exchangeBot.name}`} />} onFail={() => { toast(t("chat.needsConnection")); openExchange(null); }} />}
-      {!embedded && threadId && sideChat?.parentThreadId === threadId && <SideChatSheet bot={bot} parentThreadId={threadId} threadId={sideChat.threadId} loading={<PendingCancel key={sideChat.threadId} onCancel={() => cancelSideChatOpen(sideChat.threadId)} />} onFail={() => { cancelSideChatOpen(sideChat.threadId); toast(t("chat.needsConnection")); }}><Chat key={sideChat.threadId} bot={bot} threadId={sideChat.threadId} embedded /></SideChatSheet>}
+      {openSideChatId && threadId && (
+        <SideChatSheet
+          bot={bot}
+          parentThreadId={threadId}
+          threadId={openSideChatId}
+          loading={
+            <PendingCancel
+              key={openSideChatId}
+              onCancel={() => cancelSideChatOpen(openSideChatId)}
+              onInteract={(target) => {
+                if (target instanceof Element && target.closest(".side-chat-pill")) return;
+                sideChatInteracted.current = openSideChatId;
+              }}
+            />
+          }
+          onFail={() => { cancelSideChatOpen(openSideChatId); toast(t("chat.needsConnection")); }}
+        >
+          <Chat key={openSideChatId} bot={bot} threadId={openSideChatId} embedded suppressEntryFocus={() => sideChatInteracted.current === openSideChatId} />
+        </SideChatSheet>
+      )}
     </section>
   );
 }

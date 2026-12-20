@@ -2622,3 +2622,72 @@ test("pre-snapshot voice-call history row is never blanked when snapshot with co
   await settle();
   assert.ok(container.querySelector('[data-tool-group="tool-group-c-1"]'), "tool group hydrates cleanly");
 });
+
+test("cold side-chat sheet does not steal focus from an active parent-chat draft", async () => {
+  const pending = deferred();
+  gates.sideChatSheet = { next: () => pending.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-draft": side("side-draft", { title: "Draft check", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "side-draft": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  assert.ok(pill);
+  await act(async () => { pill.focus(); pill.click(); });
+  await settle();
+
+  const parentTa = container.querySelector<HTMLTextAreaElement>(".composer-controls textarea")!;
+  assert.ok(parentTa, "parent composer textarea rendered");
+  await act(async () => {
+    parentTa.focus();
+    parentTa.value = "parent draft";
+    parentTa.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  assert.equal(document.activeElement, parentTa);
+
+  // Resolve SideChatPanels: embedded side-chat composer MUST NOT steal focus from the parent composer.
+  pending.resolve();
+  await settle();
+  const sheet = document.querySelector<HTMLElement>(".side-chat-sheet");
+  assert.ok(sheet, "SideChatSheet mounted");
+  const sideTa = sheet.querySelector<HTMLTextAreaElement>(".composer-controls textarea")!;
+  assert.ok(sideTa, "embedded side-chat composer rendered");
+  assert.equal(document.activeElement, parentTa, "focus stays in the parent composer when the user started drafting while the sheet loaded");
+  assert.notEqual(document.activeElement, sideTa);
+});
+
+test("untouched cold side-chat open still moves focus into the side-chat composer once loaded", async () => {
+  const pending = deferred();
+  gates.sideChatSheet = { next: () => pending.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-clean": side("side-clean", { title: "Clean open", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "side-clean": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  assert.ok(pill);
+  await act(async () => { pill.focus(); pill.click(); });
+  await settle();
+
+  pending.resolve();
+  await settle();
+  const sheet = document.querySelector<HTMLElement>(".side-chat-sheet");
+  assert.ok(sheet, "SideChatSheet mounted on untouched cold open");
+  const sideTa = sheet.querySelector<HTMLTextAreaElement>(".composer-controls textarea")!;
+  assert.ok(sideTa);
+  assert.equal(document.activeElement, sideTa, "untouched cold open still moves focus into the side-chat composer");
+});
