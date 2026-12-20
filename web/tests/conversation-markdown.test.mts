@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { formatConversationMarkdown } from "../src/lib/conversationMarkdown.ts";
+
+test("exports Bot messages with sender, local timestamp and Markdown body", () => {
+  const markdown = formatConversationMarkdown({
+    kind: "Bot",
+    title: "Helper",
+    exportedAt: new Date("2026-12-20T10:00:00.000Z"),
+    messages: [
+      { sender: "You", at: "2026-12-20T09:00:00.000Z", text: "Hello **there**" },
+      { sender: "Helper", at: "2026-12-20T09:01:00.000Z", text: "```ts\nconst answer = 42;\n```" },
+    ],
+  });
+  assert.match(markdown, /^# Bot: Helper/m);
+  assert.match(markdown, /## You/);
+  assert.match(markdown, /## Helper/);
+  assert.match(markdown, /Hello \*\*there\*\*/);
+  assert.match(markdown, /\`\`\`ts[\s\S]*const answer = 42;/);
+  assert.match(markdown, /Exported/);
+});
+
+test("exports Room user and member messages while preserving links", () => {
+  const markdown = formatConversationMarkdown({
+    kind: "Room",
+    title: "Planning",
+    exportedAt: new Date("2026-12-20T10:00:00.000Z"),
+    messages: [
+      { sender: "You", at: "2026-12-20T09:00:00.000Z", text: "See [the plan](https://example.com)." },
+      { sender: "Research Bot", at: "2026-12-20T09:01:00.000Z", text: "Done." },
+    ],
+  });
+  assert.match(markdown, /^# Room: Planning/m);
+  assert.match(markdown, /\[the plan\]\(https:\/\/example\.com\)/);
+  assert.match(markdown, /## Research Bot/);
+});
+
+test("empty conversations contain a heading and export date", () => {
+  const markdown = formatConversationMarkdown({
+    kind: "Bot",
+    title: "Empty",
+    exportedAt: new Date("2026-12-20T10:00:00.000Z"),
+    messages: [],
+  });
+  assert.match(markdown, /^# Bot: Empty/m);
+  assert.doesNotMatch(markdown, /## /);
+  assert.match(markdown, /Exported/);
+});
+
+test("special characters and blank names are handled safely in headings", () => {
+  const markdown = formatConversationMarkdown({
+    kind: "Room",
+    title: "  Team [A]\nB  ",
+    exportedAt: new Date("2026-12-20T10:00:00.000Z"),
+    messages: [{ sender: "  Bot\n[One]  ", at: "invalid-date", text: "  keep **Markdown**  " }],
+  });
+  assert.match(markdown, /^# Room: Team \[A\] B$/m);
+  assert.match(markdown, /^## Bot \[One\]$/m);
+  assert.match(markdown, /_invalid-date_/);
+  assert.match(markdown, /keep \*\*Markdown\*\*/);
+});
