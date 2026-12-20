@@ -32,7 +32,9 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
     const cleanups = [leftKey, rightKey].flatMap((id) => id ? [watchThread(id, false)] : []);
     const previousFocus = document.activeElement;
     close.current?.focus();
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !useApp.getState().dialog) openExchange(null); };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !useApp.getState().dialog && !useApp.getState().sideChat) openExchange(null);
+    };
     window.addEventListener("keydown", onKey);
     return () => { for (const cleanup of cleanups) cleanup(); window.removeEventListener("keydown", onKey); if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({ preventScroll: true }); };
   }, [leftKey, rightKey]);

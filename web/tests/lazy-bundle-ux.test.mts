@@ -127,7 +127,7 @@ const bundle = await buildOnce({
             export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
             export { api } from ${JSON.stringify(src + "lib/api.ts")};
             export { t3 } from ${JSON.stringify(src + "lib/t3.ts")};
-            export { useApp, openSideChat, closeSideChat, cancelSideChatOpen, startSideChat } from ${JSON.stringify(src + "store.ts")};`
+            export { useApp, openSideChat, closeSideChat, cancelSideChatOpen, startSideChat, saveSettings, openExchange } from ${JSON.stringify(src + "store.ts")};`
           : undefined,
     },
   ],
@@ -164,6 +164,8 @@ const {
   closeSideChat,
   cancelSideChatOpen,
   startSideChat,
+  saveSettings,
+  openExchange,
 } = await import(pathToFileURL(file).href);
 
 after(async () => {
@@ -2211,4 +2213,66 @@ test("switching from A to B while covered and deleting B re-acknowledges A when 
     visitsForABeforeReturn + 1,
     "returning to A after B was deleted while covered sends thread.visit once uncovered",
   );
+});
+
+test("enabling showToolActivity via saveSettings preloads the tool-activity chunk even outside a chat", async () => {
+  let loads = 0;
+  gates.toolActivity = {
+    next: () => { loads++; return Promise.resolve(); },
+  };
+  mock.method(api, "saveSettings", async (patch: Record<string, unknown>) => ({
+    ...useApp.getState().settings,
+    ...patch,
+  }));
+
+  assert.equal(loads, 0);
+  await saveSettings({ showToolActivity: true });
+  await settle();
+  assert.equal(loads, 1, "saveSettings({ showToolActivity: true }) immediately preloads ToolCallGroup");
+});
+
+test("SideChatSheet displayed above Bot Exchange sends thread.visit and owns Escape without closing the exchange behind it", async () => {
+  const visits: Array<{ type: string; threadId?: string }> = [];
+  mock.method(t3, "dispatch", async (command: { type: string; threadId?: string }) => {
+    visits.push(command);
+    return { sequence: 1 };
+  });
+  const peer = { ...bot, slug: "peer", name: "Peer", mainThreadId: "peer-main" };
+  useApp.setState({
+    dialog: null,
+    bots: { roka: bot, peer },
+    exchangeBotSlug: "peer",
+    threads: {
+      main: shell("main"),
+      "peer-main": shell("peer-main"),
+      "side-over-ex": side("side-over-ex", { title: "Above exchange", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "peer-main": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  await render(h(Chat, { bot, threadId: "main" }));
+  await settle();
+  assert.ok(document.querySelector(".bot-exchange"), "Bot Exchange mounted");
+
+  // Open an unread side chat while Bot Exchange is mounted behind it.
+  await act(async () => { openSideChat("main", "side-over-ex"); });
+  await settle();
+  assert.equal(
+    visits.some((c) => c.type === "thread.visit" && c.threadId === "side-over-ex"),
+    true,
+    "SideChatSheet displayed above Bot Exchange sends thread.visit immediately",
+  );
+
+  // Pressing Escape inside the sheet closes the side chat sheet and leaves Bot Exchange open behind it.
+  const sheet = document.querySelector<HTMLElement>(".side-chat-sheet")!;
+  assert.ok(sheet);
+  await act(async () => {
+    sheet.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(useApp.getState().sideChat, null, "Escape closed SideChatSheet");
+  assert.equal(useApp.getState().exchangeBotSlug, "peer", "Bot Exchange behind the sheet stayed open");
 });

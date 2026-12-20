@@ -239,7 +239,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
       Boolean(
         dialog ||
         document.visibilityState === "hidden" ||
-        document.querySelector('[data-bot-modal], [aria-modal="true"], dialog[open], [data-popover]'),
+        document.querySelector('[data-bot-modal], [aria-modal="true"], dialog[open], [data-popover]:not(.bot-exchange)'),
       );
     const acknowledgeIfVisible = () => {
       if (isCovered()) return false;
@@ -267,10 +267,13 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   }, [threadId, Boolean(shell), dialog]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented && !hasBlockingOverlay()) closeSideChat();
+      if (event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeSideChat();
     };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
   }, []);
   // Deleted here or on another device (even while the parent chat was unmounted):
   // switch to a surviving side chat for this parent, or close if none remain.

@@ -7,6 +7,7 @@ import { availableSections } from "../lib/sections";
 import { modelSelectionsEqual, type BotModelSyncEntry, type BotModelWriteResult } from "../lib/botModel";
 import { isTimeoutError } from "../../../shared/t3-features.mts";
 import { loadRoutineAlerts } from "../lib/routineAlerts";
+import { loadToolActivity } from "../lib/toolActivity";
 import { keepTasksOf, mergeTasks } from "../lib/remoteTasks";
 import { dispatchThread, environmentT3, t3, threadClient, threadTarget, uuid, type StreamHandle } from "../lib/t3";
 import type { Bot, Machine, ModelSelection, ProjectShell, ScheduledTask, Settings, ThreadPreview, ThreadShell } from "../lib/types";
@@ -618,6 +619,7 @@ export function ensureBotSection(name: string) {
 }
 
 async function persistSettings(patch: Partial<Settings>) {
+  if (patch.showToolActivity === true) void loadToolActivity().catch(() => {});
   let next: Settings;
   const executorBefore = get().settings?.beta?.executor === true;
   try { next = await api.saveSettings(patch); }
@@ -627,6 +629,7 @@ async function persistSettings(patch: Partial<Settings>) {
     throw error;
   }
   set({ settings: next, settingsConfirmed: true });
+  if (next.showToolActivity === true) void loadToolActivity().catch(() => {});
   // Settings → Labs → Executor decides whether the gateway hands out Executor's address (chat Connect cards, app approval).
   if ((next.beta?.executor === true) !== executorBefore) void api.config().then((config) => set({ executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true }), () => {});
   if ("autoReview" in patch) {

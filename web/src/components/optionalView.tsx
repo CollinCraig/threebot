@@ -35,7 +35,7 @@ export function optionalView<P extends object>(load: () => Promise<ComponentType
 }
 
 const BLOCKING_OVERLAY_SELECTOR =
-  '[data-bot-modal], [aria-modal="true"], [data-popover], [role="menu"], [role="listbox"], [role="alertdialog"], [role="dialog"]:not(.side-chat-sheet), dialog[open]';
+  '[data-bot-modal], [aria-modal="true"], [data-popover]:not(.bot-exchange), [role="menu"], [role="listbox"], [role="alertdialog"], [role="dialog"]:not(.side-chat-sheet), dialog[open]';
 
 /**
  * Overlays that own Escape above a pending or late-mounting lazy view (modals, popovers, menus,
