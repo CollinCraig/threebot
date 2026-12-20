@@ -118,6 +118,7 @@ const bundle = await buildOnce({
             export { ChatBanners } from ${JSON.stringify(src + "components/ChatBanners.tsx")};
             export { SideChatsButton, SideChatPill } from ${JSON.stringify(src + "components/SideChat.tsx")};
             export { QuickstartCard } from ${JSON.stringify(src + "components/QuickstartCard.tsx")};
+            export { StarterRoutineDialog } from ${JSON.stringify(src + "components/StarterRoutineDialog.tsx")};
             export { ComposerActions } from ${JSON.stringify(src + "components/ComposerActions.tsx")};
             export { Modal } from ${JSON.stringify(src + "components/ui.tsx")};
             export { useToolActivity, __resetToolActivity } from ${JSON.stringify(src + "lib/toolActivity.ts")};
@@ -146,6 +147,7 @@ const {
   SideChatsButton,
   SideChatPill,
   QuickstartCard,
+  StarterRoutineDialog,
   ComposerActions,
   Modal,
   useToolActivity,
@@ -1961,11 +1963,36 @@ test("failed tool-activity download retains existing placeholder slots without i
   assert.ok(container.querySelector('[data-chat-entry="tool-group-c-1"]'));
   assert.equal(container.querySelector('[data-chat-entry="tool-group-c-2"]'), null);
 
-  // When tool activity later recovers, BOTH groups render as real interactive tool groups.
+  // Trigger a retry while the retry request is STILL pending: slot 1 resumes its spinner in place,
+  // and the later group c-2 MUST still not insert a second placeholder until the module resolves.
   await act(async () => { window.dispatchEvent(new window.Event("focus")); });
+  await settle();
+  assert.equal(calls, 2, "window focus started the retry");
+  assert.equal(container.querySelectorAll("[data-tool-group-pending]").length, 1, "in-flight retry still keeps only the 1 original placeholder slot");
+  assert.equal(container.querySelectorAll('[data-tool-group-pending="true"]').length, 1, "original slot resumes loading spinner during retry");
+  assert.equal(container.querySelector('[data-chat-entry="tool-group-c-2"]'), null, "later group does not insert a placeholder while retry is pending");
+
+  // Once the retry resolves, BOTH groups render as real interactive tool groups.
   secondAttempt.resolve();
   await settle();
   assert.equal(container.querySelectorAll("[data-tool-group-pending]").length, 0);
   assert.ok(container.querySelector('[data-tool-group="tool-group-c-1"]'));
   assert.ok(container.querySelector('[data-tool-group="tool-group-c-2"]'));
+});
+
+test("synchronous StarterRoutineDialog (mobile Details -> Routines) still opens over the mobile Details [data-popover] drawer", async () => {
+  const detailsDrawer = document.body.appendChild(document.createElement("div"));
+  detailsDrawer.setAttribute("data-popover", "true");
+  let closed = false;
+  useApp.setState({
+    dialog: null,
+    bots: { roka: bot },
+    machines: [],
+  });
+
+  await render(h(StarterRoutineDialog, { initialBot: bot.slug, title: "Start a routine", onClose: () => { closed = true; } }));
+  await settle();
+  assert.equal(closed, false, "synchronous StarterRoutineDialog from mobile Details does not dismiss itself");
+  assert.ok(document.querySelector('[data-starter-routine]'), "StarterRoutineDialog renders over mobile Details drawer");
+  detailsDrawer.remove();
 });

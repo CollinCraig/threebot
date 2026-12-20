@@ -87,6 +87,7 @@ export function QuickstartCard({ large = false, suppressed = false, dismissed = 
       )}
       {routineOpen && (
         <StarterRoutineDialog
+          dismissOnOverlay
           onClose={() => setRoutineOpen(false)}
           onReady={() => setRoutineReady(true)}
           loading={<PendingCancel outside ignore={actionButton} onCancel={() => setRoutineOpen(false)} />}

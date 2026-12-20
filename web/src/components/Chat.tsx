@@ -393,7 +393,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   useEffect(() => {
     if (transcriptLoaded && entries.length > 0) {
       paintedThread.current = activeThreadKey;
-      if (showToolActivity && !toolActivity.loading && !toolCallSummary && pendingSlots.current.ids.size === 0) {
+      if (showToolActivity && !toolActivity.loading && !toolCallSummary) {
         paintedOfflineThread.current = activeThreadKey;
       } else if (toolCallSummary && paintedOfflineThread.current === activeThreadKey) {
         paintedOfflineThread.current = null;

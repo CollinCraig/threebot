@@ -22,10 +22,12 @@ export function starterDays(starter: Pick<StarterRoutine, "weekdays">): string {
  * Pick a ready-made routine, its time and its Bot; "Create & run now" saves it (on, in the Bot's chat) and runs
  * it once so the first result lands in the chat within a minute.
  */
-export function StarterRoutineDialog({ onClose, onReady, initialBot, title = "Your first routine" }: { onClose: () => void; onReady?: () => void; initialBot?: string; title?: string }) {
-  // If another modal, menu, or overlay opened while this lazy chunk was loading,
-  // dismiss immediately without mounting a Modal on top or stealing focus and Escape.
-  const [blockedByModal] = useState(() => Boolean(useApp.getState().dialog || hasBlockingOverlay()));
+export function StarterRoutineDialog({ onClose, onReady, dismissOnOverlay = false, initialBot, title = "Your first routine" }: { onClose: () => void; onReady?: () => void; dismissOnOverlay?: boolean; initialBot?: string; title?: string }) {
+  // When opened via a lazy chunk (QuickstartCard), if another modal, menu, or overlay opened
+  // while the chunk was loading, dismiss immediately without mounting a Modal on top or stealing
+  // focus and Escape. Synchronous callers (e.g. mobile Details → Routines) intentionally open on
+  // top of their own drawer and omit `dismissOnOverlay`.
+  const [blockedByModal] = useState(() => dismissOnOverlay && Boolean(useApp.getState().dialog || hasBlockingOverlay()));
   const close = useRef(onClose);
   close.current = onClose;
   useLayoutEffect(() => {
