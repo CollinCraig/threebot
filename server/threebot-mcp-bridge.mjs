@@ -94,11 +94,13 @@ function verifiedCheckoutsForLinkedWorktree(worktreeRoot) {
           if (!lstatSync(siblingGitdirFile).isFile()) continue;
           const siblingDotGit = realpathSync(path.resolve(siblingMetaDir, readFileSync(siblingGitdirFile, "utf8").trim()));
           if (siblingDotGit === realDotGit) continue;
-          if (!lstatSync(siblingDotGit).isFile()) continue;
-          // Verify bidirectional link for the sibling too so a stale/repurposed directory never qualifies.
-          const siblingFirstLine = readFileSync(siblingDotGit, "utf8").split(/\r?\n/, 1)[0] ?? "";
-          if (!siblingFirstLine.startsWith("gitdir:")) continue;
+          if (path.basename(siblingDotGit) !== ".git") continue;
           const siblingRoot = path.dirname(siblingDotGit);
+          const actualSiblingDotGit = path.join(siblingRoot, ".git");
+          if (!lstatSync(actualSiblingDotGit).isFile() || realpathSync(actualSiblingDotGit) !== siblingDotGit) continue;
+          // Verify bidirectional link for the sibling too so a stale/repurposed directory never qualifies.
+          const siblingFirstLine = readFileSync(actualSiblingDotGit, "utf8").split(/\r?\n/, 1)[0] ?? "";
+          if (!siblingFirstLine.startsWith("gitdir:")) continue;
           const siblingPointedMeta = realpathSync(path.resolve(siblingRoot, siblingFirstLine.slice(7).trim()));
           if (siblingPointedMeta !== realpathSync(siblingMetaDir)) continue;
           if (!checkouts.includes(siblingRoot)) checkouts.push(siblingRoot);
