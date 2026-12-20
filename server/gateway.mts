@@ -932,7 +932,9 @@ const createLocalProvisioner = () => startProvisioner({
   t3Url: cfg.t3Url, token: localToken, beforeRequest: checkProfileT3,
   listBots: async () => (await botWorkspace.listBots()).filter((bot) => !botWorkspace.importingSlugs.has(bot.slug)),
   saveBot: botWorkspace.saveBot, getSettings: settingsStore.settingsOrDefaults,
-  writeInstructions: botWorkspace.writeBotInstructions, localEnvironmentId,
+  writeInstructions: botWorkspace.writeBotInstructions,
+  syncAdoptedThread: botWorkspace.syncAdoptedThreadInstructions,
+  localEnvironmentId,
 });
 provisioner = !remoteOnly && localToken ? createLocalProvisioner() : null;
 
