@@ -32,7 +32,7 @@ import { withFileLock } from "./file-lock.mts";
 import { writeInside } from "./fs-safe.mts";
 import { createGatewayAuth, isHttps } from "./gateway-auth.mts";
 import { createGatewayCluster, createGatewayNodeSync } from "./gateway-cluster.mts";
-import { createStaticServer, errorBody, readBody, readIfExists, readRaw, requireJson, send, sendBotImage, writeJson } from "./gateway-http.mts";
+import { createStaticServer, errorBody, readBody, readIfExists, readRaw, requireJson, send, sendBotImage, sendRequestError, writeJson } from "./gateway-http.mts";
 import { createGatewayMcpServices, createGatewayMonitors } from "./gateway-services.mts";
 import { createFeedbackService, createFeedbackTools } from "./github-feedback.mts";
 import { createShippedIssuesSource } from "./shipped-issues.mts";
@@ -971,12 +971,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith("/api/")) return send(res, 404, { error: "not found" });
     return await serveStatic(req, res, p);
   } catch (err) {
-    console.error(req.method, p, err);
-    if (!res.headersSent) {
-      send(res, (err as HttpError).status ?? 500, errorBody(err));
-    } else {
-      res.end();
-    }
+    sendRequestError(req, res, p, err);
   }
 });
 auth.attachServer(server);
