@@ -12,14 +12,14 @@ import { appendPrompt } from "../lib/chatDrafts";
 import { taskForBot } from "../lib/routineAlerts";
 import { reportedRoutineRunStatus } from "../lib/routines";
 import { AvatarDialog, DetailsOverviewTab } from "./details/DetailsOverviewTab";
-import { RoutineDetail, RoutineRow } from "./details/DetailsRoutinesTab";
+import { DetailsRoutinesTab, RoutineDetail, RoutineRow } from "./details/DetailsRoutinesTab";
 import { RoutineHandoffHistory } from "./RoutineHandoffs";
 import { HANDOFF_ROUTINE_WAIT_MS } from "../lib/routineHandoffs";
 import { optionalView } from "./optionalView";
 import { useT } from "../i18n";
 
 export { scheduleText } from "../lib/routines";
-export { AvatarDialog, RoutineDetail, RoutineRow };
+export { AvatarDialog, DetailsRoutinesTab, RoutineDetail, RoutineRow };
 
 // Non-initial Details sub-pages and secondary tabs load on first visit instead of bloating the Details chunk.
 const SkillsView = optionalView(() => import("./SkillsView").then((module) => module.SkillsView));
