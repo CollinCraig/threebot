@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { botMainThreadKey } from "../lib/botThreads";
 import { routineReadyBots, STARTER_ROUTINES, starterRoutineById, starterRoutineInput, type StarterRoutine } from "../lib/starterRoutines";
@@ -22,12 +22,15 @@ export function starterDays(starter: Pick<StarterRoutine, "weekdays">): string {
  * Pick a ready-made routine, its time and its Bot; "Create & run now" saves it (on, in the Bot's chat) and runs
  * it once so the first result lands in the chat within a minute.
  */
-export function StarterRoutineDialog({ onClose, initialBot, title = "Your first routine" }: { onClose: () => void; initialBot?: string; title?: string }) {
+export function StarterRoutineDialog({ onClose, onReady, initialBot, title = "Your first routine" }: { onClose: () => void; onReady?: () => void; initialBot?: string; title?: string }) {
   // If another modal, menu, or overlay opened while this lazy chunk was loading,
   // dismiss immediately without mounting a Modal on top or stealing focus and Escape.
   const [blockedByModal] = useState(() => Boolean(useApp.getState().dialog || hasBlockingOverlay()));
   const close = useRef(onClose);
   close.current = onClose;
+  useLayoutEffect(() => {
+    if (!blockedByModal) onReady?.();
+  }, [blockedByModal, onReady]);
   useEffect(() => {
     if (blockedByModal) close.current();
   }, [blockedByModal]);

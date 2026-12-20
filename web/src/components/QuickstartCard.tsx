@@ -31,7 +31,11 @@ export function QuickstartCard({ large = false, suppressed = false, dismissed = 
   const providersLoaded = useApp((s) => s.providersLoaded);
   const dialog = useApp((s) => s.dialog);
   const [routineOpen, setRoutineOpen] = useState(false);
-  useEffect(() => { if (dialog) setRoutineOpen(false); }, [dialog]);
+  const [routineReady, setRoutineReady] = useState(false);
+  useEffect(() => { if (!routineOpen) setRoutineReady(false); }, [routineOpen]);
+  // Cancel only while the lazy routine dialog chunk is still loading; once mounted,
+  // opening a utility dialog like Keyboard Shortcuts must preserve the in-progress form.
+  useEffect(() => { if (dialog && !routineReady) setRoutineOpen(false); }, [dialog, routineReady]);
   const actionButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const visible = !suppressed && quickstartVisible({ bots, tasks, tasksLoaded, dismissed });
@@ -84,6 +88,7 @@ export function QuickstartCard({ large = false, suppressed = false, dismissed = 
       {routineOpen && (
         <StarterRoutineDialog
           onClose={() => setRoutineOpen(false)}
+          onReady={() => setRoutineReady(true)}
           loading={<PendingCancel outside ignore={actionButton} onCancel={() => setRoutineOpen(false)} />}
           onFail={() => { toast(t("chat.needsConnection")); setRoutineOpen(false); }}
         />

@@ -363,17 +363,21 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const previousEntries = useRef<{ calendar: string; entries: Entry[] }>({ calendar, entries: [] });
   const { entries, planSource, waitingForToolActivity } = useMemo(() => {
     const holdForTools = showToolActivity && toolActivity.holdingPaint && !toolCallSummary && paintedThread.current !== activeThreadKey;
-    // Keep already-painted placeholder slots in place even if a slow chunk download later fails
-    // so messages below never jump up on failure and back down on reconnect.
-    const pendingToolGroups = showToolActivity && !toolCallSummary && !holdForTools && (
-      (toolActivity.loading && paintedOfflineThread.current !== activeThreadKey)
-      || pendingSlots.current.ids.size > 0
-    );
+    // While loading, emit placeholders for every tool group. If a slow chunk download later fails
+    // after placeholders already painted, retain ONLY those existing slots (never inserting new
+    // non-interactive placeholders for later groups) until the module loads.
+    const pendingToolGroups: boolean | ReadonlySet<string> = !showToolActivity || toolCallSummary
+      ? false
+      : holdForTools || (toolActivity.loading && paintedOfflineThread.current !== activeThreadKey)
+        ? true
+        : pendingSlots.current.ids.size > 0
+          ? pendingSlots.current.ids
+          : false;
     const built = buildEntries(items, {
       bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle,
       ...(threadId ? threadTarget(threadId) : {}),
       toolCallSummary,
-      ...(holdForTools || pendingToolGroups ? { pendingToolGroups: true } : {}),
+      ...(pendingToolGroups ? { pendingToolGroups } : {}),
     });
     // Hold the brief first-paint window ONLY when the initial visible history window actually
     // contains a deferred tool group; older tool calls hidden behind "Load earlier" never delay paint.

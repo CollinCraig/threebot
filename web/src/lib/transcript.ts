@@ -80,8 +80,10 @@ type Ctx = {
   /**
    * When true and `toolCallSummary` is still loading, emit exact-slot `tool-group-pending` entries
    * grouped identically to `tool-group` so slow downloads hydrate in place without shifting layout.
+   * When a Set of group IDs is passed (after a slow download fails), retain only those already-painted
+   * placeholder slots and defer any new tool groups until the chunk loads.
    */
-  pendingToolGroups?: boolean;
+  pendingToolGroups?: boolean | ReadonlySet<string>;
 };
 
 const isTerminalToolStatus = (status: unknown) => status === "completed" || status === "failed" || status === "error";
@@ -213,9 +215,11 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
       if (prev?.kind === "tool-group-pending" && sameRun && sameDay) {
         prev.count += 1;
       } else {
+        const id = `tool-group-${item.id}`;
+        if (ctx.pendingToolGroups !== true && !ctx.pendingToolGroups.has(id)) return;
         out.push({
           kind: "tool-group-pending",
-          id: `tool-group-${item.id}`,
+          id,
           ...(at ? { at } : {}),
           runId: item.runId ?? null,
           count: 1,

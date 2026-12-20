@@ -1863,3 +1863,109 @@ test("late-mounting SideChatSheet defers thread.visit while covered by a mobile 
     "closing mobile Details overlay dispatches thread.visit",
   );
 });
+
+test("opening another dialog like Keyboard Shortcuts preserves an already-loaded StarterRoutineDialog form", async () => {
+  useApp.setState({
+    dialog: null,
+    tasks: [],
+    tasksLoaded: true,
+    bots: { roka: bot },
+    machines: [],
+  });
+
+  const container = await render(h(QuickstartCard, { dismissed: false }));
+  const addRoutineBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Add a routine"))!;
+  assert.ok(addRoutineBtn);
+  await act(async () => { addRoutineBtn.click(); });
+  await settle();
+
+  // Select the "Daily news digest" starter routine and enter a topic.
+  const digestRadio = document.querySelector<HTMLButtonElement>('[data-starter-routine="news-digest"]');
+  assert.ok(digestRadio, "Daily news digest radio rendered");
+  await act(async () => { digestRadio.click(); });
+  const topicInput = document.querySelector<HTMLInputElement>('input[type="text"], input:not([type])');
+  assert.ok(topicInput, "topic input rendered for news digest");
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+    setter.call(topicInput, "WebKit performance");
+    topicInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  assert.equal(topicInput.value, "WebKit performance");
+
+  // Open Keyboard Shortcuts (or any app dialog) while StarterRoutineDialog is already mounted.
+  await act(async () => { useApp.setState({ dialog: "shortcuts" }); });
+  await settle();
+  assert.ok(document.querySelector('[data-starter-routine="news-digest"]'), "mounted StarterRoutineDialog stays mounted under utility dialog");
+
+  // Close Keyboard Shortcuts: selected template and topic must remain intact.
+  await act(async () => { useApp.setState({ dialog: null }); });
+  await settle();
+  assert.equal(document.querySelector('[data-starter-routine="news-digest"]')?.getAttribute("aria-checked"), "true");
+  assert.equal(document.querySelector<HTMLInputElement>('input[type="text"], input:not([type])')?.value, "WebKit performance");
+});
+
+test("failed tool-activity download retains existing placeholder slots without inserting new placeholders for later groups", async () => {
+  const firstAttempt = deferred();
+  const secondAttempt = deferred();
+  let calls = 0;
+  gates.toolActivity = {
+    next: () => (++calls === 1 ? firstAttempt.promise : secondAttempt.promise),
+  };
+  (globalThis as { __toolActivityWaitMs?: number }).__toolActivityWaitMs = 30;
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threadData: {
+      main: {
+        loaded: true,
+        items: {
+          "m-1": { id: "m-1", type: "assistant_message", ordinal: 1, text: "Step 1", startedAt: at, updatedAt: at, status: "completed" },
+          "c-1": { id: "c-1", type: "command_execution", ordinal: 2, runId: "r-1", command: "ls", status: "completed", exitCode: 0, stdout: "ok", startedAt: at, updatedAt: at },
+          "m-2": { id: "m-2", type: "assistant_message", ordinal: 3, text: "Step 2", startedAt: at, updatedAt: at, status: "completed" },
+        },
+        runs: {},
+        requests: {},
+        subagents: {},
+      },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+  await settle();
+  assert.equal(container.querySelectorAll("[data-tool-group-pending]").length, 1, "initial slow placeholder painted");
+
+  // Fail the download: the existing placeholder stays in offline state.
+  firstAttempt.reject(new Error("503"));
+  await settle();
+  assert.equal(container.querySelectorAll('[data-tool-group-pending="offline"]').length, 1);
+
+  // Now a NEW tool call completes in a separate later group while still failed:
+  // must NOT insert a second non-interactive placeholder row.
+  await act(async () => {
+    useApp.setState((s: { threadData: Record<string, any> }) => ({
+      threadData: {
+        ...s.threadData,
+        main: {
+          ...s.threadData.main,
+          items: {
+            ...s.threadData.main.items,
+            "c-2": { id: "c-2", type: "command_execution", ordinal: 4, runId: "r-2", command: "git status", status: "completed", exitCode: 0, stdout: "clean", startedAt: at, updatedAt: at },
+            "m-3": { id: "m-3", type: "assistant_message", ordinal: 5, text: "Step 3", startedAt: at, updatedAt: at, status: "completed" },
+          },
+        },
+      },
+    }));
+  });
+  await settle();
+  assert.equal(container.querySelectorAll("[data-tool-group-pending]").length, 1, "only the already-painted placeholder stays; no new placeholder is inserted while failed");
+  assert.ok(container.querySelector('[data-chat-entry="tool-group-c-1"]'));
+  assert.equal(container.querySelector('[data-chat-entry="tool-group-c-2"]'), null);
+
+  // When tool activity later recovers, BOTH groups render as real interactive tool groups.
+  await act(async () => { window.dispatchEvent(new window.Event("focus")); });
+  secondAttempt.resolve();
+  await settle();
+  assert.equal(container.querySelectorAll("[data-tool-group-pending]").length, 0);
+  assert.ok(container.querySelector('[data-tool-group="tool-group-c-1"]'));
+  assert.ok(container.querySelector('[data-tool-group="tool-group-c-2"]'));
+});
