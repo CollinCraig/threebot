@@ -468,6 +468,8 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
   }
 
   const botMcpFingerprints = new Map<string, string>();
+  /** Server names Threebot registered in T3 per projectId (survives failed rotation clearing `.bot/mcp-t3.json`). */
+  const registeredT3ServersByProject = new Map<string, Set<string>>();
   const useExecutorProxyInWorkspace = () => process.env.THREEBOT_EXECUTOR_PROXY === "1";
 
   async function writeMcpConfig(
@@ -523,6 +525,12 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       }).catch(() => ({ managedByT3: false as const }));
       if (synced.managedByT3) {
         botMcpFingerprints.set(t3Key!, synced.fingerprint);
+        let known = registeredT3ServersByProject.get(t3Target.projectId);
+        if (!known) {
+          known = new Set<string>();
+          registeredT3ServersByProject.set(t3Target.projectId, known);
+        }
+        for (const name of Object.keys(servers)) known.add(name);
         t3SyncOutcome = "managed";
         if (!isRemote) localT3McpSupported = true;
       } else if (!isRemote) {
@@ -1329,9 +1337,13 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       try {
         await withFileLock(adoptedLock(slug), async () => {
           const targetProjectId = bot.projectId ?? entry.projectId;
-          // Capture the exact T3-managed server names before undoAdoptionFiles removes `.bot/mcp-t3.json`,
-          // so release never deletes a user-owned `bot`/`executor` server that Threebot did not register.
-          const registeredServers = await readT3ManagedMcpMarker(entry.path);
+          // Capture the exact T3-managed server names (both from `.bot/mcp-t3.json` and any
+          // servers registered earlier in this process before a failed rotation) so release cleans
+          // up Threebot's entries without deleting unrelated user-owned servers.
+          const registeredServers = new Set<string>([
+            ...(await readT3ManagedMcpMarker(entry.path) ?? []),
+            ...(targetProjectId ? (registeredT3ServersByProject.get(targetProjectId) ?? []) : []),
+          ]);
           // Before `.bot/` is archived: the projected copies are Threebot's, and the manifest that names them
           // travels with the archive. A copy edited by hand is left where it is.
           const skills = await cleanupAdoptedSkills({ entry }).catch((error) => {
@@ -1349,8 +1361,13 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           await policyStore.remove(slug).catch(() => {});
           await cleanupBotOpenTasksFiles(slug, priorInstanceId);
           forgetBotMcpTracking(slug, targetProjectId);
-          if (targetProjectId && registeredServers) {
-            releasedProject = { environmentId: bot.activeEnvironmentId ?? bot.environmentId, projectId: targetProjectId, servers: registeredServers };
+          if (targetProjectId) {
+            registeredT3ServersByProject.delete(targetProjectId);
+            releasedProject = {
+              environmentId: bot.activeEnvironmentId ?? bot.environmentId,
+              projectId: targetProjectId,
+              servers: [...registeredServers],
+            };
           }
         });
       } finally {
@@ -1359,7 +1376,13 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     });
     if (releasedProject && typeof environmentPool?.call === "function") {
       const { environmentId, projectId, servers } = releasedProject;
-      await clearBotMcpViaT3({ pool: environmentPool, environmentId, projectId, servers }).catch((error) => {
+      await clearBotMcpViaT3({
+        pool: environmentPool,
+        environmentId,
+        projectId,
+        servers,
+        matchBotUrl: botMcpUrl || undefined,
+      }).catch((error) => {
         console.warn(`[mcp] Couldn't clear T3 MCP servers for released project ${projectId}:`, error instanceof Error ? error.message : error);
       });
     }
@@ -1378,6 +1401,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     await cleanupBotOpenTasksFiles(slug, priorInstanceId);
     mcpTokenBroker.revokeBot(slug);
     forgetBotMcpTracking(slug, existing?.projectId);
+    if (existing?.projectId) registeredT3ServersByProject.delete(existing.projectId);
     if (existing?.projectId) {
       void clearBotMcpViaT3({
         pool: environmentPool,
@@ -1403,6 +1427,16 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     // restores the Antigravity bridge fallback instead of keeping a stale marker pointing at T3.
     forgetBotMcpTracking(bot.slug, bot.projectId);
     await writeAgentsMd(bot, settings);
+    // If T3 was unreachable during rotation (including cold-start outages), ensure the rotated token
+    // reaches Antigravity via the stdio bridge rather than leaving a stale T3 marker on disk.
+    const localId = await localEnvironmentId?.().catch(() => null) ?? null;
+    const envId = bot.activeEnvironmentId ?? bot.environmentId;
+    const isLocal = !envId || envId === "local" || (localId !== null && envId === localId);
+    const syncedAfterRotate = Boolean(bot.projectId && [...botMcpFingerprints.keys()].some((k) => k.endsWith(`:${bot.projectId}`)));
+    if (isLocal && !syncedAfterRotate) {
+      await reconcileAntigravityBridge("install");
+      await writeT3ManagedMcpMarker(bot.workspaceRoot, null);
+    }
     recordAudit({ botSlug: bot.slug, action: "mcp.token.rotate", status: "ok" });
     return { ok: true, revoked: 1 + revokedBroker };
   }
