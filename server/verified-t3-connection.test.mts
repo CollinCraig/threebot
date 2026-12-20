@@ -1177,6 +1177,7 @@ await withProfilesLock(home, async () => {
 import { openSync, writeSync, closeSync, readFileSync, unlinkSync, constants } from "node:fs";
 const [lockPath] = process.argv.slice(2);
 const body = JSON.stringify({ pid: process.pid, token: "legacy-racer", createdAt: Date.now() }) + "\\n";
+process.stdout.write("READY\\n");
 const end = Date.now() + 300;
 let held = 0;
 while (Date.now() < end) {
@@ -1197,14 +1198,21 @@ while (Date.now() < end) {
   }
   unlinkSync(lockPath);
 }
-process.stdout.write(String(held));
+process.stdout.write("HELD:" + held + "\\n");
 `, "utf8");
   const racer = spawn(process.execPath, [legacyRacerScript, marker], { stdio: ["ignore", "pipe", "pipe"] });
   let racerOut = "";
   let racerErr = "";
-  racer.stdout.on("data", (c) => { racerOut += String(c); });
+  const racerReady = new Promise<void>((resolve, reject) => {
+    racer.stdout.on("data", (c) => {
+      racerOut += String(c);
+      if (racerOut.includes("READY\n")) resolve();
+    });
+    racer.once("exit", (code) => reject(new Error(`legacy racer exited before READY (code=${code}): ${racerErr}`)));
+  });
   racer.stderr.on("data", (c) => { racerErr += String(c); });
   const racerDone = once(racer, "close");
+  await racerReady;
   const raceDeadline = Date.now() + 300;
   while (Date.now() < raceDeadline) {
     try {
@@ -1220,7 +1228,8 @@ process.stdout.write(String(held));
   }
   const [racerCode] = await racerDone;
   assert.equal(racerCode, 0, `legacy racer observed overwrite or error: ${racerErr}`);
-  assert.ok(Number(racerOut) > 0, `legacy racer acquired lock at least once (got ${racerOut})`);
+  const heldMatch = /HELD:(\d+)/u.exec(racerOut);
+  assert.ok(heldMatch && Number(heldMatch[1]) > 0, `legacy racer acquired lock at least once (got ${JSON.stringify(racerOut)})`);
   await rm(marker, { force: true });
 
   await assert.rejects(

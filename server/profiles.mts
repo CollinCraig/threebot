@@ -608,8 +608,9 @@ export async function profileConnections({
 function profileGatewayAvailable(profile: { id: string; port: number }) {
   return new Promise<boolean>(resolve => {
     // Keep the probe on IPv4 loopback and preserve the profile's Host, even where *.localhost
-    // only resolves in the browser. The worker's identity distinguishes it from a port collision.
-    const req = get({ hostname: "127.0.0.1", port: profile.port, path: "/api/health",
+    // only resolves in the browser. `agent: false` bypasses `http.globalAgent` (and any `--use-env-proxy`
+    // HTTP_PROXY, which rejects a Host header differing from 127.0.0.1).
+    const req = get({ hostname: "127.0.0.1", port: profile.port, path: "/api/health", agent: false,
       headers: { host: new URL(profileUrl(profile)).host }, signal: AbortSignal.timeout(700),
     }, res => {
       if (res.statusCode !== 200) { res.resume(); resolve(false); return; }
