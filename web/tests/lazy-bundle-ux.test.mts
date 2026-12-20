@@ -1646,3 +1646,142 @@ test("old tool calls hidden behind Load earlier never delay the initial transcri
   await settle();
   assert.equal(container.querySelectorAll(".chat-entry").length, 20, "resolving tool chunk keeps the visible 20 messages stable");
 });
+
+test("late-mounting SideChatSheet defers thread.visit for native <dialog open> and background tabs until visible", async () => {
+  const visits: Array<{ type: string; threadId?: string }> = [];
+  mock.method(t3, "dispatch", async (command: { type: string; threadId?: string }) => {
+    visits.push(command);
+    return { sequence: 1 };
+  });
+
+  // 1) Native <dialog open> (e.g. HtmlRenderDialog) covering the sheet.
+  const pendingSheet1 = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet1.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-native": side("side-native", { title: "Native dialog test", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  await render(h(Chat, { bot, threadId: "main" }));
+  await act(async () => { openSideChat("main", "side-native"); });
+  const nativeDialog = document.body.appendChild(document.createElement("dialog"));
+  nativeDialog.setAttribute("open", "");
+
+  pendingSheet1.resolve();
+  await settle();
+  assert.equal(
+    visits.some((c) => c.type === "thread.visit" && c.threadId === "side-native"),
+    false,
+    "native <dialog open> prevents premature thread.visit",
+  );
+
+  await act(async () => { nativeDialog.removeAttribute("open"); });
+  await settle();
+  assert.equal(
+    visits.some((c) => c.type === "thread.visit" && c.threadId === "side-native"),
+    true,
+    "closing native <dialog open> dispatches thread.visit",
+  );
+  nativeDialog.remove();
+
+  // 2) Hidden/background tab while sheet resolves.
+  for (const root of roots) await act(async () => { root.unmount(); });
+  roots = [];
+  document.body.innerHTML = "";
+  for (const reset of (globalThis as { __optionalViewResets?: (() => void)[] }).__optionalViewResets ?? []) reset();
+  visits.length = 0;
+
+  const pendingSheet2 = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet2.promise };
+  useApp.setState({
+    sideChat: null,
+    threads: {
+      main: shell("main"),
+      "side-hidden": side("side-hidden", { title: "Background tab test", latestRunCompletedAt: later }),
+    },
+  });
+
+  let visibility: DocumentVisibilityState = "visible";
+  const origVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+  try {
+    await render(h(Chat, { bot, threadId: "main" }));
+    await act(async () => { openSideChat("main", "side-hidden"); });
+    visibility = "hidden";
+    pendingSheet2.resolve();
+    await settle();
+    assert.equal(
+      visits.some((c) => c.type === "thread.visit" && c.threadId === "side-hidden"),
+      false,
+      "background tab prevents premature thread.visit",
+    );
+
+    visibility = "visible";
+    await act(async () => { document.dispatchEvent(new window.Event("visibilitychange")); });
+    await settle();
+    assert.equal(
+      visits.some((c) => c.type === "thread.visit" && c.threadId === "side-hidden"),
+      true,
+      "returning to visible tab dispatches thread.visit",
+    );
+  } finally {
+    if (origVisibility) Object.defineProperty(document, "visibilityState", origVisibility);
+    else delete (document as { visibilityState?: unknown }).visibilityState;
+  }
+});
+
+test("revisited grown transcript holds paint for a tool group inside the expanded window and hydrates without fade-up flash", async () => {
+  const items: Record<string, any> = {};
+  for (let i = 0; i < 40; i++) {
+    items[`m-${i}`] = { id: `m-${i}`, type: "assistant_message", ordinal: i + 1, text: `Msg ${i}`, startedAt: at, updatedAt: at, status: "completed" };
+  }
+  useApp.setState({
+    settings: { showToolActivity: false },
+    threads: { main: shell("main"), "revisit-thread": shell("revisit-thread") },
+    threadData: {
+      "revisit-thread": { loaded: true, items, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  // 1) Visit with tool activity off so chatScroll records entryCount = 41, visibleCount = 20.
+  const firstContainer = await render(h(Chat, { bot, threadId: "revisit-thread" }));
+  assert.equal(firstContainer.querySelectorAll(".chat-entry").length, 20);
+  for (const root of roots) await act(async () => { root.unmount(); });
+  roots = [];
+  document.body.innerHTML = "";
+
+  // 2) Reopen with tool activity enabled and a tool call sitting right at row 21 from the bottom.
+  const delayed = deferred();
+  gates.toolActivity = { next: () => delayed.promise };
+  (globalThis as { __toolActivityWaitMs?: number }).__toolActivityWaitMs = 40;
+  const withTool: Record<string, any> = {};
+  for (let i = 0; i < 20; i++) withTool[`m-${i}`] = items[`m-${i}`];
+  withTool["c-21"] = { id: "c-21", type: "command_execution", ordinal: 21, runId: "r-21", command: "npm test", status: "completed", exitCode: 0, stdout: "ok", startedAt: at, updatedAt: at };
+  for (let i = 20; i < 40; i++) withTool[`m-${i}`] = { ...items[`m-${i}`], ordinal: i + 2 };
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threadData: {
+      "revisit-thread": { loaded: true, items: withTool, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "revisit-thread" }));
+  // Inside the 40ms hold window, row 21 IS inside the expanded visible window (21 entries), so paint holds!
+  assert.equal(container.querySelectorAll(".chat-entry").length, 0, "revisited expanded window holds paint for tool group at row 21");
+
+  // Wait past 40ms so placeholder paints, then hydrate and verify no opacity-0 fade-up class flashes.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 70)); });
+  await settle();
+  assert.ok(container.querySelector('[data-tool-group-pending="true"]'), "placeholder painted at row 21 after hold expires");
+
+  delayed.resolve();
+  await settle();
+  const hydrated = container.querySelector('[data-tool-group="tool-group-c-21"]');
+  assert.ok(hydrated, "tool group hydrated in place");
+  assert.equal(hydrated.classList.contains("fade-up"), false, "placeholder-hydrated tool group omits fade-up opacity-0 animation");
+});

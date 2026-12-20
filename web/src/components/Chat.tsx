@@ -377,7 +377,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     });
     // Hold the brief first-paint window ONLY when the initial visible history window actually
     // contains a deferred tool group; older tool calls hidden behind "Load earlier" never delay paint.
-    if (holdForTools && built.slice(-initialVisibleCount(activeThreadKey)).some((entry) => entry.kind === "tool-group-pending")) {
+    if (holdForTools && built.slice(-initialVisibleCount(activeThreadKey, built.length)).some((entry) => entry.kind === "tool-group-pending")) {
       return { entries: [] as Entry[], waitingForToolActivity: true };
     }
     const previous = previousEntries.current;

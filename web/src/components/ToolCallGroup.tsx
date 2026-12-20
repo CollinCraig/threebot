@@ -675,7 +675,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({
 
   return (
     <section
-      className="tool-call-group fade-up"
+      className={defaultCollapsed ? "tool-call-group" : "tool-call-group fade-up"}
       data-tool-group={entry.id}
       data-tool-group-status={hasErrors ? "error" : "ok"}
       aria-label={hasErrors ? `${summary}, ${failedCalls.length} failed` : summary}

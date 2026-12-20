@@ -229,27 +229,38 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   const tabs = shell && !chats.some((chat) => chat.id === threadId) ? [shell, ...chats] : chats;
 
   const dialog = useApp((s) => s.dialog);
-  // Acknowledge the side chat only once the sheet actually mounts and is not covered by a modal.
+  // Acknowledge the side chat only once the sheet actually mounts, the tab is visible,
+  // and no modal dialog (React or native <dialog open>) covers it.
   useEffect(() => {
     if (!shell) return;
-    const isCovered = () => Boolean(dialog || document.querySelector('[data-bot-modal], [aria-modal="true"]'));
-    if (!isCovered()) {
+    const isCovered = () =>
+      Boolean(
+        dialog ||
+        document.visibilityState === "hidden" ||
+        document.querySelector('[data-bot-modal], [aria-modal="true"], dialog[open]'),
+      );
+    const acknowledgeIfVisible = () => {
+      if (isCovered()) return false;
       markSideChatShown(threadId);
-      return;
-    }
-    const observer = new MutationObserver(() => {
-      if (!isCovered()) {
-        observer.disconnect();
-        markSideChatShown(threadId);
-      }
-    });
+      return true;
+    };
+    if (acknowledgeIfVisible()) return;
+    const onCheck = () => {
+      if (acknowledgeIfVisible()) cleanup();
+    };
+    const observer = new MutationObserver(onCheck);
+    const cleanup = () => {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", onCheck);
+    };
     observer.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["aria-modal", "data-bot-modal"],
+      attributeFilter: ["aria-modal", "data-bot-modal", "open"],
     });
-    return () => observer.disconnect();
+    document.addEventListener("visibilitychange", onCheck);
+    return cleanup;
   }, [threadId, Boolean(shell), dialog]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
