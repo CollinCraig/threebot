@@ -2871,3 +2871,81 @@ test("closing a mounted side-chat sheet with Escape disarms an armed parent doub
   });
   assert.equal(stops, 0, "second Escape after closing the sheet must NOT stop the parent run");
 });
+
+test("Escape during IME composition does not cancel a loading side-chat sheet", async () => {
+  const pending = deferred();
+  gates.sideChatSheet = { next: () => pending.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-ime": side("side-ime", { title: "IME check", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "side-ime": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  await act(async () => { pill.focus(); pill.click(); });
+  await settle();
+  assert.equal(useApp.getState().sideChat?.threadId, "side-ime");
+
+  const parentTa = container.querySelector<HTMLTextAreaElement>(".composer-controls textarea")!;
+  await act(async () => {
+    parentTa.focus();
+    parentTa.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(useApp.getState().sideChat?.threadId, "side-ime", "composing Escape must not cancel the pending side chat");
+
+  pending.resolve();
+  await settle();
+  assert.ok(document.querySelector(".side-chat-sheet"), "SideChatSheet still mounts after composing Escape");
+});
+
+test("opening and closing Keyboard Shortcuts from a mounted SideChatsPopover preserves the popover and restores focus to its row", async () => {
+  useApp.setState({
+    dialog: null,
+    threads: {
+      main: shell("main"),
+      "side-pop": side("side-pop", { title: "Popover row", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "side-pop": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  function Harness() {
+    const dialog = useApp((s) => s.dialog);
+    return h(
+      "div",
+      null,
+      h(SideChatsButton, { bot, threadId: "main" }),
+      dialog === "shortcuts" ? h(Modal, { title: "Keyboard shortcuts", onClose: () => useApp.setState({ dialog: null }) }, h("button", { type: "button" }, "Shortcut")) : null,
+    );
+  }
+
+  const container = await render(h(Harness));
+  const trigger = container.querySelector<HTMLButtonElement>(".side-chats-trigger")!;
+  await act(async () => { trigger.click(); });
+  await settle();
+
+  const row = document.querySelector<HTMLButtonElement>(".side-chat-row")!;
+  assert.ok(row, "mounted SideChatsPopover row rendered");
+  await act(async () => { row.focus(); });
+  assert.equal(document.activeElement, row);
+
+  // Open Keyboard Shortcuts while the row is focused, then close via the dialog's Close button.
+  await act(async () => { useApp.setState({ dialog: "shortcuts" }); });
+  await settle();
+  const closeBtn = document.querySelector<HTMLButtonElement>(".bot-modal-dismiss")!;
+  assert.ok(closeBtn, "Keyboard Shortcuts Close button rendered");
+  await act(async () => { closeBtn.focus(); closeBtn.click(); });
+  await settle();
+
+  assert.equal(row.isConnected, true, "mounted popover stays connected across the Keyboard Shortcuts dialog");
+  assert.equal(document.activeElement, row, "focus returns to the focused popover row instead of document.body");
+});

@@ -54,7 +54,7 @@ function useLazyPopover(open: boolean, setOpen: (value: boolean) => void) {
   const [ready, setReady] = useState(false);
   const dialog = useApp((s) => s.dialog);
   useEffect(() => { if (!open) setReady(false); }, [open]);
-  useEffect(() => { if (dialog) setOpen(false); }, [dialog, setOpen]);
+  useEffect(() => { if (dialog && !ready) setOpen(false); }, [dialog, ready, setOpen]);
   const onReady = useCallback(() => setReady(true), []);
   return { expanded: open && ready, loading: open && !ready, onReady };
 }

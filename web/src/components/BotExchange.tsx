@@ -36,6 +36,8 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
     const onKey = (event: KeyboardEvent) => {
       if (
         event.key === "Escape" &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
         !event.defaultPrevented &&
         !useApp.getState().dialog &&
         !document.querySelector(".side-chat-sheet") &&

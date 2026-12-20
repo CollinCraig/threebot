@@ -175,7 +175,7 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose, onR
     // Escape closes this popover only, not the side-chat sheet listening on the window,
     // and yields to focused element handlers (like menus) and active overlays above it.
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay(box.current)) return;
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented || hasBlockingOverlay(box.current)) return;
       event.preventDefault();
       event.stopPropagation();
       disarmDoubleEsc();
@@ -310,7 +310,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   }, [threadId, Boolean(shell), dialog]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay() || hasPendingCancel()) return;
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented || hasBlockingOverlay() || hasPendingCancel()) return;
       event.preventDefault();
       event.stopPropagation();
       disarmDoubleEsc();

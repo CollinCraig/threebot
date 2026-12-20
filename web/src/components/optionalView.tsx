@@ -61,7 +61,7 @@ export const hasPendingCancel = () => pendingStack.length > 0;
 
 function onPendingEscape(event: KeyboardEvent) {
   const top = pendingStack.at(-1);
-  if (!top || event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay()) return;
+  if (!top || event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented || hasBlockingOverlay()) return;
   event.preventDefault();
   event.stopPropagation();
   disarmDoubleEsc();
