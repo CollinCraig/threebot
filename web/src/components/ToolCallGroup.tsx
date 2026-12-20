@@ -625,34 +625,24 @@ export const ToolCallGroup = memo(function ToolCallGroup({
   entry,
   onOpenFile,
   resolveImage,
-  defaultCollapsed = false,
+  hydrated = false,
 }: {
   entry: ToolCallGroupEntry;
   threadId?: string | null;
   onOpenFile?: (path: string) => void;
   resolveImage?: ToolImageResolver;
-  /** Keep error calls collapsed on initial mount when hydrating an already-painted placeholder slot. */
-  defaultCollapsed?: boolean;
+  /** True when hydrating an already-painted placeholder slot, to omit the opacity-0 entrance animation. */
+  hydrated?: boolean;
 }) {
   const ordered = useMemo(() => orderToolCallsErrorsFirst(entry.calls), [entry.calls]);
   const failedCalls = useMemo(() => ordered.filter((call) => call.status === "failed"), [ordered]);
   const completedCalls = useMemo(() => ordered.filter((call) => call.status !== "failed"), [ordered]);
   const hasErrors = failedCalls.length > 0;
   const errorsOnly = hasErrors && completedCalls.length === 0;
-  // Remember which failures were already present when hydrating a 36px placeholder slot so only
-  // those stay collapsed (avoiding layout shift), while any new live failure surfaces immediately.
-  const initialFailedIds = useRef<Set<string> | null>(defaultCollapsed ? new Set(failedCalls.map((call) => call.id)) : null);
-  const hasLiveFailure = Boolean(initialFailedIds.current && failedCalls.some((call) => !initialFailedIds.current!.has(call.id)));
-  const suppressInitialErrors = defaultCollapsed && !hasLiveFailure;
 
   // Groups with only failed calls open immediately; mixed groups surface errors immediately
-  // while keeping completed steps collapsible under the summary toggle. When hydrating a slot
-  // that already painted as a 36px placeholder after a slow load, stay collapsed until clicked
-  // (or until a new live failure arrives) so no expanded error panel shifts messages below it.
-  const [expanded, setExpanded] = useState(errorsOnly && !suppressInitialErrors);
-  useEffect(() => {
-    if (hasLiveFailure && errorsOnly) setExpanded(true);
-  }, [hasLiveFailure, errorsOnly]);
+  // while keeping completed steps collapsible under the summary toggle.
+  const [expanded, setExpanded] = useState(errorsOnly);
   const listId = useId();
 
   const summary = useMemo(() => formatToolGroupSummary(entry.calls), [entry.calls]);
@@ -669,13 +659,13 @@ export const ToolCallGroup = memo(function ToolCallGroup({
   if (!entry.calls.length) return null;
 
   const primaryCategory = ordered[0].category;
-  const showMixedErrorSurface = hasErrors && !errorsOnly && !suppressInitialErrors;
+  const showMixedErrorSurface = hasErrors && !errorsOnly;
   const showCompleted = expanded && completedCalls.length > 0;
   const showFailedInList = expanded && hasErrors && !showMixedErrorSurface;
 
   return (
     <section
-      className={defaultCollapsed ? "tool-call-group" : "tool-call-group fade-up"}
+      className={hydrated ? "tool-call-group" : "tool-call-group fade-up"}
       data-tool-group={entry.id}
       data-tool-group-status={hasErrors ? "error" : "ok"}
       aria-label={hasErrors ? `${summary}, ${failedCalls.length} failed` : summary}

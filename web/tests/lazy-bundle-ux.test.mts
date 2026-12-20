@@ -793,7 +793,7 @@ test("slow or stalled tool-activity download shows messages promptly with in-pla
   assert.ok(container.textContent?.includes("Read 1 file"));
 });
 
-test("slow tool-activity hydration keeps failed and mixed tool groups collapsed to match the 36px placeholder until expanded", async () => {
+test("slow tool-activity hydration still surfaces all-failed and mixed error details automatically while omitting fade-up", async () => {
   const stalled = deferred();
   gates.toolActivity = { next: () => stalled.promise };
   (globalThis as { __toolActivityWaitMs?: number }).__toolActivityWaitMs = 30;
@@ -827,18 +827,21 @@ test("slow tool-activity hydration keeps failed and mixed tool groups collapsed 
   await settle();
   const hydratedIds = Array.from(container.querySelectorAll<HTMLElement>(".chat-entry")).map((el) => el.dataset.chatEntry);
   assert.deepEqual(hydratedIds, pendingIds);
-  // Both all-failed and mixed groups stay collapsed (no expanded error list/surface shifting messages below).
+  // All-failed group expands automatically and mixed group surfaces its error surface immediately
+  // (matching origin/main UX), while placeholder-hydrated groups omit the opacity-0 fade-up class.
+  const groups = Array.from(container.querySelectorAll<HTMLElement>(".tool-call-group"));
+  assert.equal(groups.length, 2);
+  assert.ok(groups.every((el) => !el.classList.contains("fade-up")), "hydrated groups omit fade-up");
   const triggers = Array.from(container.querySelectorAll<HTMLButtonElement>(".tool-group-trigger"));
-  assert.equal(triggers.length, 2);
-  assert.ok(triggers.every((btn) => btn.getAttribute("aria-expanded") === "false"), "placeholder-hydrated error groups stay collapsed until clicked");
-  assert.equal(container.querySelector(".tool-error-surface"), null, "no auto-expanded error surface shifts messages below");
-  assert.equal(container.querySelector(".tool-group-list"), null, "no auto-expanded group list shifts messages below");
+  assert.equal(triggers[0]!.getAttribute("aria-expanded"), "true", "all-failed group opens automatically after slow load");
+  assert.equal(triggers[1]!.getAttribute("aria-expanded"), "false", "mixed group keeps completed calls collapsed");
+  assert.ok(container.querySelector(".tool-error-surface"), "mixed group surfaces failed call automatically after slow load");
+  assert.ok(container.querySelector(".tool-group-list"), "all-failed group shows its failed call details immediately");
   assert.equal(container.querySelectorAll('[data-error-count="1"]').length, 2, "red failure badges remain visible on both triggers");
 
-  // Clicking the mixed group's trigger expands both the failed call and the completed call cleanly.
+  // Clicking the mixed group's trigger expands its completed call cleanly alongside the surfaced error.
   await act(async () => { triggers[1]!.click(); });
   assert.equal(triggers[1]!.getAttribute("aria-expanded"), "true");
-  assert.equal(container.querySelectorAll(".tool-group-list .tool-row").length, 2);
 });
 
 test("placeholder-hydrated groups still surface later live failures, localize placeholders, and don't suppress hidden earlier groups", async () => {
@@ -2033,4 +2036,67 @@ test("opening and closing Keyboard Shortcuts never sends a second thread.visit f
     1,
     "opening and closing a dialog does not re-send thread.visit and clear manual unread state",
   );
+});
+
+test("Escape cancels the most recently opened pending lazy view first (LIFO order)", async () => {
+  const pendingSheet = deferred();
+  const pendingStarter = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet.promise };
+  gates.starterRoutine = { next: () => pendingStarter.promise };
+  useApp.setState({
+    dialog: null,
+    tasks: [],
+    tasksLoaded: true,
+    bots: { roka: bot },
+    machines: [],
+    threads: {
+      main: shell("main"),
+      "side-lifo": side("side-lifo", { title: "LIFO test", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(
+    h("div", {},
+      h(Chat, { bot, threadId: "main" }),
+      h(SideChatPill, { bot, threadId: "main" }),
+      h(QuickstartCard, { dismissed: false }),
+    ),
+  );
+
+  // 1) Open unread side chat from pill (first pending view).
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  await act(async () => { pill.click(); });
+  await settle();
+  assert.equal(useApp.getState().sideChat?.threadId, "side-lifo");
+
+  // 2) Click "Add a routine" (second, more recent pending view).
+  const addRoutineBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Add a routine"))!;
+  assert.ok(addRoutineBtn);
+  await act(async () => { addRoutineBtn.click(); });
+  await settle();
+
+  // 3) First Escape cancels "Add a routine" while keeping the earlier side chat pending.
+  await act(async () => {
+    document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(useApp.getState().sideChat?.threadId, "side-lifo", "first Escape keeps the earlier pending side chat open");
+
+  // Resolve starter routine chunk: it must NOT open because the first Escape cancelled it.
+  pendingStarter.resolve();
+  await settle();
+  assert.equal(document.querySelector('[data-starter-routine]'), null, "cancelled StarterRoutineDialog does not mount when its chunk resolves");
+
+  // 4) Second Escape now cancels the remaining pending side chat.
+  await act(async () => {
+    document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(useApp.getState().sideChat, null, "second Escape cancels the remaining pending side chat");
+
+  pendingSheet.resolve();
+  await settle();
 });

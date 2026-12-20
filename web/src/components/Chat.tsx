@@ -667,7 +667,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           {openDay?.kind === "date" && <DateSep at={openDay.at} />}
           {visibleEntries.map((e, i) => (
             <div key={e.id} className="chat-entry" data-chat-entry={e.id} tabIndex={-1}>
-              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} toolActivity={toolActivityModule} toolActivityLoading={e.kind === "tool-group-pending" ? toolActivity.loading : undefined} collapseHydratedToolGroup={e.kind === "tool-group" && pendingSlots.current.ids.has(e.id)} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
+              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} toolActivity={toolActivityModule} toolActivityLoading={e.kind === "tool-group-pending" ? toolActivity.loading : undefined} hydratedToolGroup={e.kind === "tool-group" && pendingSlots.current.ids.has(e.id)} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
               {(e.kind === "bot" || e.kind === "user") && <ReviewCards itemId={e.id} />}
             </div>
           ))}
@@ -847,7 +847,7 @@ function duration(seconds: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk, toolActivity, toolActivityLoading, collapseHydratedToolGroup, onRevert }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void>; toolActivity: ToolActivity | null; toolActivityLoading?: boolean; collapseHydratedToolGroup?: boolean; onRevert?: (entryId: string) => void }) {
+const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk, toolActivity, toolActivityLoading, hydratedToolGroup, onRevert }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void>; toolActivity: ToolActivity | null; toolActivityLoading?: boolean; hydratedToolGroup?: boolean; onRevert?: (entryId: string) => void }) {
   const t = useT();
   const tight = prevKind === entry.kind && (entry.kind === "bot" || entry.kind === "user");
   switch (entry.kind) {
@@ -930,7 +930,7 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
     case "unknown":
       return <UnknownItemLine entry={entry} threadId={threadId} />;
     case "tool-group":
-      return toolActivity ? <ChatToolCallGroup view={toolActivity} entry={entry} threadId={threadId} onOpenFile={onOpenFile} defaultCollapsed={collapseHydratedToolGroup} /> : null;
+      return toolActivity ? <ChatToolCallGroup view={toolActivity} entry={entry} threadId={threadId} onOpenFile={onOpenFile} hydrated={hydratedToolGroup} /> : null;
     case "tool-group-pending":
       return (
         <div
@@ -951,13 +951,13 @@ const ChatToolCallGroup = memo(function ChatToolCallGroup({
   entry,
   threadId,
   onOpenFile,
-  defaultCollapsed = false,
+  hydrated = false,
 }: {
   view: ToolActivity;
   entry: Extract<Entry, { kind: "tool-group" }>;
   threadId: string;
   onOpenFile: (path: string) => void;
-  defaultCollapsed?: boolean;
+  hydrated?: boolean;
 }) {
   const resolveImage = useCallback<ToolImageResolver>(
     async (image) => {
@@ -987,7 +987,7 @@ const ChatToolCallGroup = memo(function ChatToolCallGroup({
     },
     [threadId, view],
   );
-  return <view.ToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} resolveImage={resolveImage} defaultCollapsed={defaultCollapsed} />;
+  return <view.ToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} resolveImage={resolveImage} hydrated={hydrated} />;
 });
 
 function BotReplyRow({

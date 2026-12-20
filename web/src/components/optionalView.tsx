@@ -49,36 +49,64 @@ export const hasBlockingOverlay = (ignore?: Element | null) => {
   );
 };
 
+type PendingEntry = {
+  cancel: () => void;
+  focusBack: () => void;
+};
+
+const pendingStack: PendingEntry[] = [];
+
+function onPendingEscape(event: KeyboardEvent) {
+  const top = pendingStack.at(-1);
+  if (!top || event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay()) return;
+  event.preventDefault();
+  event.stopPropagation();
+  disarmDoubleEsc();
+  top.cancel();
+  top.focusBack();
+}
+
 /**
- * Used as an `optionalView` `loading` fallback so Escape (and optionally an outside click) cancels
- * an in-flight lazy chunk before its dialog or sheet can mount and steal focus. Listens on
- * `document` bubble so focused element handlers (like menus) and open overlays own Escape first,
- * while still running before `window` bubble listeners such as double-Escape Stop.
+ * Registers an in-flight lazy view on the shared LIFO Escape-cancel stack (and optional outside
+ * pointer dismissal) so Escape always cancels the most recently opened pending view first,
+ * yields to focused element handlers and active overlays, and disarms double-Escape Stop.
  */
-export function PendingCancel({ onCancel, outside = false, ignore }: { onCancel: () => void; outside?: boolean; ignore?: RefObject<HTMLElement | null> }) {
+export function usePendingCancel(
+  active: boolean,
+  { onCancel, outside = false, ignore }: { onCancel: () => void; outside?: boolean; ignore?: RefObject<HTMLElement | null> },
+) {
   const cancel = useRef(onCancel);
   cancel.current = onCancel;
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay()) return;
-      event.preventDefault();
-      event.stopPropagation();
-      disarmDoubleEsc();
-      cancel.current();
-      ignore?.current?.focus({ preventScroll: true });
+    if (!active) return;
+    const entry: PendingEntry = {
+      cancel: () => cancel.current(),
+      focusBack: () => ignore?.current?.focus({ preventScroll: true }),
     };
+    const wasEmpty = pendingStack.length === 0;
+    pendingStack.push(entry);
+    if (wasEmpty) document.addEventListener("keydown", onPendingEscape);
     const onPointerDown = (event: PointerEvent) => {
       if (!outside) return;
       const target = event.target;
       if (target instanceof Node && ignore?.current?.contains(target)) return;
       cancel.current();
     };
-    document.addEventListener("keydown", onKeyDown);
     if (outside) window.addEventListener("pointerdown", onPointerDown);
     return () => {
-      document.removeEventListener("keydown", onKeyDown);
+      const idx = pendingStack.lastIndexOf(entry);
+      if (idx >= 0) pendingStack.splice(idx, 1);
+      if (pendingStack.length === 0) document.removeEventListener("keydown", onPendingEscape);
       if (outside) window.removeEventListener("pointerdown", onPointerDown);
     };
-  }, [outside, ignore]);
+  }, [active, outside, ignore]);
+}
+
+/**
+ * Used as an `optionalView` `loading` fallback so Escape (and optionally an outside click) cancels
+ * an in-flight lazy chunk before its dialog or sheet can mount and steal focus.
+ */
+export function PendingCancel(props: { onCancel: () => void; outside?: boolean; ignore?: RefObject<HTMLElement | null> }) {
+  usePendingCancel(true, props);
   return null;
 }

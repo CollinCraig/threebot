@@ -4,10 +4,9 @@ import { MessageCircle, MessageCirclePlus } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { openSideChat, toast, useApp } from "../store";
 import { canStartSideChat, DEFAULT_SIDE_CHAT_TITLE, isArchivedBot, sideChatSignals, sideChatState, sideChatsOf, type SideChatState } from "../lib/sideChats";
-import { disarmDoubleEsc } from "../lib/doubleEsc";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT, type MessageKey, type TranslateFn } from "../i18n";
-import { hasBlockingOverlay, optionalView } from "./optionalView";
+import { optionalView, usePendingCancel } from "./optionalView";
 import "./SideChat.css";
 
 // A Bot's conversation can have several side chats at once. Every place that shows them (the header
@@ -56,28 +55,11 @@ function useLazyPopover(open: boolean, setOpen: (value: boolean) => void, anchor
   const dialog = useApp((s) => s.dialog);
   useEffect(() => { if (!open) setReady(false); }, [open]);
   useEffect(() => { if (dialog) setOpen(false); }, [dialog, setOpen]);
-  useEffect(() => {
-    if (!open || ready) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (target instanceof Node && anchor.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay()) return;
-      event.preventDefault();
-      event.stopPropagation();
-      disarmDoubleEsc();
-      setOpen(false);
-      anchor.current?.focus({ preventScroll: true });
-    };
-    window.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open, ready, anchor, setOpen]);
+  usePendingCancel(open && !ready, {
+    outside: true,
+    ignore: anchor,
+    onCancel: () => setOpen(false),
+  });
   const onReady = useCallback(() => setReady(true), []);
   return { expanded: open && ready, loading: open && !ready, onReady };
 }
