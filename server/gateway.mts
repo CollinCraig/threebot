@@ -565,7 +565,9 @@ const mcpRoutes = createMcpRoutes({
   events, send, readBody, requireJson,
 });
 const profileRoutes = createProfileRoutes({
-  profileId, secondaryProfile, profileRoot, profileRootPort, dataRoot, port: cfg.port, t3Url: cfg.t3Url,
+  profileId, secondaryProfile,
+  profileEnvironmentId: secondaryProfile ? (process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "") : undefined,
+  profileRoot, profileRootPort, dataRoot, port: cfg.port, t3Url: cfg.t3Url,
   t3SecretsDir: cfg.t3SecretsDir, staticDir: cfg.staticDir, getLocalToken: () => localToken,
   getTailnetPort: () => auth.exposure.tailnetPort, profilesOn: settingsStore.profilesOn,
   profilesEnabled: async () => (await settingsStore.settingsOrDefaults()).beta.profiles,

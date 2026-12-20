@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { get, type IncomingMessage } from "node:http";
@@ -284,6 +284,45 @@ async function inspectProfileConnection(url: string, token: string, expected?: s
 }
 
 const profileTokenFile = (home: string, id: string) => path.join(profileHome(home, id), "t3-token");
+const profileTokenMetaFile = (home: string, id: string) => path.join(profileHome(home, id), "t3-token.meta.json");
+const tokenDigest = (token: string) => createHash("sha256").update(token).digest("hex");
+
+/** Writes `t3-token.meta.json` (binding token digest to `environmentId`) before `t3-token` so an interrupted edit fails closed. */
+async function writeBoundToken(home: string, id: string, token: string, environmentId: string) {
+  await writeFileAtomically(profileTokenMetaFile(home, id), JSON.stringify({ environmentId, sha256: tokenDigest(token) }) + "\n");
+  await writeFileAtomically(profileTokenFile(home, id), token + "\n");
+}
+
+/**
+ * Reads a profile's `t3-token` and verifies its companion `t3-token.meta.json` binding against `expectedEnvironmentId`.
+ * Returns `null` (fail closed) if the binding exists and does not match the token digest or expected environment.
+ */
+async function readBoundProfileToken(home: string, id: string, expectedEnvironmentId?: string): Promise<string | null> {
+  let token: string;
+  try {
+    token = (await readFile(profileTokenFile(home, id), "utf8")).trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+  let metaRaw: string;
+  try {
+    metaRaw = await readFile(profileTokenMetaFile(home, id), "utf8");
+  } catch (error) {
+    // Legacy profiles written before environment-bound metadata have only `t3-token`.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return token;
+    throw error;
+  }
+  try {
+    const meta = JSON.parse(metaRaw) as { environmentId?: unknown; sha256?: unknown };
+    if (typeof meta?.environmentId !== "string" || typeof meta?.sha256 !== "string") return null;
+    if (expectedEnvironmentId && meta.environmentId !== expectedEnvironmentId) return null;
+    if (meta.sha256 !== tokenDigest(token)) return null;
+    return token;
+  } catch {
+    return null;
+  }
+}
 
 function reservedProfilePorts(
   profiles: Profile[],
@@ -304,27 +343,76 @@ function reservedProfilePorts(
   return ports;
 }
 
-/** Acquires the profiles store lock (in-process + cross-process lockfile). Readers wait briefly; writers fail fast. */
+async function releaseOwnedLock(lockPath: string, ownerToken: string) {
+  try {
+    const raw = await readFile(lockPath, "utf8");
+    const parsed = JSON.parse(raw) as { token?: unknown };
+    if (parsed?.token !== ownerToken) return;
+    await unlink(lockPath);
+  } catch { /* already gone or replaced */ }
+}
+
+/**
+ * Acquires the profiles store lock (in-process + cross-process lockfile).
+ * Each lock carries a unique owner token so a process only ever releases its own lock, and stale-lock
+ * recovery is serialized through `<lock>.recover` + content verification so two contenders can never
+ * unlink a fresh lock acquired by another process.
+ */
 async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitMs = 0, createHome = true }: { waitMs?: number; createHome?: boolean } = {}): Promise<T> {
   return withFileLock(profileFile(home), async () => {
     if (!createHome && !existsSync(home)) return work();
     if (createHome) await mkdir(home, { recursive: true, mode: 0o700 });
     const lock = profileFile(home) + ".lock";
-    const lockBody = () => JSON.stringify({ pid: process.pid, createdAt: Date.now() }) + "\n";
+    const recoverLock = lock + ".recover";
+    const ownerToken = randomBytes(12).toString("hex");
+    const lockBody = (token: string) => JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + "\n";
     const deadline = Date.now() + waitMs;
     let staleAttempts = 0;
     for (;;) {
       try {
-        await writeFile(lock, lockBody(), { flag: "wx", mode: 0o600 });
+        await writeFile(lock, lockBody(ownerToken), { flag: "wx", mode: 0o600 });
         break;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         if (await isStaleLock(lock)) {
           if (++staleAttempts > 3) throw new Error("Another profile change is being saved. Try again");
+          let staleRaw: string;
           try {
-            await unlink(lock);
-          } catch (unlinkError) {
-            if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError;
+            staleRaw = await readFile(lock, "utf8");
+          } catch (readErr) {
+            if ((readErr as NodeJS.ErrnoException).code === "ENOENT") continue;
+            throw readErr;
+          }
+          const recoverToken = randomBytes(12).toString("hex");
+          let gotRecover = false;
+          try {
+            await writeFile(recoverLock, lockBody(recoverToken), { flag: "wx", mode: 0o600 });
+            gotRecover = true;
+          } catch (recErr) {
+            if ((recErr as NodeJS.ErrnoException).code !== "EEXIST") throw recErr;
+            // Clean up an abandoned recovery lock only if it is stale.
+            if (await isStaleLock(recoverLock)) {
+              try { await unlink(recoverLock); } catch (uErr) { if ((uErr as NodeJS.ErrnoException).code !== "ENOENT") throw uErr; }
+            }
+            if (Date.now() < deadline) {
+              await new Promise(resolve => setTimeout(resolve, 20));
+              continue;
+            }
+            throw new Error("Another profile change is being saved. Try again");
+          }
+          if (gotRecover) {
+            try {
+              const currentRaw = await readFile(lock, "utf8").catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : Promise.reject(e)));
+              if (currentRaw === staleRaw && await isStaleLock(lock)) {
+                try {
+                  await unlink(lock);
+                } catch (unlinkError) {
+                  if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError;
+                }
+              }
+            } finally {
+              await releaseOwnedLock(recoverLock, recoverToken);
+            }
           }
           continue;
         }
@@ -338,16 +426,17 @@ async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitM
     try {
       return await work();
     } finally {
-      await unlink(lock).catch(() => {});
+      await releaseOwnedLock(lock, ownerToken);
     }
   });
 }
 
 /**
  * Reads a secondary profile's T3 token atomically against `profiles.json` under the store lock,
- * verifying that the profile is still active and still points to `expectedUrl` + `expectedEnvironment`.
- * Returns `null` if the profile was archived, removed, or edited to another T3 URL/environment while
- * the gateway was starting, so the child never pairs a stale environment identity with a newly saved token.
+ * verifying that the profile is still active, still points to `expectedUrl` + `expectedEnvironment`,
+ * and that the token's environment binding (`t3-token.meta.json`) matches.
+ * Returns `null` if anything disagrees (or the profile was archived/removed/edited) so the child exits
+ * cleanly without ever pairing mismatched credentials with an environment.
  */
 export async function readProfileStartupToken(
   home: string,
@@ -362,42 +451,48 @@ export async function readProfileStartupToken(
     if (normalizeT3Url(profile.t3Url) !== normalizeT3Url(expectedUrl) || profile.environmentId !== expectedEnvironment) {
       return null;
     }
-    try {
-      return (await readFile(profileTokenFile(home, id), "utf8")).trim();
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
-      throw error;
-    }
+    return readBoundProfileToken(home, id, expectedEnvironment);
   }, { waitMs: 2_000, createHome: false });
 }
 
 export async function profileConnections({
-  home, profiles, primaryPort, current, t3Url, token, gatewayStatus,
+  home, profiles, primaryPort, current, t3Url, token, currentEnvironmentId, gatewayStatus,
 }: {
   home: string; profiles?: Profile[]; primaryPort?: number; current: string; t3Url: string; token: string;
+  /** The running secondary gateway's startup environment ID; never overridden by a newer disk edit. */
+  currentEnvironmentId?: string;
   gatewayStatus?: Record<string, ProfileGatewayDiagnostic>;
 }) {
-  // Read profile metadata and each profile's token together under the store lock so a concurrent
+  // Read profile metadata and each profile's bound token together under the store lock so a concurrent
   // URL+token edit can never pair an old environmentId with a newly written token (or vice versa).
   const snapshot = await withProfilesLock(home, async () => {
     const list = profiles ?? (primaryPort !== undefined ? readProfiles(home, primaryPort) : []);
     const own = list.find(profile => profile.id === current);
-    const targets: { id: string; t3Url: string; environmentId?: string; archived?: boolean; port?: number; managedT3?: boolean }[] = current === primary.id
-      ? [{ id: current, t3Url }, ...list]
-      : [{ id: current, t3Url, environmentId: own?.environmentId, managedT3: own?.managedT3 }];
-    return Promise.all(targets.map(async target => ({
-      target,
-      credential: target.archived
-        ? ""
-        : target.id === current
-          ? token
-          : await readFile(profileTokenFile(home, target.id), "utf8").then(text => text.trim()).catch(() => ""),
-    })));
+    type Target = { id: string; t3Url: string; environmentId?: string; archived?: boolean; port?: number; managedT3?: boolean; mismatchedConfig?: boolean };
+    let targets: Target[];
+    if (current === primary.id) {
+      targets = [{ id: current, t3Url }, ...list];
+    } else {
+      // Secondary gateway: bind in-memory (t3Url, token) to its own startup environmentId, never to a newer
+      // disk edit's environmentId. If disk config has already moved elsewhere, fail closed without sending `token`.
+      const expectedEnv = currentEnvironmentId || own?.environmentId;
+      const mismatchedConfig = Boolean(
+        currentEnvironmentId && own && (normalizeT3Url(own.t3Url) !== normalizeT3Url(t3Url) || own.environmentId !== currentEnvironmentId),
+      );
+      targets = [{ id: current, t3Url, environmentId: expectedEnv, managedT3: own?.managedT3, mismatchedConfig }];
+    }
+    return Promise.all(targets.map(async target => {
+      if (target.archived || target.mismatchedConfig) return { target, credential: "" };
+      if (target.id === current) return { target, credential: token };
+      const bound = await readBoundProfileToken(home, target.id, target.environmentId).catch(() => null);
+      return { target, credential: bound ?? "" };
+    }));
   }, { waitMs: 2_000, createHome: false });
 
   const results = await Promise.all(snapshot.map(async ({ target, credential }): Promise<[string, ProfileConnection]> => {
     const url = normalizeT3Url(target.t3Url);
     if (target.archived) return [target.id, { url, status: "archived", gateway: "archived" }];
+    if (target.mismatchedConfig) return [target.id, { url, status: "different-environment", gateway: "available" }];
     // Each profile is checked with its own token; the default one's never goes to another environment.
     const [connection, available] = await Promise.all([
       inspectProfileConnection(url, credential, target.environmentId),
@@ -443,10 +538,10 @@ function profileGatewayAvailable(profile: { id: string; port: number }) {
   });
 }
 
-async function writeTokenAtomically(file: string, token: string) {
-  const temporary = file + `.${process.pid}.tmp`;
+async function writeFileAtomically(file: string, content: string) {
+  const temporary = file + `.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    await writeFile(temporary, token + "\n", { flag: "wx", mode: 0o600 });
+    await writeFile(temporary, content, { flag: "wx", mode: 0o600 });
     await rename(temporary, file);
   } finally { await unlink(temporary).catch(() => {}); }
 }
@@ -465,7 +560,7 @@ export async function renewProfileToken(home: string, primaryPort: number, id: s
   await updateProfiles(home, primaryPort, async profiles => {
     const latest = profiles.find(p => p.id === id && !p.archived);
     if (!latest || latest.t3Url !== profile.t3Url || latest.environmentId !== profile.environmentId) throw new Error("The profile connection changed. Try again");
-    await writeTokenAtomically(profileTokenFile(home, id), token);
+    await writeBoundToken(home, id, token, latest.environmentId);
   });
 }
 
@@ -539,6 +634,7 @@ async function addProfileInternal(
       }
       try {
         await writeFile(tokenFile, token + "\n", { flag: "wx", mode: 0o600 });
+        await writeFileAtomically(profileTokenMetaFile(home, id), JSON.stringify({ environmentId: targetEnvironment, sha256: tokenDigest(token) }) + "\n");
         const profile: Profile = {
           id, ...style, port, t3Url, environmentId: targetEnvironment,
           ...(t3SecretsDir ? { t3SecretsDir } : {}),
@@ -548,6 +644,7 @@ async function addProfileInternal(
         return profile;
       } catch (error) {
         await unlink(tokenFile).catch(() => {});
+        await unlink(profileTokenMetaFile(home, id)).catch(() => {});
         if (createdDir) await rm(dir, { recursive: true, force: true }).catch(() => {});
         throw error;
       }
@@ -738,24 +835,34 @@ export async function editProfile(
     if (nextSecretsDir) updated.t3SecretsDir = nextSecretsDir;
     else delete updated.t3SecretsDir;
     // Last, so a rejected edit never leaves a new environment's token beside the old URL.
-    // Only treat ENOENT as no previous token, and surface any rollback failure if saving profiles.json fails.
+    // writeBoundToken writes t3-token.meta.json (new environmentId + sha256) before t3-token, so even a
+    // hard crash between writes or a failed rollback fails closed on subsequent startup/diagnostics.
     const tokenFile = profileTokenFile(home, id);
+    const metaFile = profileTokenMetaFile(home, id);
     let previousToken: string | null = null;
+    let previousMeta: string | null = null;
     if (nextToken) {
       try {
         previousToken = await readFile(tokenFile, "utf8");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
-      await writeTokenAtomically(tokenFile, nextToken);
+      try {
+        previousMeta = await readFile(metaFile, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      await writeBoundToken(home, id, nextToken, updated.environmentId);
     }
     try {
       await save(profiles.map(p => p.id === id ? updated : p));
     } catch (saveError) {
       if (nextToken) {
         try {
-          if (previousToken !== null) await writeTokenAtomically(tokenFile, previousToken.trim());
+          if (previousToken !== null) await writeFileAtomically(tokenFile, previousToken.trim() + "\n");
           else await unlink(tokenFile);
+          if (previousMeta !== null) await writeFileAtomically(metaFile, previousMeta);
+          else await unlink(metaFile).catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") throw e; });
         } catch (rollbackError) {
           throw new Error(
             `Failed to save profile changes (${(saveError as Error).message}) and could not restore the previous token (${(rollbackError as Error).message})`,

@@ -17,24 +17,16 @@ export function loadToken(path: string): string {
 /** A connection that refused to carry credentials because it reaches the wrong T3 Code environment, or none (verified-t3-connection.mts). */
 export const ENVIRONMENT_CHECK_FAILURE = Symbol.for("threebot.t3EnvironmentCheckFailure");
 
-type EnvironmentCheckError = Error & { status: number };
-const verificationFailureListeners = new WeakMap<object, Set<(error: EnvironmentCheckError) => void>>();
+export type EnvironmentCheckError = Error & { status: number };
 
-/** Subscribes to verified-connection refusals emitted by `dispatcher` (needed for Node WebSocket, which drops connector errors). */
-export function onVerificationFailure(dispatcher: unknown, listener: (error: EnvironmentCheckError) => void): () => void {
-  if (!dispatcher || typeof dispatcher !== "object") return () => {};
-  let set = verificationFailureListeners.get(dispatcher);
-  if (!set) { set = new Set(); verificationFailureListeners.set(dispatcher, set); }
-  set.add(listener);
-  return () => { set!.delete(listener); };
-}
+/**
+ * Symbol attached to a verified undici dispatcher (verified-t3-connection.mts) to create a single-attempt
+ * dispatcher scoped to one WebSocket handshake, so its verification failure is delivered only to that
+ * socket and can never bleed into concurrent requests sharing the dispatcher.
+ */
+export const SCOPED_VERIFIED_DISPATCHER = Symbol.for("threebot.scopedVerifiedDispatcher");
 
-/** Notifies active subscribers when `dispatcher` refuses a connection on environment verification. */
-export function emitVerificationFailure(dispatcher: object, error: EnvironmentCheckError) {
-  const set = verificationFailureListeners.get(dispatcher);
-  if (!set) return;
-  for (const listener of [...set]) listener(error);
-}
+export type ScopedVerifiedDispatcherFactory = (onFailure: (error: EnvironmentCheckError) => void) => Dispatcher;
 
 /** That failure, when `error` (or one of its causes, as fetch wraps it) is one; its `status` is 409 or 503. */
 export function environmentCheckFailure(error: unknown): EnvironmentCheckError | undefined {
@@ -275,21 +267,28 @@ export class T3Client {
     url.searchParams.set("wsTicket", ticket);
     url.searchParams.set("clientSurface", "web");
     url.searchParams.set(FRAME_PARTS_QUERY_PARAM, "1");
-    // Node 22/24's undici WebSocket discards connector errors on ErrorEvent, so capture verified-connection
-    // refusals directly from the active dispatcher for the duration of the open handshake.
+    // Node 22/24's undici WebSocket discards connector errors on ErrorEvent. When using a verified
+    // dispatcher (explicit or global), spin up a single-connection scoped dispatcher for this WebSocket
+    // handshake so its refusal reaches only this socket and never bleeds into concurrent connections.
     let verifiedFailure: EnvironmentCheckError | undefined;
-    const unsubscribeFailure = onVerificationFailure(this.dispatcher ?? getGlobalDispatcher(), (err) => {
+    const baseDispatcher = this.dispatcher ?? getGlobalDispatcher();
+    const scopedFactory = baseDispatcher && typeof baseDispatcher === "object"
+      ? (baseDispatcher as unknown as Record<symbol, ScopedVerifiedDispatcherFactory | undefined>)[SCOPED_VERIFIED_DISPATCHER]
+      : undefined;
+    const scopedDispatcher = scopedFactory?.((err) => {
       if (!verifiedFailure || err.status === 409) verifiedFailure = err;
     });
-    this.ws = this.dispatcher
+    const wsDispatcher = scopedDispatcher ?? this.dispatcher;
+    this.ws = wsDispatcher
       // Node's WebSocket takes undici's init object, which DOM's typings don't describe.
-      ? new WebSocket(url, { dispatcher: this.dispatcher } as unknown as string[])
+      ? new WebSocket(url, { dispatcher: wsDispatcher } as unknown as string[])
       : new WebSocket(url);
     // Binary frames as ArrayBuffer, which can be read synchronously; a Blob cannot.
     this.ws.binaryType = "arraybuffer";
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let opened = false;
     await new Promise((resolve, reject) => {
-      this.ws.addEventListener("open", resolve, { once: true });
+      this.ws.addEventListener("open", () => { opened = true; resolve(undefined); }, { once: true });
       // A refused or failed upgrade gives an ErrorEvent with an empty TypeError: name it, so callers can tell a T3
       // that isn't up yet (transient, nothing sent) from a real error. Preserve a verified-connection refusal (409/503).
       this.ws.addEventListener("error", (e) => {
@@ -300,7 +299,13 @@ export class T3Client {
         reject(Object.assign(new Error(`T3 socket failed to open${detail ? `: ${detail}` : ""}`), { name: "T3SocketError", code: "ECONNREFUSED" }));
       }, { once: true });
       if (this.timeoutMs) timer = setTimeout(() => { reject(new T3TimeoutError("T3 socket did not open in time")); this.ws.close(); }, this.timeoutMs);
-    }).finally(() => { clearTimeout(timer); unsubscribeFailure(); });
+    }).finally(() => {
+      clearTimeout(timer);
+      if (scopedDispatcher) {
+        if (opened) this.ws.addEventListener("close", () => { void scopedDispatcher.close().catch(() => {}); }, { once: true });
+        else void scopedDispatcher.close().catch(() => {});
+      }
+    });
     const ws = this.ws;
     const frames = this.frames = createFramePartJoiner(this.maxMessageChars);
     ws.addEventListener("message", (ev) => this.#onFrame(ws, frames, ev.data));

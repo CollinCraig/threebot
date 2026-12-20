@@ -26,6 +26,7 @@ const PROFILE_ROUTE_RE = /^\/api\/profiles(?:\/([a-z][a-z0-9-]{0,31})(?:\/(resta
 export function createProfileRoutes({
   profileId,
   secondaryProfile,
+  profileEnvironmentId,
   profileRoot,
   profileRootPort,
   dataRoot,
@@ -44,6 +45,7 @@ export function createProfileRoutes({
 }: {
   profileId: string;
   secondaryProfile: boolean;
+  profileEnvironmentId?: string;
   profileRoot: string;
   profileRootPort: number;
   dataRoot: string;
@@ -129,6 +131,7 @@ export function createProfileRoutes({
         current: profileId,
         t3Url,
         token: getLocalToken(),
+        ...(profileEnvironmentId ? { currentEnvironmentId: profileEnvironmentId } : {}),
         gatewayStatus: managedProfiles?.status(),
       });
       send(res, 200, { connections }, { "cache-control": "no-store" });

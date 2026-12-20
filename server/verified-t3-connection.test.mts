@@ -828,3 +828,137 @@ test("editProfile restores the previous token if saving profiles.json fails", as
   assert.equal(readProfiles(root, primaryPort)[0]?.t3Url, urlA, "profiles.json still points to the old URL");
   assert.equal((await readFile(path.join(root, "profiles", "work", "t3-token"), "utf8")).trim(), "tok-a", "previous token was restored after save() failed");
 });
+
+test("secondary diagnostics bind to startup currentEnvironmentId and reject edited disk config without sending credentials", async (t) => {
+  const root = await fixtureRoot(t);
+  const t3Personal = await startFakeT3(root, 0, { environmentId: "sec-p", tokens: ["tok-p"] });
+  const seenByA: string[] = [];
+  const seenByB: string[] = [];
+  const t3A = await startFakeT3(root, 0, {
+    environmentId: "sec-a",
+    tokens: ["tok-a"],
+    observeRequest: (req) => { if (req.authorization) seenByA.push(req.authorization); },
+  });
+  const t3B = await startFakeT3(root, 0, {
+    environmentId: "sec-b",
+    tokens: ["tok-b"],
+    observeRequest: (req) => { if (req.authorization) seenByB.push(req.authorization); },
+  });
+  t.after(async () => { await Promise.all([t3Personal.close(), t3A.close(), t3B.close()]); });
+
+  const primaryPort = 42_600;
+  const urlA = `http://127.0.0.1:${t3A.port}`;
+  const urlB = `http://127.0.0.1:${t3B.port}`;
+  await addProfile({
+    home: root, primaryPort, primaryT3Url: `http://127.0.0.1:${t3Personal.port}`, primaryToken: "tok-p",
+    id: "work", name: "Work", port: 42_610, t3Url: urlA, token: "tok-a",
+  });
+  // Disk config moves `work` to env-b / urlB while the running secondary gateway still holds (urlA, tok-a, sec-a).
+  await editProfile(root, primaryPort, "work", { t3Url: urlB, t3Token: "tok-b" }, {
+    primaryT3Url: `http://127.0.0.1:${t3Personal.port}`, primaryToken: "tok-p",
+  });
+  seenByA.length = 0;
+  seenByB.length = 0;
+
+  const result = await profileConnections({
+    home: root,
+    primaryPort,
+    current: "work",
+    t3Url: urlA,
+    token: "tok-a",
+    currentEnvironmentId: "sec-a",
+  });
+  assert.equal(result.work?.status, "different-environment");
+  assert.deepEqual(seenByA, [], "no token sent to old environment when disk config moved");
+  assert.deepEqual(seenByB, [], "old token never sent to new environment");
+});
+
+test("interrupted edit leaving mismatched t3-token + t3-token.meta.json fails closed on startup and diagnostics", async (t) => {
+  const root = await fixtureRoot(t);
+  const t3Personal = await startFakeT3(root, 0, { environmentId: "crash-p", tokens: ["tok-p"] });
+  const seenByA: string[] = [];
+  const t3A = await startFakeT3(root, 0, {
+    environmentId: "crash-a",
+    tokens: ["tok-a", "tok-b"],
+    observeRequest: (req) => { if (req.authorization) seenByA.push(req.authorization); },
+  });
+  t.after(async () => { await Promise.all([t3Personal.close(), t3A.close()]); });
+
+  const primaryPort = 42_700;
+  const urlA = `http://127.0.0.1:${t3A.port}`;
+  await addProfile({
+    home: root, primaryPort, primaryT3Url: `http://127.0.0.1:${t3Personal.port}`, primaryToken: "tok-p",
+    id: "work", name: "Work", port: 42_710, t3Url: urlA, token: "tok-a",
+  });
+  seenByA.length = 0;
+
+  // Simulate a hard crash after writeBoundToken("tok-b", "crash-b") and before profiles.json was saved:
+  // profiles.json still says "crash-a", while t3-token + t3-token.meta.json belong to "crash-b".
+  const { createHash } = await import("node:crypto");
+  await writeFile(path.join(root, "profiles", "work", "t3-token.meta.json"), JSON.stringify({
+    environmentId: "crash-b",
+    sha256: createHash("sha256").update("tok-b").digest("hex"),
+  }) + "\n");
+  await writeFile(path.join(root, "profiles", "work", "t3-token"), "tok-b\n");
+
+  assert.equal(await readProfileStartupToken(root, primaryPort, "work", urlA, "crash-a"), null, "startup fails closed on environment-binding mismatch");
+  const conns = await profileConnections({
+    home: root, primaryPort, current: "personal", t3Url: `http://127.0.0.1:${t3Personal.port}`, token: "tok-p",
+  });
+  assert.equal(conns.work?.status, "token-required", "diagnostics fails closed instead of sending tok-b to crash-a");
+  assert.deepEqual(seenByA, [], "crash-a never received tok-b");
+});
+
+test("concurrent WebSocket handshakes on a shared verified dispatcher never bleed 409 failures across sockets", async (t) => {
+  // Origin A swaps to a wrong environment after issuing a ticket (triggers 409).
+  let swappedA = false;
+  const srvA = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url!, "http://127.0.0.1");
+    if (url.pathname === "/.well-known/t3/environment") {
+      const body = JSON.stringify({ environmentId: swappedA ? "impostor" : "env-a" });
+      res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) }).end(body);
+      return;
+    }
+    if (url.pathname === "/api/auth/websocket-ticket/rpc") {
+      swappedA = true;
+      const body = JSON.stringify({ ticket: "ticket-a" });
+      res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body), connection: "close" }).end(body);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  srvA.listen(0, "127.0.0.1");
+  await once(srvA, "listening");
+  const portA = (srvA.address() as AddressInfo).port;
+  t.after(() => new Promise<void>((r) => { srvA.close(() => r()); srvA.closeAllConnections(); }));
+
+  // Origin B (unrelated origin sharing the same dispatcher) issues a ticket then rejects the WS upgrade with HTTP 401.
+  const srvB = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url!, "http://127.0.0.1");
+    if (url.pathname === "/api/auth/websocket-ticket/rpc") {
+      const body = JSON.stringify({ ticket: "ticket-b" });
+      res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body), connection: "close" }).end(body);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  srvB.on("upgrade", (_req, socket) => {
+    // Delay slightly so srvA's 409 fires while srvB's WS handshake is in flight.
+    setTimeout(() => { socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n"); }, 50);
+  });
+  srvB.listen(0, "127.0.0.1");
+  await once(srvB, "listening");
+  const portB = (srvB.address() as AddressInfo).port;
+  t.after(() => new Promise<void>((r) => { srvB.close(() => r()); srvB.closeAllConnections(); }));
+
+  const sharedDispatcher = createVerifiedT3Dispatcher(`http://127.0.0.1:${portA}`, "env-a");
+  t.after(() => sharedDispatcher.close());
+
+  const clientA = new T3Client({ baseUrl: `http://127.0.0.1:${portA}`, token: "tok-a", dispatcher: sharedDispatcher, timeoutMs: 5_000 });
+  const clientB = new T3Client({ baseUrl: `http://127.0.0.1:${portB}`, token: "tok-b", dispatcher: sharedDispatcher, timeoutMs: 5_000 });
+  const [resA, resB] = await Promise.allSettled([clientA.connect(), clientB.connect()]);
+  assert.equal(resA.status, "rejected");
+  assert.equal(resB.status, "rejected");
+  assert.equal(environmentCheckFailure(resA.reason)?.status, 409, "client A receives its own 409");
+  assert.equal(environmentCheckFailure(resB.reason), undefined, "client B's ordinary handshake failure is NOT turned into a 409");
+});

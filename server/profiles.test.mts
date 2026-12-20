@@ -469,8 +469,8 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal(existsSync(path.join(root, "profiles", "work")), false);
 
   } catch (error) {
-    const diag = await http(personalUrl + "/api/profile-connections").then(r => r.body, () => null);
-    if (diag) t.diagnostic(`profile-connections: ${JSON.stringify(diag)}`);
+    const diag = await http(personalUrl + "/api/profile-connections").then(r => r.body, (e: unknown) => `err: ${String(e)}`);
+    t.diagnostic(`gateway exitCode=${gateway?.exitCode} signal=${gateway?.signalCode} connections=${JSON.stringify(diag)}`);
     t.diagnostic(logs);
     throw error;
   } finally {

@@ -301,12 +301,15 @@ test("killGateTree on Windows uses taskkill /T while the shell lives and sweeps 
   assert.equal(runs.length, 3);
   assert.equal(runs[2].command, "powershell.exe");
 
-  killGateTree({ pid: 654, shellExited: true, startedAt: started }, { platform: "win32", run });
+  const exited = new Date("2026-12-18T12:00:01.000Z");
+  killGateTree({ pid: 654, shellExited: true, startedAt: started, exitedAt: exited }, { platform: "win32", run });
   const sweep = runs.at(-1)!;
   assert.equal(sweep.command, "powershell.exe");
   const command = sweep.args.at(-1)!;
   assert.match(command, /ParentProcessId=654/u);
+  assert.match(command, /ProcessId=654/u, "checks if a new process has already recycled the exited shell's pid");
   assert.match(command, /2026-12-18T12:00:00\.000Z/u, "only processes started since the test began");
+  assert.match(command, /2026-12-18T12:00:01\.500Z/u, "only processes started before the shell exited");
   assert.match(command, /taskkill\.exe \/PID \$_\.ProcessId \/T \/F/u);
 });
 

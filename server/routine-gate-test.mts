@@ -76,7 +76,7 @@ function capped(limit: number, overlapBytes = MASK_OVERLAP_BYTES) {
 }
 
 /** How a test kills what its shell started. Injected by tests. */
-export type GateTreeKill = (target: { pid: number; shellExited: boolean; startedAt: Date }) => void;
+export type GateTreeKill = (target: { pid: number; shellExited: boolean; startedAt: Date; exitedAt?: Date }) => void;
 
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ESRCH";
 
@@ -96,7 +96,7 @@ const isMissing = (error: unknown) => (error as NodeJS.ErrnoException)?.code ===
  * still answers and drops the pipes, so the editor never waits on it.
  */
 export function killGateTree(
-  { pid, shellExited, startedAt }: { pid: number; shellExited: boolean; startedAt: Date },
+  { pid, shellExited, startedAt, exitedAt }: { pid: number; shellExited: boolean; startedAt: Date; exitedAt?: Date },
   {
     platform = process.platform,
     killPid = process.kill,
@@ -120,16 +120,22 @@ export function killGateTree(
     return;
   }
   const sweep = () => {
-    // Every orphan of the shell started since the test began, each with its own tree.
+    // Every orphan of the shell started between the test's start and the shell's exit, each with its own tree.
+    // Bounding CreationDate by exitedAt (and strictly before any live process that has already recycled `pid`)
+    // prevents killing unrelated processes' children when Windows reuses the exited shell's PID within moments.
     // Uses [wmisearcher] directly instead of Get-CimInstance so PowerShell skips loading CimCmdlets,
     // and parses WMI's DMTF timestamp directly as UTC minus its signed minute offset (DST-safe).
     const since = startedAt.toISOString();
+    const until = exitedAt ? new Date(exitedAt.getTime() + 500).toISOString() : "";
     const command = `$inv=[Globalization.CultureInfo]::InvariantCulture; `
-      + `$since=[datetime]::Parse('${since}',$inv,[Globalization.DateTimeStyles]::RoundtripKind); `
       + `$utc=[Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal; `
+      + `$parse={param($d) if($d -match '^(\\d{14}\\.\\d{6})([+-]\\d{3})$'){[datetime]::ParseExact($Matches[1],'yyyyMMddHHmmss.ffffff',$inv,$utc).AddMinutes(-[int]$Matches[2])}}; `
+      + `$since=[datetime]::Parse('${since}',$inv,[Globalization.DateTimeStyles]::RoundtripKind); `
+      + `$until=${until ? `[datetime]::Parse('${until}',$inv,[Globalization.DateTimeStyles]::RoundtripKind)` : "$null"}; `
+      + `$reusedAt=$null; `
+      + `if(${shellExited ? "$true" : "$false"}){$p=([wmisearcher]'SELECT CreationDate FROM Win32_Process WHERE ProcessId=${pid}').Get()|Select-Object -First 1; if($p){$reusedAt=& $parse $p.CreationDate}}; `
       + `([wmisearcher]'SELECT ProcessId,CreationDate FROM Win32_Process WHERE ParentProcessId=${pid}').Get() `
-      + `| Where-Object { $_.CreationDate -match '^(\\d{14}\\.\\d{6})([+-]\\d{3})$' `
-      + `-and [datetime]::ParseExact($Matches[1],'yyyyMMddHHmmss.ffffff',$inv,$utc).AddMinutes(-[int]$Matches[2]) -ge $since } `
+      + `| Where-Object { $t=& $parse $_.CreationDate; $t -and $t -ge $since -and (-not $until -or $t -le $until) -and (-not $reusedAt -or $t -lt $reusedAt) } `
       + `| ForEach-Object { taskkill.exe /PID $_.ProcessId /T /F | Out-Null }`;
     try {
       run("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command]).once("error", () => {});
@@ -231,9 +237,11 @@ export function runGateTest({
       finish(null, null, (error as Error).message || "The shell could not start.");
       return;
     }
+    let shellExitedAt: Date | undefined;
     child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
     child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
     child.once("error", (error) => finish(null, null, error.message || "The shell could not start."));
+    child.once("exit", () => { shellExitedAt = new Date(); });
     // "close" waits for every process holding the pipes, so a background child it left is counted too.
     child.once("close", (code, exitSignal) => finish(code, exitSignal));
     const kill = () => {
@@ -241,7 +249,7 @@ export function runGateTest({
       clearTimeout(killTimer);
       // Even when the shell has already exited: a background child it left can still hold the pipes.
       if (child.pid !== undefined) {
-        try { killTree({ pid: child.pid, shellExited: child.exitCode !== null || child.signalCode !== null, startedAt }); } catch { /* the grace timer answers */ }
+        try { killTree({ pid: child.pid, shellExited: child.exitCode !== null || child.signalCode !== null, startedAt, exitedAt: shellExitedAt }); } catch { /* the grace timer answers */ }
       }
       // A grandchild that escaped the tree could hold the pipes open forever: answer anyway.
       graceTimer = setTimeout(() => finish(child.exitCode, child.signalCode), closeGraceMs);
