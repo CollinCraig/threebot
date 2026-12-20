@@ -803,3 +803,21 @@ test("deliverBrief refuses to dispatch when adopted thread workspace cannot be r
   assert.equal(dispatches.length, 0);
   assert.equal(owesBrief(current), true);
 });
+
+test("launchMain treats a valid thread projection omitting worktreePath as running in the project root", async () => {
+  let current = bot({ projectId: "project-1", adopted: true });
+  const synced: Array<string | null | undefined> = [];
+  const client = {
+    call: async (tag: string, payload: any) => {
+      if (tag === "orchestration.launchThread") return {};
+      if (tag === "orchestration.getThreadProjection") return { thread: { id: payload.threadId, projectId: "project-1" } };
+      return {};
+    },
+    dispatch: async () => {},
+  } as any;
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+
+  await launchMain(client, current, {}, TEST_MODEL, saveBot, Date.now, async (_b, wt) => { synced.push(wt); });
+  assert.deepEqual(synced, [null]);
+  assert.ok(current.mainThreadId);
+});

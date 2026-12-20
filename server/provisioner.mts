@@ -173,7 +173,13 @@ async function resolveThreadWorktree(c: T3Client, threadId: string, launchResult
   if (fromLaunch !== undefined) return fromLaunch;
   try {
     const projection = await c.call("orchestration.getThreadProjection", { threadId });
-    return extractWorktreePath(projection);
+    const extracted = extractWorktreePath(projection);
+    if (extracted !== undefined) return extracted;
+    // A valid thread projection that omits `worktreePath` means the thread runs in the project root.
+    if (projection && typeof projection === "object" && (projection as { thread?: unknown }).thread && typeof (projection as { thread?: unknown }).thread === "object") {
+      return null;
+    }
+    return undefined;
   } catch {
     return undefined;
   }
