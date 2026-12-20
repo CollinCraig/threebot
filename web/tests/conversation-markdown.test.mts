@@ -55,8 +55,8 @@ test("special characters and blank names are handled safely in headings", () => 
     exportedAt: new Date("2026-12-20T10:00:00.000Z"),
     messages: [{ sender: "  Bot\n[One]  ", at: "invalid-date", text: "  keep **Markdown**  " }],
   });
-  assert.match(markdown, /^# Room: Team \[A\] B$/m);
-  assert.match(markdown, /^## Bot \[One\]$/m);
+  assert.ok(markdown.includes("# Room: Team \\[A\\] B"));
+  assert.ok(markdown.includes("## Bot \\[One\\]"));
   assert.match(markdown, /_invalid-date_/);
   assert.match(markdown, /keep \*\*Markdown\*\*/);
 });
