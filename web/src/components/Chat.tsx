@@ -7,7 +7,7 @@ import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
 import { WatchdogNotice } from "./WatchdogNotice";
 import { DateSep, ErrorLine, EventLine, FileCard, MessageTime, RetryableCard, RoutineReportLine, SubagentCard, ToolImage, useBotsByThread } from "./ChatRows";
-import { hasToolActivityItems, useToolActivity, type ToolActivity } from "../lib/toolActivity";
+import { useToolActivity, type ToolActivity } from "../lib/toolActivity";
 import type { ToolImageResolver } from "./ToolCallGroup";
 import { assetKey, assetSource } from "../lib/assetCopies";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
@@ -351,22 +351,27 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const toolActivityModule = toolActivity.module;
   const toolCallSummary = toolActivityModule?.toToolCallSummary;
   const activeThreadKey = threadId ?? `bot:${bot.slug}`;
-  const hasToolItems = useMemo(() => showToolActivity && hasToolActivityItems(items), [showToolActivity, items]);
   const paintedThread = useRef<string | null>(null);
-  const waitingForToolActivity = toolActivity.pending && hasToolItems && paintedThread.current !== activeThreadKey;
-  const transcriptLoaded = data?.loaded === true && !waitingForToolActivity;
   const calendar = useLocalCalendar();
   // Entries that did not change keep their objects, so memoized rows skip while the last message streams.
   // A new time zone, locale or day changes rows' labels without changing an entry, so it starts afresh.
   const previousEntries = useRef<{ calendar: string; entries: Entry[] }>({ calendar, entries: [] });
-  const entries = useMemo(() => {
-    if (waitingForToolActivity) return [];
-    const built = buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle, ...(threadId ? threadTarget(threadId) : {}), toolCallSummary });
+  const { entries, waitingForToolActivity } = useMemo(() => {
+    let needsToolActivity = false;
+    const holdForTools = showToolActivity && toolActivity.pending && !toolCallSummary && paintedThread.current !== activeThreadKey;
+    const built = buildEntries(items, {
+      bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle,
+      ...(threadId ? threadTarget(threadId) : {}),
+      toolCallSummary,
+      ...(holdForTools ? { onDeferredToolCall: () => { needsToolActivity = true; } } : {}),
+    });
+    if (needsToolActivity) return { entries: [] as Entry[], waitingForToolActivity: true };
     const previous = previousEntries.current;
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
-    return next;
-  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, toolCallSummary, waitingForToolActivity]);
+    return { entries: next, waitingForToolActivity: false };
+  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.pending, toolCallSummary]);
+  const transcriptLoaded = data?.loaded === true && !waitingForToolActivity;
   useEffect(() => {
     if (transcriptLoaded && entries.length > 0) paintedThread.current = activeThreadKey;
   }, [transcriptLoaded, entries.length, activeThreadKey]);

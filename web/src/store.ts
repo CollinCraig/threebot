@@ -122,6 +122,7 @@ export {
   openSideChat,
   closeSideChat,
   cancelSideChatOpen,
+  markSideChatShown,
   bringBackSideChat,
   deleteSideChat,
   navigateSearchHit,

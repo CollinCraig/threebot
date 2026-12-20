@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, afterEach, beforeEach, mock, test } from "node:test";
 import { MessageChannel } from "node:worker_threads";
 import { Window } from "happy-dom";
+import { retryDynamicImport } from "../plugins/retryDynamicImport.ts";
 import { buildOnce, domWindow, entryChunk, isModule } from "./support.mts";
 
 const channels: MessageChannel[] = [];
@@ -59,8 +60,8 @@ const bundle = await buildOnce({
       transform: (code, id) => {
         if (isModule(id, src + "lib/toolActivity.ts")) {
           return code.replace(
-            'pending = import("../components/ToolCallGroup")',
-            'pending = ((globalThis.__lazyGates.toolActivity ? globalThis.__lazyGates.toolActivity.next() : Promise.resolve()).then(() => import("../components/ToolCallGroup")))',
+            'const importToolActivityChunk = () => import("../components/ToolCallGroup");',
+            'const importToolActivityChunk = () => ((globalThis.__lazyGates.toolActivity ? globalThis.__lazyGates.toolActivity.next() : Promise.resolve()).then(() => import("../components/ToolCallGroup")));',
           ) + "\nexport function __resetToolActivity() { loaded = null; pending = null; }\n";
         }
         if (isModule(id, src + "components/SideChat.tsx")) {
@@ -81,6 +82,12 @@ const bundle = await buildOnce({
             '((globalThis.__lazyGates.starterRoutine ? globalThis.__lazyGates.starterRoutine.next() : Promise.resolve()).then(() => import("./StarterRoutineDialog")))',
           );
         }
+        if (isModule(id, src + "components/optionalView.tsx")) {
+          return code.replace(
+            "let current = fresh();",
+            "let current = fresh(); (globalThis.__optionalViewResets ??= []).push(() => { current = fresh(); });",
+          );
+        }
         if (isModule(id, src + "components/ChatBanners.tsx")) {
           return code.replace(
             'import("./ModelPicker")',
@@ -98,10 +105,11 @@ const bundle = await buildOnce({
             export { SideChatsButton, SideChatPill } from ${JSON.stringify(src + "components/SideChat.tsx")};
             export { QuickstartCard } from ${JSON.stringify(src + "components/QuickstartCard.tsx")};
             export { useToolActivity, __resetToolActivity } from ${JSON.stringify(src + "lib/toolActivity.ts")};
+            export { installChunkRetry, resetChunkRetry, retryChunkImport } from ${JSON.stringify(src + "lib/chunkRetry.ts")};
             export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
             export { api } from ${JSON.stringify(src + "lib/api.ts")};
             export { t3 } from ${JSON.stringify(src + "lib/t3.ts")};
-            export { useApp, openSideChat, cancelSideChatOpen } from ${JSON.stringify(src + "store.ts")};`
+            export { useApp, openSideChat, closeSideChat, cancelSideChatOpen } from ${JSON.stringify(src + "store.ts")};`
           : undefined,
     },
   ],
@@ -123,11 +131,15 @@ const {
   QuickstartCard,
   useToolActivity,
   __resetToolActivity,
+  installChunkRetry,
+  resetChunkRetry,
+  retryChunkImport,
   I18nProvider,
   api,
   t3,
   useApp,
   openSideChat,
+  closeSideChat,
   cancelSideChatOpen,
 } = await import(pathToFileURL(file).href);
 
@@ -160,6 +172,7 @@ async function render(node: unknown) {
 
 beforeEach(() => {
   for (const key of Object.keys(gates)) delete gates[key];
+  for (const reset of (globalThis as { __optionalViewResets?: (() => void)[] }).__optionalViewResets ?? []) reset();
   __resetToolActivity();
   window.localStorage.clear();
   mock.method(t3, "dispatch", async () => ({ sequence: 1 }));
@@ -463,4 +476,252 @@ test("saved tool activity holds first populated paint until chunk settles and re
   assert.equal(entries.length, 4, "date, messages, and tool-call group paint together with zero flash");
   assert.ok(container.textContent?.includes("Read 1 file"), "tool-call group is present on first populated paint");
   assert.ok(useToolActivity, "hook exported");
+});
+
+test("closing or switching a pending side chat before its sheet mounts never sends thread.visit", async () => {
+  const commands: { type: string; threadId?: string }[] = [];
+  mock.method(t3, "dispatch", async (command: { type: string; threadId?: string }) => {
+    commands.push(command);
+    return { sequence: 1 };
+  });
+  const pendingSheet = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-1": side("side-1", { title: "Unread 1", latestRunCompletedAt: later }),
+      "side-2": side("side-2", { title: "Unread 2", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+
+  // Open side-1 while SideChatSheet chunk is pending, then close via closeSideChat() (e.g. sidebar file drop).
+  await act(async () => { openSideChat("main", "side-1"); });
+  await act(async () => { closeSideChat(); });
+  await settle();
+
+  assert.equal(useApp.getState().sideChat, null);
+  assert.equal(commands.some((c) => c.type === "thread.visit" && c.threadId === "side-1"), false, "closing pending side chat does not clear unread reply");
+  assert.ok(container.querySelector(".side-chat-pill"), "unread pill remains visible");
+
+  // Open side-1 (still pending), then switch to side-2 before the sheet ever mounted for side-1.
+  await act(async () => { openSideChat("main", "side-1"); });
+  await act(async () => { openSideChat("main", "side-2"); });
+  assert.equal(commands.some((c) => c.type === "thread.visit" && c.threadId === "side-1"), false, "switching away from unmounted side chat does not send thread.visit");
+
+  // Resolve the chunk: SideChatSheet mounts for side-2 and sends thread.visit for side-2 only.
+  pendingSheet.resolve();
+  await settle();
+  assert.equal(commands.some((c) => c.type === "thread.visit" && c.threadId === "side-1"), false, "side-1 stays unread");
+  assert.equal(commands.filter((c) => c.type === "thread.visit" && c.threadId === "side-2").length, 1, "side-2 acknowledged on mount");
+
+  // Closing after mount sends the close read receipt for side-2.
+  await act(async () => { closeSideChat(); });
+  assert.equal(commands.filter((c) => c.type === "thread.visit" && c.threadId === "side-2").length, 2, "closing a mounted side chat sends thread.visit");
+});
+
+test("switching to a new thread within the same bot during a reconnect retry holds its first paint", async () => {
+  const firstAttempt = deferred();
+  const secondAttempt = deferred();
+  let calls = 0;
+  gates.toolActivity = {
+    next: () => {
+      calls++;
+      return calls === 1 ? firstAttempt.promise : secondAttempt.promise;
+    },
+  };
+  const threadWithTool = (text: string) => ({
+    loaded: true,
+    items: {
+      "m-1": { id: "m-1", type: "assistant_message", ordinal: 1, text, startedAt: at, updatedAt: at, status: "completed" },
+      "t-1": { id: "t-1", type: "dynamic_tool", ordinal: 2, toolName: "read_file", status: "completed", input: { path: "/repo/a.ts" }, startedAt: at, updatedAt: at },
+      "m-2": { id: "m-2", type: "assistant_message", ordinal: 3, text: "Done", startedAt: at, updatedAt: at, status: "completed" },
+    },
+    runs: {},
+    requests: {},
+    subagents: {},
+  });
+
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threads: { main: shell("main"), second: shell("second") },
+    threadData: { main: threadWithTool("First thread"), second: threadWithTool("Second thread") },
+  });
+
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  roots.push(root);
+  const renderThread = (threadId: string) =>
+    act(async () => { root.render(h(I18nProvider, { initialLocale: "en", persist: false }, h(Chat, { bot, threadId }))); });
+
+  await renderThread("main");
+  // Attempt 1 fails offline -> main falls back to messages only (date + 2 messages).
+  firstAttempt.reject(new Error("offline"));
+  await settle();
+  assert.equal(container.querySelectorAll(".chat-entry").length, 3);
+
+  // Reconnect triggers attempt 2: main stays visible while retry is in flight.
+  await act(async () => { window.dispatchEvent(new window.Event("online")); });
+  await settle();
+  assert.equal(calls, 2);
+  assert.equal(container.querySelectorAll(".chat-entry").length, 3, "already-painted main thread stays visible during retry");
+
+  // Switch to `second` within the same bot while attempt 2 is still pending: must hold first paint!
+  await renderThread("second");
+  assert.equal(container.querySelectorAll(".chat-entry").length, 0, "new thread waits for in-flight reconnect retry instead of flashing without tool rows");
+
+  // Retry resolves: `second` paints once with messages and tool group together.
+  secondAttempt.resolve();
+  await settle();
+  assert.equal(container.querySelectorAll(".chat-entry").length, 4, "new thread paints messages and tool group together");
+  assert.ok(container.textContent?.includes("Second thread"));
+  assert.ok(container.textContent?.includes("Read 1 file"));
+});
+
+test("running commands and non-grouped tool items never block saved transcript paint", async () => {
+  const load = deferred();
+  gates.toolActivity = { next: () => load.promise };
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threadData: {
+      main: {
+        loaded: true,
+        items: {
+          "m-1": { id: "m-1", type: "assistant_message", ordinal: 1, text: "Working on it", startedAt: at, updatedAt: at, status: "completed" },
+          "cmd-1": { id: "cmd-1", type: "command_execution", ordinal: 2, command: "npm test", status: "running", startedAt: at, updatedAt: at },
+          "mem-1": { id: "mem-1", type: "file_change", ordinal: 3, fileName: "/repo/memory/notes.md", status: "completed", startedAt: at, updatedAt: at },
+        },
+        runs: {},
+        requests: {},
+        subagents: {},
+      },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  // Saved message + memory event + date separator must paint immediately while toolActivity is pending.
+  assert.equal(container.querySelectorAll(".chat-entry").length, 3, "running command and memory update do not block initial transcript paint");
+  assert.ok(container.textContent?.includes("Working on it"));
+
+  // Resolving the optional chunk adds zero tool groups.
+  load.resolve();
+  await settle();
+  assert.equal(container.querySelectorAll(".chat-entry").length, 3, "resolving chunk adds zero grouped rows");
+  assert.equal(container.querySelectorAll(".tool-call-group").length, 0);
+});
+
+test("emitted dynamic chunk retries with a fresh ?retry=N URL to recover from a cached module failure", async () => {
+  resetChunkRetry();
+  const outDir = await mkdtemp(join(tmpdir(), "emitted-chunk-retry-"));
+  const previousHandler = (globalThis as { __threebotRetryImport?: unknown }).__threebotRetryImport;
+  try {
+    // Emit a real multi-chunk Vite bundle where Entry dynamically imports LazyPanel,
+    // and LazyPanel has a real static sibling dependency chunk (SharedDep).
+    const emitted = await buildOnce({
+      configFile: false,
+      logLevel: "silent",
+      plugins: [
+        {
+          name: "emitted-chunk-retry-fixture",
+          resolveId: (id) => (id.startsWith("virtual:retry-") ? "\0" + id : undefined),
+          load: (id) => {
+            if (id === "\0virtual:retry-entry") {
+              return `export const loadPanel = () => import("virtual:retry-panel");`;
+            }
+            if (id === "\0virtual:retry-panel") {
+              return `import { token } from "virtual:retry-dep"; export const panelValue = "panel:" + token;`;
+            }
+            if (id === "\0virtual:retry-dep") {
+              return `export const token = "recovered-ok";`;
+            }
+          },
+        },
+        retryDynamicImport(),
+      ],
+      build: {
+        write: false,
+        modulePreload: false,
+        rollupOptions: {
+          preserveEntrySignatures: "exports-only",
+          input: "virtual:retry-entry",
+          output: {
+            manualChunks: (id) => (id === "\0virtual:retry-dep" ? "shared-dep" : undefined),
+          },
+        },
+      },
+    });
+
+    const outputs = (Array.isArray(emitted) ? emitted : [emitted]).flatMap((item) => ("output" in item ? item.output : []));
+    const chunks = outputs.filter((item) => item.type === "chunk");
+    const entry = chunks.find((chunk) => chunk.isEntry)!;
+    const panel = chunks.find((chunk) => chunk.fileName.includes("retry-panel"))!;
+    const dep = chunks.find((chunk) => chunk.fileName.includes("shared-dep"))!;
+    assert.ok(entry && panel && dep, "emitted entry, lazy panel, and static dependency chunks");
+    assert.match(entry.code, /globalThis\.__threebotRetryImport/, "emitted entry wraps dynamic import with retry helper");
+    assert.ok(panel.imports.includes(dep.fileName), "emitted lazy panel statically imports the sibling dependency chunk");
+
+    for (const chunk of chunks) {
+      const target = join(outDir, chunk.fileName);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, chunk.code);
+    }
+
+    // Simulate WebKit bug 327747: once the canonical URL fails because a static dependency is
+    // unavailable, subsequent calls to the canonical loader keep rejecting permanently, while a
+    // fresh ?retry=N specifier imports the real emitted chunk from disk.
+    const poisonedCanonical = new Set<string>();
+    const retriedUrls: string[] = [];
+    (globalThis as { __threebotRetryImport?: unknown }).__threebotRetryImport = <T,>(
+      specifier: string,
+      baseUrl: string,
+      load: () => Promise<T>,
+    ) => {
+      const key = new URL(specifier, baseUrl).href;
+      const guardedLoad = () => {
+        if (poisonedCanonical.has(key)) {
+          return Promise.reject(new TypeError("Cached WebKit module failure for " + key));
+        }
+        return load().catch((error: unknown) => {
+          poisonedCanonical.add(key);
+          throw error;
+        });
+      };
+      return retryChunkImport(specifier, baseUrl, guardedLoad, (url) => {
+        retriedUrls.push(url);
+        return import(url);
+      });
+    };
+
+    const entryMod = await import(pathToFileURL(join(outDir, entry.fileName)).href);
+
+    // Hide the real static dependency chunk on disk so attempt 1 fails with a real missing static dep.
+    const depPath = join(outDir, dep.fileName);
+    const hiddenPath = depPath + ".offline";
+    await rename(depPath, hiddenPath);
+
+    await assert.rejects(() => entryMod.loadPanel(), /Cannot find module|ERR_MODULE_NOT_FOUND/);
+    assert.equal(poisonedCanonical.size, 1, "canonical URL is now poisoned after static dependency failure");
+
+    // Restore the static dependency chunk on disk and retry through the emitted entry chunk.
+    await rename(hiddenPath, depPath);
+    const recovered = await entryMod.loadPanel();
+    assert.equal(recovered.panelValue, "panel:recovered-ok", "retry recovered the real emitted chunk with its static dependency");
+    assert.equal(retriedUrls.length, 1);
+    assert.match(retriedUrls[0]!, /\?retry=1$/, "retry used a fresh ?retry=1 module specifier");
+
+    // Subsequent calls return the recovered module without touching the poisoned canonical URL.
+    const cached = await entryMod.loadPanel();
+    assert.equal(cached, recovered);
+    assert.equal(retriedUrls.length, 1);
+  } finally {
+    if (previousHandler === undefined) delete (globalThis as { __threebotRetryImport?: unknown }).__threebotRetryImport;
+    else (globalThis as { __threebotRetryImport?: unknown }).__threebotRetryImport = previousHandler;
+    installChunkRetry();
+    resetChunkRetry();
+    await rm(outDir, { recursive: true, force: true });
+  }
 });

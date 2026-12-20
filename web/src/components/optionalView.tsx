@@ -1,4 +1,7 @@
 import { Component, lazy, Suspense, useEffect, useRef, type ComponentType, type ReactNode, type RefObject } from "react";
+import { installChunkRetry } from "../lib/chunkRetry";
+
+installChunkRetry();
 
 type Extra = {
   /** Shown while the chunk loads. */

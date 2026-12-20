@@ -76,7 +76,14 @@ type Ctx = {
    * the parser ships in the tool activity chunk (`loadToolActivity`), not in the core bundle.
    */
   toolCallSummary?: (item: TurnItem, workspaceRoot: string) => ToolCallSummary | null;
+  /**
+   * Called when an item would produce a grouped tool row once `toolCallSummary` finishes loading
+   * (terminal status, and not already folded into a specialized event/file/card entry).
+   */
+  onDeferredToolCall?: () => void;
 };
+
+const isTerminalToolStatus = (status: unknown) => status === "completed" || status === "failed" || status === "error";
 
 const SENDER_PREFIX = /^From ([^:\n]{1,60}):\s*/;
 
@@ -196,7 +203,10 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   }
 
   function addToolCall(item: TurnItem) {
-    if (!ctx.toolCallSummary) return;
+    if (!ctx.toolCallSummary) {
+      if (isTerminalToolStatus(item.status)) ctx.onDeferredToolCall?.();
+      return;
+    }
     const summary = ctx.toolCallSummary(item, ctx.bot.workspaceRoot);
     if (!summary) return;
     const prev = out[out.length - 1];

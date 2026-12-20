@@ -318,6 +318,16 @@ test("actual app build precaches core shell on install and caches optional asset
   // Both avatar validators share their error text; only the current one installs with the shell.
   const validators = app.manifest.entries.filter((entry) => entry.url.endsWith(".js") && app.files.get(decodeURIComponent(entry.url.slice(1))).includes("leaves the safe area"));
   assert.deepEqual(validators.map((entry) => Boolean(entry.optional)).sort(), [false, true], "the 0.2 avatar validator is optional");
+  // Core JS wraps dynamic imports of optional chunks with the retry helper so WebKit bug 327747 cannot poison retries.
+  const coreEntryJs = js.map((entry) => app.files.get(decodeURIComponent(entry.url.slice(1))).toString()).join("\n");
+  const retryHelperMatch = /function\s+([$\w]+)\([^)]*\)\{return globalThis\.__threebotRetryImport\?globalThis\.__threebotRetryImport\(/.exec(coreEntryJs);
+  assert.ok(retryHelperMatch, "core entry defines the dynamic-import retry helper");
+  const retryHelper = retryHelperMatch[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  for (const view of ["ModelPicker", "ToolCallGroup", "SideChatPanels", "StarterRoutineDialog"]) {
+    const chunkName = app.manifest.entries.find((entry) => new RegExp(`/${view}-[^/]+\\.js$`).test(entry.url))!.url.split("/").pop()!;
+    const escapedChunk = chunkName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.match(coreEntryJs, new RegExp(`${retryHelper}\\((['"\`])\\.\\/${escapedChunk}\\1\\)`), `${view} dynamic import is wrapped with retry helper`);
+  }
   const runtime = worker(app);
   await runtime.lifecycle("install");
   assert.equal(runtime.claimCalls, 0, "installation must finish before activation claims pages");
@@ -347,6 +357,21 @@ test("actual app build precaches core shell on install and caches optional asset
   const lazyOffline = await runtime.request(lazyEntry.url);
   assert.equal(digest(Buffer.from(await lazyOffline.arrayBuffer())), lazyEntry.sha256);
   assert.equal(seen.length, 0, "subsequent load uses the stored cache without network");
+  // Cache-busted `?retry=N` requests for optional JS chunks resolve to their canonical verified entry and cache key.
+  for (const view of ["ModelPicker", "ToolCallGroup"]) {
+    const entry = optional.find((item) => new RegExp(`/${view}-[^/]+\\.js$`).test(item.url))!;
+    offline = false; seen.length = 0;
+    const retriedOnline = await runtime.request(`${entry.url}?retry=1`);
+    assert.ok(retriedOnline, `${view}?retry=1 is handled by the service worker`);
+    assert.equal(digest(Buffer.from(await retriedOnline.arrayBuffer())), entry.sha256, `${view}?retry=1 serves verified bytes`);
+    assert.equal(seen.includes(entry.url), true, `${view}?retry=1 fetches canonical URL`);
+    offline = true; seen.length = 0;
+    const retriedOffline = await runtime.request(`${entry.url}?retry=2`);
+    assert.ok(retriedOffline, `${view}?retry=2 serves cached canonical entry offline`);
+    assert.equal(digest(Buffer.from(await retriedOffline.arrayBuffer())), entry.sha256);
+    assert.equal(seen.length, 0);
+    assert.equal(await runtime.request(`${entry.url}?other=1`), undefined, "non-retry query params are not intercepted");
+  }
   const total = app.manifest.entries.reduce((sum, entry) => sum + app.files.get(decodeURIComponent(entry.url.slice(1))).length, 0);
   const coreBytes = core.reduce((sum, entry) => sum + app.files.get(decodeURIComponent(entry.url.slice(1))).length, 0);
   t.diagnostic(`Total assets ${app.manifest.entries.length} (${total} bytes); Core precache ${core.length} files (${coreBytes} bytes); Optional ${optional.length} files.`);

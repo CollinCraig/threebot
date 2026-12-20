@@ -725,6 +725,7 @@ export function threadArrives(threadId: string, timeoutMs = 10_000) {
 let sideChatStarting = false;
 let sideChatGeneration = 0;
 let sheetSideChatsParent: string | null = null;
+let sideChatShownThreadId: string | null = null;
 const sheetSideChats = new Set<string>();
 const deletingSideChatCounts = new Map<string, number>();
 
@@ -847,13 +848,16 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
     const previous = get().sideChat;
     if (!previous) {
       sheetSideChats.clear();
+      sideChatShownThreadId = null;
     } else if (previous.parentThreadId !== parentThreadId) {
       const abandoned = [previous.threadId, ...(sheetSideChatsParent === previous.parentThreadId ? sheetSideChats : [])];
       sheetSideChats.clear();
-      if (get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+      if (sideChatShownThreadId === previous.threadId && get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+      sideChatShownThreadId = null;
       cleanupUnusedSideChats(abandoned);
     } else if (previous.threadId !== threadId) {
-      if (get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+      if (sideChatShownThreadId === previous.threadId && get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+      sideChatShownThreadId = null;
       if (sheetSideChatsParent !== parentThreadId) sheetSideChats.clear();
       sheetSideChats.add(previous.threadId);
     }
@@ -872,6 +876,14 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
   }
 }
 
+/** Records that SideChatSheet actually rendered `threadId`, sending its read receipt and enabling close/switch receipts. */
+export function markSideChatShown(threadId: string) {
+  const open = get().sideChat;
+  if (!open || open.threadId !== threadId) return;
+  sideChatShownThreadId = threadId;
+  if (get().threads[threadId]) void markThreadRead(threadId).catch(() => {});
+}
+
 /** Opens a side chat, or switches tabs inside the open sheet without eagerly deleting the tab left behind. */
 export function openSideChat(parentThreadId: string, threadId: string) {
   if (get().deletingSideChats[threadId]) return;
@@ -879,19 +891,22 @@ export function openSideChat(parentThreadId: string, threadId: string) {
   const previous = get().sideChat;
   if (!previous) {
     sheetSideChats.clear();
+    sideChatShownThreadId = null;
   } else if (previous.parentThreadId !== parentThreadId) {
     const abandoned = [previous.threadId, ...(sheetSideChatsParent === previous.parentThreadId ? sheetSideChats : [])];
     sheetSideChats.clear();
-    if (get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+    if (sideChatShownThreadId === previous.threadId && get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+    sideChatShownThreadId = null;
     cleanupUnusedSideChats(abandoned);
   } else if (previous.threadId !== threadId) {
-    if (get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+    if (sideChatShownThreadId === previous.threadId && get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
+    sideChatShownThreadId = null;
     if (sheetSideChatsParent !== parentThreadId) sheetSideChats.clear();
     sheetSideChats.add(previous.threadId);
   }
   sheetSideChatsParent = parentThreadId;
   sheetSideChats.add(threadId);
-  // The read receipt waits for SideChatSheet to mount so a failed chunk load never clears an unread reply.
+  // The read receipt waits for SideChatSheet to mount so a failed or cancelled chunk load never clears an unread reply.
   set({ sideChat: { parentThreadId, threadId }, ...closeMobileDetails() });
 }
 
@@ -899,11 +914,13 @@ export function closeSideChat() {
   const open = get().sideChat;
   if (!open) return;
   ++sideChatGeneration;
+  const wasShown = sideChatShownThreadId === open.threadId;
+  sideChatShownThreadId = null;
   const candidates = [open.threadId, ...(sheetSideChatsParent === open.parentThreadId ? sheetSideChats : [])];
   sheetSideChatsParent = null;
   sheetSideChats.clear();
   set({ sideChat: null });
-  if (get().threads[open.threadId]) void markThreadRead(open.threadId).catch(() => {});
+  if (wasShown && get().threads[open.threadId]) void markThreadRead(open.threadId).catch(() => {});
   cleanupUnusedSideChats(candidates);
 }
 
@@ -912,6 +929,7 @@ export function cancelSideChatOpen(threadId: string) {
   const open = get().sideChat;
   if (!open || open.threadId !== threadId) return;
   ++sideChatGeneration;
+  if (sideChatShownThreadId === threadId) sideChatShownThreadId = null;
   sheetSideChats.delete(threadId);
   if (!sheetSideChats.size) sheetSideChatsParent = null;
   set({ sideChat: null });
@@ -933,13 +951,13 @@ export async function deleteSideChat(threadId: string) {
     const open = get().sideChat;
     if (open?.threadId === threadId) {
       ++sideChatGeneration;
+      sideChatShownThreadId = null;
       const state = get();
       const next = sideChatsOf(state.threads, open.parentThreadId, state.deletingSideChats).find((chat) => chat.id !== threadId);
       if (next) {
         sheetSideChatsParent = open.parentThreadId;
         sheetSideChats.add(next.id);
         set({ sideChat: { parentThreadId: open.parentThreadId, threadId: next.id } });
-        void markThreadRead(next.id).catch(() => {});
       } else {
         sheetSideChatsParent = null;
         sheetSideChats.clear();

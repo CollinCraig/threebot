@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { MessageCircle, Plus, Trash2, X } from "lucide-react";
 import { IconButton } from "./ui";
 import { HelpTip } from "./HelpTip";
-import { bringBackSideChat, closeSideChat, deleteSideChat, markThreadRead, openSideChat, startSideChat, toast, useApp } from "../store";
+import { bringBackSideChat, closeSideChat, deleteSideChat, markSideChatShown, openSideChat, startSideChat, toast, useApp } from "../store";
 import { bringBackRun, sideChatState, sideChatsOf, threadBusy } from "../lib/sideChats";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT } from "../i18n";
@@ -217,7 +217,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
 
   // Acknowledge the side chat only once the sheet actually mounts, never when its chunk fails to load.
   useEffect(() => {
-    if (shell) void markThreadRead(threadId).catch(() => {});
+    if (shell) markSideChatShown(threadId);
   }, [threadId, Boolean(shell)]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") closeSideChat(); };

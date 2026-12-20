@@ -245,7 +245,8 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(caches.open(SHELL).then(async (cache) => (await cache.match(INDEX, MATCH)) || fetch(request)));
     return;
   }
-  const key = url.href;
+  const isChunkRetry = url.pathname.endsWith(".js") && /^\?retry=\d+$/.test(url.search);
+  const key = isChunkRetry ? `${url.origin}${url.pathname}` : url.href;
   const entry = STATIC.get(key);
   if (!entry) return;
   // An evicted or on-demand entry may be served from the network only if it belongs to this worker.
@@ -257,7 +258,7 @@ self.addEventListener("fetch", (event) => {
       .map((k) => caches.open(k)));
     // A chunk the page loaded before this worker controlled it may sit in the HTTP cache: offline,
     // that copy (checked like any other) is the only one there is.
-    const response = await reused(entry, url, previous)
+    const response = await reused(entry, isChunkRetry ? new URL(key) : url, previous)
       ?? await verifiedResponse(entry, "only-if-cached").catch(() => verifiedResponse(entry));
     try {
       await cache.put(key, response.clone());
