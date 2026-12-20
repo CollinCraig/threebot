@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants as fsConstants, existsSync, openSync, readFileSync, realpathSync, unlinkSync, writeSync } from "node:fs";
-import { link, mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { closeSync, constants as fsConstants, existsSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { link, mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { get, type IncomingMessage } from "node:http";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { homedir } from "node:os";
@@ -397,7 +397,7 @@ const isSqliteBusy = (error: unknown) => {
   return err?.errcode === 5 || err?.errcode === 6 || /database is locked|database table is locked/iu.test(String(err?.message ?? ""));
 };
 
-function writeExclusiveSync(filePath: string, body: string) {
+export function writeExclusiveSync(filePath: string, body: string) {
   const fd = openSync(filePath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
   const buf = Buffer.from(body, "utf8");
   try {
@@ -494,15 +494,7 @@ export async function withProfilesLock<T>(
           break;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-          const state = await inspectLockStaleness(lock, { holdsKernelLock: true });
-          if (state.stale) {
-            if (state.raw !== null) {
-              try {
-                await unlink(lock);
-              } catch (unlinkError) {
-                if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError;
-              }
-            }
+          if (clearStaleLockSync(lock, { holdsKernelLock: true })) {
             try {
               await placeMarker();
               wroteMarker = true;
@@ -759,31 +751,47 @@ export async function addProfile(input: AddProfileInput) {
   return addProfileInternal(input, { dirReserved: false, dirCreated: false });
 }
 
-/** Reads a lockfile and its mtime together so callers verify staleness and raw content on the same snapshot. */
-async function inspectLockStaleness(lockPath: string, { holdsKernelLock = false } = {}): Promise<{ stale: boolean; raw: string | null }> {
+/**
+ * Synchronously checks whether a legacy `profiles.json.lock` marker is stale and, if so, unlinks it
+ * in the same synchronous turn (no async yield between read/stat and unlink). Modern Threebot processes
+ * are already serialized by SQLite's OS-kernel `BEGIN IMMEDIATE` lock before calling this helper.
+ * Returns `true` if the path was cleared (or already absent), `false` if a live holder owns it.
+ */
+function clearStaleLockSync(lockPath: string, { holdsKernelLock = false } = {}): boolean {
+  let raw: string;
+  let mtimeMs: number;
   try {
-    const [raw, info] = await Promise.all([readFile(lockPath, "utf8"), stat(lockPath)]);
-    try {
-      const parsed = JSON.parse(raw) as { pid?: unknown; kernel?: unknown };
-      // A kernel-backed marker is only written while holding SQLite's BEGIN IMMEDIATE lock; if we now
-      // hold that kernel lock ourselves, the previous holder is guaranteed gone even if its PID was recycled.
-      if (holdsKernelLock && parsed?.kernel === true) return { stale: true, raw };
-      if (typeof parsed?.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
-        try {
-          process.kill(parsed.pid, 0);
-          return { stale: false, raw };
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code === "ESRCH") return { stale: true, raw };
-          if (code === "EPERM") return { stale: false, raw };
-        }
-      }
-    } catch { /* Legacy empty or truncated lock falls back to mtime age. */ }
-    return { stale: Date.now() - info.mtimeMs > 30_000, raw };
+    raw = readFileSync(lockPath, "utf8");
+    mtimeMs = statSync(lockPath).mtimeMs;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { stale: true, raw: null };
-    return { stale: false, raw: null };
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
+  let stale: boolean | undefined;
+  try {
+    const parsed = JSON.parse(raw) as { pid?: unknown; kernel?: unknown };
+    // A kernel-backed marker is only written while holding SQLite's BEGIN IMMEDIATE lock; if we now
+    // hold that kernel lock ourselves, the previous holder is guaranteed gone even if its PID was recycled.
+    if (holdsKernelLock && parsed?.kernel === true) {
+      stale = true;
+    } else if (typeof parsed?.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+      try {
+        process.kill(parsed.pid, 0);
+        stale = false;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ESRCH") stale = true;
+        else if (code === "EPERM") stale = false;
+      }
+    }
+  } catch { /* Legacy empty or truncated lock falls back to mtime age. */ }
+  if (stale === undefined) stale = Date.now() - mtimeMs > 30_000;
+  if (!stale) return false;
+  try {
+    unlinkSync(lockPath);
+  } catch (unlinkError) {
+    if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError;
+  }
+  return true;
 }
 
 async function updateProfiles<T>(home: string, port: number, update: (current: Profile[], save: (profiles: Profile[]) => Promise<void>) => Promise<T>) {

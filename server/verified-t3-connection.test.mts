@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import WebSocket, { WebSocketServer } from "ws";
 import { startFakeT3 } from "../scripts/fixture-t3.mts";
-import { addLocalProfile, addProfile, createProfileT3Guard, editProfile, profileConnections, readProfileStartupToken, readProfiles, renewProfileToken, startProfileGateways, withProfilesLock, writeBoundToken } from "./profiles.mts";
+import { addLocalProfile, addProfile, createProfileT3Guard, editProfile, profileConnections, readProfileStartupToken, readProfiles, renewProfileToken, startProfileGateways, withProfilesLock, writeBoundToken, writeExclusiveSync } from "./profiles.mts";
 import { T3Client, environmentCheckFailure } from "./t3rpc.mts";
 import { createVerifiedT3Agent, createVerifiedT3Dispatcher, parseHttpResponse, resolveBuiltinAgentConstructor } from "./verified-t3-connection.mts";
 
@@ -1163,25 +1163,64 @@ await withProfilesLock(home, async () => {
     assert.deepEqual(tmpFiles, [], "ENOTSUP fallback unlinks temp file after publication");
   }, { waitMs: 1_000, linkMarker: unsupportedLink });
 
-  // Interleaving race: a live legacy writer creates profiles.json.lock right as link() fails with ENOTSUP
-  // (before the fallback runs). The fallback must hit EEXIST and preserve the legacy lock untouched.
-  let enteredDuringLegacyRace = false;
-  let racedOnce = false;
-  await assert.rejects(
-    withProfilesLock(root, async () => { enteredDuringLegacyRace = true; }, {
-      waitMs: 50,
-      linkMarker: async () => {
-        if (!racedOnce) {
-          racedOnce = true;
-          await writeFile(marker, liveBody);
-        }
-        throw Object.assign(new Error("ENOTSUP"), { code: "ENOTSUP" });
-      },
-    }),
-    /Another profile change is being saved/,
-  );
-  assert.equal(enteredDuringLegacyRace, false, "must not enter critical section when a legacy writer wins the race");
-  assert.equal(await readFile(marker, "utf8"), liveBody, "ENOTSUP fallback must not overwrite a racing live legacy lock");
+  // Interleaving race: a live legacy writer races continuously in a separate OS process using O_CREAT|O_EXCL
+  // while `withProfilesLock` runs in ENOTSUP fallback mode. Because the fallback uses atomic kernel O_CREAT|O_EXCL
+  // (`writeExclusiveSync`) instead of `existsSync` + `rename`, it can never overwrite the live legacy lock.
+  const existingFile = path.join(root, "exclusive-target.lock");
+  await writeFile(existingFile, liveBody);
+  assert.throws(() => writeExclusiveSync(existingFile, "overwrite\n"), (err: NodeJS.ErrnoException) => err.code === "EEXIST");
+  assert.equal(await readFile(existingFile, "utf8"), liveBody, "writeExclusiveSync preserves existing file on EEXIST");
+  await rm(existingFile, { force: true });
+
+  const legacyRacerScript = path.join(root, "legacy-racer.mjs");
+  await writeFile(legacyRacerScript, `
+import { openSync, writeSync, closeSync, readFileSync, unlinkSync, constants } from "node:fs";
+const [lockPath] = process.argv.slice(2);
+const body = JSON.stringify({ pid: process.pid, token: "legacy-racer", createdAt: Date.now() }) + "\\n";
+const end = Date.now() + 300;
+let held = 0;
+while (Date.now() < end) {
+  let fd;
+  try {
+    fd = openSync(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  } catch (e) {
+    if (e.code === "EEXIST" || (process.platform === "win32" && e.code === "EPERM")) continue;
+    throw e;
+  }
+  writeSync(fd, body);
+  closeSync(fd);
+  held++;
+  const observed = readFileSync(lockPath, "utf8");
+  if (observed !== body) {
+    process.stderr.write("OVERWRITTEN:" + observed);
+    process.exit(2);
+  }
+  unlinkSync(lockPath);
+}
+process.stdout.write(String(held));
+`, "utf8");
+  const racer = spawn(process.execPath, [legacyRacerScript, marker], { stdio: ["ignore", "pipe", "pipe"] });
+  let racerOut = "";
+  let racerErr = "";
+  racer.stdout.on("data", (c) => { racerOut += String(c); });
+  racer.stderr.on("data", (c) => { racerErr += String(c); });
+  const racerDone = once(racer, "close");
+  const raceDeadline = Date.now() + 300;
+  while (Date.now() < raceDeadline) {
+    try {
+      await withProfilesLock(root, async () => {
+        const current = JSON.parse(await readFile(marker, "utf8")) as { kernel?: unknown };
+        assert.equal(current.kernel, true, "fallback lock holder owns its own kernel marker");
+      }, { waitMs: 0, linkMarker: unsupportedLink });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform === "win32" && code === "EPERM") continue;
+      assert.match((error as Error).message, /Another profile change is being saved/);
+    }
+  }
+  const [racerCode] = await racerDone;
+  assert.equal(racerCode, 0, `legacy racer observed overwrite or error: ${racerErr}`);
+  assert.ok(Number(racerOut) > 0, `legacy racer acquired lock at least once (got ${racerOut})`);
   await rm(marker, { force: true });
 
   await assert.rejects(
