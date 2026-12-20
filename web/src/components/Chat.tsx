@@ -72,7 +72,7 @@ import type { PlanMessage as PlanMessageView } from "./PlanMessage";
 import { ChildApprovals, ForceStop } from "./RunControls";
 import { UserMessageText } from "./UserMessageText";
 import { EXTERNAL_LINK_REL, safeExternalHref } from "../lib/messageLinks";
-import { useChatScroll } from "../lib/chatScroll";
+import { initialVisibleCount, useChatScroll } from "../lib/chatScroll";
 import { requestEntryId } from "../lib/runtimeRequests";
 import "../mobile-chat.css";
 import { shellWithCard } from "../lib/t3Cards";
@@ -362,7 +362,6 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   // A new time zone, locale or day changes rows' labels without changing an entry, so it starts afresh.
   const previousEntries = useRef<{ calendar: string; entries: Entry[] }>({ calendar, entries: [] });
   const { entries, waitingForToolActivity } = useMemo(() => {
-    let needsToolActivity = false;
     const holdForTools = showToolActivity && toolActivity.holdingPaint && !toolCallSummary && paintedThread.current !== activeThreadKey;
     // Keep already-painted placeholder slots in place even if a slow chunk download later fails
     // so messages below never jump up on failure and back down on reconnect.
@@ -374,10 +373,13 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle,
       ...(threadId ? threadTarget(threadId) : {}),
       toolCallSummary,
-      ...(holdForTools ? { onDeferredToolCall: () => { needsToolActivity = true; } } : {}),
-      ...(pendingToolGroups ? { pendingToolGroups: true } : {}),
+      ...(holdForTools || pendingToolGroups ? { pendingToolGroups: true } : {}),
     });
-    if (needsToolActivity) return { entries: [] as Entry[], waitingForToolActivity: true };
+    // Hold the brief first-paint window ONLY when the initial visible history window actually
+    // contains a deferred tool group; older tool calls hidden behind "Load earlier" never delay paint.
+    if (holdForTools && built.slice(-initialVisibleCount(activeThreadKey)).some((entry) => entry.kind === "tool-group-pending")) {
+      return { entries: [] as Entry[], waitingForToolActivity: true };
+    }
     const previous = previousEntries.current;
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };

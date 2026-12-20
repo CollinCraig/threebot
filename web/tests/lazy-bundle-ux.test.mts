@@ -33,6 +33,7 @@ for (const key of [
   "requestAnimationFrame",
   "cancelAnimationFrame",
   "IntersectionObserver",
+  "MutationObserver",
 ]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
 }
@@ -1507,4 +1508,141 @@ test("retryChunkImport recovers across transitive poisoned static dependencies (
     URL.revokeObjectURL = origRevoke;
     resetChunkRetry();
   }
+});
+
+test("emitted retryDynamicImport helper resolves relative dynamic imports against import.meta.url so Blob-recovered chunks load nested lazy tabs on first open", async () => {
+  const out = await buildOnce({
+    configFile: false,
+    logLevel: "silent",
+    plugins: [
+      {
+        name: "blob-nested-lazy-fixture",
+        resolveId: (id) => (id === "virtual:details" || id === "virtual:library" ? "\0" + id : undefined),
+        load: (id) =>
+          id === "\0virtual:details"
+            ? 'export const openLibrary = () => import("virtual:library");'
+            : id === "\0virtual:library"
+              ? 'export const tab = "library";'
+              : undefined,
+      },
+      retryDynamicImport(),
+    ],
+    build: {
+      write: false,
+      modulePreload: false,
+      rollupOptions: { preserveEntrySignatures: "exports-only", input: "virtual:details" },
+    },
+  });
+  const chunks = (Array.isArray(out) ? out : [out]).flatMap((item) => ("output" in item ? item.output : [])).filter((item) => item.type === "chunk");
+  const detailsChunk = chunks.find((c) => c.isEntry)!;
+  const libraryChunk = chunks.find((c) => !c.isEntry)!;
+
+  // Model loadViaBlobGraph rewriting import.meta.url to the real origin chunk URL while running
+  // inside a blob: context. Verify the helper resolves `u = new URL(s, import.meta.url).href`
+  // before calling import(u), so the very first open receives the absolute origin URL.
+  const originDetailsUrl = `https://lazy-ux.test/${detailsChunk.fileName}`;
+  const expectedLibraryUrl = `https://lazy-ux.test/${libraryChunk.fileName}`;
+  const blobCode = detailsChunk.code.replace(/\bimport\.meta\.url\b/g, JSON.stringify(originDetailsUrl));
+  assert.ok(blobCode.includes("new URL(s,"), "emitted helper resolves specifier against import.meta.url");
+  assert.ok(blobCode.includes("()=>import(u)"), "first import uses resolved absolute URL rather than relative specifier");
+
+  // Execute the emitted helper body directly with a captured import() to verify exact URL resolution.
+  const helperMatch = blobCode.match(/function\s+(__tb\w*)\(s\)\{([\s\S]+?)\}\s*$/);
+  assert.ok(helperMatch, "emitted retry helper function found");
+  const seenImports: string[] = [];
+  const fakeImport = (url: string) => { seenImports.push(url); return Promise.resolve({ tab: "library" }); };
+  const helperBody = helperMatch[2].replace(/import\(u\)/g, "__fakeImport(u)");
+  const runHelper = new Function("s", "__fakeImport", helperBody) as (s: string, imp: typeof fakeImport) => Promise<unknown>;
+  const relSpec = "./" + libraryChunk.fileName.split("/").pop()!;
+  const prevHandler = globalThis.__threebotRetryImport;
+  globalThis.__threebotRetryImport = undefined;
+  try {
+    await runHelper(relSpec, fakeImport);
+    assert.deepEqual(seenImports, [expectedLibraryUrl], "first nested lazy tab import resolves against origin URL even from Blob");
+  } finally {
+    globalThis.__threebotRetryImport = prevHandler;
+  }
+});
+
+test("late-mounting SideChatSheet defers thread.visit while covered by a blocking modal and acknowledges once visible", async () => {
+  const visits: Array<{ type: string; threadId?: string }> = [];
+  mock.method(t3, "dispatch", async (command: { type: string; threadId?: string }) => {
+    visits.push(command);
+    return { sequence: 1 };
+  });
+  const pendingSheet = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-1": side("side-1", { title: "Unread side chat", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  function Harness({ showModal }: { showModal: boolean }) {
+    return h("div", {},
+      h(Chat, { bot, threadId: "main" }),
+      showModal ? h(Modal, { title: "Search", onClose: () => {} }, h("input", { type: "text" })) : null,
+    );
+  }
+
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  roots.push(root);
+  const draw = (showModal: boolean) =>
+    act(async () => { root.render(h(I18nProvider, { initialLocale: "en", persist: false }, h(Harness, { showModal }))); });
+
+  await draw(false);
+  await act(async () => { openSideChat("main", "side-1"); });
+  // A blocking modal opens before the SideChatPanels chunk resolves.
+  await draw(true);
+
+  // Release the sheet chunk while the modal still covers it: must NOT dispatch thread.visit yet.
+  pendingSheet.resolve();
+  await settle();
+  assert.equal(
+    visits.some((c) => c.type === "thread.visit" && c.threadId === "side-1"),
+    false,
+    "sheet covered by an active modal does not mark the unseen reply as read",
+  );
+
+  // Close the modal: once the sheet is uncovered and visible, thread.visit dispatches.
+  await draw(false);
+  await settle();
+  assert.equal(
+    visits.some((c) => c.type === "thread.visit" && c.threadId === "side-1"),
+    true,
+    "sheet dispatches thread.visit once the covering modal closes",
+  );
+});
+
+test("old tool calls hidden behind Load earlier never delay the initial transcript paint", async () => {
+  const delayed = deferred();
+  gates.toolActivity = { next: () => delayed.promise };
+  const items: Record<string, any> = {
+    "old-cmd": { id: "old-cmd", type: "command_execution", ordinal: 1, runId: "r-old", command: "ls", status: "completed", exitCode: 0, stdout: "ok", startedAt: at, updatedAt: at },
+  };
+  for (let i = 0; i < 40; i++) {
+    items[`m-${i}`] = { id: `m-${i}`, type: "assistant_message", ordinal: i + 2, text: `Message ${i}`, startedAt: at, updatedAt: at, status: "completed" };
+  }
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threads: { main: shell("main"), "long-thread": shell("long-thread") },
+    threadData: {
+      "long-thread": { loaded: true, items, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  // Render while the tool-activity chunk is still pending (inside the 150ms paint hold window):
+  // the 20 visible latest messages MUST paint immediately instead of waiting on an off-screen tool call.
+  const container = await render(h(Chat, { bot, threadId: "long-thread" }));
+  assert.equal(container.querySelectorAll(".chat-entry").length, 20, "latest 20 messages paint immediately without waiting on hidden earlier tool call");
+  assert.equal(container.querySelector("[data-tool-group-pending]"), null, "no placeholder painted in the visible window");
+
+  delayed.resolve();
+  await settle();
+  assert.equal(container.querySelectorAll(".chat-entry").length, 20, "resolving tool chunk keeps the visible 20 messages stable");
 });

@@ -322,7 +322,7 @@ test("actual app build precaches core shell on install and caches optional asset
   assert.deepEqual(validators.map((entry) => Boolean(entry.optional)).sort(), [false, true], "the 0.2 avatar validator is optional");
   // Core JS wraps dynamic imports of optional chunks with the retry helper so WebKit bug 327747 cannot poison retries.
   const coreEntryJs = js.map((entry) => app.files.get(decodeURIComponent(entry.url.slice(1))).toString()).join("\n");
-  const retryHelperMatch = /function\s+([$\w]+)\([^)]*\)\{return globalThis\.__threebotRetryImport\?globalThis\.__threebotRetryImport\(/.exec(coreEntryJs);
+  const retryHelperMatch = /function\s+([$\w]+)\([^)]*\)\{const u=new URL\(s,import\.meta\.url\)\.href;return globalThis\.__threebotRetryImport\?globalThis\.__threebotRetryImport\(/.exec(coreEntryJs);
   assert.ok(retryHelperMatch, "core entry defines the dynamic-import retry helper");
   const retryHelper = retryHelperMatch[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   for (const view of ["ModelPicker", "ToolCallGroup", "SideChatPanels", "StarterRoutineDialog"]) {

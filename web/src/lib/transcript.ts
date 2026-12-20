@@ -78,11 +78,6 @@ type Ctx = {
    */
   toolCallSummary?: (item: TurnItem, workspaceRoot: string) => ToolCallSummary | null;
   /**
-   * Called when an item would produce a grouped tool row once `toolCallSummary` finishes loading
-   * (terminal status, and not already folded into a specialized event/file/card entry).
-   */
-  onDeferredToolCall?: () => void;
-  /**
    * When true and `toolCallSummary` is still loading, emit exact-slot `tool-group-pending` entries
    * grouped identically to `tool-group` so slow downloads hydrate in place without shifting layout.
    */
@@ -210,9 +205,7 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
 
   function addToolCall(item: TurnItem) {
     if (!ctx.toolCallSummary) {
-      if (!isTerminalToolStatus(item.status)) return;
-      ctx.onDeferredToolCall?.();
-      if (!ctx.pendingToolGroups) return;
+      if (!isTerminalToolStatus(item.status) || !ctx.pendingToolGroups) return;
       const at = item.completedAt ?? item.startedAt ?? item.updatedAt ?? undefined;
       const prev = out[out.length - 1];
       const sameRun = !item.runId || !prev || prev.kind !== "tool-group-pending" || !prev.runId || prev.runId === item.runId;

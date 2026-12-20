@@ -228,10 +228,29 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   // A just-started side chat may reach this device a moment after the sheet opens: keep it in the strip.
   const tabs = shell && !chats.some((chat) => chat.id === threadId) ? [shell, ...chats] : chats;
 
-  // Acknowledge the side chat only once the sheet actually mounts, never when its chunk fails to load.
+  const dialog = useApp((s) => s.dialog);
+  // Acknowledge the side chat only once the sheet actually mounts and is not covered by a modal.
   useEffect(() => {
-    if (shell) markSideChatShown(threadId);
-  }, [threadId, Boolean(shell)]);
+    if (!shell) return;
+    const isCovered = () => Boolean(dialog || document.querySelector('[data-bot-modal], [aria-modal="true"]'));
+    if (!isCovered()) {
+      markSideChatShown(threadId);
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      if (!isCovered()) {
+        observer.disconnect();
+        markSideChatShown(threadId);
+      }
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["aria-modal", "data-bot-modal"],
+    });
+    return () => observer.disconnect();
+  }, [threadId, Boolean(shell), dialog]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented && !hasBlockingOverlay()) closeSideChat();

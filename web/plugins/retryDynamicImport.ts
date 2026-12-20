@@ -65,7 +65,7 @@ export function retryDynamicImport(options?: { hashSeed?: string }): Plugin {
             });
           }
           if (!changed) continue;
-          item.code = `${rewritten}\nfunction ${helper}(s){return globalThis.${GLOBAL_KEY}?globalThis.${GLOBAL_KEY}(s,import.meta.url,()=>import(s)):import(s);}\n`;
+          item.code = `${rewritten}\nfunction ${helper}(s){const u=new URL(s,import.meta.url).href;return globalThis.${GLOBAL_KEY}?globalThis.${GLOBAL_KEY}(s,import.meta.url,()=>import(u)):import(u);}\n`;
         }
       },
     },
