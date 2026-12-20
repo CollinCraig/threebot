@@ -245,7 +245,7 @@ test('the roadmap and the landing page follow release-notes/ and lead with what 
     has(html, /Standalone Hermes gateway client[\s\S]*?pull\/316/, '#316');
   }
   has(roadmap, /Filter project tasks by owner[\s\S]*?issues\/335/, '#335');
-  has(roadmap, /1Password as an optional Vault source/, '1Password');
+  lacks(roadmap, /1Password as an optional Vault source/, '1Password shipped in v0.1.62');
   lacks(landing, /Multi-machine phase 2|remote project Bots/, 'remote project Bots shipped long ago');
 });
 
