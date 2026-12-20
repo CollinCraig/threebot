@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
+import type { ChildProcess } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import WebSocket, { WebSocketServer } from "ws";
 import { startFakeT3 } from "../scripts/fixture-t3.mts";
-import { addLocalProfile, addProfile, createProfileT3Guard, profileConnections, renewProfileToken } from "./profiles.mts";
+import { addLocalProfile, addProfile, createProfileT3Guard, editProfile, profileConnections, renewProfileToken, startProfileGateways } from "./profiles.mts";
 import { T3Client, environmentCheckFailure } from "./t3rpc.mts";
 import { createVerifiedT3Agent, createVerifiedT3Dispatcher, parseHttpResponse } from "./verified-t3-connection.mts";
 
@@ -363,9 +366,21 @@ test("profileConnections and renewProfileToken never leak tokens when the addres
     t3Url: `http://127.0.0.1:${t3Personal.port}`,
     token: "tok-personal",
   });
-  assert.equal(diagResult.work?.status, "connected");
-  assert.deepEqual(diagResult.work?.unreadyProviders, []);
+  assert.equal(diagResult.work?.status, "different-environment", "confirmed 409 during provider diagnostics is not masked as connected");
   assert.deepEqual(diagSeen.filter((entry) => entry.afterSwap && entry.credentialed), [], "unreadyProvidersFor sent no token after the address changed hands");
+
+  // And renewProfileToken also rejects when the address swaps between /api/auth/session and unreadyProvidersFor.
+  diagProbes = 0;
+  diagSwapped = false;
+  const diagRenewHome = await fixtureRoot(t);
+  await mkdir(path.join(diagRenewHome, "profiles", "work"), { recursive: true });
+  await writeFile(path.join(diagRenewHome, "profiles.json"), JSON.stringify([
+    { id: "work", name: "Work", port: 42_011, t3Url: `http://127.0.0.1:${(diagServer.address() as AddressInfo).port}`, environmentId: "env-work" },
+  ]));
+  await assert.rejects(
+    renewProfileToken(diagRenewHome, 42_000, "work", "tok-diag-renew", "tok-personal"),
+    /different T3 Code environment/,
+  );
 
   // Same TOCTOU window on standalone renewProfileToken: descriptor read sees "env-work", then swaps before /api/auth/session.
   let renewProbes = 0;
@@ -445,4 +460,188 @@ if (args[0] === "serve") {
   );
   const leaked = await import("node:fs").then((fs) => fs.existsSync(tokenLog));
   assert.equal(leaked, false, "managed token never reached the impostor environment");
+});
+
+test("createVerifiedT3Agent bounds stalled TCP/TLS handshakes and destroys pending sockets on agent.destroy()", async (t) => {
+  const accepted: Socket[] = [];
+  const stall = createNetServer((socket) => { socket.resume(); accepted.push(socket); });
+  stall.listen(0, "127.0.0.1");
+  await once(stall, "listening");
+  const port = (stall.address() as AddressInfo).port;
+  t.after(async () => {
+    for (const s of accepted) s.destroy();
+    await new Promise<void>((resolve) => stall.close(() => resolve()));
+  });
+
+  // 1) A server that accepts TCP and stalls TLS handshake times out within the agent's budget.
+  const timedAgent = createVerifiedT3Agent(`https://127.0.0.1:${port}`, "work", { timeoutMs: 150 });
+  const started = Date.now();
+  const timedErr = await new Promise<Error>((resolve) => {
+    const ws = new WebSocket(`wss://127.0.0.1:${port}/ws`, { agent: timedAgent });
+    ws.once("error", resolve);
+  });
+  assert.ok(Date.now() - started < 3_000, "stalled TLS handshake timed out promptly");
+  assert.equal(environmentCheckFailure(timedErr)?.status, 503);
+
+  // 2) agent.destroy() immediately reclaims a pending stalled connection before its long timeout.
+  const longAgent = createVerifiedT3Agent(`https://127.0.0.1:${port}`, "work", { timeoutMs: 30_000 });
+  const beforeCount = accepted.length;
+  const destroyStarted = Date.now();
+  const destroyErrPromise = new Promise<Error>((resolve) => {
+    const ws = new WebSocket(`wss://127.0.0.1:${port}/ws`, { agent: longAgent });
+    ws.once("error", resolve);
+  });
+  const deadline = Date.now() + 2_000;
+  while (accepted.length <= beforeCount && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(accepted.length > beforeCount, "stalled server accepted the pending socket");
+  const serverSocket = accepted.at(-1)!;
+  const serverClosed = once(serverSocket, "close");
+  longAgent.destroy();
+  const destroyErr = await destroyErrPromise;
+  await serverClosed;
+  assert.ok(Date.now() - destroyStarted < 3_000, "agent.destroy() aborted the stalled socket immediately");
+  assert.equal(environmentCheckFailure(destroyErr)?.status, 503);
+});
+
+test("concurrent URL+token editProfile and profileConnections never send one environment's token to another", async (t) => {
+  const root = await fixtureRoot(t);
+  const t3Personal = await startFakeT3(root, 0, { environmentId: "env-p", tokens: ["tok-p"] });
+  const seenByA: string[] = [];
+  const seenByB: string[] = [];
+  const t3A = await startFakeT3(root, 0, {
+    environmentId: "env-a",
+    tokens: ["tok-a"],
+    observeRequest: (req) => { if (req.authorization) seenByA.push(req.authorization); },
+  });
+  const t3B = await startFakeT3(root, 0, {
+    environmentId: "env-b",
+    tokens: ["tok-b"],
+    observeRequest: (req) => { if (req.authorization) seenByB.push(req.authorization); },
+  });
+  t.after(async () => { await Promise.all([t3Personal.close(), t3A.close(), t3B.close()]); });
+
+  const primaryPort = 42_200;
+  const urlA = `http://127.0.0.1:${t3A.port}`;
+  const urlB = `http://127.0.0.1:${t3B.port}`;
+  await addProfile({
+    home: root,
+    primaryPort,
+    primaryT3Url: `http://127.0.0.1:${t3Personal.port}`,
+    primaryToken: "tok-p",
+    id: "work",
+    name: "Work",
+    port: 42_210,
+    t3Url: urlA,
+    token: "tok-a",
+  });
+
+  const editOpts = { primaryT3Url: `http://127.0.0.1:${t3Personal.port}`, primaryToken: "tok-p" };
+  let running = true;
+  const reader = (async () => {
+    while (running) {
+      await profileConnections({
+        home: root,
+        primaryPort,
+        current: "personal",
+        t3Url: `http://127.0.0.1:${t3Personal.port}`,
+        token: "tok-p",
+      });
+    }
+  })();
+  try {
+    for (let i = 0; i < 6; i++) {
+      const toB = i % 2 === 0;
+      await editProfile(root, primaryPort, "work", { t3Url: toB ? urlB : urlA, t3Token: toB ? "tok-b" : "tok-a" }, editOpts);
+    }
+  } finally {
+    running = false;
+    await reader;
+  }
+  assert.ok(!seenByA.some((auth) => auth.includes("tok-b")), `env-a saw tok-b: ${seenByA.join(", ")}`);
+  assert.ok(!seenByB.some((auth) => auth.includes("tok-a")), `env-b saw tok-a: ${seenByB.join(", ")}`);
+});
+
+test("duplicate reload() calls shut a profile gateway down gracefully once instead of killing it immediately", async (t) => {
+  const root = await fixtureRoot(t);
+  const t3Personal = await startFakeT3(root, 0, { environmentId: "reload-personal", tokens: ["tok-p"] });
+  const t3Work = await startFakeT3(root, 0, { environmentId: "reload-work", tokens: ["tok-w"] });
+  t.after(async () => { await Promise.all([t3Personal.close(), t3Work.close()]); });
+
+  const reserve = async () => {
+    const s = createNetServer().listen(0, "127.0.0.1");
+    await once(s, "listening");
+    const port = (s.address() as AddressInfo).port;
+    await new Promise<void>((r) => s.close(() => r()));
+    return port;
+  };
+  const ports = (await Promise.all([reserve(), reserve(), reserve()])).sort((a, b) => a - b);
+  const primaryPort = ports[0]!;
+  const workPort = ports[2]!;
+  await addProfile({
+    home: root,
+    primaryPort,
+    primaryT3Url: `http://127.0.0.1:${t3Personal.port}`,
+    primaryToken: "tok-p",
+    id: "work",
+    name: "Work",
+    port: workPort,
+    t3Url: `http://127.0.0.1:${t3Work.port}`,
+    token: "tok-w",
+  });
+
+  const gatewayPath = fileURLToPath(new URL("./gateway.mjs", import.meta.url));
+  const children = channel("child_process");
+  let firstChild: ChildProcess | undefined;
+  let killCalls = 0;
+  let disconnectCalls = 0;
+  let firstExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+  const onSpawn = (event: unknown) => {
+    const child = (event as { process: ChildProcess }).process;
+    child.once("spawn", () => {
+      if (!child.spawnargs?.includes(gatewayPath) || firstChild) return;
+      firstChild = child;
+      const origKill = child.kill.bind(child);
+      const origDisconnect = child.disconnect.bind(child);
+      child.kill = ((...args: Parameters<typeof origKill>) => { killCalls++; return origKill(...args); }) as typeof child.kill;
+      child.disconnect = (() => { disconnectCalls++; return origDisconnect(); }) as typeof child.disconnect;
+      child.once("exit", (code, signal) => { firstExit = { code, signal }; });
+    });
+  };
+  children.subscribe(onSpawn);
+  t.after(() => children.unsubscribe(onSpawn));
+
+  const mgr = startProfileGateways({
+    home: root,
+    profiles: [{ id: "work", name: "Work", port: workPort, t3Url: `http://127.0.0.1:${t3Work.port}`, environmentId: "reload-work" }],
+    primaryPort,
+    primaryT3Url: `http://127.0.0.1:${t3Personal.port}`,
+    staticDir: root,
+  });
+  t.after(async () => { mgr.stop(); await mgr.stopAndWait("work"); });
+
+  // Wait until the first child is listening and healthy (http.get preserves the profile Host header, which fetch ignores).
+  const readyDeadline = Date.now() + 20_000;
+  while (Date.now() < readyDeadline) {
+    const ok = await new Promise<boolean>((resolve) => {
+      const req = httpGet({ hostname: "127.0.0.1", port: workPort, path: "/api/health", headers: { host: `work.threebot.localhost:${workPort}` } }, (res) => {
+        res.resume();
+        resolve(res.statusCode === 200);
+      });
+      req.once("error", () => resolve(false));
+    });
+    if (ok && firstChild) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(firstChild, "first profile gateway spawned");
+  assert.ok(Date.now() < readyDeadline, "first profile gateway answered /api/health");
+
+  // Back-to-back reload() (as happens on combined name + t3Token PATCH: sync() + reload()).
+  mgr.reload("work");
+  mgr.reload("work");
+
+  const exitDeadline = Date.now() + 10_000;
+  while (!firstExit && Date.now() < exitDeadline) await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(firstExit, { code: 0, signal: null }, "gateway exited cleanly instead of being killed");
+  assert.equal(disconnectCalls, 1, "disconnect() was called once, not twice");
+  assert.equal(killCalls, 0, "duplicate reload() did not immediately kill() the gracefully shutting-down child");
 });

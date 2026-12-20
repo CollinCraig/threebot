@@ -266,9 +266,12 @@ export class T3Client {
     await new Promise((resolve, reject) => {
       this.ws.addEventListener("open", resolve, { once: true });
       // A refused or failed upgrade gives an ErrorEvent with an empty TypeError: name it, so callers can tell a T3
-      // that isn't up yet (transient, nothing sent) from a real error.
+      // that isn't up yet (transient, nothing sent) from a real error. Preserve a verified-connection refusal (409/503).
       this.ws.addEventListener("error", (e) => {
-        const detail = sanitizeSocketDetail(((e as ErrorEvent).error as Error | undefined)?.message || (e as ErrorEvent).message || "");
+        const underlying = (e as ErrorEvent).error;
+        const envFailure = environmentCheckFailure(underlying);
+        if (envFailure) return reject(envFailure);
+        const detail = sanitizeSocketDetail((underlying as Error | undefined)?.message || (e as ErrorEvent).message || "");
         reject(Object.assign(new Error(`T3 socket failed to open${detail ? `: ${detail}` : ""}`), { name: "T3SocketError", code: "ECONNREFUSED" }));
       }, { once: true });
       if (this.timeoutMs) timer = setTimeout(() => { reject(new T3TimeoutError("T3 socket did not open in time")); this.ws.close(); }, this.timeoutMs);

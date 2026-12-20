@@ -171,7 +171,7 @@ type ConnectCallback = buildConnector.Callback;
  */
 export function createVerifiedT3Dispatcher(baseUrl: string, expected: string, { timeoutMs = VERIFY_TIMEOUT_MS }: { timeoutMs?: number } = {}) {
   const target = targetOf(baseUrl, expected);
-  const base = buildConnector({});
+  const base = buildConnector({ timeout: timeoutMs });
   const connect = (options: ConnectOptions, callback: ConnectCallback) => {
     if (!sameOrigin(target.url, options.protocol, options.hostname, options.port)) return base(options, callback);
     base(options, (error, socket) => {
@@ -192,7 +192,13 @@ export function createVerifiedT3Dispatcher(baseUrl: string, expected: string, { 
 export function createVerifiedT3Agent(baseUrl: string, expected: string, { timeoutMs = VERIFY_TIMEOUT_MS }: { timeoutMs?: number } = {}): http.Agent {
   const target = targetOf(baseUrl, expected);
   const secure = target.url.protocol === "https:";
+  const pending = new Set<() => void>();
+  let destroyed = false;
   const verified = (options: { host?: string | null; hostname?: string | null; port?: string | number | null; servername?: string }, callback: (error: Error | null, socket: Duplex) => void) => {
+    if (destroyed) {
+      process.nextTick(() => callback(unavailableError(), null as unknown as Duplex));
+      return undefined;
+    }
     const hostname = options.hostname ?? options.host ?? undefined;
     if (!sameOrigin(target.url, undefined, hostname, options.port)) {
       // This agent belongs to one environment; anything else is a mistake, not a reason to send a token.
@@ -201,23 +207,40 @@ export function createVerifiedT3Agent(baseUrl: string, expected: string, { timeo
     }
     const host = String(hostname).replace(/^\[|\]$/gu, "");
     const port = Number(options.port || defaultPort(target.url.protocol));
+    const startedAt = Date.now();
     const socket = secure
       ? tls.connect({ host, port, servername: options.servername || (net.isIP(host) ? undefined : host), ALPNProtocols: ["http/1.1"] })
       : net.connect({ host, port });
     let done = false;
+    const cleanup = () => {
+      clearTimeout(connectTimer);
+      pending.delete(abort);
+      socket.off("error", onError);
+      socket.off("close", onClose);
+    };
     const fail = (error: Error) => {
       if (done) return;
       done = true;
+      cleanup();
       socket.destroy();
       callback(error, null as unknown as Duplex);
     };
+    const abort = () => fail(unavailableError());
+    pending.add(abort);
     const onError = (error: Error) => fail(unavailableError(error));
+    const onClose = () => fail(unavailableError());
+    const connectTimer = setTimeout(() => fail(unavailableError(new Error("Timed out connecting to profile T3 Code"))), timeoutMs);
+    connectTimer.unref?.();
     socket.once("error", onError);
+    socket.once("close", onClose);
     socket.once(secure ? "secureConnect" : "connect", () => {
-      verifyT3Socket(socket, target, timeoutMs).then(() => {
+      if (done) return;
+      const remaining = Math.max(1, timeoutMs - (Date.now() - startedAt));
+      clearTimeout(connectTimer);
+      verifyT3Socket(socket, target, remaining).then(() => {
         if (done) return;
         done = true;
-        socket.off("error", onError);
+        cleanup();
         callback(null, socket);
       }, fail);
     });
@@ -225,6 +248,13 @@ export function createVerifiedT3Agent(baseUrl: string, expected: string, { timeo
   };
   const AgentClass = secure ? https.Agent : http.Agent;
   const agent = new AgentClass();
+  const baseDestroy = agent.destroy.bind(agent);
+  agent.destroy = () => {
+    destroyed = true;
+    for (const abort of [...pending]) abort();
+    pending.clear();
+    baseDestroy();
+  };
   agent.createConnection = verified as unknown as typeof agent.createConnection;
   return agent;
 }

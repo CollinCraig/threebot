@@ -125,7 +125,7 @@ export function createProfileRoutes({
       }
       const connections = await profileConnections({
         home: profileRoot,
-        profiles: readProfileList(),
+        primaryPort: profileRootPort,
         current: profileId,
         t3Url,
         token: getLocalToken(),

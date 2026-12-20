@@ -52,8 +52,14 @@ async function lingeringProcess(directory: string, name: string) {
   const pidFile = path.join(directory, `${name}.pid`);
   const file = path.join(directory, `${name}.cjs`);
   // The pid is written once the pipe listens, so a test that has read it can trust what the pipe says.
+  // Sending "STOP" over the pipe tells this specific process to exit without ever looking up a recyclable pid.
   await writeFile(file, `const fs = require("node:fs");
-require("node:net").createServer((socket) => socket.end()).listen(${JSON.stringify(endpoint)}, () => fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)));
+const server = require("node:net").createServer((socket) => {
+  socket.on("data", (chunk) => {
+    if (String(chunk).includes("STOP")) { server.close(); process.exit(0); }
+  });
+});
+server.listen(${JSON.stringify(endpoint)}, () => fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)));
 setInterval(() => {}, 1000);`);
   /** Whether this very process still runs. A probe that hangs counts as running. */
   const running = () => new Promise<boolean>((resolve) => {
@@ -62,12 +68,7 @@ setInterval(() => {}, 1000);`);
     socket.once("connect", () => { socket.destroy(); resolve(true); });
     socket.once("error", () => resolve(false));
   });
-  let cachedPid = 0;
-  const pid = async () => {
-    const value = Number(await readFile(pidFile, "utf8"));
-    if (value > 0) cachedPid = value;
-    return value;
-  };
+  const pid = async () => Number(await readFile(pidFile, "utf8"));
   /** Waits up to `timeoutMs` for the process to be gone; true once it is. */
   const gone = async (timeoutMs: number) => {
     const deadline = Date.now() + timeoutMs;
@@ -77,13 +78,15 @@ setInterval(() => {}, 1000);`);
     }
     return true;
   };
-  /** Test cleanup: kills the process only while it still answers, never whoever has its pid now. */
+  /** Test cleanup: stops this specific process over its own pipe, never via a recyclable pid. */
   const cleanup = async () => {
-    const id = await pid().catch(() => cachedPid);
-    if (id > 0 && await running()) {
-      try { process.kill(id, "SIGKILL"); } catch { /* gone */ }
-      await gone(2_000);
-    }
+    await new Promise<void>((resolve) => {
+      const socket = connect(endpoint);
+      socket.setTimeout(1_000, () => { socket.destroy(); resolve(); });
+      socket.once("connect", () => { socket.end("STOP", () => resolve()); });
+      socket.once("error", () => resolve());
+    });
+    await gone(2_000);
   };
   return { file, command: `"${process.execPath}" "${file}"`, pid, running, gone, cleanup };
 }

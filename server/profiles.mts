@@ -233,7 +233,9 @@ async function unreadyProvidersFor(url: string, token: string, dispatcher?: Disp
       unready.push({ id, name, status, message: message ? message.slice(0, 200) : null });
     }
     return unready;
-  } catch {
+  } catch (error) {
+    // A verified connection caught a different T3 Code environment at this address: don't mask it as "connected".
+    if (environmentCheckFailure(error)?.status === 409) throw error;
     return [];
   } finally {
     client.close();
@@ -266,11 +268,16 @@ async function inspectProfileConnection(url: string, token: string, expected?: s
         }
       }
     } catch (error) {
-      // The address changed hands after the descriptor was read.
+      // The address changed hands after the descriptor was read (either before session or during provider diagnostics).
       if (environmentCheckFailure(error)?.status === 409) return { ...info, status: "different-environment" };
       /* Older or unreachable auth endpoints leave the descriptor independently verified. */
     }
-    return { ...info, status: "unchecked", unreadyProviders: await unreadyProvidersFor(url, token, dispatcher) };
+    try {
+      return { ...info, status: "unchecked", unreadyProviders: await unreadyProvidersFor(url, token, dispatcher) };
+    } catch (error) {
+      if (environmentCheckFailure(error)?.status === 409) return { ...info, status: "different-environment" };
+      return { ...info, status: "unchecked", unreadyProviders: [] };
+    }
   } finally {
     void dispatcher?.close().catch(() => {});
   }
@@ -297,21 +304,67 @@ function reservedProfilePorts(
   return ports;
 }
 
+/** Acquires the profiles store lock (in-process + cross-process lockfile). Readers wait briefly; writers fail fast. */
+async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitMs = 0, createHome = true }: { waitMs?: number; createHome?: boolean } = {}): Promise<T> {
+  return withFileLock(profileFile(home), async () => {
+    if (!createHome && !existsSync(home)) return work();
+    if (createHome) await mkdir(home, { recursive: true, mode: 0o700 });
+    const lock = profileFile(home) + ".lock";
+    const lockBody = () => JSON.stringify({ pid: process.pid, createdAt: Date.now() }) + "\n";
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      try {
+        await writeFile(lock, lockBody(), { flag: "wx", mode: 0o600 });
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (await isStaleLock(lock)) {
+          await unlink(lock).catch(() => {});
+          continue;
+        }
+        if (Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          continue;
+        }
+        throw new Error("Another profile change is being saved. Try again");
+      }
+    }
+    try {
+      return await work();
+    } finally {
+      await unlink(lock).catch(() => {});
+    }
+  });
+}
+
 export async function profileConnections({
-  home, profiles, current, t3Url, token, gatewayStatus,
+  home, profiles, primaryPort, current, t3Url, token, gatewayStatus,
 }: {
-  home: string; profiles: Profile[]; current: string; t3Url: string; token: string;
+  home: string; profiles?: Profile[]; primaryPort?: number; current: string; t3Url: string; token: string;
   gatewayStatus?: Record<string, ProfileGatewayDiagnostic>;
 }) {
-  const own = profiles.find(profile => profile.id === current);
-  const targets = current === primary.id
-    ? [{ id: current, t3Url }, ...profiles]
-    : [{ id: current, t3Url, environmentId: own?.environmentId, managedT3: own?.managedT3 }];
-  const results = await Promise.all(targets.map(async (target: { id: string; t3Url: string; environmentId?: string; archived?: boolean; port?: number; managedT3?: boolean }): Promise<[string, ProfileConnection]> => {
+  // Read profile metadata and each profile's token together under the store lock so a concurrent
+  // URL+token edit can never pair an old environmentId with a newly written token (or vice versa).
+  const snapshot = await withProfilesLock(home, async () => {
+    const list = profiles ?? (primaryPort !== undefined ? readProfiles(home, primaryPort) : []);
+    const own = list.find(profile => profile.id === current);
+    const targets: { id: string; t3Url: string; environmentId?: string; archived?: boolean; port?: number; managedT3?: boolean }[] = current === primary.id
+      ? [{ id: current, t3Url }, ...list]
+      : [{ id: current, t3Url, environmentId: own?.environmentId, managedT3: own?.managedT3 }];
+    return Promise.all(targets.map(async target => ({
+      target,
+      credential: target.archived
+        ? ""
+        : target.id === current
+          ? token
+          : await readFile(profileTokenFile(home, target.id), "utf8").then(text => text.trim()).catch(() => ""),
+    })));
+  }, { waitMs: 2_000, createHome: false });
+
+  const results = await Promise.all(snapshot.map(async ({ target, credential }): Promise<[string, ProfileConnection]> => {
     const url = normalizeT3Url(target.t3Url);
     if (target.archived) return [target.id, { url, status: "archived", gateway: "archived" }];
     // Each profile is checked with its own token; the default one's never goes to another environment.
-    const credential = target.id === current ? token : await readFile(profileTokenFile(home, target.id), "utf8").then(text => text.trim()).catch(() => "");
     const [connection, available] = await Promise.all([
       inspectProfileConnection(url, credential, target.environmentId),
       target.id === current || (target.port !== undefined && profileGatewayAvailable({ id: target.id, port: target.port })),
@@ -498,22 +551,8 @@ async function isStaleLock(lockPath: string): Promise<boolean> {
 }
 
 async function updateProfiles<T>(home: string, port: number, update: (current: Profile[], save: (profiles: Profile[]) => Promise<void>) => Promise<T>) {
-  return withFileLock(profileFile(home), async () => {
-    const lock = profileFile(home) + ".lock";
+  return withProfilesLock(home, async () => {
     const temp = profileFile(home) + `.${process.pid}.tmp`;
-    await mkdir(home, { recursive: true, mode: 0o700 });
-    const lockBody = () => JSON.stringify({ pid: process.pid, createdAt: Date.now() }) + "\n";
-    try { await writeFile(lock, lockBody(), { flag: "wx", mode: 0o600 }); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      if (!(await isStaleLock(lock))) throw new Error("Another profile change is being saved. Try again");
-      await unlink(lock).catch(() => {});
-      try { await writeFile(lock, lockBody(), { flag: "wx", mode: 0o600 }); }
-      catch (retryError) {
-        if ((retryError as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Another profile change is being saved. Try again");
-        throw retryError;
-      }
-    }
     try {
       return await update(readProfiles(home, port), async profiles => {
         await writeFile(temp, JSON.stringify(profiles, null, 2) + "\n", { flag: "wx", mode: 0o600 });
@@ -521,7 +560,6 @@ async function updateProfiles<T>(home: string, port: number, update: (current: P
       });
     } finally {
       await unlink(temp).catch(() => {});
-      await unlink(lock).catch(() => {});
     }
   });
 }
@@ -666,9 +704,19 @@ export async function editProfile(
     if (nextSecretsDir) updated.t3SecretsDir = nextSecretsDir;
     else delete updated.t3SecretsDir;
     // Last, so a rejected edit never leaves a new environment's token beside the old URL.
-    if (nextToken) await writeTokenAtomically(profileTokenFile(home, id), nextToken);
-
-    await save(profiles.map(p => p.id === id ? updated : p));
+    // Restore the previous token if saving profiles.json fails.
+    const tokenFile = profileTokenFile(home, id);
+    const previousToken = nextToken ? await readFile(tokenFile, "utf8").catch(() => null) : null;
+    if (nextToken) await writeTokenAtomically(tokenFile, nextToken);
+    try {
+      await save(profiles.map(p => p.id === id ? updated : p));
+    } catch (error) {
+      if (nextToken) {
+        if (previousToken !== null) await writeTokenAtomically(tokenFile, previousToken.trim()).catch(() => {});
+        else await unlink(tokenFile).catch(() => {});
+      }
+      throw error;
+    }
     return updated;
   });
 }
@@ -1005,6 +1053,7 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
   };
   const running = new Map<string, Entry>();
   const stopping = new Map<string, Promise<void>>();
+  const restarting = new WeakSet<ChildProcess>();
   let stopped = false;
   const gateway = fileURLToPath(new URL("./gateway.mjs", import.meta.url));
   const inherited = profileChildEnv();
@@ -1148,7 +1197,7 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
       });
       stopping.set(id, done);
       if (child.connected) child.disconnect();
-      else child.kill();
+      else if (!restarting.has(child)) child.kill();
     } else if (t3Stop || prevStopping) {
       const done = Promise.all([prevStopping, t3Stop]).then(() => undefined).finally(() => {
         if (stopping.get(id) === done) stopping.delete(id);
@@ -1193,7 +1242,9 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
   }
   sync(profiles);
   function stopChildForRestart(child: ChildProcess) {
-    if (child.exitCode !== null || child.signalCode !== null) return;
+    // Idempotent per child: a second reload while graceful disconnect is already in flight must not immediately kill().
+    if (child.exitCode !== null || child.signalCode !== null || restarting.has(child)) return;
+    restarting.add(child);
     const fallback = setTimeout(() => {
       if (child.exitCode === null && child.signalCode === null) child.kill();
     }, 2000);
