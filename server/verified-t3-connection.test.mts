@@ -1010,7 +1010,7 @@ import { withProfilesLock } from ${JSON.stringify(profilesModuleUrl)};
 const [home, trace, id] = process.argv.slice(2);
 await withProfilesLock(home, async () => {
   appendFileSync(trace, "ENTER " + id + "\\n");
-  await new Promise((r) => setTimeout(r, 50));
+  await new Promise((r) => setTimeout(r, 100));
   appendFileSync(trace, "EXIT " + id + "\\n");
 }, { waitMs: 10_000 });
 `, "utf8");
@@ -1043,44 +1043,63 @@ await withProfilesLock(home, async () => {
     }
   }
   assert.equal(depth, 0);
-  const leftovers = (await readdir(root)).filter((name) => name.includes(".lock"));
-  assert.deepEqual(leftovers, [], `stale/recovery lock files cleaned up: ${leftovers.join(", ")}`);
+  const leftovers = (await readdir(root)).filter((name) => name === "profiles.json.lock" || name.includes(".recover"));
+  assert.deepEqual(leftovers, [], `stale lock marker cleaned up: ${leftovers.join(", ")}`);
   // Also verify in-process export smoke check.
   await withProfilesLock(root, async () => {}, { waitMs: 1_000 });
 });
 
-test("stale recovery cleans up empty/truncated abandoned recovery locks while preserving live recovery locks", async (t) => {
-  const { createHash } = await import("node:crypto");
+test("withProfilesLock honors waitMs across processes, recovers after hard SIGKILL, and preserves live legacy locks", async (t) => {
+  const root = await fixtureRoot(t);
+  const profilesModuleUrl = new URL("./profiles.mts", import.meta.url).href;
+
+  // 1) Cross-process wait budget + fail-fast: child holds lock for 250ms; waitMs=0 fails fast while waitMs=5000 waits and succeeds.
+  const holdScript = path.join(root, "hold-lock.mjs");
+  await writeFile(holdScript, `
+import { withProfilesLock } from ${JSON.stringify(profilesModuleUrl)};
+const [home, ms] = process.argv.slice(2);
+await withProfilesLock(home, async () => {
+  process.stdout.write("LOCKED\\n");
+  await new Promise((r) => setTimeout(r, Number(ms)));
+}, { waitMs: 5_000 });
+`, "utf8");
+  const holder = spawn(process.execPath, [holdScript, root, "250"], { stdio: ["ignore", "pipe", "pipe"] });
+  const holderClosed = once(holder, "close");
+  await new Promise<void>((resolve, reject) => {
+    let out = "";
+    holder.stdout.on("data", (c) => { out += String(c); if (out.includes("LOCKED")) resolve(); });
+    holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
+  });
+  await assert.rejects(withProfilesLock(root, async () => {}, { waitMs: 0 }), /Another profile change is being saved/);
+  let waited = false;
+  const waitStart = Date.now();
+  await withProfilesLock(root, async () => { waited = true; }, { waitMs: 5_000 });
+  assert.equal(waited, true, "contender waited for holder instead of failing early");
+  assert.ok(Date.now() - waitStart >= 100, "contender actually waited until holder released the kernel lock");
+  await holderClosed;
+
+  // 2) Hard crash (SIGKILL) while holding the lock: OS kernel releases SQLite lock immediately and next caller recovers cleanly.
+  const crasher = spawn(process.execPath, [holdScript, root, "30000"], { stdio: ["ignore", "pipe", "pipe"] });
+  const crasherClosed = once(crasher, "close");
+  await new Promise<void>((resolve, reject) => {
+    let out = "";
+    crasher.stdout.on("data", (c) => { out += String(c); if (out.includes("LOCKED")) resolve(); });
+    crasher.once("exit", (code) => reject(new Error(`crasher exited early: ${code}`)));
+  });
+  crasher.kill("SIGKILL");
+  await crasherClosed;
+  // Age the orphaned marker so recovery does not depend on PID non-recycling on Windows.
   const past = new Date(Date.now() - 120_000);
+  const marker = path.join(root, "profiles.json.lock");
+  await writeFile(marker, JSON.stringify({ token: "crashed", createdAt: past.getTime() }) + "\n");
+  await utimes(marker, past, past);
+  let recovered = false;
+  await withProfilesLock(root, async () => { recovered = true; }, { waitMs: 2_000 });
+  assert.equal(recovered, true, "next caller recovered cleanly after holder crashed");
 
-  // 1) An empty/truncated abandoned recovery lock (>30s old) is recovered instead of permanently blocking.
-  const rootEmpty = await fixtureRoot(t);
-  const staleRaw = JSON.stringify({ token: "abandoned", createdAt: past.getTime() }) + "\n";
-  const staleHash = createHash("sha256").update(staleRaw).digest("hex").slice(0, 16);
-  const lock1 = path.join(rootEmpty, "profiles.json.lock");
-  const recover1 = `${lock1}.recover.${staleHash}`;
-  await writeFile(lock1, staleRaw);
-  await utimes(lock1, past, past);
-  await writeFile(recover1, "");
-  await utimes(recover1, past, past);
-
-  let entered = false;
-  await withProfilesLock(rootEmpty, async () => { entered = true; }, { waitMs: 1_000 });
-  assert.equal(entered, true, "recovered past an empty abandoned recovery lock");
-  assert.deepEqual((await readdir(rootEmpty)).filter((name) => name.includes(".lock")), []);
-
-  // 2) A live recovery lock owned by an active process is NOT unlinked by a contending caller.
-  const rootLive = await fixtureRoot(t);
-  const lock2 = path.join(rootLive, "profiles.json.lock");
-  const recover2 = `${lock2}.recover.${staleHash}`;
-  const liveRecoverBody = JSON.stringify({ pid: process.pid, token: "live-recoverer", createdAt: Date.now() }) + "\n";
-  await writeFile(lock2, staleRaw);
-  await utimes(lock2, past, past);
-  await writeFile(recover2, liveRecoverBody);
-
-  await assert.rejects(
-    withProfilesLock(rootLive, async () => {}, { waitMs: 50 }),
-    /Another profile change is being saved/,
-  );
-  assert.equal(await readFile(recover2, "utf8"), liveRecoverBody, "live recovery lock was preserved untouched");
+  // 3) Live external legacy profiles.json.lock (current PID) blocks and is NOT unlinked.
+  const liveBody = JSON.stringify({ pid: process.pid, token: "external-live", createdAt: Date.now() }) + "\n";
+  await writeFile(marker, liveBody);
+  await assert.rejects(withProfilesLock(root, async () => {}, { waitMs: 50 }), /Another profile change is being saved/);
+  assert.equal(await readFile(marker, "utf8"), liveBody, "live external lock marker was preserved untouched");
 });

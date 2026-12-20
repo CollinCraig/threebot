@@ -6,6 +6,7 @@ import { get, type IncomingMessage } from "node:http";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { withFileLock } from "./file-lock.mts";
 import {
@@ -383,87 +384,79 @@ async function releaseOwnedLock(lockPath: string, ownerToken: string) {
   } catch { /* already gone or replaced */ }
 }
 
-async function releaseLockIfUnchanged(lockPath: string, expectedRaw: string) {
-  try {
-    const currentRaw = await readFile(lockPath, "utf8");
-    if (currentRaw !== expectedRaw) return;
-    await unlink(lockPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-}
+const isSqliteBusy = (error: unknown) => {
+  const err = error as { errcode?: unknown; code?: unknown; message?: unknown } | null;
+  return err?.errcode === 5 || err?.errcode === 6 || /database is locked|database table is locked/iu.test(String(err?.message ?? ""));
+};
 
 /**
- * Acquires the profiles store lock (in-process + cross-process lockfile).
- * Each lock carries a unique 96-bit owner token so a process only ever releases its own lock.
- * Stale-lock recovery coordinates on a recovery lock named after the specific stale lock's content hash
- * (`<lock>.recover.<hash>`): because every new lock gets a fresh random token, a delayed contender for an
- * older stale lock can never interfere with a newer lock or its recovery lock.
+ * Acquires the profiles store lock across both in-process callers (`withFileLock`) and OS processes
+ * (SQLite `BEGIN IMMEDIATE` on `profiles.lock.sqlite`, backed by OS `LockFileEx`/`fcntl` kernel locks
+ * that automatically release if a process crashes). Inside the kernel lock, also maintains the legacy
+ * `profiles.json.lock` marker so older processes or external lock holders are respected without any
+ * cross-process stale-recovery race.
  */
 export async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitMs = 0, createHome = true }: { waitMs?: number; createHome?: boolean } = {}): Promise<T> {
   return withFileLock(profileFile(home), async () => {
     if (!createHome && !existsSync(home)) return work();
     if (createHome) await mkdir(home, { recursive: true, mode: 0o700 });
+    const lockDbPath = path.join(home, "profiles.lock.sqlite");
     const lock = profileFile(home) + ".lock";
     const ownerToken = randomBytes(12).toString("hex");
-    const lockBody = (token: string) => JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + "\n";
+    const lockBody = JSON.stringify({ pid: process.pid, token: ownerToken, createdAt: Date.now() }) + "\n";
     const deadline = Date.now() + waitMs;
-    let staleAttempts = 0;
-    for (;;) {
-      try {
-        await writeFile(lock, lockBody(ownerToken), { flag: "wx", mode: 0o600 });
-        break;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        const lockState = await inspectLockStaleness(lock);
-        if (lockState.stale) {
-          if (lockState.raw === null) continue; // ENOENT: already removed
-          if (++staleAttempts > 3) throw new Error("Another profile change is being saved. Try again");
-          const staleRaw = lockState.raw;
-          // Scope recovery to this exact stale lock instance via its content digest.
-          const staleHash = createHash("sha256").update(staleRaw).digest("hex").slice(0, 16);
-          const recoverLock = `${lock}.recover.${staleHash}`;
-          const recoverToken = randomBytes(12).toString("hex");
-          let gotRecover = false;
-          try {
-            await writeFile(recoverLock, lockBody(recoverToken), { flag: "wx", mode: 0o600 });
-            gotRecover = true;
-          } catch (recErr) {
-            if ((recErr as NodeJS.ErrnoException).code !== "EEXIST") throw recErr;
-            // Inspect staleness + raw content in one snapshot so a live replacement can never be unlinked.
-            const recState = await inspectLockStaleness(recoverLock);
-            if (recState.stale && recState.raw !== null) {
-              await releaseLockIfUnchanged(recoverLock, recState.raw);
-            }
-            if (Date.now() < deadline) {
-              await new Promise(resolve => setTimeout(resolve, 20));
-              continue;
-            }
-            throw new Error("Another profile change is being saved. Try again");
-          }
-          if (gotRecover) {
-            try {
-              const current = await inspectLockStaleness(lock);
-              if (current.stale && current.raw === staleRaw) {
-                await releaseLockIfUnchanged(lock, staleRaw);
-              }
-            } finally {
-              await releaseOwnedLock(recoverLock, recoverToken);
-            }
-          }
-          continue;
-        }
-        if (Date.now() < deadline) {
-          await new Promise(resolve => setTimeout(resolve, 20));
-          continue;
-        }
-        throw new Error("Another profile change is being saved. Try again");
-      }
-    }
+    const db = new DatabaseSync(lockDbPath);
+    let inTx = false;
+    let wroteMarker = false;
     try {
+      db.exec("PRAGMA busy_timeout = 0");
+      for (;;) {
+        try {
+          db.exec("BEGIN IMMEDIATE");
+          inTx = true;
+        } catch (error) {
+          if (!isSqliteBusy(error)) throw error;
+          if (Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 15));
+            continue;
+          }
+          throw new Error("Another profile change is being saved. Try again");
+        }
+        // We now hold the OS-kernel write lock: at most one process can inspect or clean `profiles.json.lock`.
+        try {
+          await writeFile(lock, lockBody, { flag: "wx", mode: 0o600 });
+          wroteMarker = true;
+          break;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          const state = await inspectLockStaleness(lock);
+          if (state.stale) {
+            if (state.raw !== null) {
+              try {
+                await unlink(lock);
+              } catch (unlinkError) {
+                if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError;
+              }
+            }
+            await writeFile(lock, lockBody, { flag: "wx", mode: 0o600 });
+            wroteMarker = true;
+            break;
+          }
+          // A live legacy/external holder owns `profiles.json.lock`: release the kernel lock before waiting.
+          db.exec("ROLLBACK");
+          inTx = false;
+          if (Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 20));
+            continue;
+          }
+          throw new Error("Another profile change is being saved. Try again");
+        }
+      }
       return await work();
     } finally {
-      await releaseOwnedLock(lock, ownerToken);
+      if (wroteMarker) await releaseOwnedLock(lock, ownerToken);
+      if (inTx) { try { db.exec("ROLLBACK"); } catch { /* already closed */ } }
+      try { db.close(); } catch { /* ignore */ }
     }
   });
 }
