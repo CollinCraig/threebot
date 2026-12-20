@@ -838,4 +838,91 @@ test("cancelling a pending empty /side fork with Escape cleans up the unused for
     false,
     "cancelling a pending prompted /side fork never deletes the active fork",
   );
+
+  // Start an empty `/side`, then open an existing unread side chat on the same parent while
+  // the fork RPC is still in flight; pressing Escape while pending must clean up the empty fork
+  // without deleting or acknowledging the existing unread side chat.
+  let finishFork!: () => void;
+  let delayedForkId = "";
+  mock.restoreAll();
+  const delayedCommands: { type: string; threadId?: string; targetThreadId?: string; onlyIfUnused?: boolean }[] = [];
+  mock.method(t3, "dispatch", async (command: { type: string; threadId?: string; targetThreadId?: string; onlyIfUnused?: boolean }) => {
+    delayedCommands.push(command);
+    if (command.type === "thread.fork" && command.targetThreadId) {
+      delayedForkId = command.targetThreadId;
+      await new Promise<void>((resolve) => { finishFork = resolve; });
+      useApp.setState((s: { threads: Record<string, unknown> }) => ({
+        threads: { ...s.threads, [delayedForkId]: side(delayedForkId, { title: "Side chat" }) },
+      }));
+    }
+    return { sequence: 1 };
+  });
+  useApp.setState((s: { threads: Record<string, unknown> }) => ({
+    threads: { ...s.threads, existing: side("existing", { title: "Unread", latestRunCompletedAt: later }) },
+  }));
+  const pendingStart = startSideChat(bot, "main", "");
+  await settle();
+  await act(async () => { openSideChat("main", "existing"); });
+  finishFork();
+  await act(async () => { await pendingStart; });
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(useApp.getState().sideChat, null);
+  assert.equal(
+    delayedCommands.some((c) => c.type === "thread.delete" && c.threadId === delayedForkId && c.onlyIfUnused === true),
+    true,
+    "changed-context empty fork retained in sheetSideChats is cleaned up on pending cancel",
+  );
+  assert.equal(
+    delayedCommands.some((c) => c.type === "thread.delete" && c.threadId === "existing"),
+    false,
+    "existing unread side chat is not deleted on pending cancel",
+  );
+  assert.equal(
+    delayedCommands.some((c) => c.type === "thread.visit" && c.threadId === "existing"),
+    false,
+    "existing unread side chat stays unread on pending cancel",
+  );
+});
+
+test("retryDynamicImport alters chunk filename hashes when toggled or updated so immutable assets stay consistent", async () => {
+  const buildWith = async (plugins: unknown[]) => {
+    const out = await buildOnce({
+      configFile: false,
+      logLevel: "silent",
+      plugins: [
+        {
+          name: "hash-fixture",
+          resolveId: (id) => (id === "virtual:h-entry" || id === "virtual:h-lazy" ? "\0" + id : undefined),
+          load: (id) =>
+            id === "\0virtual:h-entry"
+              ? 'export const go = () => import("virtual:h-lazy");'
+              : id === "\0virtual:h-lazy"
+                ? 'export const ok = 1;'
+                : undefined,
+        },
+        ...(plugins as []),
+      ],
+      build: {
+        write: false,
+        modulePreload: false,
+        rollupOptions: { preserveEntrySignatures: "exports-only", input: "virtual:h-entry" },
+      },
+    });
+    const chunks = (Array.isArray(out) ? out : [out]).flatMap((item) => ("output" in item ? item.output : [])).filter((item) => item.type === "chunk");
+    return {
+      entry: chunks.find((chunk) => chunk.isEntry)!.fileName,
+      lazy: chunks.find((chunk) => !chunk.isEntry)!.fileName,
+    };
+  };
+
+  const withoutPlugin = await buildWith([]);
+  const withPlugin = await buildWith([retryDynamicImport()]);
+  const withUpdatedSeed = await buildWith([retryDynamicImport({ hashSeed: "v2" })]);
+
+  assert.notEqual(withPlugin.entry, withoutPlugin.entry, "enabling retryDynamicImport changes the rewritten chunk's immutable filename hash");
+  assert.notEqual(withUpdatedSeed.entry, withPlugin.entry, "updating retryDynamicImport changes the rewritten chunk's immutable filename hash");
+  assert.equal(withPlugin.lazy, withoutPlugin.lazy, "chunks without dynamic imports keep their hash unchanged");
 });

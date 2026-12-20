@@ -843,6 +843,7 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
     }
     if (!sameContext()) {
       if (userTouchedSheetOnParent() && sheetSideChatsParent === parentThreadId) sheetSideChats.add(threadId);
+      if (!promptSent && shouldKeep()) unusedSideChatForks.add(threadId);
       if (!shouldKeep()) discard();
       return promptSent || get().sideChat?.threadId === threadId;
     }
@@ -870,6 +871,7 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
     return true;
   } catch (error) {
     if (userTouchedSheetOnParent() && sheetSideChatsParent === parentThreadId) sheetSideChats.add(threadId);
+    if (!promptSent && shouldKeep()) unusedSideChatForks.add(threadId);
     discard();
     toast(error instanceof Error ? error.message : "Couldn't start a side chat");
     return false;

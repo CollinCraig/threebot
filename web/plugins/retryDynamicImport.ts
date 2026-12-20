@@ -1,7 +1,11 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Plugin } from "vite";
 
 const GLOBAL_KEY = "__threebotRetryImport";
+const PLUGIN_DIGEST = createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url))).digest("hex").slice(0, 16);
 
 function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -22,12 +26,19 @@ function pickHelperName(code: string) {
  * Runs in `generateBundle` (before `pwaPrecache`'s `order: "post"` hook) so Vite's own
  * `renderChunk` import analysis, CSS preload map injection (`__vite__mapDeps`), CSS-only chunk
  * removal (e.g. `import("katex/dist/katex.min.css")`), and minification have already finished.
+ * `augmentChunkHash` folds this plugin's digest into the chunk filename hash so changes to the
+ * post-analysis rewrite never alter bytes under an existing immutable `/assets/*` URL.
  */
-export function retryDynamicImport(): Plugin {
+export function retryDynamicImport(options?: { hashSeed?: string }): Plugin {
+  const hashSeed = `bot-retry-dynamic-import:${PLUGIN_DIGEST}${options?.hashSeed ? `:${options.hashSeed}` : ""}`;
   return {
     name: "bot-retry-dynamic-import",
     apply: "build",
     enforce: "post",
+    augmentChunkHash(chunk) {
+      if (!chunk.dynamicImports.length) return;
+      return hashSeed;
+    },
     generateBundle: {
       order: "post",
       handler(_options, bundle) {
