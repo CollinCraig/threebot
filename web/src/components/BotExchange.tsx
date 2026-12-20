@@ -7,6 +7,7 @@ import { BotBubble } from "./Chat";
 import { HandoffState } from "./HandoffState";
 import { threadTarget } from "../lib/t3";
 import { IconButton, Spinner } from "./ui";
+import { hasPendingCancel } from "./optionalView";
 import { botMainThreadKey, openExchange, retryThread, sendMessage, useApp, watchThread } from "../store";
 import { botExchange, observedPeerStreak } from "../lib/botMessages";
 import { startsDay, useLocalCalendar } from "../lib/messageTime";
@@ -38,7 +39,7 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
         !event.defaultPrevented &&
         !useApp.getState().dialog &&
         !document.querySelector(".side-chat-sheet") &&
-        (!leftKey || useApp.getState().sideChat?.parentThreadId !== leftKey)
+        !hasPendingCancel()
       ) {
         openExchange(null);
       }

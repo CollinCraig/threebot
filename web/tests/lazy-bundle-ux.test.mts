@@ -2366,3 +2366,79 @@ test("mounted SideChatSheet yields Escape to a pending StarterRoutineDialog load
   await settle();
   assert.equal(useApp.getState().sideChat, null, "second Escape closes SideChatSheet");
 });
+
+test("Bot Exchange closes on Escape on a secondary conversation even when the same Bot's main thread has an unmounted sideChat in store", async () => {
+  const peer = { ...bot, slug: "peer", name: "Peer", mainThreadId: "peer-main" };
+  useApp.setState({
+    dialog: null,
+    selected: "roka",
+    bots: { roka: bot, peer },
+    exchangeBotSlug: "peer",
+    // Same Bot's main thread ("main") has sideChat in store, while user is viewing a secondary thread ("branch-2").
+    sideChat: { parentThreadId: "main", threadId: "side-main" },
+    threads: {
+      main: shell("main"),
+      "side-main": side("side-main", { title: "Main side chat" }),
+      "branch-2": shell("branch-2"),
+      "peer-main": shell("peer-main"),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "branch-2": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "peer-main": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  await render(h(Chat, { bot, threadId: "branch-2" }));
+  await settle();
+  const exchange = document.querySelector<HTMLElement>(".bot-exchange")!;
+  assert.ok(exchange, "Bot Exchange mounted on secondary conversation");
+  assert.equal(document.querySelector(".side-chat-sheet"), null, "main thread's side chat is not mounted");
+
+  await act(async () => {
+    exchange.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(useApp.getState().exchangeBotSlug, null, "Escape closed Bot Exchange on secondary conversation");
+});
+
+test("tabbing focus away from a pending SideChatsButton cancels the popover before it can steal focus", async () => {
+  const pendingPopover = deferred();
+  gates.sideChatPanels = { next: () => pendingPopover.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-1": side("side-1", { title: "Side thread", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(
+    h("div", {},
+      h(SideChatsButton, { bot, threadId: "main" }),
+      h("textarea", { id: "composer-input" }),
+    ),
+  );
+
+  const sideBtn = container.querySelector<HTMLButtonElement>(".side-chats-trigger")!;
+  const composer = container.querySelector<HTMLTextAreaElement>("#composer-input")!;
+  sideBtn.focus();
+  await act(async () => { sideBtn.click(); });
+  assert.equal(sideBtn.getAttribute("aria-busy"), "true");
+
+  // User tabs away to the composer while SideChatPanels is still loading.
+  await act(async () => {
+    composer.focus();
+    composer.dispatchEvent(new window.FocusEvent("focusin", { bubbles: true }));
+  });
+  await settle();
+  assert.equal(sideBtn.getAttribute("aria-busy"), null, "moving focus away cancelled the pending popover");
+
+  // Chunk resolves later: popover must NOT mount or steal focus from composer.
+  pendingPopover.resolve();
+  await settle();
+  assert.equal(document.querySelector(".side-chats-popover"), null, "cancelled popover does not mount");
+  assert.equal(document.activeElement, composer, "focus remains in the composer");
+});

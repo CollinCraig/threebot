@@ -95,12 +95,24 @@ export function usePendingCancel(
       if (target instanceof Node && ignore?.current?.contains(target)) return;
       cancel.current();
     };
-    if (outside) window.addEventListener("pointerdown", onPointerDown);
+    const onFocusIn = (event: FocusEvent) => {
+      if (!outside) return;
+      const target = event.target;
+      if (target instanceof Node && ignore?.current?.contains(target)) return;
+      cancel.current();
+    };
+    if (outside) {
+      window.addEventListener("pointerdown", onPointerDown);
+      document.addEventListener("focusin", onFocusIn);
+    }
     return () => {
       const idx = pendingStack.lastIndexOf(entry);
       if (idx >= 0) pendingStack.splice(idx, 1);
       if (pendingStack.length === 0) document.removeEventListener("keydown", onPendingEscape);
-      if (outside) window.removeEventListener("pointerdown", onPointerDown);
+      if (outside) {
+        window.removeEventListener("pointerdown", onPointerDown);
+        document.removeEventListener("focusin", onFocusIn);
+      }
     };
   }, [active, outside, ignore]);
 }
