@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -276,10 +276,9 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal((await http(workUrl + "/api/profiles")).body.entries[0].avatar, "person");
 
     const lockPath = path.join(root, "profiles.json.lock");
-    const dead = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-    await once(dead, "close");
-    assert.ok(dead.pid);
-    await writeFile(lockPath, JSON.stringify({ pid: dead.pid, createdAt: Date.now() }));
+    await writeFile(lockPath, JSON.stringify({ createdAt: Date.now() - 60_000 }));
+    const aged = new Date(Date.now() - 60_000);
+    await utimes(lockPath, aged, aged);
     const recovered = await http(personalUrl + "/api/profiles/personal", "PATCH", { name: "Home Recovered" });
     assert.equal(recovered.status, 200);
     assert.equal(recovered.body.entries[0].name, "Home Recovered");
@@ -470,6 +469,7 @@ test("profile CLI and managed gateways isolate settings, bots, rooms, Vault, T3 
     assert.equal(existsSync(path.join(root, "profiles", "work")), false);
 
   } catch (error) {
+    await delay(250);
     const diag = await http(personalUrl + "/api/profile-connections").then(r => r.body, (e: unknown) => `err: ${String(e)}`);
     t.diagnostic(`gateway exitCode=${gateway?.exitCode} signal=${gateway?.signalCode} connections=${JSON.stringify(diag)}`);
     t.diagnostic(logs);

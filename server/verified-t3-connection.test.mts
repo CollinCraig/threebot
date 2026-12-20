@@ -1113,4 +1113,16 @@ await withProfilesLock(home, async () => {
   await writeFile(marker, liveBody);
   await assert.rejects(withProfilesLock(root, async () => {}, { waitMs: 50 }), /Another profile change is being saved/);
   assert.equal(await readFile(marker, "utf8"), liveBody, "live external legacy lock marker was preserved untouched");
+  await rm(marker, { force: true });
+
+  // 5) Atomic marker publication via tmp + link leaves zero leftover temp files on normal or failed release.
+  await withProfilesLock(root, async () => {
+    const body = JSON.parse(await readFile(marker, "utf8")) as { kernel?: unknown; token?: unknown };
+    assert.equal(body.kernel, true);
+    assert.equal(typeof body.token, "string");
+    const tmpFiles = (await readdir(root)).filter((name) => name.startsWith("profiles.json.lock.") && name.endsWith(".tmp"));
+    assert.deepEqual(tmpFiles, [], "temporary link source is unlinked immediately after publishing lock marker");
+  }, { waitMs: 1_000 });
+  const afterFiles = (await readdir(root)).filter((name) => name.startsWith("profiles.json.lock"));
+  assert.deepEqual(afterFiles, [], "no lock marker or temp files remain after lock release");
 });

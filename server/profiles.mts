@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { get, type IncomingMessage } from "node:http";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { homedir } from "node:os";
@@ -419,10 +419,35 @@ export async function withProfilesLock<T>(home: string, work: () => Promise<T>, 
     const lock = profileFile(home) + ".lock";
     const ownerToken = randomBytes(12).toString("hex");
     const lockBody = JSON.stringify({ pid: process.pid, token: ownerToken, kernel: true, createdAt: Date.now() }) + "\n";
+    const tmpLock = `${lock}.${ownerToken}.tmp`;
     const deadline = Date.now() + waitMs;
     const db = new DatabaseSync(lockDbPath);
     let inTx = false;
     let wroteMarker = false;
+    let wroteTmp = false;
+    // Publish the marker via write(tmp) + atomic link(tmp, lock) so an abrupt exit/SIGKILL can never
+    // leave a 0-byte or half-written `profiles.json.lock` that looks like a live legacy lock.
+    const placeMarker = async () => {
+      if (!wroteTmp) {
+        await writeFile(tmpLock, lockBody, { mode: 0o600 });
+        wroteTmp = true;
+      }
+      try {
+        await link(tmpLock, lock);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EXDEV" || code === "EPERM" || code === "ENOTSUP" || code === "ENOSYS") {
+          await writeFile(lock, lockBody, { flag: "wx", mode: 0o600 });
+          return;
+        }
+        throw error;
+      }
+    };
+    const cleanupTmp = async () => {
+      if (!wroteTmp) return;
+      wroteTmp = false;
+      await unlink(tmpLock).catch(() => {});
+    };
     try {
       db.exec("PRAGMA busy_timeout = 0");
       for (;;) {
@@ -439,7 +464,7 @@ export async function withProfilesLock<T>(home: string, work: () => Promise<T>, 
         }
         // We now hold the OS-kernel write lock: at most one process can inspect or clean `profiles.json.lock`.
         try {
-          await writeFile(lock, lockBody, { flag: "wx", mode: 0o600 });
+          await placeMarker();
           wroteMarker = true;
           break;
         } catch (error) {
@@ -453,9 +478,13 @@ export async function withProfilesLock<T>(home: string, work: () => Promise<T>, 
                 if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError;
               }
             }
-            await writeFile(lock, lockBody, { flag: "wx", mode: 0o600 });
-            wroteMarker = true;
-            break;
+            try {
+              await placeMarker();
+              wroteMarker = true;
+              break;
+            } catch (retryError) {
+              if ((retryError as NodeJS.ErrnoException).code !== "EEXIST") throw retryError;
+            }
           }
           // A live legacy/external holder owns `profiles.json.lock`: release the kernel lock before waiting.
           db.exec("ROLLBACK");
@@ -467,8 +496,10 @@ export async function withProfilesLock<T>(home: string, work: () => Promise<T>, 
           throw new Error("Another profile change is being saved. Try again");
         }
       }
+      await cleanupTmp();
       return await work();
     } finally {
+      await cleanupTmp();
       if (wroteMarker) await releaseOwnedLock(lock, ownerToken);
       if (inTx) { try { db.exec("ROLLBACK"); } catch { /* already closed */ } }
       try { db.close(); } catch { /* ignore */ }
@@ -497,7 +528,7 @@ export async function readProfileStartupToken(
       return null;
     }
     return readBoundProfileToken(home, id, expectedEnvironment);
-  }, { waitMs: 2_000, createHome: false });
+  }, { waitMs: 5_000, createHome: false });
 }
 
 export async function profileConnections({

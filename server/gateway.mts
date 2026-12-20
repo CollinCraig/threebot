@@ -147,11 +147,24 @@ function listenerFromParent() {
       process.send?.({ type: "threebot:listener!" });
       resolve(listener);
     };
-    const onGone = () => process.exit(0);
+    const onGone = () => exitSafelyOnDisconnect();
     process.on("message", onMessage);
     process.once("disconnect", onGone);
     process.send!({ type: "threebot:listener?" });
   });
+}
+
+function exitSafelyOnDisconnect() {
+  if (process.platform === "win32") {
+    // Let libuv finish closing the IPC channel before exiting; forcing process.exit()
+    // synchronously inside "disconnect" can abort the process on Windows. Keep the
+    // short timer ref'd during top-level startup so Node doesn't drain with an
+    // unsettled top-level await warning before process.exit(0) runs.
+    process.exitCode = 0;
+    setTimeout(() => process.exit(0), 100);
+    return;
+  }
+  process.exit(0);
 }
 
 const anyPort = process.env.THREEBOT_LISTENER === "parent"
@@ -164,7 +177,12 @@ if (anyPort) cfg.port = (anyPort.address() as AddressInfo).port;
 
 const profileId = process.env.THREEBOT_PROFILE_ID ?? "personal";
 const secondaryProfile = profileId !== "personal";
-let onProfileDisconnect: () => void = () => process.exit(0);
+let disconnectedEarly = false;
+let deferDisconnectExit = false;
+let onProfileDisconnect: () => void = () => {
+  disconnectedEarly = true;
+  if (!deferDisconnectExit) exitSafelyOnDisconnect();
+};
 if (secondaryProfile) {
   if (!process.connected) process.exit(0);
   process.once("disconnect", () => onProfileDisconnect());
@@ -197,14 +215,30 @@ let localToken = secondaryProfile
 if (secondaryProfile && !localToken) {
   // Validate the profile's URL and environmentId against profiles.json under the store lock and read its
   // matching token atomically, so a concurrent URL+token edit never starts a child with mismatched credentials.
-  const startupToken = await readProfileStartupToken(
-    profileRoot,
-    profileRootPort,
-    profileId,
-    cfg.t3Url,
-    process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "",
-  );
-  if (startupToken === null) process.exit(0);
+  // Defer disconnect exit until the lock's finally releases the marker and closes SQLite cleanly.
+  deferDisconnectExit = true;
+  let startupToken: string | null;
+  try {
+    startupToken = await readProfileStartupToken(
+      profileRoot,
+      profileRootPort,
+      profileId,
+      cfg.t3Url,
+      process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "",
+    );
+  } finally {
+    deferDisconnectExit = false;
+  }
+  if (disconnectedEarly || startupToken === null) {
+    anyPort?.close();
+    profileT3Agent?.destroy();
+    void profileT3Dispatcher?.destroy().catch(() => {});
+    if (disconnectedEarly) {
+      exitSafelyOnDisconnect();
+      await new Promise<never>(() => {});
+    }
+    process.exit(0);
+  }
   localToken = startupToken;
 }
 
@@ -1099,6 +1133,10 @@ if (!secondaryProfile && process.platform !== "win32") {
   process.on("SIGHUP", () => { profileRoutes.syncProfileGateways().catch((error) => console.error("Could not reload Threebot profiles:", error)); });
 }
 onProfileDisconnect = stopGateway;
+if (disconnectedEarly) {
+  stopGateway();
+  await new Promise<never>(() => {});
+}
 
 await updateRoutes.boot();
 if (!secondaryProfile) monitors.telemetry.start();
