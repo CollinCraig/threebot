@@ -18,6 +18,15 @@ export const ENVIRONMENT_CHECK_FAILURE = Symbol.for("threebot.t3EnvironmentCheck
 
 export type EnvironmentCheckError = Error & { status: number };
 
+export const unavailableError = (cause?: unknown): EnvironmentCheckError => Object.assign(
+  new Error("This profile's T3 Code environment is unavailable", cause !== undefined ? { cause } : undefined),
+  { status: 503, [ENVIRONMENT_CHECK_FAILURE]: true },
+);
+export const differentEnvironmentError = (): EnvironmentCheckError => Object.assign(
+  new Error("This address now points to a different T3 Code environment"),
+  { status: 409, [ENVIRONMENT_CHECK_FAILURE]: true },
+);
+
 /** Minimal structural shape for an undici Dispatcher so t3rpc.mts stays free of external runtime imports. */
 export type T3Dispatcher = { close?: () => Promise<void> };
 

@@ -11,19 +11,15 @@ import net from "node:net";
 import type { Duplex } from "node:stream";
 import tls from "node:tls";
 import { Agent, buildConnector } from "undici";
-import { ENVIRONMENT_CHECK_FAILURE, SCOPED_VERIFIED_DISPATCHER, environmentCheckFailure, type EnvironmentCheckError, type ScopedVerifiedDispatcherFactory } from "./t3rpc.mts";
+import { SCOPED_VERIFIED_DISPATCHER, differentEnvironmentError, environmentCheckFailure, unavailableError, type EnvironmentCheckError, type ScopedVerifiedDispatcherFactory } from "./t3rpc.mts";
+
+export { differentEnvironmentError, unavailableError };
 
 const MAX_HEAD_BYTES = 16 * 1024;
 const MAX_BODY_BYTES = 64 * 1024;
 /** Total bytes allowed for the whole response on the wire (head, body, chunk framing, extensions, trailers). */
 const MAX_WIRE_BYTES = MAX_HEAD_BYTES + MAX_BODY_BYTES + 16 * 1024;
 const VERIFY_TIMEOUT_MS = 5_000;
-
-export const unavailableError = (cause?: unknown) => Object.assign(
-  new Error("This profile's T3 Code environment is unavailable", cause !== undefined ? { cause } : undefined),
-  { status: 503, [ENVIRONMENT_CHECK_FAILURE]: true },
-);
-export const differentEnvironmentError = () => Object.assign(new Error("This address now points to a different T3 Code environment"), { status: 409, [ENVIRONMENT_CHECK_FAILURE]: true });
 
 type Parsed = { end: number; status: number; headers: Map<string, string>; body: Buffer };
 

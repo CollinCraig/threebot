@@ -17,9 +17,7 @@ import {
   terminateProvisioningChildren,
   type ManagedT3Status,
 } from "./profile-t3-manager.mts";
-import { T3Client, environmentCheckFailure } from "./t3rpc.mts";
-import { Agent, type Dispatcher } from "undici";
-import { createVerifiedT3Dispatcher, differentEnvironmentError, unavailableError } from "./verified-t3-connection.mts";
+import { T3Client, differentEnvironmentError, environmentCheckFailure, unavailableError, type T3Dispatcher } from "./t3rpc.mts";
 
 /**
  * Another user profile: its own gateway process, data folder and T3 Code environment. It never gets
@@ -145,10 +143,22 @@ export function readProfiles(home: string, primaryPort: number): Profile[] {
 
 // The environment check carries no credential, so it never needs a verified connection: a profile gateway
 // verifies its own connections process-wide (gateway.mts), and the check must still tell a 409 from a 503.
-const checkDispatcher = new Agent({ pipelining: 0 });
+// Lazy-loaded so `cli.mjs` (e.g. `threebot update`) keeps zero external runtime dependencies when run standalone.
+let checkDispatcherPromise: Promise<T3Dispatcher | undefined> | undefined;
+const loadCheckDispatcher = () => (checkDispatcherPromise ??= import("undici")
+  .then(({ Agent }) => new Agent({ pipelining: 0 }))
+  .catch(() => undefined));
+
+let verifiedT3Promise: Promise<typeof import("./verified-t3-connection.mts")> | undefined;
+const loadVerifiedT3 = () => (verifiedT3Promise ??= import("./verified-t3-connection.mts"));
 
 async function readEnvironment(url: string, signal = AbortSignal.timeout(3000)) {
-  const response = await fetch(`${url}/.well-known/t3/environment`, { signal, redirect: "error", dispatcher: checkDispatcher } as RequestInit);
+  const dispatcher = await loadCheckDispatcher();
+  const response = await fetch(`${url}/.well-known/t3/environment`, {
+    signal,
+    redirect: "error",
+    ...(dispatcher ? { dispatcher } : {}),
+  } as RequestInit);
   if (!response.ok) throw new Error(`T3 Code at ${url} returned HTTP ${response.status}`);
   const descriptor = await response.json();
   if (typeof descriptor?.environmentId !== "string" || !descriptor.environmentId) throw new Error(`T3 Code at ${url} did not give an environment ID`);
@@ -186,6 +196,7 @@ export function createProfileT3Guard(url: string, expected: string) {
  * after the environment was read.
  */
 async function checkSignIn(t3Url: string, token: string, environment: string, clientLabel: string) {
+  const { createVerifiedT3Dispatcher } = await loadVerifiedT3();
   const dispatcher = createVerifiedT3Dispatcher(t3Url, environment);
   const client = new T3Client({ baseUrl: t3Url, token, clientLabel, beforeRequest: createProfileT3Guard(t3Url, environment), dispatcher });
   try { await client.connect(); }
@@ -215,7 +226,7 @@ export type ProfileConnection = {
 };
 
 /** Enabled providers that are not ready on the target T3 (a sign-in is usually missing). Best-effort: any failure reads as none. */
-async function unreadyProvidersFor(url: string, token: string, dispatcher?: Dispatcher): Promise<Array<{ id: string; name: string; status: string; message?: string | null }>> {
+async function unreadyProvidersFor(url: string, token: string, dispatcher?: T3Dispatcher): Promise<Array<{ id: string; name: string; status: string; message?: string | null }>> {
   const client = new T3Client({ baseUrl: url, token, clientLabel: "threebot profile diagnostics", timeoutMs: 2000, dispatcher });
   try {
     await client.connect();
@@ -252,7 +263,7 @@ async function inspectProfileConnection(url: string, token: string, expected?: s
   if (expected && descriptor.id !== expected) return { ...info, status: "different-environment" };
   if (!token) return { ...info, status: "token-required" };
   // The descriptor was read on another connection: each one carrying the token proves the environment first.
-  const dispatcher = expected ? createVerifiedT3Dispatcher(url, expected) : undefined;
+  const dispatcher = expected ? (await loadVerifiedT3()).createVerifiedT3Dispatcher(url, expected) : undefined;
   try {
     try {
       const response = await fetch(`${url}/api/auth/session`, {
