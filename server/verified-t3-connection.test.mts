@@ -14,7 +14,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import { startFakeT3 } from "../scripts/fixture-t3.mts";
 import { addLocalProfile, addProfile, createProfileT3Guard, editProfile, profileConnections, readProfileStartupToken, readProfiles, renewProfileToken, startProfileGateways, withProfilesLock, writeBoundToken } from "./profiles.mts";
 import { T3Client, environmentCheckFailure } from "./t3rpc.mts";
-import { createVerifiedT3Agent, createVerifiedT3Dispatcher, parseHttpResponse } from "./verified-t3-connection.mts";
+import { createVerifiedT3Agent, createVerifiedT3Dispatcher, parseHttpResponse, resolveBuiltinAgentConstructor } from "./verified-t3-connection.mts";
 
 type Seen = { path: string; credentialed: boolean };
 
@@ -1146,13 +1146,54 @@ await withProfilesLock(home, async () => {
   const afterInterrupt = (await readdir(root)).filter((name) => name.startsWith("profiles.json.lock"));
   assert.deepEqual(afterInterrupt, [], "interrupted write leaves neither profiles.json.lock nor temp files");
   // Even if SIGKILL left a stray 0-byte temp file behind, it must not block acquisition.
-  await writeFile(path.join(root, "profiles.json.lock.abandoned.tmp"), "", { mode: 0o600 });
+  const abandonedTmp = path.join(root, "profiles.json.lock.abandoned.tmp");
+  await writeFile(abandonedTmp, "", { mode: 0o600 });
   let acquiredAfterInterrupt = false;
   await withProfilesLock(root, async () => { acquiredAfterInterrupt = true; }, { waitMs: 0 });
   assert.equal(acquiredAfterInterrupt, true, "caller acquires immediately after interrupted publication");
+  await rm(abandonedTmp, { force: true });
+
+  // 6) Fallback when hard links are unsupported (ENOTSUP): still stages atomically via rename(tmp, lock),
+  // respects existing live legacy locks, and never exposes a truncated lock file on mid-write interruption.
+  const unsupportedLink = async () => { throw Object.assign(new Error("ENOTSUP"), { code: "ENOTSUP" }); };
+  await withProfilesLock(root, async () => {
+    const body = JSON.parse(await readFile(marker, "utf8")) as { kernel?: unknown };
+    assert.equal(body.kernel, true);
+    const tmpFiles = (await readdir(root)).filter((name) => name.startsWith("profiles.json.lock.") && name.endsWith(".tmp"));
+    assert.deepEqual(tmpFiles, [], "rename fallback leaves no temp file");
+  }, { waitMs: 1_000, linkMarker: unsupportedLink });
+  await writeFile(marker, liveBody);
+  await assert.rejects(
+    withProfilesLock(root, async () => {}, { waitMs: 50, linkMarker: unsupportedLink }),
+    /Another profile change is being saved/,
+  );
+  assert.equal(await readFile(marker, "utf8"), liveBody, "rename fallback preserves live legacy lock");
+  await rm(marker, { force: true });
+  await assert.rejects(
+    withProfilesLock(root, async () => {}, {
+      waitMs: 0,
+      linkMarker: unsupportedLink,
+      publishMarkerTmp: async (tmpPath) => {
+        await writeFile(tmpPath, "", { mode: 0o600 });
+        throw new Error("simulated crash in rename fallback");
+      },
+    }),
+    /simulated crash in rename fallback/,
+  );
+  assert.deepEqual(
+    (await readdir(root)).filter((name) => name === "profiles.json.lock"),
+    [],
+    "interrupted write in ENOTSUP fallback never creates profiles.json.lock",
+  );
 });
 
 test("standalone cli.mjs without node_modules runs profile status --json with full same-socket verification", async (t) => {
+  // Incompatible non-Agent dispatchers must fail closed rather than silently skipping `{ connect }`.
+  class FakeProxyAgent { dispatch() {} }
+  assert.equal(resolveBuiltinAgentConstructor(new FakeProxyAgent()), null);
+  assert.equal(resolveBuiltinAgentConstructor({ dispatch() {} }), null);
+  assert.equal(resolveBuiltinAgentConstructor(null), null);
+
   const root = await fixtureRoot(t);
   const standalone = path.join(root, "standalone");
   const serverDir = path.join(standalone, "server");
@@ -1192,30 +1233,33 @@ test("standalone cli.mjs without node_modules runs profile status --json with fu
     token: "tok-w",
   });
 
-  const runCli = (...args: string[]) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-    const child = spawn(process.execPath, [path.join(serverDir, "cli.mjs"), ...args], {
-      cwd: standalone,
-      env: {
-        PATH: process.env.PATH,
-        SYSTEMROOT: process.env.SYSTEMROOT,
-        HOME: home,
-        USERPROFILE: home,
-        THREEBOT_HOME: home,
-        PORT: String(primaryPort),
-        T3_URL: `http://127.0.0.1:${t3Personal.port}`,
-        T3_TOKEN: "tok-p",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
+  const runCli = (args: string[], { nodeArgs = [], extraEnv = {} }: { nodeArgs?: string[]; extraEnv?: Record<string, string> } = {}) =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, [...nodeArgs, path.join(serverDir, "cli.mjs"), ...args], {
+        cwd: standalone,
+        env: {
+          PATH: process.env.PATH,
+          SYSTEMROOT: process.env.SYSTEMROOT,
+          HOME: home,
+          USERPROFILE: home,
+          THREEBOT_HOME: home,
+          PORT: String(primaryPort),
+          T3_URL: `http://127.0.0.1:${t3Personal.port}`,
+          T3_TOKEN: "tok-p",
+          ...extraEnv,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+      child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+      child.once("close", (code) => resolve({ code, stdout, stderr }));
     });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += String(chunk); });
-    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
-    child.once("close", (code) => resolve({ code, stdout, stderr }));
-  });
 
   // 1) Reachable profile succeeds without server/node_modules (no `undici` package present).
-  const okRun = await runCli("profile", "status", "--json");
+  const okRun = await runCli(["profile", "status", "--json"]);
   assert.equal(okRun.code, 0, `standalone profile status failed: ${okRun.stderr || okRun.stdout}`);
   const okBody = JSON.parse(okRun.stdout);
   assert.equal(okBody.personal.status, "connected");
@@ -1239,17 +1283,50 @@ test("standalone cli.mjs without node_modules runs profile status --json with fu
     res.end(JSON.stringify({ authenticated: true }));
   });
   await new Promise<void>((resolve) => swapServer.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise<void>((resolve) => swapServer.close(() => resolve())));
+  t.after(() => new Promise<void>((resolve) => { swapServer.closeAllConnections(); swapServer.close(() => resolve()); }));
   const swapPort = (swapServer.address() as AddressInfo).port;
   const profilesFile = path.join(home, "profiles.json");
   const manifest = JSON.parse(await readFile(profilesFile, "utf8")) as Array<{ id: string; t3Url: string }>;
   manifest[0]!.t3Url = `http://127.0.0.1:${swapPort}`;
   await writeFile(profilesFile, JSON.stringify(manifest, null, 2) + "\n");
 
-  const swapRun = await runCli("profile", "status", "--json");
+  const swapRun = await runCli(["profile", "status", "--json"]);
   assert.equal(swapRun.code, 0, `standalone swap check failed: ${swapRun.stderr || swapRun.stdout}`);
   const swapBody = JSON.parse(swapRun.stdout);
   assert.equal(swapBody.work.status, "different-environment");
   assert.deepEqual(swapSeen.filter((e) => e.credentialed), [], "standalone CLI must never send credentials to a swapped environment");
   assert.deepEqual([...new Set(swapSeen.map((e) => e.path))], ["/.well-known/t3/environment"]);
+
+  // 3) Under Node's `--use-env-proxy` + `HTTP_PROXY`, standalone verification must still extract the real
+  // Agent (never constructing an `EnvHttpProxyAgent` that skips `{ connect }`), bypass the proxy, and block swaps.
+  if (process.allowedNodeEnvironmentFlags.has("--use-env-proxy")) {
+    let workProxyHits = 0;
+    const proxyAuths: string[] = [];
+    const fakeProxy = createServer((req, res) => {
+      if (String(req.url ?? "").includes(String(swapPort))) workProxyHits++;
+      if (req.headers.authorization) proxyAuths.push(String(req.headers.authorization));
+      res.writeHead(502, { "content-type": "text/plain", connection: "close" });
+      res.end("proxy refused");
+    });
+    fakeProxy.on("connect", (req, sock) => {
+      if (String(req.url ?? "").includes(String(swapPort))) workProxyHits++;
+      sock.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+    });
+    await new Promise<void>((resolve) => fakeProxy.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise<void>((resolve) => { fakeProxy.closeAllConnections(); fakeProxy.close(() => resolve()); }));
+    const proxyPort = (fakeProxy.address() as AddressInfo).port;
+    probeCount = 0;
+    swapSeen.length = 0;
+    const proxyRun = await runCli(["profile", "status", "--json"], {
+      nodeArgs: ["--use-env-proxy"],
+      extraEnv: { HTTP_PROXY: `http://127.0.0.1:${proxyPort}` },
+    });
+    assert.equal(proxyRun.code, 0, `standalone --use-env-proxy check failed: ${proxyRun.stderr || proxyRun.stdout}`);
+    const proxyBody = JSON.parse(proxyRun.stdout);
+    assert.equal(proxyBody.work.status, "different-environment");
+    assert.equal(workProxyHits, 0, "verified T3 requests must not route through HTTP_PROXY or bypass same-socket verification");
+    assert.equal(proxyAuths.some((a) => a.includes("tok-w")), false, "profile token must never be sent to HTTP_PROXY");
+    assert.deepEqual(swapSeen.filter((e) => e.credentialed), [], "no credentialed request leaked under --use-env-proxy");
+    assert.deepEqual([...new Set(swapSeen.map((e) => e.path))], ["/.well-known/t3/environment"]);
+  }
 });

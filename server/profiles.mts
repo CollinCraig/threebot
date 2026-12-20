@@ -411,10 +411,12 @@ export async function withProfilesLock<T>(
     waitMs = 0,
     createHome = true,
     publishMarkerTmp = (tmpPath, body) => writeFile(tmpPath, body, { mode: 0o600 }),
+    linkMarker = (src, dest) => link(src, dest),
   }: {
     waitMs?: number;
     createHome?: boolean;
     publishMarkerTmp?: (tmpPath: string, body: string) => Promise<void>;
+    linkMarker?: (src: string, dest: string) => Promise<void>;
   } = {},
 ): Promise<T> {
   return withFileLock(profileFile(home), async () => {
@@ -431,19 +433,24 @@ export async function withProfilesLock<T>(
     let inTx = false;
     let wroteMarker = false;
     let wroteTmp = false;
-    // Publish the marker via write(tmp) + atomic link(tmp, lock) so an abrupt exit/SIGKILL can never
-    // leave a 0-byte or half-written `profiles.json.lock` that looks like a live legacy lock.
+    // Publish the marker via write(tmp) + atomic link(tmp, lock) (falling back to atomic rename(tmp, lock)
+    // after existence check if hard links are unsupported) so an abrupt exit/SIGKILL can never leave a
+    // 0-byte or half-written `profiles.json.lock` that looks like a live legacy lock.
     const placeMarker = async () => {
       if (!wroteTmp) {
         wroteTmp = true;
         await publishMarkerTmp(tmpLock, lockBody);
       }
       try {
-        await link(tmpLock, lock);
+        await linkMarker(tmpLock, lock);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === "EXDEV" || code === "EPERM" || code === "ENOTSUP" || code === "ENOSYS") {
-          await writeFile(lock, lockBody, { flag: "wx", mode: 0o600 });
+          if (existsSync(lock)) {
+            throw Object.assign(new Error(`Lock file already exists: ${lock}`), { code: "EEXIST" });
+          }
+          await rename(tmpLock, lock);
+          wroteTmp = false;
           return;
         }
         throw error;

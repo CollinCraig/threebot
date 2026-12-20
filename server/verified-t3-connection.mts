@@ -22,12 +22,41 @@ type ConnectFn = (options: ConnectOptions, callback: ConnectCallback) => void;
 type AgentConstructor = new (options?: Record<string, unknown>) => UndiciAgent;
 
 // Load optional `undici` package when server/node_modules is present, and otherwise reuse Node's
-// built-in undici Agent (available in Node >= 22) with a pure node:net/node:tls connector so
+// built-in undici `Agent` (available in Node >= 22) with a pure node:net/node:tls connector so
 // standalone CLI invocations without node_modules keep identical same-socket verification.
 const builtinGlobalDispatcher = (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalDispatcher.2")]
   ?? (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalDispatcher.1")];
 
 let undiciRuntime: { Agent: AgentConstructor; buildConnector?: typeof UndiciBuildConnector } | null | undefined;
+
+/**
+ * Extracts Node's built-in undici `Agent` constructor from a global dispatcher.
+ * Accepts only a genuine `Agent` (or the inner `no proxy agent` of `EnvHttpProxyAgent` when
+ * Node runs with `--use-env-proxy`), returning `null` for incompatible dispatchers so callers
+ * fail closed instead of constructing a proxy/mock dispatcher that ignores `{ connect }`.
+ */
+export function resolveBuiltinAgentConstructor(dispatcher: unknown): AgentConstructor | null {
+  if (!dispatcher || typeof dispatcher !== "object") return null;
+  const candidate = dispatcher as { constructor?: unknown; dispatch?: unknown };
+  if (typeof candidate.dispatch !== "function" || typeof candidate.constructor !== "function") return null;
+  const ctorName = (candidate.constructor as { name?: unknown }).name;
+  if (ctorName === "Agent") return candidate.constructor as AgentConstructor;
+  if (ctorName === "EnvHttpProxyAgent") {
+    const sym = Object.getOwnPropertySymbols(dispatcher).find((s) => s.description === "no proxy agent");
+    if (sym) {
+      const inner = (dispatcher as Record<symbol, unknown>)[sym] as { constructor?: unknown; dispatch?: unknown } | undefined;
+      if (
+        inner
+        && typeof inner.dispatch === "function"
+        && typeof inner.constructor === "function"
+        && (inner.constructor as { name?: unknown }).name === "Agent"
+      ) {
+        return inner.constructor as AgentConstructor;
+      }
+    }
+  }
+  return null;
+}
 
 function loadUndiciRuntime(): { Agent: AgentConstructor; buildConnector?: typeof UndiciBuildConnector } {
   if (undiciRuntime !== undefined) {
@@ -44,11 +73,12 @@ function loadUndiciRuntime(): { Agent: AgentConstructor; buildConnector?: typeof
   } catch { /* Standalone checkout without node_modules: fall back to Node's built-in undici Agent. */ }
   // Touch globalThis.fetch so lazy undici initialization (Node 22) populates the global dispatcher symbol.
   if (!builtinGlobalDispatcher) void globalThis.fetch;
-  const fallback = (builtinGlobalDispatcher
+  const fallback = builtinGlobalDispatcher
     ?? (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalDispatcher.2")]
-    ?? (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalDispatcher.1")]) as { constructor?: unknown; dispatch?: unknown } | undefined;
-  if (fallback && typeof fallback.dispatch === "function" && typeof fallback.constructor === "function") {
-    undiciRuntime = { Agent: fallback.constructor as AgentConstructor };
+    ?? (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalDispatcher.1")];
+  const BuiltinAgent = resolveBuiltinAgentConstructor(fallback);
+  if (BuiltinAgent) {
+    undiciRuntime = { Agent: BuiltinAgent };
     return undiciRuntime;
   }
   undiciRuntime = null;
