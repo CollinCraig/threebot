@@ -37,6 +37,19 @@ function configsAt(dir) {
   return [path.join(dir, ".mcp.json"), path.join(dir, ".bot", "mcp.json")].filter((file) => existsSync(file));
 }
 
+const nativeRealpath = typeof realpathSync.native === "function" ? realpathSync.native : realpathSync;
+
+/**
+ * Canonicalizes an existing path for equality/containment comparison across platforms
+ * (resolving Windows 8.3 short names via `realpathSync.native` and normalizing case on win32).
+ * @param {string} target
+ * @returns {string}
+ */
+function canonicalKey(target) {
+  const real = nativeRealpath(target);
+  return process.platform === "win32" ? real.toLowerCase() : real;
+}
+
 /**
  * Returns whether `child` is strictly inside `parent` (lexical check on canonicalized paths).
  * @param {string} parent
@@ -44,7 +57,7 @@ function configsAt(dir) {
  * @returns {boolean}
  */
 function isStrictlyInside(parent, child) {
-  const rel = path.relative(parent, child);
+  const rel = path.relative(canonicalKey(parent), canonicalKey(child));
   return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
 }
 
@@ -63,27 +76,34 @@ function verifiedCheckoutsForLinkedWorktree(worktreeRoot) {
   const dotGit = path.join(worktreeRoot, ".git");
   try {
     if (!lstatSync(dotGit).isFile()) return [];
-    const realDotGit = realpathSync(dotGit);
+    const realDotGit = nativeRealpath(dotGit);
+    const realDotGitKey = canonicalKey(realDotGit);
     const raw = readFileSync(realDotGit, "utf8");
     const firstLine = raw.split(/\r?\n/, 1)[0] ?? "";
     if (!firstLine.startsWith("gitdir:")) return [];
-    const gitdir = realpathSync(path.resolve(worktreeRoot, firstLine.slice(7).trim()));
+    const gitdir = nativeRealpath(path.resolve(worktreeRoot, firstLine.slice(7).trim()));
     const commondirFile = path.join(gitdir, "commondir");
     const backpointerFile = path.join(gitdir, "gitdir");
     if (!lstatSync(commondirFile).isFile() || !lstatSync(backpointerFile).isFile()) return [];
     const commonRel = readFileSync(commondirFile, "utf8").trim();
     const backRaw = readFileSync(backpointerFile, "utf8").trim();
     if (!commonRel || !backRaw) return [];
-    const commonGitDir = realpathSync(path.resolve(gitdir, commonRel));
+    const commonGitDir = nativeRealpath(path.resolve(gitdir, commonRel));
     const worktreesMetaDir = path.join(commonGitDir, "worktrees");
     if (!isStrictlyInside(worktreesMetaDir, gitdir)) return [];
-    const backResolved = realpathSync(path.resolve(gitdir, backRaw));
-    if (backResolved !== realDotGit) return [];
+    if (canonicalKey(path.resolve(gitdir, backRaw)) !== realDotGitKey) return [];
 
     /** @type {string[]} */
     const checkouts = [];
-    if (path.basename(commonGitDir) === ".git") {
-      checkouts.push(path.dirname(commonGitDir));
+    const seenKeys = new Set();
+    const addCheckout = (dir) => {
+      const key = canonicalKey(dir);
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      checkouts.push(dir);
+    };
+    if (path.basename(commonGitDir).toLowerCase() === ".git") {
+      addCheckout(path.dirname(commonGitDir));
     }
     try {
       for (const entry of readdirSync(worktreesMetaDir, { withFileTypes: true })) {
@@ -92,18 +112,19 @@ function verifiedCheckoutsForLinkedWorktree(worktreeRoot) {
         const siblingGitdirFile = path.join(siblingMetaDir, "gitdir");
         try {
           if (!lstatSync(siblingGitdirFile).isFile()) continue;
-          const siblingDotGit = realpathSync(path.resolve(siblingMetaDir, readFileSync(siblingGitdirFile, "utf8").trim()));
-          if (siblingDotGit === realDotGit) continue;
-          if (path.basename(siblingDotGit) !== ".git") continue;
+          const siblingDotGit = nativeRealpath(path.resolve(siblingMetaDir, readFileSync(siblingGitdirFile, "utf8").trim()));
+          const siblingDotGitKey = canonicalKey(siblingDotGit);
+          if (siblingDotGitKey === realDotGitKey) continue;
+          if (path.basename(siblingDotGit).toLowerCase() !== ".git") continue;
           const siblingRoot = path.dirname(siblingDotGit);
           const actualSiblingDotGit = path.join(siblingRoot, ".git");
-          if (!lstatSync(actualSiblingDotGit).isFile() || realpathSync(actualSiblingDotGit) !== siblingDotGit) continue;
+          if (!lstatSync(actualSiblingDotGit).isFile() || canonicalKey(actualSiblingDotGit) !== siblingDotGitKey) continue;
           // Verify bidirectional link for the sibling too so a stale/repurposed directory never qualifies.
           const siblingFirstLine = readFileSync(actualSiblingDotGit, "utf8").split(/\r?\n/, 1)[0] ?? "";
           if (!siblingFirstLine.startsWith("gitdir:")) continue;
-          const siblingPointedMeta = realpathSync(path.resolve(siblingRoot, siblingFirstLine.slice(7).trim()));
-          if (siblingPointedMeta !== realpathSync(siblingMetaDir)) continue;
-          if (!checkouts.includes(siblingRoot)) checkouts.push(siblingRoot);
+          const siblingPointedMeta = path.resolve(siblingRoot, siblingFirstLine.slice(7).trim());
+          if (canonicalKey(siblingPointedMeta) !== canonicalKey(siblingMetaDir)) continue;
+          addCheckout(siblingRoot);
         } catch { /* skip stale or repurposed worktree entry */ }
       }
     } catch { /* ignore */ }
@@ -182,12 +203,12 @@ function findConfigs(start) {
     if (matched.length > 1) {
       const owner = mirroredOwnerPath(resolvedStart) ?? mirroredOwnerPath(linkedWorktreeRoot);
       if (owner) {
-        let realOwner = owner;
-        try { realOwner = realpathSync(owner); } catch { /* use resolved */ }
+        let ownerKey = process.platform === "win32" ? owner.toLowerCase() : owner;
+        try { ownerKey = canonicalKey(owner); } catch { /* use resolved */ }
         const preferred = matched.find((entry) => {
-          let realDir = entry.dir;
-          try { realDir = realpathSync(entry.dir); } catch { /* use resolved */ }
-          return entry.dir === owner || realDir === realOwner;
+          let dirKey = process.platform === "win32" ? entry.dir.toLowerCase() : entry.dir;
+          try { dirKey = canonicalKey(entry.dir); } catch { /* use resolved */ }
+          return dirKey === ownerKey;
         });
         if (preferred) return preferred.files;
       }
