@@ -59,8 +59,32 @@ async function fixtureBuild(base, revision, lazy = revision) {
 before(async () => {
   temporary = await mkdtemp(path.join(tmpdir(), "bot-pwa-worker-"));
   const outDir = path.join(temporary, "app");
-  await build({ root: web, configFile: path.join(web, "vite.config.ts"), envDir: false, envPrefix: [], logLevel: "silent", build: { outDir, emptyOutDir: true } });
-  app = produced(outDir, await tree(outDir));
+  const chunkModules = new Map<string, string[]>();
+  const normalizedWeb = web.replaceAll("\\", "/");
+  await build({
+    root: web,
+    configFile: path.join(web, "vite.config.ts"),
+    envDir: false,
+    envPrefix: [],
+    logLevel: "silent",
+    build: { outDir, emptyOutDir: true },
+    plugins: [{
+      name: "capture-chunk-modules",
+      generateBundle(_options, bundle) {
+        for (const item of Object.values(bundle)) {
+          if (item.type !== "chunk") continue;
+          const mods = Object.entries(item.modules)
+            .filter(([, info]) => info.renderedLength > 0)
+            .map(([id]) => {
+              const normalized = id.replaceAll("\\", "/");
+              return normalized.startsWith(normalizedWeb) ? normalized.slice(normalizedWeb.length) : normalized;
+            });
+          chunkModules.set(item.fileName, mods);
+        }
+      },
+    }],
+  });
+  app = { ...produced(outDir, await tree(outDir)), chunkModules };
   nested = await fixtureBuild("/nested/bot/", "nested-one");
   update = await fixtureBuild("/", "updated-two");
   later = await fixtureBuild("/", "updated-three");
@@ -266,6 +290,31 @@ test("actual app build precaches core shell on install and caches optional asset
   assert.ok(markdownExporter, "conversation Markdown exporter is a lazy chunk");
   assert.ok(app.files.get(decodeURIComponent(markdownExporter.url.slice(1))).toString().includes("text/markdown;charset=utf-8"), "Markdown download implementation lives in the lazy chunk");
   assert.equal(core.some((entry) => entry.url.endsWith(".js") && app.files.get(decodeURIComponent(entry.url.slice(1))).toString().includes("text/markdown;charset=utf-8")), false, "Markdown export adds zero bytes to core JavaScript");
+  // Extracted dependencies must also stay out of every core JS chunk, not just their lazy entry views.
+  const coreModules = new Set(js.flatMap((entry) => app.chunkModules.get(decodeURIComponent(entry.url.slice(1))) ?? []));
+  assert.ok(coreModules.has("src/main.tsx"), "module attribution captured the core entry");
+  for (const extracted of [
+    "src/components/ModelPicker.tsx",
+    "src/components/ProviderInstanceIcon.tsx",
+    "src/components/ModelPickerAccount.tsx",
+    "src/components/AddProviderButton.tsx",
+    "src/lib/modelPicker.ts",
+    "src/lib/useModelPickerData.ts",
+    "src/components/ToolCallGroup.tsx",
+    "src/lib/toolCalls.ts",
+    "src/components/SideChatPanels.tsx",
+    "src/components/HelpTip.tsx",
+    "src/lib/helpTopics.ts",
+    "src/lib/remoteSetup.ts",
+    "src/components/StarterRoutineDialog.tsx",
+    "src/lib/starterRoutines.ts",
+    "src/lib/routines.ts",
+    "src/components/ThreadFamily.tsx",
+    "src/store/routineRuns.ts",
+    "src/store/avatarDrawings.ts",
+  ]) {
+    assert.equal(coreModules.has(extracted), false, `${extracted} stays out of core JS`);
+  }
   // Both avatar validators share their error text; only the current one installs with the shell.
   const validators = app.manifest.entries.filter((entry) => entry.url.endsWith(".js") && app.files.get(decodeURIComponent(entry.url.slice(1))).includes("leaves the safe area"));
   assert.deepEqual(validators.map((entry) => Boolean(entry.optional)).sort(), [false, true], "the 0.2 avatar validator is optional");

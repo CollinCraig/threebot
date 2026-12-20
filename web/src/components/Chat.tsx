@@ -7,7 +7,7 @@ import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
 import { WatchdogNotice } from "./WatchdogNotice";
 import { DateSep, ErrorLine, EventLine, FileCard, MessageTime, RetryableCard, RoutineReportLine, SubagentCard, ToolImage, useBotsByThread } from "./ChatRows";
-import { useToolActivity, type ToolActivity } from "../lib/toolActivity";
+import { hasToolActivityItems, useToolActivity, type ToolActivity } from "../lib/toolActivity";
 import type { ToolImageResolver } from "./ToolCallGroup";
 import { assetKey, assetSource } from "../lib/assetCopies";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
@@ -32,14 +32,14 @@ import { ChatBanners } from "./ChatBanners";
 import { MessageImages } from "./ImageViewer";
 import { voiceChatSupported } from "./voiceSettings";
 import { preloadDetails } from "./LazyDetails";
-import { optionalView } from "./optionalView";
+import { optionalView, PendingCancel } from "./optionalView";
 import { requestMicrophone } from "../lib/voiceChat";
 import { shouldProbeMicrophoneForBrowserSpeech } from "../lib/browserDictation";
 import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Menu, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
-import { assetUrl, botMainThreadKey, botReferenceKey, canStartFresh, closeSideChat, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { assetUrl, botMainThreadKey, botReferenceKey, cancelSideChatOpen, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
 import { threadKey, threadTarget } from "../lib/t3";
 import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
@@ -345,19 +345,31 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   }, [senderIds, senderTitles]);
   const showToolActivity = settings?.showToolActivity === true;
   // Tool rows and their parser load on demand: most people never turn tool activity on.
+  // When enabled with tool items in the thread, hold the first populated paint until the chunk settles
+  // (or fails offline) so tool groups never flash in between already-painted messages.
   const toolActivity = useToolActivity(showToolActivity);
-  const toolCallSummary = toolActivity?.toToolCallSummary;
+  const toolActivityModule = toolActivity.module;
+  const toolCallSummary = toolActivityModule?.toToolCallSummary;
+  const activeThreadKey = threadId ?? `bot:${bot.slug}`;
+  const hasToolItems = useMemo(() => showToolActivity && hasToolActivityItems(items), [showToolActivity, items]);
+  const paintedThread = useRef<string | null>(null);
+  const waitingForToolActivity = toolActivity.pending && hasToolItems && paintedThread.current !== activeThreadKey;
+  const transcriptLoaded = data?.loaded === true && !waitingForToolActivity;
   const calendar = useLocalCalendar();
   // Entries that did not change keep their objects, so memoized rows skip while the last message streams.
   // A new time zone, locale or day changes rows' labels without changing an entry, so it starts afresh.
   const previousEntries = useRef<{ calendar: string; entries: Entry[] }>({ calendar, entries: [] });
   const entries = useMemo(() => {
+    if (waitingForToolActivity) return [];
     const built = buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle, ...(threadId ? threadTarget(threadId) : {}), toolCallSummary });
     const previous = previousEntries.current;
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
     return next;
-  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, toolCallSummary]);
+  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, toolCallSummary, waitingForToolActivity]);
+  useEffect(() => {
+    if (transcriptLoaded && entries.length > 0) paintedThread.current = activeThreadKey;
+  }, [transcriptLoaded, entries.length, activeThreadKey]);
   const transcriptPlanIds = useMemo(
     () => new Set(entries.flatMap((entry) => (entry.kind === "plan" ? [String(entry.item.planId || entry.item.id)] : []))),
     [entries],
@@ -386,7 +398,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const hasQueuedOutbox = Boolean(threadId) && outboxEntries.some((item) => item.threadId === threadId);
 
   const dismissKeyboard = useMemo(() => transcriptDismissBehavior(), [bot.slug, threadId]);
-  const { scroller, showJump, onScrollCapture, onUserScrollIntent, scrollToLatest, scrollToEntry, visibleEntries, hiddenCount, loadEarlier, revealEntry } = useChatScroll({ threadKey: threadId ?? `bot:${bot.slug}`, loaded: data?.loaded === true, stale: data?.stale === true, entries });
+  const { scroller, showJump, onScrollCapture, onUserScrollIntent, scrollToLatest, scrollToEntry, visibleEntries, hiddenCount, loadEarlier, revealEntry } = useChatScroll({ threadKey: activeThreadKey, loaded: transcriptLoaded, stale: data?.stale === true, entries });
   // Revert to before one of your messages, T3 Code style: only on a live, idle, local conversation.
   const remote = !!threadId && !!threadTarget(threadId).environmentId;
   const checkpoints = useRuntimeCheckpoints(threadId && !remote ? threadId : null);
@@ -472,7 +484,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     await sendMessage(bot.slug, aboutFilePrompt(fileName, path, text), [], threadId);
   }, [bot.slug, threadId]);
 
-  const greeting = data?.loaded && !entries.some((e) => e.kind === "user" || e.kind === "bot");
+  const greeting = transcriptLoaded && !entries.some((e) => e.kind === "user" || e.kind === "bot");
   // The Bot's own conversation, live and idle: where the starter prompts and the first-reply hint may show.
   const nudgeable = !!threadId && !embedded && !isChild && !archived && !offline && !working && data?.loaded === true && data.stale !== true && !shell?.pendingRuntimeRequest;
   const turnsSoFar = useCompletedTurns();
@@ -533,7 +545,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const requestFocus = useApp((s) => s.requestFocus?.thread === threadId ? s.requestFocus.request : null);
   const pendingRequest = shell?.pendingRuntimeRequest?.id;
   useEffect(() => {
-    if (!requestFocus || !data?.loaded) return;
+    if (!requestFocus || !transcriptLoaded) return;
     const card = requestEntryId(entries, requestFocus);
     // A saved copy, or one kept from an earlier visit, may predate the request: while the thread
     // still says it is waiting on it, the card is on its way.
@@ -541,7 +553,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     useApp.setState({ requestFocus: null });
     if (card) setJumpTarget({ id: card, reached: t("chat.quote.requestReached") });
     else scrollToLatest("auto");
-  }, [requestFocus, data?.loaded, data?.stale, entries, pendingRequest, t]);
+  }, [requestFocus, transcriptLoaded, data?.stale, entries, pendingRequest, t]);
   const citeTo = useRef<((quote: string) => void) | null>(null);
   const cite = useCallback((quote: string) => citeTo.current?.(quote), []);
   const voiceObservation = useMemo(() => {
@@ -608,7 +620,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
         <WorkspaceFileContext value={workspace}>
         <MessageReviews key={threadId} threadId={threadId ?? null} readOnly={archived || data?.stale === true}>
         <div className={clsx("chat-messages mx-auto flex w-full max-w-[960px] flex-col px-4 pb-4", embedded ? "pt-3" : "pt-16")}>
-          <ChatBanners bot={bot} threadId={threadId} data={data} isChild={isChild} offline={offline} />
+          <ChatBanners bot={bot} threadId={threadId} data={data} isChild={isChild} offline={offline} loading={waitingForToolActivity} />
           {threadId && !embedded && !archived && !offline && <ChatThreadMetaBar threadId={threadId} initialTags={shell?.tags} />}
           {greeting && !embedded && (
             <BotBubble text={settings?.userName ? t("chat.greetingNamed", { name: settings.userName }) : t("chat.greeting")} />
@@ -618,7 +630,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           {openDay?.kind === "date" && <DateSep at={openDay.at} />}
           {visibleEntries.map((e, i) => (
             <div key={e.id} className="chat-entry" data-chat-entry={e.id} tabIndex={-1}>
-              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} toolActivity={toolActivity} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
+              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} toolActivity={toolActivityModule} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
               {(e.kind === "bot" || e.kind === "user") && <ReviewCards itemId={e.id} />}
             </div>
           ))}
@@ -716,7 +728,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       {openFile && <FileViewer bot={bot} threadId={threadId} path={openFile.path} itemId={openFile.itemId} onOpenFile={openWorkspaceFile} onClose={() => setOpenFile(null)} onAsk={archived ? undefined : askAboutFile} />}
       </div>
       {exchangeBot && !embedded && <BotExchange bot={bot} other={exchangeBot} loading={<section className="bot-exchange absolute inset-0 z-30 bg-chat" aria-busy="true" aria-label={`Bot exchange between ${bot.name} and ${exchangeBot.name}`} />} onFail={() => { toast(t("chat.needsConnection")); openExchange(null); }} />}
-      {!embedded && threadId && sideChat?.parentThreadId === threadId && <SideChatSheet bot={bot} parentThreadId={threadId} threadId={sideChat.threadId} onFail={() => { closeSideChat(); toast(t("chat.needsConnection")); }}><Chat key={sideChat.threadId} bot={bot} threadId={sideChat.threadId} embedded /></SideChatSheet>}
+      {!embedded && threadId && sideChat?.parentThreadId === threadId && <SideChatSheet bot={bot} parentThreadId={threadId} threadId={sideChat.threadId} loading={<PendingCancel onCancel={() => cancelSideChatOpen(sideChat.threadId)} />} onFail={() => { cancelSideChatOpen(sideChat.threadId); toast(t("chat.needsConnection")); }}><Chat key={sideChat.threadId} bot={bot} threadId={sideChat.threadId} embedded /></SideChatSheet>}
     </section>
   );
 }

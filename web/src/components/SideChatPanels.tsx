@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { MessageCircle, Plus, Trash2, X } from "lucide-react";
 import { IconButton } from "./ui";
 import { HelpTip } from "./HelpTip";
-import { bringBackSideChat, closeSideChat, deleteSideChat, openSideChat, startSideChat, toast, useApp } from "../store";
+import { bringBackSideChat, closeSideChat, deleteSideChat, markThreadRead, openSideChat, startSideChat, toast, useApp } from "../store";
 import { bringBackRun, sideChatState, sideChatsOf, threadBusy } from "../lib/sideChats";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT } from "../i18n";
@@ -101,7 +101,7 @@ function SideChatRows({ chats, current, onOpen }: { chats: ThreadShell[]; curren
  * Every side chat of a conversation and a button for a new one, in a small non-modal popover
  * anchored to the control that opened it. Escape or a click elsewhere closes it.
  */
-export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose }: { bot: Bot; parentThreadId: string; anchor: HTMLElement | null; id?: string; onClose: () => void }) {
+export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose, onReady }: { bot: Bot; parentThreadId: string; anchor: HTMLElement | null; id?: string; onClose: () => void; onReady?: () => void }) {
   const t = useT();
   const chats = useSideChats(parentThreadId);
   const open = useApp((s) => s.sideChat);
@@ -111,6 +111,10 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose }: {
   const [placement, setPlacement] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const close = useRef(onClose);
   close.current = onClose;
+
+  useLayoutEffect(() => {
+    onReady?.();
+  }, [onReady]);
 
   // Below the anchor, right-aligned with it; above it when there is no room below (the pill over the composer).
   useLayoutEffect(() => {
@@ -211,6 +215,10 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   // A just-started side chat may reach this device a moment after the sheet opens: keep it in the strip.
   const tabs = shell && !chats.some((chat) => chat.id === threadId) ? [shell, ...chats] : chats;
 
+  // Acknowledge the side chat only once the sheet actually mounts, never when its chunk fails to load.
+  useEffect(() => {
+    if (shell) void markThreadRead(threadId).catch(() => {});
+  }, [threadId, Boolean(shell)]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") closeSideChat(); };
     window.addEventListener("keydown", escape);

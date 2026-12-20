@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowRight, Check, X } from "lucide-react";
 import {
@@ -10,7 +10,7 @@ import {
 } from "../lib/quickstart";
 import { openDialog, toast, useApp } from "../store";
 import { useT } from "../i18n";
-import { optionalView } from "./optionalView";
+import { optionalView, PendingCancel } from "./optionalView";
 
 // The routine picker opens from the checklist's last step: it (and saving a routine) loads then.
 const StarterRoutineDialog = optionalView(() => import("./StarterRoutineDialog").then((module) => module.StarterRoutineDialog));
@@ -30,6 +30,7 @@ export function QuickstartCard({ large = false, suppressed = false, dismissed = 
   const providers = useApp((s) => s.providers);
   const providersLoaded = useApp((s) => s.providersLoaded);
   const [routineOpen, setRoutineOpen] = useState(false);
+  const actionButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const visible = !suppressed && quickstartVisible({ bots, tasks, tasksLoaded, dismissed });
   if (!visible && !routineOpen) return null;
@@ -72,13 +73,19 @@ export function QuickstartCard({ large = false, suppressed = false, dismissed = 
               </li>
             ))}
           </ol>
-          <button type="button" onClick={() => act(next)}
+          <button ref={actionButton} type="button" onClick={() => act(next)}
             className="mt-2 inline-flex h-7 items-center gap-1 rounded-full bg-pill px-3 text-[12px] font-medium text-pill-fg transition-opacity hover:opacity-90">
             {actionLabel}<ArrowRight size={12} aria-hidden="true" />
           </button>
         </section>
       )}
-      {routineOpen && <StarterRoutineDialog onClose={() => setRoutineOpen(false)} onFail={() => { toast(t("chat.needsConnection")); setRoutineOpen(false); }} />}
+      {routineOpen && (
+        <StarterRoutineDialog
+          onClose={() => setRoutineOpen(false)}
+          loading={<PendingCancel outside ignore={actionButton} onCancel={() => setRoutineOpen(false)} />}
+          onFail={() => { toast(t("chat.needsConnection")); setRoutineOpen(false); }}
+        />
+      )}
     </>
   );
 }

@@ -13,7 +13,7 @@ const ModelFailoverNotice = lazy(() => import("./ModelFailoverNotice").then((mod
 // The picker (its panel, provider logos and account UI) only shows in a failover's model step, so it loads then.
 const ModelPicker = optionalView(() => import("./ModelPicker").then((module) => module.ModelPicker));
 
-export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bot; threadId: string | null; data: ThreadData | undefined; isChild: boolean; offline: boolean }) {
+export function ChatBanners({ bot, threadId, data, isChild, offline, loading = false }: { bot: Bot; threadId: string | null; data: ThreadData | undefined; isChild: boolean; offline: boolean; loading?: boolean }) {
   const t = useT();
   const machines = useApp((s) => s.machines);
   const mainKey = botMainThreadKey(bot);
@@ -23,6 +23,7 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
   const [failoverBusy, setFailoverBusy] = useState(false);
   const [modelChoice, setModelChoice] = useState<{ environmentId: string; label: string; chosen: ModelSelection | null; error: string | null } | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
+  const [pickerAttempt, setPickerAttempt] = useState(0);
   const [peerNode, setPeerNode] = useState<KnownNode | null>(null);
   useEffect(() => {
     if (!offline) { setPeerNode(null); return; }
@@ -66,6 +67,7 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
           setModelError(modelErrorText(e));
         } else {
           setModelError(null);
+          setPickerAttempt((attempt) => attempt + 1);
           setModelChoice({
             environmentId,
             label,
@@ -102,13 +104,25 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
             <p className="text-[12.5px] text-muted">{t("chat.failover.chooseModelOnTarget", { machine: modelChoice.label, bot: bot.name })}</p>
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <ModelPicker
+                key={`${modelChoice.environmentId}:${pickerAttempt}`}
                 environmentId={modelChoice.environmentId}
                 value={modelChoice.chosen}
                 onChange={(selection) => setModelChoice((previous) => previous ? { ...previous, chosen: selection, error: null } : previous)}
                 title={t("modelPicker.title")}
                 triggerClassName="min-h-11 min-w-0 max-w-full rounded-2xl bg-card px-3 py-1.5 hover:bg-[var(--bg-hover)]"
                 loading={<span className="inline-flex min-h-11 items-center px-3 text-muted" role="status" aria-label={t("common.loading")}><Spinner size={14} /></span>}
-                failed={<span role="alert" className="text-[12.5px] text-danger">{t("chat.needsConnection")}</span>}
+                failed={
+                  <span role="alert" className="inline-flex flex-wrap items-center gap-2 text-[12.5px] text-danger">
+                    <span>{t("chat.needsConnection")}</span>
+                    <button
+                      type="button"
+                      onClick={() => setPickerAttempt((attempt) => attempt + 1)}
+                      className="min-h-9 rounded-full bg-elevated px-3 text-[12.5px] font-medium text-fg hover:bg-hover"
+                    >
+                      {t("common.retry")}
+                    </button>
+                  </span>
+                }
               />
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={failoverBusy || !modelChoice.chosen} onClick={() => void runFailover(modelChoice.chosen ?? undefined)} className="min-h-11 rounded-full bg-pill px-3.5 text-[12.5px] font-medium text-pill-fg disabled:opacity-50">
@@ -124,7 +138,7 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
         )}
       </div>
     )}
-    {!data?.loaded && threadId && (data?.copyChecked && offline ? (
+    {(!data?.loaded || loading) && threadId && (!loading && data?.copyChecked && offline ? (
       // Nothing kept for this conversation, and no network to ask: say it instead of spinning.
       // Online, an empty spinner is honest: the snapshot is on its way.
       <div className="mx-auto flex w-full max-w-[320px] flex-col items-center py-16 text-center" role="status">

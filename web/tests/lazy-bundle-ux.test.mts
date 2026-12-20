@@ -1,0 +1,466 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { after, afterEach, beforeEach, mock, test } from "node:test";
+import { MessageChannel } from "node:worker_threads";
+import { Window } from "happy-dom";
+import { buildOnce, domWindow, entryChunk, isModule } from "./support.mts";
+
+const channels: MessageChannel[] = [];
+globalThis.MessageChannel = class extends MessageChannel {
+  constructor() {
+    super();
+    channels.push(this);
+  }
+};
+const window = domWindow(new Window({ url: "https://lazy-ux.test" }));
+for (const key of [
+  "window",
+  "document",
+  "navigator",
+  "HTMLElement",
+  "Element",
+  "Node",
+  "Event",
+  "MouseEvent",
+  "PointerEvent",
+  "KeyboardEvent",
+  "localStorage",
+  "location",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+  "IntersectionObserver",
+]) {
+  Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
+}
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+globalThis.getComputedStyle = (element) => window.getComputedStyle(element);
+globalThis.ResizeObserver = class {
+  observe() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver;
+
+type Gate = { next: () => Promise<void> };
+const gates: Record<string, Gate | undefined> = {};
+(globalThis as any).__lazyGates = gates;
+
+const src = fileURLToPath(new URL("../src/", import.meta.url));
+const bundle = await buildOnce({
+  configFile: false,
+  logLevel: "silent",
+  define: { "process.env.NODE_ENV": '"development"' },
+  plugins: [
+    {
+      name: "lazy-bundle-ux-tests",
+      enforce: "pre",
+      resolveId: (id) => (id.endsWith("virtual:lazy-bundle-ux") ? "\0lazy-bundle-ux" : undefined),
+      transform: (code, id) => {
+        if (isModule(id, src + "lib/toolActivity.ts")) {
+          return code.replace(
+            'pending = import("../components/ToolCallGroup")',
+            'pending = ((globalThis.__lazyGates.toolActivity ? globalThis.__lazyGates.toolActivity.next() : Promise.resolve()).then(() => import("../components/ToolCallGroup")))',
+          ) + "\nexport function __resetToolActivity() { loaded = null; pending = null; }\n";
+        }
+        if (isModule(id, src + "components/SideChat.tsx")) {
+          return code.replace(
+            'import("./SideChatPanels")',
+            '((globalThis.__lazyGates.sideChatPanels ? globalThis.__lazyGates.sideChatPanels.next() : Promise.resolve()).then(() => import("./SideChatPanels")))',
+          );
+        }
+        if (isModule(id, src + "components/Chat.tsx")) {
+          return code.replace(
+            'import("./SideChatPanels")',
+            '((globalThis.__lazyGates.sideChatSheet ? globalThis.__lazyGates.sideChatSheet.next() : Promise.resolve()).then(() => import("./SideChatPanels")))',
+          );
+        }
+        if (isModule(id, src + "components/QuickstartCard.tsx")) {
+          return code.replace(
+            'import("./StarterRoutineDialog")',
+            '((globalThis.__lazyGates.starterRoutine ? globalThis.__lazyGates.starterRoutine.next() : Promise.resolve()).then(() => import("./StarterRoutineDialog")))',
+          );
+        }
+        if (isModule(id, src + "components/ChatBanners.tsx")) {
+          return code.replace(
+            'import("./ModelPicker")',
+            '((globalThis.__lazyGates.modelPicker ? globalThis.__lazyGates.modelPicker.next() : Promise.resolve()).then(() => import("./ModelPicker")))',
+          );
+        }
+      },
+      load: (id) =>
+        id === "\0lazy-bundle-ux"
+          ? `
+            export { createElement, act } from "react";
+            export { createRoot } from "react-dom/client";
+            export { Chat } from ${JSON.stringify(src + "components/Chat.tsx")};
+            export { ChatBanners } from ${JSON.stringify(src + "components/ChatBanners.tsx")};
+            export { SideChatsButton, SideChatPill } from ${JSON.stringify(src + "components/SideChat.tsx")};
+            export { QuickstartCard } from ${JSON.stringify(src + "components/QuickstartCard.tsx")};
+            export { useToolActivity, __resetToolActivity } from ${JSON.stringify(src + "lib/toolActivity.ts")};
+            export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
+            export { api } from ${JSON.stringify(src + "lib/api.ts")};
+            export { t3 } from ${JSON.stringify(src + "lib/t3.ts")};
+            export { useApp, openSideChat, cancelSideChatOpen } from ${JSON.stringify(src + "store.ts")};`
+          : undefined,
+    },
+  ],
+  ssr: { noExternal: true },
+  build: { ssr: "virtual:lazy-bundle-ux", write: false, rollupOptions: { output: { codeSplitting: false } } },
+});
+
+const dir = await mkdtemp(join(tmpdir(), "lazy-bundle-ux-"));
+const file = join(dir, "entry.mjs");
+await writeFile(file, entryChunk(bundle).code);
+const {
+  createElement: h,
+  act,
+  createRoot,
+  Chat,
+  ChatBanners,
+  SideChatsButton,
+  SideChatPill,
+  QuickstartCard,
+  useToolActivity,
+  __resetToolActivity,
+  I18nProvider,
+  api,
+  t3,
+  useApp,
+  openSideChat,
+  cancelSideChatOpen,
+} = await import(pathToFileURL(file).href);
+
+after(async () => {
+  for (const c of channels) { c.port1.close(); c.port2.close(); }
+  await window.happyDOM.close();
+  await rm(dir, { recursive: true, force: true });
+});
+
+const at = "2026-12-01T10:00:00.000Z";
+const later = "2026-12-01T11:00:00.000Z";
+const bot = { slug: "roka", name: "Roka", projectId: "project", mainThreadId: "main", workspaceRoot: "/repo", shape: "blob", color: "blue", createdAt: new Date().toISOString() };
+const shell = (id: string, extra: Record<string, unknown> = {}) => ({
+  id, projectId: "project", title: id, status: "idle", activeRunId: null, latestRunId: null,
+  pendingRuntimeRequest: null, archivedAt: null, lastVisitedAt: null, latestRunCompletedAt: null,
+  lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id }, createdAt: at, updatedAt: at, ...extra,
+});
+const side = (id: string, extra: Record<string, unknown> = {}) =>
+  shell(id, { lineage: { parentThreadId: "main", relationshipToParent: "fork", rootThreadId: "main", sideChat: true }, ...extra });
+
+let roots: { unmount: () => void }[] = [];
+const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve)); });
+async function render(node: unknown) {
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  roots.push(root);
+  await act(async () => { root.render(h(I18nProvider, { initialLocale: "en", persist: false }, node)); });
+  return container;
+}
+
+beforeEach(() => {
+  for (const key of Object.keys(gates)) delete gates[key];
+  __resetToolActivity();
+  window.localStorage.clear();
+  mock.method(t3, "dispatch", async () => ({ sequence: 1 }));
+  mock.method(t3, "call", async () => ({}));
+  mock.method(t3, "stream", () => ({ cancel: () => {}, done: new Promise(() => {}) }));
+  useApp.setState({
+    runtimeFeatures: { sideChats: true },
+    selected: "roka",
+    selectedThreadId: null,
+    page: null,
+    selectedRoom: null,
+    exchangeBotSlug: null,
+    detailsOpen: false,
+    deletingSideChats: {},
+    pendingSideChatForks: {},
+    settings: { showToolActivity: false },
+    tasks: [],
+    tasksLoaded: true,
+    providers: [{ instanceId: "codex", driver: "codex", displayName: "Codex", ready: true, models: [] }],
+    providersLoaded: true,
+    needsT3Setup: false,
+    machines: [],
+    projects: {},
+    threads: { main: shell("main") },
+    threadData: {},
+    bots: { roka: bot },
+    historicalBots: {},
+    sideChat: null,
+  });
+});
+
+afterEach(async () => {
+  for (const root of roots) await act(async () => { root.unmount(); });
+  roots = [];
+  document.body.innerHTML = "";
+  mock.restoreAll();
+});
+
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+test("failed side-chat sheet load preserves unread reply and pill without recording thread.visit", async () => {
+  const commands: { type: string; threadId?: string }[] = [];
+  mock.method(t3, "dispatch", async (command: { type: string; threadId?: string }) => {
+    commands.push(command);
+    return { sequence: 1 };
+  });
+  gates.sideChatSheet = { next: () => Promise.reject(new Error("offline chunk")) };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-1": side("side-1", { title: "Quick check", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill");
+  assert.ok(pill, "unread side-chat reply pill is visible");
+
+  await act(async () => { pill.click(); });
+  await settle();
+
+  assert.equal(useApp.getState().sideChat, null, "failed load clears sideChat state");
+  assert.equal(commands.some((c) => c.type === "thread.visit" && c.threadId === "side-1"), false, "no thread.visit sent on failed open");
+  assert.equal(commands.some((c) => c.type === "thread.delete" && c.threadId === "side-1"), false, "no cleanup delete sent on failed open");
+  assert.ok(container.querySelector(".side-chat-pill"), "unread reply pill stays visible after failed load");
+
+  // Direct unit check on cancelSideChatOpen as well.
+  openSideChat("main", "side-1");
+  cancelSideChatOpen("side-1");
+  assert.equal(useApp.getState().sideChat, null);
+  assert.equal(commands.some((c) => c.type === "thread.visit" && c.threadId === "side-1"), false);
+
+  // Once the chunk succeeds and SideChatSheet mounts, thread.visit IS recorded.
+  delete gates.sideChatSheet;
+  await act(async () => { container.querySelector<HTMLButtonElement>(".side-chat-pill")!.click(); });
+  await settle();
+  assert.equal(commands.some((c) => c.type === "thread.visit" && c.threadId === "side-1"), true, "thread.visit is sent once SideChatSheet mounts");
+});
+
+test("side-chat popover hides aria-expanded/aria-controls while loading and cancels on Escape or outside click", async () => {
+  const firstLoad = deferred();
+  gates.sideChatPanels = { next: () => firstLoad.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      a: side("a", { latestRunCompletedAt: later }),
+      b: side("b", { latestRunCompletedAt: later }),
+    },
+  });
+
+  const container = await render(
+    h("div", {},
+      h(SideChatsButton, { bot, threadId: "main" }),
+      h(SideChatPill, { bot, parentThreadId: "main" }),
+      h("button", { id: "other", type: "button" }, "Other"),
+    ),
+  );
+  const trigger = container.querySelector<HTMLButtonElement>(".side-chats-trigger")!;
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  const other = container.querySelector<HTMLButtonElement>("#other")!;
+
+  // Open header trigger while chunk is pending: aria-expanded must remain false and aria-controls unset.
+  await act(async () => { trigger.click(); });
+  assert.equal(trigger.getAttribute("aria-expanded"), "false");
+  assert.equal(trigger.getAttribute("aria-controls"), null);
+  assert.equal(trigger.getAttribute("aria-busy"), "true");
+
+  // Dismiss via Escape while loading.
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert.equal(trigger.getAttribute("aria-busy"), null);
+
+  // Open pill popover while chunk is still pending, then click outside onto #other.
+  await act(async () => { pill.click(); });
+  assert.equal(pill.getAttribute("aria-expanded"), "false");
+  assert.equal(pill.getAttribute("aria-controls"), null);
+  other.focus();
+  await act(async () => {
+    other.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  });
+
+  // Resolve the chunk: neither cancelled popover may mount or steal focus from #other.
+  firstLoad.resolve();
+  await settle();
+  assert.equal(document.querySelector(".side-chats-popover"), null, "cancelled popovers stay closed once chunk resolves");
+  assert.equal(document.activeElement, other, "late chunk never steals focus");
+});
+
+test("QuickstartCard cancels StarterRoutineDialog while loading on Escape before modal takes focus", async () => {
+  const load = deferred();
+  gates.starterRoutine = { next: () => load.promise };
+  const container = await render(
+    h("div", {},
+      h(QuickstartCard, { dismissed: false }),
+      h("button", { id: "elsewhere", type: "button" }, "Elsewhere"),
+    ),
+  );
+  const addBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Add a routine"))!;
+  assert.ok(addBtn);
+  const elsewhere = container.querySelector<HTMLButtonElement>("#elsewhere")!;
+
+  await act(async () => { addBtn.click(); });
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  elsewhere.focus();
+  load.resolve();
+  await settle();
+
+  assert.equal(document.querySelector('[role="dialog"]'), null, "cancelled starter routine modal does not mount after chunk resolves");
+  assert.equal(document.activeElement, elsewhere);
+});
+
+test("ChatBanners failover picker offers inline Retry that recovers without resubmitting failover", async () => {
+  let failoverCalls = 0;
+  mock.method(api, "failoverBot", async () => {
+    failoverCalls++;
+    throw Object.assign(new Error("Choose a model"), {
+      code: "MODEL_SELECTION_REQUIRED",
+      targetEnvironmentId: "remote-1",
+      targetLabel: "Studio",
+    });
+  });
+  let pickerLoads = 0;
+  gates.modelPicker = {
+    next: () => {
+      pickerLoads++;
+      return pickerLoads === 1 ? Promise.reject(new Error("offline chunk")) : Promise.resolve();
+    },
+  };
+  useApp.setState({
+    machines: [
+      { environmentId: "local", label: "Mac", local: true, status: "offline", route: "local" },
+      { environmentId: "remote-1", label: "Studio", local: false, status: "online", route: "direct" },
+    ],
+  });
+
+  const container = await render(h(ChatBanners, { bot, threadId: "main", data: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} }, isChild: false, offline: false }));
+  const continueBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Continue on Studio"))!;
+  await act(async () => { continueBtn.click(); });
+  await settle();
+
+  assert.equal(failoverCalls, 1);
+  const retryBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Retry")!;
+  assert.ok(retryBtn, "inline Retry button shown on picker chunk failure");
+
+  await act(async () => { retryBtn.click(); });
+  await settle();
+
+  assert.equal(failoverCalls, 1, "Retry remounts picker without resubmitting failover");
+  assert.equal(pickerLoads, 2, "picker chunk was retried");
+  assert.ok(container.querySelector(".model-trigger"), "ModelPicker rendered after inline retry");
+});
+
+test("saved tool activity falls back to messages when offline and loads tool rows on reconnect", async () => {
+  const firstAttempt = deferred();
+  const secondAttempt = deferred();
+  let calls = 0;
+  gates.toolActivity = {
+    next: () => {
+      calls++;
+      return calls === 1 ? firstAttempt.promise : secondAttempt.promise;
+    },
+  };
+
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threadData: {
+      main: {
+        loaded: true,
+        items: {
+          "m-1": { id: "m-1", type: "assistant_message", ordinal: 1, text: "Checking file", startedAt: at, updatedAt: at, status: "completed" },
+          "t-1": { id: "t-1", type: "dynamic_tool", ordinal: 2, toolName: "read_file", status: "completed", input: { path: "/repo/a.ts" }, startedAt: at, updatedAt: at },
+          "m-2": { id: "m-2", type: "assistant_message", ordinal: 3, text: "All done", startedAt: at, updatedAt: at, status: "completed" },
+        },
+        runs: {},
+        requests: {},
+        subagents: {},
+      },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  assert.equal(container.querySelectorAll(".chat-entry").length, 0, "initial populated paint waits for tool activity chunk");
+
+  // Attempt 1 rejects while offline (no online event yet): fallback paints date + 2 messages cleanly.
+  firstAttempt.reject(new Error("offline"));
+  await settle();
+  assert.equal(container.querySelectorAll(".chat-entry").length, 3, "fallback paints date + messages when chunk fails offline");
+  assert.equal(container.textContent?.includes("Read 1 file"), false, "tool rows stay absent until chunk loads");
+
+  // Reconnect fires later: retry starts, resolves, and tool rows appear.
+  await act(async () => { window.dispatchEvent(new window.Event("online")); });
+  await settle();
+  assert.equal(calls, 2, "online event after rejection retries tool activity chunk");
+  // Notice: while retry runs, already-painted messages stay visible (not blanked out by spinner).
+  assert.equal(container.querySelectorAll(".chat-entry").length, 3, "already-painted messages stay visible during retry");
+
+  secondAttempt.resolve();
+  await settle();
+  assert.equal(container.querySelectorAll(".chat-entry").length, 4, "tool-call group appears once retry resolves");
+  assert.ok(container.textContent?.includes("Read 1 file"));
+});
+
+test("saved tool activity holds first populated paint until chunk settles and retries when online fires mid-flight", async () => {
+  // 1) online firing during an in-flight failure triggers an immediate retry and succeeds on attempt 2.
+  const firstAttempt = deferred();
+  const secondAttempt = deferred();
+  let calls = 0;
+  gates.toolActivity = {
+    next: () => {
+      calls++;
+      return calls === 1 ? firstAttempt.promise : secondAttempt.promise;
+    },
+  };
+
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threadData: {
+      main: {
+        loaded: true,
+        items: {
+          "m-1": { id: "m-1", type: "assistant_message", ordinal: 1, text: "Checking file", startedAt: at, updatedAt: at, status: "completed" },
+          "t-1": { id: "t-1", type: "dynamic_tool", ordinal: 2, toolName: "read_file", status: "completed", input: { path: "/repo/a.ts" }, startedAt: at, updatedAt: at },
+          "m-2": { id: "m-2", type: "assistant_message", ordinal: 3, text: "All done", startedAt: at, updatedAt: at, status: "completed" },
+        },
+        runs: {},
+        requests: {},
+        subagents: {},
+      },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+
+  // While toolActivity is pending on initial load, messages must NOT paint before tool groups (no flash).
+  assert.equal(container.querySelectorAll(".chat-entry").length, 0, "initial populated paint waits for tool activity chunk");
+
+  // Reconnect event fires WHILE attempt 1 is still in flight, then attempt 1 rejects!
+  await act(async () => { window.dispatchEvent(new window.Event("online")); });
+  firstAttempt.reject(new Error("stale offline fetch"));
+  await settle();
+
+  assert.equal(calls, 2, "reconnect during in-flight load immediately retries once attempt 1 rejects");
+  assert.equal(container.querySelectorAll(".chat-entry").length, 0, "still holding first paint while immediate retry is in flight");
+
+  // Attempt 2 resolves: messages AND tool group paint together in one shot!
+  secondAttempt.resolve();
+  await settle();
+
+  const entries = container.querySelectorAll(".chat-entry");
+  assert.equal(entries.length, 4, "date, messages, and tool-call group paint together with zero flash");
+  assert.ok(container.textContent?.includes("Read 1 file"), "tool-call group is present on first populated paint");
+  assert.ok(useToolActivity, "hook exported");
+});

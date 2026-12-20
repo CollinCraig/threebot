@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, type ComponentType, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useRef, type ComponentType, type ReactNode, type RefObject } from "react";
 
 type Extra = {
   /** Shown while the chunk loads. */
@@ -28,4 +28,35 @@ export function optionalView<P extends object>(load: () => Promise<ComponentType
     const View = current;
     return <Contained failed={failed} onFail={onFail}><Suspense fallback={loading}><View {...(props as P)} /></Suspense></Contained>;
   };
+}
+
+/**
+ * Used as an `optionalView` `loading` fallback so Escape (and optionally an outside click) cancels
+ * an in-flight lazy chunk before its dialog or sheet can mount and steal focus.
+ */
+export function PendingCancel({ onCancel, outside = false, ignore }: { onCancel: () => void; outside?: boolean; ignore?: RefObject<HTMLElement | null> }) {
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      cancel.current();
+      ignore?.current?.focus({ preventScroll: true });
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!outside) return;
+      const target = event.target;
+      if (target instanceof Node && ignore?.current?.contains(target)) return;
+      cancel.current();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    if (outside) window.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      if (outside) window.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [outside, ignore]);
+  return null;
 }

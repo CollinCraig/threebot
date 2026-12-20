@@ -891,8 +891,8 @@ export function openSideChat(parentThreadId: string, threadId: string) {
   }
   sheetSideChatsParent = parentThreadId;
   sheetSideChats.add(threadId);
+  // The read receipt waits for SideChatSheet to mount so a failed chunk load never clears an unread reply.
   set({ sideChat: { parentThreadId, threadId }, ...closeMobileDetails() });
-  void markThreadRead(threadId).catch(() => {});
 }
 
 export function closeSideChat() {
@@ -905,6 +905,16 @@ export function closeSideChat() {
   set({ sideChat: null });
   if (get().threads[open.threadId]) void markThreadRead(open.threadId).catch(() => {});
   cleanupUnusedSideChats(candidates);
+}
+
+/** Clears a side-chat open before its sheet could mount (failed chunk load or Escape while loading). */
+export function cancelSideChatOpen(threadId: string) {
+  const open = get().sideChat;
+  if (!open || open.threadId !== threadId) return;
+  ++sideChatGeneration;
+  sheetSideChats.delete(threadId);
+  if (!sheetSideChats.size) sheetSideChatsParent = null;
+  set({ sideChat: null });
 }
 
 export async function bringBackSideChat(threadId: string, parentThreadId: string, runId: string) {
