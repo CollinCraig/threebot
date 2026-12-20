@@ -684,6 +684,110 @@ test('every page in the sitemap has a search title and description that fit a se
   }
 });
 
+test('high-intent guides answer their own FAQ, and every FAQPage matches the questions on the page', () => {
+  const graphOf = (html: string) => jsonLd(html).flatMap((doc) => doc['@graph'] ?? [doc]);
+  const shown = (html: string, name: string) => [name, name.replace(/&/g, '&amp;').replace(/'/g, '&#39;')].some((text) => html.includes(`>${text}</h3>`) || html.includes(`>${text}</h2>`));
+  const expected: Record<string, number> = {
+    'cloudflare-access': 5, mcp: 4, 'existing-subscriptions': 7, 'home-server-routines': 7, 'multi-provider-fallback': 5,
+    'phone-access': 5, 'github-daily-digest': 4,
+  };
+  for (const [slug, count] of Object.entries(expected)) {
+    const faq = graphOf(read(`docs/${slug}/index.html`)).find((node) => node['@type'] === 'FAQPage');
+    assert.equal(faq?.mainEntity.length, count, `${slug} FAQPage`);
+  }
+  // Whichever page carries FAQPage data, each question is shown on the page with a plain-text answer.
+  const pages = [...read('sitemap.xml').matchAll(/<loc>https:\/\/threebot\.dev\/([^<]*)<\/loc>/g)].map((m) => m[1]).filter((path) => path === '' || path.endsWith('/'));
+  let checked = 0;
+  for (const path of pages) {
+    const html = read(`${path}index.html`);
+    for (const faq of graphOf(html).filter((node) => node['@type'] === 'FAQPage')) {
+      checked++;
+      for (const { name, acceptedAnswer } of faq.mainEntity) {
+        assert.ok(shown(html, name), `/${path} shows "${name}"`);
+        assert.ok(acceptedAnswer.text.length > 40 && !/[`*<>]|\]\(/.test(acceptedAnswer.text), `/${path} answer to "${name}" is plain text`);
+      }
+    }
+  }
+  assert.ok(checked >= 10, 'FAQPage data on the guides, comparisons, stats and the landing page');
+});
+
+test('the multi-provider fallback guide is published, findable and linked from its neighbours', () => {
+  const url = 'https://threebot.dev/docs/multi-provider-fallback/';
+  const page = read('docs/multi-provider-fallback/index.html');
+  has(page, /<title>Route Bots Across Claude, Codex &amp; Gemini With Fallback Chains<\/title>/, 'title');
+  has(page, /<h1>Route self-hosted AI Bots across Claude, Codex, Gemini and local models<\/h1>/, 'heading');
+  has(page, /<link rel="canonical" href="https:\/\/threebot\.dev\/docs\/multi-provider-fallback\/" \/>/, 'canonical');
+  has(page, /<h2 id="short-answer">Short answer<\/h2>/, 'leads with a short answer');
+  assert.ok(read('sitemap.xml').includes(`<loc>${url}</loc>`), 'sitemap');
+  assert.ok(read('llms.txt').includes(`[Route self-hosted AI Bots across Claude, Codex, Gemini and local models](${url})`), 'llms.txt');
+  assert.ok(read('llms-full.txt').includes(`- Web URL: ${url}`) && read('llms-full.txt').includes(`See ${url}.`), 'llms-full.txt carries and answers it');
+  assert.ok(read('docs/index.html').includes('href="/docs/multi-provider-fallback/"'), 'the docs hub links it');
+  const guide = readFileSync(repo + 'docs/multi-provider-fallback.md', 'utf8');
+  for (const fact of ['up to **6 models** from up to **3 providers**', 'Two accounts on one provider count as one provider', 'Backup model', 'freshSession', '200 lines or 8,000 characters', 'Zero-Token Gate Script']) {
+    assert.ok(guide.includes(fact), `the guide states ${fact}`);
+  }
+  assert.ok(!/\b9\d ?%|90%\+/.test(guide), 'no cache hit rate the public data does not measure');
+  for (const doc of ['existing-subscriptions.md', 'harnesses.md']) {
+    assert.ok(readFileSync(repo + 'docs/' + doc, 'utf8').includes('(multi-provider-fallback.md)'), `${doc} links the guide`);
+  }
+  assert.ok(read('stats/index.html').includes('href="/docs/multi-provider-fallback/"'), '/stats/ links the guide');
+});
+
+test('every docs, comparison, catalog, roadmap and stats page offers Quick install in its header, pointing at an install box on the page', () => {
+  const pages = [...read('sitemap.xml').matchAll(/<loc>https:\/\/threebot\.dev\/([^<]*)<\/loc>/g)].map((m) => m[1])
+    .filter((path) => /^(docs|vs|catalog|roadmap|stats)\//.test(path));
+  assert.ok(pages.length >= 30, 'docs, comparisons, catalog, roadmap and stats');
+  for (const path of pages) {
+    const html = read(`${path}index.html`);
+    const nav = html.match(/<nav class="nav"[\s\S]*?<\/nav>/)?.[0] ?? '';
+    const pills = [...nav.matchAll(/<a class="btn sm (?:soft|ghost) qi" href="#([a-z-]+)" data-quick-install><span class="qi-long">Quick install<\/span><span class="qi-short">Install<\/span><\/a>/g)];
+    assert.equal(pills.length, 1, `/${path} has one Quick install pill in its header`);
+    assert.equal(html.split('data-quick-install').length - 1, 1, `/${path} has no other Quick install`);
+    const target = pills[0][1];
+    if (path.startsWith('vs/')) {
+      assert.equal(target, 'install', `/${path} jumps to its install section`);
+      has(html, /<section id="install"[^>]*>[\s\S]*?<code>curl -fsSL https:\/\/threebot\.dev\/install\.sh \| sh<\/code>/, `/${path} install section`);
+    } else {
+      assert.equal(target, 'install-box', `/${path} jumps to the install box`);
+      has(html, /<aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">/, `/${path} install box carries the id`);
+    }
+  }
+  const css = read('img/install-box.css');
+  has(css, /\.qi-short \{ display: none; \}[\s\S]*@media \(max-width: 960px\) \{\s*\.qi-long \{ display: none; \}\s*\.qi-short \{ display: inline; \}/, 'install-box.css swaps to the short label on small phones');
+  has(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.ib:target \{ animation: none;/, 'the arrival highlight respects reduced motion');
+  has(read('vs/vs.css'), /\.qi-short \{ display: none; \}/, 'vs.css styles the pill');
+  // The pill is a plain same-page link: count.js only counts links to the home page's #install, so it adds no event.
+  const box = read('img/install-box.js');
+  assert.equal(box.match(/threebotCount/g)?.length, 2, 'the box still reports only install_copy');
+});
+
+test('every sitemap page loads count.js, parses its structured data and links no swk.tools address', () => {
+  const pages = [...read('sitemap.xml').matchAll(/<loc>https:\/\/threebot\.dev\/([^<]*)<\/loc>/g)].map((m) => m[1]).filter((path) => path === '' || path.endsWith('/'));
+  for (const path of pages) {
+    const html = read(`${path}index.html`);
+    assert.equal(html.split('<script src="/welcome/img/count.js" defer></script>').length - 1, 1, `/${path} loads count.js once`);
+    const blocks = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
+    assert.ok(blocks.length >= 1, `/${path} has structured data`);
+    for (const [, json] of blocks) assert.doesNotThrow(() => JSON.parse(json), `/${path} JSON-LD parses`);
+    assert.ok(!/https?:\/\/[^"'\s<>]*swk\.tools/.test(html), `/${path} links no swk.tools address`);
+  }
+  // The only swk.tools address on the public site is count.js's own collector.
+  const count = read('img/count.js');
+  assert.deepEqual([...count.matchAll(/https?:\/\/[^"'\s]*swk\.tools[^"'\s]*/g)].map((m) => m[0]), ['https://events.swk.tools/v1/count']);
+});
+
+test('the README links the live stats and the top guides and comparisons', () => {
+  const readme = readFileSync(repo + 'README.md', 'utf8');
+  const bar = readme.slice(0, readme.indexOf('![The ball looking over'));
+  has(bar, /<a href="https:\/\/threebot\.dev\/stats\/">Live Stats<\/a>/, 'top link bar');
+  has(bar, /<a href="https:\/\/threebot\.dev\/stats\/"><img src="https:\/\/img\.shields\.io\/badge\/[^"]*style=flat-square" alt="Open telemetry: live stats" \/><\/a>/, 'flat-square badge');
+  const guides = readme.slice(readme.indexOf('## Guides & comparisons'), readme.indexOf('## Find your way around'));
+  assert.ok(readme.indexOf('## Run it') < readme.indexOf('## Guides & comparisons'), 'right after Run it');
+  for (const url of ['https://threebot.dev/vs/openclaw/', 'https://threebot.dev/docs/existing-subscriptions/', 'https://threebot.dev/docs/multi-provider-fallback/', 'https://threebot.dev/docs/home-server-routines/', 'https://threebot.dev/docs/cloudflare-access/']) {
+    assert.ok(guides.includes(`](${url})`), `README guides list links ${url}`);
+  }
+});
+
 test('every docs guide carries a TechArticle and breadcrumb, and the landing page a clean SoftwareApplication', () => {
   for (const entry of readdirSync(site + 'docs', { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
