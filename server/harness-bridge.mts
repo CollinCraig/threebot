@@ -245,6 +245,7 @@ export async function pruneT3AntigravityBridge(options: {
   t3StateDir: string;
   bridgePath?: string;
   command?: string;
+  userHome?: string;
   now?: Date;
 }): Promise<PruneT3AntigravityResult> {
   const removed: string[] = [];
@@ -254,8 +255,8 @@ export async function pruneT3AntigravityBridge(options: {
   const root = path.join(options.t3StateDir, "providers", "antigravity");
   const instances = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
   const realRoot = await fs.realpath(root).catch(() => null);
-  if (!realRoot) return { changed: [], removed: [], refreshed: [], failed: [] };
 
+  const pruneTargets = new Set<string>();
   const sharedTargets = new Set<string>();
   const recordShared = async (file: string) => {
     try {
@@ -266,51 +267,73 @@ export async function pruneT3AntigravityBridge(options: {
     }
   };
 
-  for (const instance of instances) {
-    if (!instance.isDirectory() || instance.isSymbolicLink()) continue;
-    const instanceDir = path.join(root, instance.name);
-    const configDir = path.join(instanceDir, "config");
-    const file = path.join(configDir, "mcp_config.json");
+  // Pass 1: inventory all profiles before mutating any file so a shared/symlinked target is never
+  // pruned even if another profile points at the same canonical file.
+  if (realRoot) {
+    for (const instance of instances) {
+      if (!instance.isDirectory() || instance.isSymbolicLink()) continue;
+      const instanceDir = path.join(root, instance.name);
+      const configDir = path.join(instanceDir, "config");
+      const file = path.join(configDir, "mcp_config.json");
 
-    let configDirInfo: Awaited<ReturnType<typeof fs.lstat>>;
-    try {
-      configDirInfo = await fs.lstat(configDir);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      failed.push(file);
-      continue;
-    }
-    if (configDirInfo.isSymbolicLink()) {
-      await recordShared(file);
-      continue;
-    }
-    if (!configDirInfo.isDirectory()) continue;
+      let configDirInfo: Awaited<ReturnType<typeof fs.lstat>>;
+      try {
+        configDirInfo = await fs.lstat(configDir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        failed.push(file);
+        continue;
+      }
+      if (configDirInfo.isSymbolicLink()) {
+        await recordShared(file);
+        continue;
+      }
+      if (!configDirInfo.isDirectory()) continue;
 
-    let fileInfo: Awaited<ReturnType<typeof fs.lstat>>;
-    try {
-      fileInfo = await fs.lstat(file);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      failed.push(file);
-      continue;
-    }
-    if (fileInfo.isSymbolicLink()) {
-      await recordShared(file);
-      continue;
-    }
-    if (!fileInfo.isFile()) continue;
+      let fileInfo: Awaited<ReturnType<typeof fs.lstat>>;
+      try {
+        fileInfo = await fs.lstat(file);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        failed.push(file);
+        continue;
+      }
+      if (fileInfo.isSymbolicLink()) {
+        await recordShared(file);
+        continue;
+      }
+      if (!fileInfo.isFile()) continue;
 
-    // Catch Windows directory junctions or any parent symlink that resolves outside `root`.
-    const realFile = await fs.realpath(file).catch(() => null);
-    if (!realFile) {
-      failed.push(file);
-      continue;
+      // Catch Windows directory junctions or any parent symlink that resolves outside `root`.
+      const realFile = await fs.realpath(file).catch(() => null);
+      if (!realFile) {
+        failed.push(file);
+        continue;
+      }
+      if (!isPathInside(realRoot, realFile, { allowRoot: false })) {
+        sharedTargets.add(realFile);
+        continue;
+      }
+      pruneTargets.add(realFile);
     }
-    if (!isPathInside(realRoot, realFile, { allowRoot: false })) {
-      sharedTargets.add(realFile);
-      continue;
-    }
+  }
 
+  // Match syncT3AntigravityBridge: when no T3 profile links to ~/.gemini/config/mcp_config.json
+  // yet, only touch it if it still carries the legacy `.mts` bridge entry so it moves to `.mjs`.
+  const userConfig = path.join(options.userHome ?? homedir(), ".gemini", "config", "mcp_config.json");
+  const legacyUserBridge = await readConfig(userConfig).then((config) => {
+    if (!isThreebotBridgeEntry(config.mcpServers?.threebot)) return false;
+    const first = (config.mcpServers?.threebot as { args?: unknown[] }).args?.[0];
+    return typeof first === "string" && first.endsWith("threebot-mcp-bridge.mts");
+  }, () => false);
+  if (legacyUserBridge) {
+    await recordShared(userConfig);
+  }
+
+  for (const target of sharedTargets) pruneTargets.delete(target);
+
+  // Pass 2: prune strictly T3-owned regular profile configs.
+  for (const file of [...pruneTargets].sort()) {
     try {
       const config = await readConfig(file);
       if (!isThreebotBridgeEntry(config.mcpServers?.threebot)) continue;
@@ -323,7 +346,7 @@ export async function pruneT3AntigravityBridge(options: {
     }
   }
 
-  // Upgrade any pre-existing recognized Threebot bridge entry in shared/symlinked configs
+  // Pass 3: upgrade any pre-existing recognized Threebot bridge entry in shared/symlinked configs
   // (e.g. ~/.gemini/config/mcp_config.json) so it never keeps launching an older release's bridge.
   if (options.bridgePath && options.command) {
     const nextServer = { command: options.command, args: [options.bridgePath] };
@@ -349,9 +372,25 @@ export async function pruneT3AntigravityBridge(options: {
 }
 
 /**
- * Puts the bridge in every T3 Antigravity profile. Idempotent; a file it can't parse is left alone.
- * ~/.gemini's own config is only touched when `threebot bridge install` put an entry there that still
- * runs the old TypeScript bridge, so that one moves to the lighter .mjs too.
+ * Whether an existing `mcpServers.threebot` entry belongs to a user's own unrelated server rather
+ * than Threebot's stdio bridge (so automatic sync must not overwrite it).
+ */
+function isCustomNonThreebotEntry(entry: unknown): boolean {
+  if (entry === undefined) return false;
+  if (isThreebotBridgeEntry(entry)) return false;
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
+  const record = entry as Record<string, unknown>;
+  // Legacy incomplete `{ command }` test/upgrade stubs with no `args` and no extra keys are safe to heal.
+  const keys = Object.keys(record);
+  if (keys.length === 1 && keys[0] === "command" && typeof record.command === "string") return false;
+  return true;
+}
+
+/**
+ * Puts the bridge in every T3 Antigravity profile. Idempotent; a file it can't parse or an
+ * unrelated custom `threebot` server is left alone. ~/.gemini's own config is only touched when
+ * `threebot bridge install` put an entry there that still runs the old TypeScript bridge, so that
+ * one moves to the lighter .mjs too.
  */
 export async function syncT3AntigravityBridge(options: { t3StateDir: string; bridgePath: string; command: string; userHome?: string; now?: Date }): Promise<{ changed: string[]; failed: string[] }> {
   const changed: string[] = [];
@@ -369,6 +408,8 @@ export async function syncT3AntigravityBridge(options: { t3StateDir: string; bri
   }
   for (const configPath of paths) {
     try {
+      const existing = await readConfig(configPath);
+      if (isCustomNonThreebotEntry(existing.mcpServers?.threebot)) continue;
       const result = await installAntigravityBridge({ configPath, bridgePath: options.bridgePath, command: options.command, now: options.now });
       if (result.changed) changed.push(configPath);
     } catch {

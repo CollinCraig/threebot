@@ -60,12 +60,16 @@ function findBotWorkspace(start) {
  */
 function isT3ManagedSession(env) {
   if (env.THREEBOT_BRIDGE_INCLUDE_T3_MANAGED === "1") return false;
-  if (env.T3_ACP_MCP_ENDPOINT || env.T3_ACP_MCP_NODE) return true;
   for (const key of ["GEMINI_HOME", "ANTIGRAVITY_APP_DATA_DIR"]) {
     const value = env[key];
-    if (typeof value === "string" && /(?:^|[/\\])providers[/\\]antigravity(?:[/\\]|$)/i.test(value)) return true;
+    if (typeof value === "string" && value.trim()) {
+      if (/(?:^|[/\\])providers[/\\]antigravity(?:[/\\]|$)/i.test(value)) return true;
+      // An explicit non-T3 GEMINI_HOME (e.g. ~/.gemini) identifies standalone Antigravity even if
+      // the shell inherited T3_ACP_MCP_* from a parent T3 session.
+      if (key === "GEMINI_HOME") return false;
+    }
   }
-  return false;
+  return Boolean(env.T3_ACP_MCP_ENDPOINT || env.T3_ACP_MCP_NODE);
 }
 
 /**

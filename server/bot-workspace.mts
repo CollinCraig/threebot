@@ -434,14 +434,14 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     return antigravityBridge;
   }
 
-  /** Whether the Bot's `.mcp.json` defines any HTTP MCP servers besides Threebot's own `bot` / `executor`. */
-  async function hasExtraBridgeServers(dir: string): Promise<boolean> {
+  /** Whether the Bot's `.mcp.json` defines any HTTP MCP servers not covered by `managedNames`. */
+  async function hasExtraBridgeServers(dir: string, managedNames: ReadonlySet<string>): Promise<boolean> {
     const raw = await readJson(path.join(dir, ".mcp.json"), null);
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
     const mcpServers = (raw as { mcpServers?: unknown }).mcpServers;
     if (!mcpServers || typeof mcpServers !== "object" || Array.isArray(mcpServers)) return false;
     for (const [name, value] of Object.entries(mcpServers as Record<string, unknown>)) {
-      if (name === "bot" || name === "executor") continue;
+      if (managedNames.has(name)) continue;
       if (value && typeof value === "object" && !Array.isArray(value) && typeof (value as { url?: unknown }).url === "string") {
         return true;
       }
@@ -548,7 +548,10 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       return Boolean(servers.executor);
     }
     if (!isRemote) {
-      if (await hasExtraBridgeServers(dir)) botsWithExtraBridgeServers.add(slug);
+      // Adopted projects with a skipped/tracked `.mcp.json` may define their own `executor` server
+      // while Executor Labs is off; regular Bots always let Threebot own both `bot` and `executor`.
+      const managedByGateway = adoption ? new Set(Object.keys(servers)) : new Set(["bot", "executor"]);
+      if (await hasExtraBridgeServers(dir, managedByGateway)) botsWithExtraBridgeServers.add(slug);
       else botsWithExtraBridgeServers.delete(slug);
 
       if (t3SyncOutcome === "managed") {
@@ -565,10 +568,13 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
         await writeT3ManagedMcpMarker(dir, null);
       } else if (t3Target?.projectId) {
         if (localT3McpSupported === true) {
-          // Modern T3 answered settings, but saving this Bot's MCP servers failed: keep the bridge
-          // fallback intact and only clear the marker if this Bot was never confirmed synced.
+          // Modern T3 answered settings, but saving this Bot's MCP servers failed: keep or restore
+          // the bridge fallback for this Bot (already-synced Bots suppress duplicates via `.bot/mcp-t3.json`).
           failedLocalT3Syncs.add(slug);
-          if (!(t3Key && botMcpFingerprints.has(t3Key))) await writeT3ManagedMcpMarker(dir, null);
+          if (!(t3Key && botMcpFingerprints.has(t3Key))) {
+            await reconcileAntigravityBridge("install");
+            await writeT3ManagedMcpMarker(dir, null);
+          }
         } else if (localT3McpSupported === false) {
           await reconcileAntigravityBridge("install");
           await writeT3ManagedMcpMarker(dir, null);
@@ -1335,7 +1341,9 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     });
     if (releasedProject && typeof environmentPool?.call === "function") {
       const { environmentId, projectId } = releasedProject;
-      void clearBotMcpViaT3({ pool: environmentPool, environmentId, projectId }).catch(() => {});
+      await clearBotMcpViaT3({ pool: environmentPool, environmentId, projectId }).catch((error) => {
+        console.warn(`[mcp] Couldn't clear T3 MCP servers for released project ${projectId}:`, error instanceof Error ? error.message : error);
+      });
     }
     console.log(`bots: ${slug} is a plain project again${archive ? `; its memory and library are in ${archive}` : ""}`);
     scheduleSync();
