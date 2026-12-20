@@ -390,12 +390,14 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     return { entries: next, planSource: next, waitingForToolActivity: false };
   }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.holdingPaint, toolActivity.loading, toolCallSummary]);
   const transcriptLoaded = data?.loaded === true && !waitingForToolActivity;
-  useEffect(() => {
-    if (transcriptLoaded && entries.length > 0) {
+  useLayoutEffect(() => {
+    if (entries.length > 0) {
+      // Once any row (including pre-snapshot voice-call history) has painted for this thread,
+      // never blank the already-visible history behind the initial tool-activity paint hold.
       paintedThread.current = activeThreadKey;
-      if (showToolActivity && !toolActivity.loading && !toolCallSummary) {
+      if (transcriptLoaded && showToolActivity && !toolActivity.loading && !toolCallSummary) {
         paintedOfflineThread.current = activeThreadKey;
-      } else if (toolCallSummary && paintedOfflineThread.current === activeThreadKey) {
+      } else if (transcriptLoaded && toolCallSummary && paintedOfflineThread.current === activeThreadKey) {
         paintedOfflineThread.current = null;
       }
     }

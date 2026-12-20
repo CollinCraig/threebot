@@ -4,6 +4,7 @@ import { ArrowUp, AudioLines, Eraser, GraduationCap, MessageCircle, Mic, Triangl
 import { PendingAttachments } from "./ChatAttachments";
 import { ComposerActions, type ComposerAction } from "./ComposerActions";
 import { ComposerFileDrop, composerBlocked } from "./ComposerFileDrop";
+import { hasBlockingOverlay } from "./optionalView";
 import { useVoiceSettings } from "./voiceSettings";
 import { requestMicrophone, readVoiceSettings, voiceLang } from "../lib/voicePrefs";
 import { isIOSWebKit, logDictation, shouldProbeMicrophoneForBrowserSpeech, startBrowserDictation, type BrowserDictationHandle, type DictationEndReason, type DictationEngineId } from "../lib/browserDictation";
@@ -245,7 +246,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   const focusRef = useRef(focus);
   focusRef.current = focus;
   useEffect(() => {
-    focus.onEntry(ta.current, { blocked: composerBlocked(ta.current) });
+    focus.onEntry(ta.current, { blocked: composerBlocked(ta.current) || hasBlockingOverlay() });
   }, [draft, focus]);
   const replying = !!replyTo;
   useEffect(() => {

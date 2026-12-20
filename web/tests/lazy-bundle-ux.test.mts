@@ -2541,3 +2541,84 @@ test("cold-opening a single unread SideChatPill keeps the pill mounted, busy, an
   assert.ok(document.querySelector(".side-chat-sheet"), "SideChatSheet mounted");
   assert.equal(container.querySelector(".side-chat-pill"), null, "pill hides once SideChatSheet is ready");
 });
+
+test("cold SideChatSheet resolving while parent composer + menu is open does not steal focus from the menu", async () => {
+  const pendingSheet = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-focus": side("side-focus", { title: "Focus check", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "side-focus": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  assert.ok(pill);
+  await act(async () => { pill.click(); });
+  await settle();
+
+  // Open parent composer's + menu and focus a menu item while SideChatSheet is still loading.
+  const plusBtn = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+  assert.ok(plusBtn, "parent composer + button rendered");
+  await act(async () => { plusBtn.click(); });
+  const menu = container.querySelector<HTMLElement>('[role="menu"]');
+  assert.ok(menu, "parent composer + menu opened");
+  const menuItem = menu.querySelector<HTMLElement>('[role="menuitem"]')!;
+  assert.ok(menuItem);
+  menuItem.focus();
+  assert.equal(document.activeElement, menuItem);
+
+  // Resolve SideChatSheet: embedded composer autofocus MUST NOT steal focus from the open menu.
+  pendingSheet.resolve();
+  await settle();
+  assert.ok(document.querySelector(".side-chat-sheet"), "SideChatSheet mounted");
+  assert.equal(document.activeElement, menuItem, "focus stays on the composer menu item instead of jumping to the side-chat textarea");
+});
+
+test("pre-snapshot voice-call history row is never blanked when snapshot with completed command arrives during tool-activity hold", async () => {
+  const delayed = deferred();
+  gates.toolActivity = { next: () => delayed.promise };
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threads: { main: shell("main") },
+    threadMeta: {
+      main: { voiceCalls: [{ id: "vc-1", startedAt: at, endedAt: later, durationSeconds: 12, turns: 1 }] },
+    },
+    threadData: {
+      main: { loaded: false, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  // 1) Pre-snapshot voice call row renders immediately before threadData.loaded becomes true.
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  assert.ok(container.querySelectorAll(".chat-entry").length >= 1, "voice-call history row rendered before snapshot");
+
+  // 2) Thread snapshot arrives containing a completed command while the tool chunk is still pending:
+  // the already-rendered voice-call row MUST NOT disappear behind a blank paint hold.
+  await act(async () => {
+    useApp.setState({
+      threadData: {
+        main: {
+          loaded: true,
+          items: {
+            "c-1": { id: "c-1", type: "command_execution", ordinal: 1, runId: "r-1", command: "ls", status: "completed", exitCode: 0, stdout: "ok", startedAt: at, updatedAt: at },
+          },
+          runs: {},
+          requests: {},
+          subagents: {},
+        },
+      },
+    });
+  });
+  await settle();
+  assert.ok(container.querySelectorAll(".chat-entry").length >= 2, "pre-rendered voice-call row stays visible alongside pending tool slot");
+
+  delayed.resolve();
+  await settle();
+  assert.ok(container.querySelector('[data-tool-group="tool-group-c-1"]'), "tool group hydrates cleanly");
+});
