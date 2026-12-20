@@ -829,11 +829,86 @@ test("slow tool-activity hydration keeps failed and mixed tool groups collapsed 
   assert.equal(container.querySelectorAll(".tool-group-list .tool-row").length, 2);
 });
 
-test("pending and late-mounting lazy views yield focus and Escape to an active Modal dialog", async () => {
+test("placeholder-hydrated groups still surface later live failures, localize placeholders, and don't suppress hidden earlier groups", async () => {
+  const stalled = deferred();
+  gates.toolActivity = { next: () => stalled.promise };
+  (globalThis as { __toolActivityWaitMs?: number }).__toolActivityWaitMs = 30;
+  // Build enough messages so an older failed tool group starts hidden behind "Load earlier"
+  // while the visible latest tool group paints as a localized placeholder.
+  const items: Record<string, any> = {
+    "old-fail": { id: "old-fail", type: "command_execution", ordinal: 1, runId: "r-old", command: "npm run lint", status: "failed", exitCode: 1, stderr: "old boom", startedAt: at, updatedAt: at },
+  };
+  for (let i = 0; i < 24; i++) {
+    items[`msg-${i}`] = { id: `msg-${i}`, type: "assistant_message", ordinal: i + 2, text: `Mensaje ${i}`, startedAt: at, updatedAt: at, status: "completed" };
+  }
+  items["ok-1"] = { id: "ok-1", type: "dynamic_tool", ordinal: 30, runId: "r-live", toolName: "read_file", status: "completed", input: { path: "/repo/a.ts" }, startedAt: at, updatedAt: at };
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threadData: {
+      main: {
+        loaded: true,
+        items,
+        runs: {},
+        requests: {},
+        subagents: {},
+      },
+    },
+  });
+
+  // Render in Spanish so the slow-load placeholder must use `chat.tools.count` localization.
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  roots.push(root);
+  await act(async () => {
+    root.render(h(I18nProvider, { initialLocale: "es", persist: false }, h(Chat, { bot, threadId: "main" })));
+  });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+  await settle();
+  const placeholder = container.querySelector('[data-tool-group-pending="true"]');
+  assert.ok(placeholder, "localized placeholder rendered");
+  assert.ok(placeholder.textContent?.includes("1 llamada a herramienta"), `expected Spanish tool count, got: ${placeholder.textContent}`);
+
+  // Hydrate the visible OK group in place.
+  stalled.resolve();
+  await settle();
+  assert.equal(container.querySelector(".tool-error-surface"), null);
+
+  // Now a new live failure arrives in the hydrated group: it MUST surface immediately, not stay suppressed.
+  await act(async () => {
+    useApp.setState((s: { threadData: Record<string, any> }) => ({
+      threadData: {
+        ...s.threadData,
+        main: {
+          ...s.threadData.main,
+          items: {
+            ...s.threadData.main.items,
+            "f-live": { id: "f-live", type: "command_execution", ordinal: 31, runId: "r-live", command: "npm test", status: "failed", exitCode: 1, stderr: "boom", startedAt: at, updatedAt: at },
+          },
+        },
+      },
+    }));
+  });
+  await settle();
+  assert.ok(container.querySelector(".tool-error-surface"), "live failure arriving after placeholder hydration surfaces immediately");
+
+  // Reveal older messages hidden behind "Load earlier": the older failed group never painted as
+  // a placeholder, so it MUST open expanded immediately rather than staying collapsed.
+  const loadEarlierBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Cargar") || b.textContent?.includes("earlier"));
+  assert.ok(loadEarlierBtn, "load earlier button is present");
+  await act(async () => { loadEarlierBtn.click(); });
+  await settle();
+  const olderGroupTrigger = container.querySelector<HTMLButtonElement>('[data-tool-group-status="error"] .tool-group-trigger');
+  assert.ok(olderGroupTrigger, "older failed tool group rendered");
+  assert.equal(olderGroupTrigger.getAttribute("aria-expanded"), "true", "older failed group that never painted as a placeholder opens normally");
+});
+
+test("pending and late-mounting lazy views (popover, sheet, starter routine) yield focus and Escape to an active Modal", async () => {
   const pendingSheet = deferred();
   const pendingPopover = deferred();
+  const pendingStarter = deferred();
   gates.sideChatSheet = { next: () => pendingSheet.promise };
   gates.sideChatPanels = { next: () => pendingPopover.promise };
+  gates.starterRoutine = { next: () => pendingStarter.promise };
   useApp.setState({
     threads: {
       main: shell("main"),
@@ -850,6 +925,7 @@ test("pending and late-mounting lazy views yield focus and Escape to an active M
     return h("div", {},
       h(Chat, { bot, threadId: "main" }),
       h(SideChatsButton, { bot, threadId: "main" }),
+      h(QuickstartCard, { dismissed: false }),
       showModal ? h(Modal, { title: "Search", onClose: () => { modalClosed++; } }, h("input", { id: "search-input", type: "text" })) : null,
     );
   }
@@ -861,10 +937,13 @@ test("pending and late-mounting lazy views yield focus and Escape to an active M
     act(async () => { root.render(h(I18nProvider, { initialLocale: "en", persist: false }, h(Harness, { showModal }))); });
 
   await draw(false);
-  // Start both a pending side-chat sheet AND a pending side-chat popover.
+  // Start pending side-chat sheet, side-chat popover, AND starter routine dialog.
   await act(async () => { openSideChat("main", "side-1"); });
   const trigger = container.querySelector<HTMLButtonElement>(".side-chats-trigger")!;
   await act(async () => { trigger.click(); });
+  const addRoutineBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Add a routine"))!;
+  assert.ok(addRoutineBtn);
+  await act(async () => { addRoutineBtn.click(); });
   assert.equal(useApp.getState().sideChat?.threadId, "side-1");
   assert.equal(trigger.getAttribute("aria-busy"), "true");
 
@@ -874,11 +953,13 @@ test("pending and late-mounting lazy views yield focus and Escape to an active M
   searchInput.focus();
   assert.equal(document.activeElement, searchInput);
 
-  // Resolve the popover chunk WHILE the Modal is open: it must NOT steal focus or stay mounted.
+  // Resolve BOTH the popover chunk AND the starter routine dialog chunk WHILE Search Modal is open.
   pendingPopover.resolve();
+  pendingStarter.resolve();
   await settle();
-  assert.equal(document.activeElement, searchInput, "late-mounting popover never steals focus from active Modal");
+  assert.equal(document.activeElement, searchInput, "late-mounting popover and starter routine dialog never steal focus from active Modal");
   assert.equal(document.querySelector(".side-chats-popover"), null, "late-mounting popover dismisses itself under active Modal");
+  assert.equal(document.querySelectorAll("[data-bot-modal]").length, 1, "late-mounting StarterRoutineDialog does not stack a second Modal above Search");
 
   // Dispatch Escape on the focused input inside Modal (exercising document capture AND window bubble).
   await act(async () => {

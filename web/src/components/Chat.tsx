@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
 import { defaultUrlTransform, type ExtraProps, type UrlTransform } from "react-markdown";
 import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Copy, Download, Globe, Monitor, Ellipsis, Share2, Sparkles } from "lucide-react";
@@ -376,11 +376,6 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     const previous = previousEntries.current;
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
-    if (pendingToolGroups) {
-      for (const entry of next) {
-        if (entry.kind === "tool-group-pending") pendingSlots.current.ids.add(entry.id);
-      }
-    }
     return { entries: next, waitingForToolActivity: false };
   }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.holdingPaint, toolActivity.loading, toolCallSummary]);
   const transcriptLoaded = data?.loaded === true && !waitingForToolActivity;
@@ -423,6 +418,13 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
 
   const dismissKeyboard = useMemo(() => transcriptDismissBehavior(), [bot.slug, threadId]);
   const { scroller, showJump, onScrollCapture, onUserScrollIntent, scrollToLatest, scrollToEntry, visibleEntries, hiddenCount, loadEarlier, revealEntry } = useChatScroll({ threadKey: activeThreadKey, loaded: transcriptLoaded, stale: data?.stale === true, entries });
+  // Record only placeholders that actually rendered inside the visible history window; older
+  // entries hidden behind "Load earlier" never painted as placeholders and should open normally.
+  useLayoutEffect(() => {
+    for (const entry of visibleEntries) {
+      if (entry.kind === "tool-group-pending") pendingSlots.current.ids.add(entry.id);
+    }
+  }, [visibleEntries]);
   // Revert to before one of your messages, T3 Code style: only on a live, idle, local conversation.
   const remote = !!threadId && !!threadTarget(threadId).environmentId;
   const checkpoints = useRuntimeCheckpoints(threadId && !remote ? threadId : null);
@@ -835,6 +837,7 @@ function duration(seconds: number) {
 }
 
 const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk, toolActivity, collapseHydratedToolGroup, onRevert }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void>; toolActivity: ToolActivity | null; collapseHydratedToolGroup?: boolean; onRevert?: (entryId: string) => void }) {
+  const t = useT();
   const tight = prevKind === entry.kind && (entry.kind === "bot" || entry.kind === "user");
   switch (entry.kind) {
     case "date":
@@ -926,7 +929,7 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
           data-tool-group-pending="true"
         >
           <Spinner size={14} />
-          <span className="truncate">{entry.count === 1 ? "1 tool call" : `${entry.count} tool calls`}</span>
+          <span className="truncate">{t("chat.tools.count", { count: entry.count })}</span>
         </div>
       );
   }

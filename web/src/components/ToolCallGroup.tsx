@@ -639,13 +639,20 @@ export const ToolCallGroup = memo(function ToolCallGroup({
   const completedCalls = useMemo(() => ordered.filter((call) => call.status !== "failed"), [ordered]);
   const hasErrors = failedCalls.length > 0;
   const errorsOnly = hasErrors && completedCalls.length === 0;
-  const autoExpandErrors = !defaultCollapsed;
+  // Remember which failures were already present when hydrating a 36px placeholder slot so only
+  // those stay collapsed (avoiding layout shift), while any new live failure surfaces immediately.
+  const initialFailedIds = useRef<Set<string> | null>(defaultCollapsed ? new Set(failedCalls.map((call) => call.id)) : null);
+  const hasLiveFailure = Boolean(initialFailedIds.current && failedCalls.some((call) => !initialFailedIds.current!.has(call.id)));
+  const suppressInitialErrors = defaultCollapsed && !hasLiveFailure;
 
   // Groups with only failed calls open immediately; mixed groups surface errors immediately
   // while keeping completed steps collapsible under the summary toggle. When hydrating a slot
   // that already painted as a 36px placeholder after a slow load, stay collapsed until clicked
-  // so no expanded error panel shifts messages below it.
-  const [expanded, setExpanded] = useState(errorsOnly && autoExpandErrors);
+  // (or until a new live failure arrives) so no expanded error panel shifts messages below it.
+  const [expanded, setExpanded] = useState(errorsOnly && !suppressInitialErrors);
+  useEffect(() => {
+    if (hasLiveFailure && errorsOnly) setExpanded(true);
+  }, [hasLiveFailure, errorsOnly]);
   const listId = useId();
 
   const summary = useMemo(() => formatToolGroupSummary(entry.calls), [entry.calls]);
@@ -662,7 +669,7 @@ export const ToolCallGroup = memo(function ToolCallGroup({
   if (!entry.calls.length) return null;
 
   const primaryCategory = ordered[0].category;
-  const showMixedErrorSurface = hasErrors && !errorsOnly && autoExpandErrors;
+  const showMixedErrorSurface = hasErrors && !errorsOnly && !suppressInitialErrors;
   const showCompleted = expanded && completedCalls.length > 0;
   const showFailedInList = expanded && hasErrors && !showMixedErrorSurface;
 

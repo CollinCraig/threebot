@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
 import { botMainThreadKey } from "../lib/botThreads";
 import { routineReadyBots, STARTER_ROUTINES, starterRoutineById, starterRoutineInput, type StarterRoutine } from "../lib/starterRoutines";
@@ -22,6 +22,14 @@ export function starterDays(starter: Pick<StarterRoutine, "weekdays">): string {
  * it once so the first result lands in the chat within a minute.
  */
 export function StarterRoutineDialog({ onClose, initialBot, title = "Your first routine" }: { onClose: () => void; initialBot?: string; title?: string }) {
+  // If another modal dialog (e.g. Search via Ctrl/Cmd+K) opened while this lazy chunk was loading,
+  // dismiss immediately without mounting a Modal on top or stealing focus and Escape.
+  const [blockedByModal] = useState(() => Boolean(useApp.getState().dialog || document.querySelector('[data-bot-modal], [aria-modal="true"]')));
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    if (blockedByModal) close.current();
+  }, [blockedByModal]);
   const bots = useApp((s) => s.bots);
   const machines = useApp((s) => s.machines);
   const ready = routineReadyBots(bots, machines);
@@ -56,6 +64,8 @@ export function StarterRoutineDialog({ onClose, initialBot, title = "Your first 
       setBusy(false);
     }
   };
+
+  if (blockedByModal) return null;
 
   return (
     <Modal onClose={busy ? () => {} : onClose} title={title} className="w-full max-w-[460px]">

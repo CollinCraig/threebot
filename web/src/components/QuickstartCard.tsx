@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowRight, Check, X } from "lucide-react";
 import {
@@ -29,7 +29,9 @@ export function QuickstartCard({ large = false, suppressed = false, dismissed = 
   const needsT3Setup = useApp((s) => s.needsT3Setup);
   const providers = useApp((s) => s.providers);
   const providersLoaded = useApp((s) => s.providersLoaded);
+  const dialog = useApp((s) => s.dialog);
   const [routineOpen, setRoutineOpen] = useState(false);
+  useEffect(() => { if (dialog) setRoutineOpen(false); }, [dialog]);
   const actionButton = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const visible = !suppressed && quickstartVisible({ bots, tasks, tasksLoaded, dismissed });

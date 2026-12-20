@@ -229,7 +229,9 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
     if (shell) markSideChatShown(threadId);
   }, [threadId, Boolean(shell)]);
   useEffect(() => {
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") closeSideChat(); };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !hasActiveModal()) closeSideChat();
+    };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);
   }, []);
