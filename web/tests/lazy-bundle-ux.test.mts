@@ -66,11 +66,15 @@ const bundle = await buildOnce({
             )
             .replace(
               "export const TOOL_ACTIVITY_PAINT_WAIT_MS = 150;",
-              "export const TOOL_ACTIVITY_PAINT_WAIT_MS = 150; const getWaitMs = () => globalThis.__toolActivityWaitMs ?? TOOL_ACTIVITY_PAINT_WAIT_MS;",
+              "export const TOOL_ACTIVITY_PAINT_WAIT_MS = 150; const getWaitMs = () => globalThis.__toolActivityWaitMs ?? TOOL_ACTIVITY_PAINT_WAIT_MS; const getRetryMs = () => globalThis.__toolActivityRetryMs ?? TOOL_ACTIVITY_RETRY_BASE_MS;",
             )
             .replace(
               "}, TOOL_ACTIVITY_PAINT_WAIT_MS);",
               "}, getWaitMs());",
+            )
+            .replace(
+              "TOOL_ACTIVITY_RETRY_BASE_MS * 2 ** Math.min(attempt, 4)",
+              "getRetryMs() * 2 ** Math.min(attempt, 4)",
             ) + "\nexport function __resetToolActivity() { loaded = null; pending = null; }\n";
         }
         if (isModule(id, src + "components/SideChat.tsx")) {
@@ -113,6 +117,7 @@ const bundle = await buildOnce({
             export { ChatBanners } from ${JSON.stringify(src + "components/ChatBanners.tsx")};
             export { SideChatsButton, SideChatPill } from ${JSON.stringify(src + "components/SideChat.tsx")};
             export { QuickstartCard } from ${JSON.stringify(src + "components/QuickstartCard.tsx")};
+            export { ComposerActions } from ${JSON.stringify(src + "components/ComposerActions.tsx")};
             export { Modal } from ${JSON.stringify(src + "components/ui.tsx")};
             export { useToolActivity, __resetToolActivity } from ${JSON.stringify(src + "lib/toolActivity.ts")};
             export { useDoubleEsc } from ${JSON.stringify(src + "lib/doubleEsc.ts")};
@@ -140,6 +145,7 @@ const {
   SideChatsButton,
   SideChatPill,
   QuickstartCard,
+  ComposerActions,
   Modal,
   useToolActivity,
   useDoubleEsc,
@@ -187,6 +193,7 @@ async function render(node: unknown) {
 beforeEach(() => {
   for (const key of Object.keys(gates)) delete gates[key];
   delete (globalThis as { __toolActivityWaitMs?: number }).__toolActivityWaitMs;
+  delete (globalThis as { __toolActivityRetryMs?: number }).__toolActivityRetryMs;
   for (const reset of (globalThis as { __optionalViewResets?: (() => void)[] }).__optionalViewResets ?? []) reset();
   __resetToolActivity();
   window.localStorage.clear();
@@ -1249,4 +1256,117 @@ test("slow tool-activity failure after placeholders paint keeps slots in place a
   assert.equal(container.querySelector("[data-tool-group-pending]"), null);
   assert.ok(container.querySelector('[data-tool-group="tool-group-c-1"]'), "hydrated real tool group in the exact same slot");
   assert.deepEqual(orderOf(), initialOrder, "entry order remains unchanged across slow -> fail -> reconnect -> hydrate");
+});
+
+test("Escape on a focused composer + menu closes the menu instead of cancelling a pending side-chat sheet", async () => {
+  const pendingSheet = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-1": side("side-1", { title: "Unread side chat", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(
+    h("div", {},
+      h(Chat, { bot, threadId: "main" }),
+      h(ComposerActions, {
+        mobile: false,
+        onFiles: () => {},
+        actions: [{ label: "Start side chat", icon: null, onSelect: () => {} }],
+      }),
+    ),
+  );
+
+  // Open the unread side chat while SideChatPanels is pending.
+  await act(async () => { openSideChat("main", "side-1"); });
+  await settle();
+  assert.equal(useApp.getState().sideChat?.threadId, "side-1");
+
+  // Open the composer's + menu and verify a menu item has focus.
+  const plusBtn = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+  assert.ok(plusBtn, "composer + button rendered");
+  await act(async () => { plusBtn.click(); });
+  const menu = container.querySelector<HTMLElement>('[role="menu"]');
+  assert.ok(menu, "composer + menu opened");
+  const menuItem = menu.querySelector<HTMLElement>('[role="menuitem"]')!;
+  assert.ok(menuItem, "composer menu item rendered");
+  menuItem.focus();
+
+  // First Escape closes the focused menu while leaving the pending side chat open.
+  await act(async () => {
+    menuItem.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(container.querySelector('[role="menu"]'), null, "Escape closed the composer + menu");
+  assert.equal(useApp.getState().sideChat?.threadId, "side-1", "pending side chat stays open when Escape closes the menu");
+
+  // Second Escape (now with no menu open) cancels the pending side chat.
+  await act(async () => {
+    plusBtn.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(useApp.getState().sideChat, null, "subsequent Escape cancels the pending side chat");
+
+  pendingSheet.resolve();
+  await settle();
+});
+
+test("transient tool-activity asset failure while browser stays online retries on focus and bounded backoff", async () => {
+  // 1) Window focus retries immediately after a transient 503 without needing an online event.
+  let calls = 0;
+  gates.toolActivity = {
+    next: () => (++calls === 1 ? Promise.reject(new Error("503 Service Unavailable")) : Promise.resolve()),
+  };
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threadData: {
+      main: {
+        loaded: true,
+        items: {
+          "m-1": { id: "m-1", type: "assistant_message", ordinal: 1, text: "Checked repo", startedAt: at, updatedAt: at, status: "completed" },
+          "c-1": { id: "c-1", type: "command_execution", ordinal: 2, runId: "r-1", command: "git status", status: "completed", exitCode: 0, stdout: "clean", startedAt: at, updatedAt: at },
+        },
+        runs: {},
+        requests: {},
+        subagents: {},
+      },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  await settle();
+  assert.equal(calls, 1);
+  assert.equal(container.querySelector('[data-tool-group="tool-group-c-1"]'), null, "initial 503 leaves tool group absent");
+
+  // Browser never went offline; window regains focus after asset recovers.
+  await act(async () => { window.dispatchEvent(new window.Event("focus")); });
+  await settle();
+  assert.equal(calls, 2, "window focus retried transient asset failure while online");
+  assert.ok(container.querySelector('[data-tool-group="tool-group-c-1"]'), "tool group rendered after focus retry");
+
+  // 2) Bounded automatic backoff also recovers without any focus or online event.
+  for (const root of roots) await act(async () => { root.unmount(); });
+  roots = [];
+  document.body.innerHTML = "";
+  __resetToolActivity();
+  calls = 0;
+  (globalThis as { __toolActivityRetryMs?: number }).__toolActivityRetryMs = 40;
+  gates.toolActivity = {
+    next: () => (++calls === 1 ? Promise.reject(new Error("503 Service Unavailable")) : Promise.resolve()),
+  };
+
+  const container2 = await render(h(Chat, { bot, threadId: "main" }));
+  await settle();
+  assert.equal(calls, 1);
+  assert.equal(container2.querySelector('[data-tool-group="tool-group-c-1"]'), null);
+
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)); });
+  await settle();
+  assert.equal(calls, 2, "bounded backoff timer retried transient asset failure automatically");
+  assert.ok(container2.querySelector('[data-tool-group="tool-group-c-1"]'), "tool group rendered after backoff retry");
 });

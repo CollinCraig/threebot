@@ -7,7 +7,7 @@ import { canStartSideChat, DEFAULT_SIDE_CHAT_TITLE, isArchivedBot, sideChatSigna
 import { disarmDoubleEsc } from "../lib/doubleEsc";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT, type MessageKey, type TranslateFn } from "../i18n";
-import { optionalView } from "./optionalView";
+import { hasBlockingOverlay, optionalView } from "./optionalView";
 import "./SideChat.css";
 
 // A Bot's conversation can have several side chats at once. Every place that shows them (the header
@@ -64,7 +64,7 @@ function useLazyPopover(open: boolean, setOpen: (value: boolean) => void, anchor
       setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[data-bot-modal], [aria-modal="true"]')) return;
+      if (event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay()) return;
       event.preventDefault();
       event.stopPropagation();
       disarmDoubleEsc();
@@ -72,10 +72,10 @@ function useLazyPopover(open: boolean, setOpen: (value: boolean) => void, anchor
       anchor.current?.focus({ preventScroll: true });
     };
     window.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keydown", onKeyDown);
     };
   }, [open, ready, anchor, setOpen]);
   const onReady = useCallback(() => setReady(true), []);

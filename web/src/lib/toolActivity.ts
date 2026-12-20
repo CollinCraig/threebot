@@ -21,6 +21,9 @@ export type ToolActivityState = {
  * chunk arrives.
  */
 export const TOOL_ACTIVITY_PAINT_WAIT_MS = 150;
+/** Base and maximum delay for automatic retries after a transient asset error while online. */
+export const TOOL_ACTIVITY_RETRY_BASE_MS = 2_000;
+const TOOL_ACTIVITY_RETRY_MAX_MS = 30_000;
 
 let loaded: ToolActivity | null = null;
 let pending: Promise<ToolActivity> | null = null;
@@ -76,20 +79,41 @@ export function useToolActivity(enabled: boolean): ToolActivityState {
     let live = true;
     let settled = false;
     let onlineDuringLoad = false;
+    let retryTimer: number | undefined;
     const waitTimer = window.setTimeout(() => {
       if (live && !settled) setTimedOut(true);
     }, TOOL_ACTIVITY_PAINT_WAIT_MS);
+    const retry = () => {
+      if (!live) return;
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer);
+        retryTimer = undefined;
+      }
+      setFailed(false);
+      setTimedOut(false);
+      setAttempt((value) => value + 1);
+    };
+    const scheduleRetry = () => {
+      if (!live || retryTimer !== undefined || navigator.onLine === false) return;
+      const delay = Math.min(TOOL_ACTIVITY_RETRY_MAX_MS, TOOL_ACTIVITY_RETRY_BASE_MS * 2 ** Math.min(attempt, 4));
+      retryTimer = window.setTimeout(() => {
+        retryTimer = undefined;
+        if (live && navigator.onLine !== false && document.visibilityState !== "hidden") retry();
+      }, delay);
+    };
     const onOnline = () => {
       if (!live) return;
-      if (settled) {
-        setFailed(false);
-        setTimedOut(false);
-        setAttempt((value) => value + 1);
-      } else {
-        onlineDuringLoad = true;
-      }
+      if (settled) retry();
+      else onlineDuringLoad = true;
+    };
+    const onRecover = () => {
+      if (!live || !settled || navigator.onLine === false) return;
+      if (document.visibilityState === "hidden") return;
+      retry();
     };
     window.addEventListener("online", onOnline);
+    window.addEventListener("focus", onRecover);
+    document.addEventListener("visibilitychange", onRecover);
     loadToolActivity().then(
       (next) => {
         settled = true;
@@ -106,18 +130,20 @@ export function useToolActivity(enabled: boolean): ToolActivityState {
         if (!live) return;
         if (onlineDuringLoad) {
           onlineDuringLoad = false;
-          setFailed(false);
-          setTimedOut(false);
-          setAttempt((value) => value + 1);
+          retry();
         } else {
           setFailed(true);
+          scheduleRetry();
         }
       },
     );
     return () => {
       live = false;
       window.clearTimeout(waitTimer);
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
       window.removeEventListener("online", onOnline);
+      window.removeEventListener("focus", onRecover);
+      document.removeEventListener("visibilitychange", onRecover);
     };
   }, [enabled, active, attempt]);
 

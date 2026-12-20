@@ -34,19 +34,30 @@ export function optionalView<P extends object>(load: () => Promise<ComponentType
   };
 }
 
-const hasActiveModal = () => Boolean(document.querySelector('[data-bot-modal], [aria-modal="true"]'));
+/**
+ * Overlays that own Escape above a pending lazy view (modals, popovers, menus, listboxes, and
+ * dialog overlays — excluding the non-modal `.side-chat-sheet` panel, which can sit behind a
+ * pending popover or dialog).
+ */
+export const hasBlockingOverlay = () =>
+  Boolean(
+    document.querySelector(
+      '[data-bot-modal], [aria-modal="true"], [data-popover], [role="menu"], [role="listbox"], [role="alertdialog"], [role="dialog"]:not(.side-chat-sheet), dialog[open]',
+    ),
+  );
 
 /**
  * Used as an `optionalView` `loading` fallback so Escape (and optionally an outside click) cancels
- * an in-flight lazy chunk before its dialog or sheet can mount and steal focus. Yields Escape
- * whenever a real modal dialog (such as Search or Settings) is already active on top.
+ * an in-flight lazy chunk before its dialog or sheet can mount and steal focus. Listens on
+ * `document` bubble so focused element handlers (like menus) and open overlays own Escape first,
+ * while still running before `window` bubble listeners such as double-Escape Stop.
  */
 export function PendingCancel({ onCancel, outside = false, ignore }: { onCancel: () => void; outside?: boolean; ignore?: RefObject<HTMLElement | null> }) {
   const cancel = useRef(onCancel);
   cancel.current = onCancel;
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || hasActiveModal()) return;
+      if (event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay()) return;
       event.preventDefault();
       event.stopPropagation();
       disarmDoubleEsc();
@@ -59,10 +70,10 @@ export function PendingCancel({ onCancel, outside = false, ignore }: { onCancel:
       if (target instanceof Node && ignore?.current?.contains(target)) return;
       cancel.current();
     };
-    window.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keydown", onKeyDown);
     if (outside) window.addEventListener("pointerdown", onPointerDown);
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keydown", onKeyDown);
       if (outside) window.removeEventListener("pointerdown", onPointerDown);
     };
   }, [outside, ignore]);
