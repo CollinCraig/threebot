@@ -18,10 +18,10 @@ import { threadGroupsSetting } from "../lib/threadGroups";
 import { createStreamHub } from "../lib/streamHub";
 import { forgetRecords, readView, ROOM_VIEW_BYTES, writeView } from "../lib/threadCache";
 import { agentStatus, isProjectEnrichment } from "../lib/threadFamily";
+import { parseProviderUsageLimits } from "../../../shared/usage.mts";
 import { setLiveThreads, shellWithCard } from "../lib/t3Cards";
 import { createTurnItemBatcher } from "../lib/turnItemBatch";
 import type { Bot, Machine, ModelSelection, ProjectShell, Run, RuntimeRequest, Subagent, ThreadShell, TurnItem } from "../lib/types";
-import { parseProviderUsageLimits } from "../../../shared/usage.mts";
 import { get, set, storeShared, useApp, type Attachment, type ThreadData } from "./context";
 import { botMainThreadKey, botReferenceKey, schedulePreviews } from "./botsSlice";
 import { linkedOnly } from "./authSlice";
@@ -727,6 +727,7 @@ let sideChatGeneration = 0;
 let sheetSideChatsParent: string | null = null;
 let sideChatShownThreadId: string | null = null;
 const sheetSideChats = new Set<string>();
+const unusedSideChatForks = new Set<string>();
 const deletingSideChatCounts = new Map<string, number>();
 
 function setSideChatForkPending(threadId: string, pending: boolean) {
@@ -852,6 +853,7 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
     } else if (previous.parentThreadId !== parentThreadId) {
       const abandoned = [previous.threadId, ...(sheetSideChatsParent === previous.parentThreadId ? sheetSideChats : [])];
       sheetSideChats.clear();
+      for (const id of abandoned) unusedSideChatForks.delete(id);
       if (sideChatShownThreadId === previous.threadId && get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
       sideChatShownThreadId = null;
       cleanupUnusedSideChats(abandoned);
@@ -863,6 +865,7 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
     }
     sheetSideChatsParent = parentThreadId;
     sheetSideChats.add(threadId);
+    if (!promptSent) unusedSideChatForks.add(threadId);
     set({ sideChat: { parentThreadId, threadId }, ...closeMobileDetails() });
     return true;
   } catch (error) {
@@ -895,6 +898,7 @@ export function openSideChat(parentThreadId: string, threadId: string) {
   } else if (previous.parentThreadId !== parentThreadId) {
     const abandoned = [previous.threadId, ...(sheetSideChatsParent === previous.parentThreadId ? sheetSideChats : [])];
     sheetSideChats.clear();
+    for (const id of abandoned) unusedSideChatForks.delete(id);
     if (sideChatShownThreadId === previous.threadId && get().threads[previous.threadId]) void markThreadRead(previous.threadId).catch(() => {});
     sideChatShownThreadId = null;
     cleanupUnusedSideChats(abandoned);
@@ -919,6 +923,7 @@ export function closeSideChat() {
   const candidates = [open.threadId, ...(sheetSideChatsParent === open.parentThreadId ? sheetSideChats : [])];
   sheetSideChatsParent = null;
   sheetSideChats.clear();
+  for (const id of candidates) unusedSideChatForks.delete(id);
   set({ sideChat: null });
   if (wasShown && get().threads[open.threadId]) void markThreadRead(open.threadId).catch(() => {});
   cleanupUnusedSideChats(candidates);
@@ -930,9 +935,14 @@ export function cancelSideChatOpen(threadId: string) {
   if (!open || open.threadId !== threadId) return;
   ++sideChatGeneration;
   if (sideChatShownThreadId === threadId) sideChatShownThreadId = null;
-  sheetSideChats.delete(threadId);
-  if (!sheetSideChats.size) sheetSideChatsParent = null;
+  const candidates = [open.threadId, ...(sheetSideChatsParent === open.parentThreadId ? sheetSideChats : [])];
+  sheetSideChatsParent = null;
+  sheetSideChats.clear();
   set({ sideChat: null });
+  // Clean up freshly forked empty `/side` threads so cancelling while loading never leaves orphans,
+  // while leaving existing unread/active side chats untouched without read receipts or delete calls.
+  const unused = candidates.filter((id) => unusedSideChatForks.delete(id));
+  if (unused.length) cleanupUnusedSideChats(unused);
 }
 
 export async function bringBackSideChat(threadId: string, parentThreadId: string, runId: string) {
@@ -948,6 +958,7 @@ export async function deleteSideChat(threadId: string) {
     forgetThreadCopy([threadId]);
     if (!threadTarget(threadId).environmentId) void deleteThreadSnapshots(threadId);
     sheetSideChats.delete(threadId);
+    unusedSideChatForks.delete(threadId);
     const open = get().sideChat;
     if (open?.threadId === threadId) {
       ++sideChatGeneration;

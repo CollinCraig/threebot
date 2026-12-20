@@ -5,7 +5,7 @@ import { PendingAttachments } from "./ChatAttachments";
 import { ComposerActions, type ComposerAction } from "./ComposerActions";
 import { ComposerFileDrop, composerBlocked } from "./ComposerFileDrop";
 import { useVoiceSettings } from "./voiceSettings";
-import { requestMicrophone, readVoiceSettings, voiceLang } from "../lib/voiceChat";
+import { requestMicrophone, readVoiceSettings, voiceLang } from "../lib/voicePrefs";
 import { isIOSWebKit, logDictation, shouldProbeMicrophoneForBrowserSpeech, startBrowserDictation, type BrowserDictationHandle, type DictationEndReason, type DictationEngineId } from "../lib/browserDictation";
 import type { Recording } from "../lib/t3Speech";
 import type { LiveDictation } from "../lib/cloudLive";

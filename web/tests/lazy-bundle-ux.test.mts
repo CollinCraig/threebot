@@ -59,10 +59,19 @@ const bundle = await buildOnce({
       resolveId: (id) => (id.endsWith("virtual:lazy-bundle-ux") ? "\0lazy-bundle-ux" : undefined),
       transform: (code, id) => {
         if (isModule(id, src + "lib/toolActivity.ts")) {
-          return code.replace(
-            'const importToolActivityChunk = () => import("../components/ToolCallGroup");',
-            'const importToolActivityChunk = () => ((globalThis.__lazyGates.toolActivity ? globalThis.__lazyGates.toolActivity.next() : Promise.resolve()).then(() => import("../components/ToolCallGroup")));',
-          ) + "\nexport function __resetToolActivity() { loaded = null; pending = null; }\n";
+          return code
+            .replace(
+              'const importToolActivityChunk = () => import("../components/ToolCallGroup");',
+              'const importToolActivityChunk = () => ((globalThis.__lazyGates.toolActivity ? globalThis.__lazyGates.toolActivity.next() : Promise.resolve()).then(() => import("../components/ToolCallGroup")));',
+            )
+            .replace(
+              "export const TOOL_ACTIVITY_PAINT_WAIT_MS = 1200;",
+              "export const TOOL_ACTIVITY_PAINT_WAIT_MS = 1200; const getWaitMs = () => globalThis.__toolActivityWaitMs ?? TOOL_ACTIVITY_PAINT_WAIT_MS;",
+            )
+            .replace(
+              "}, TOOL_ACTIVITY_PAINT_WAIT_MS);",
+              "}, getWaitMs());",
+            ) + "\nexport function __resetToolActivity() { loaded = null; pending = null; }\n";
         }
         if (isModule(id, src + "components/SideChat.tsx")) {
           return code.replace(
@@ -109,7 +118,7 @@ const bundle = await buildOnce({
             export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
             export { api } from ${JSON.stringify(src + "lib/api.ts")};
             export { t3 } from ${JSON.stringify(src + "lib/t3.ts")};
-            export { useApp, openSideChat, closeSideChat, cancelSideChatOpen } from ${JSON.stringify(src + "store.ts")};`
+            export { useApp, openSideChat, closeSideChat, cancelSideChatOpen, startSideChat } from ${JSON.stringify(src + "store.ts")};`
           : undefined,
     },
   ],
@@ -141,6 +150,7 @@ const {
   openSideChat,
   closeSideChat,
   cancelSideChatOpen,
+  startSideChat,
 } = await import(pathToFileURL(file).href);
 
 after(async () => {
@@ -172,6 +182,7 @@ async function render(node: unknown) {
 
 beforeEach(() => {
   for (const key of Object.keys(gates)) delete gates[key];
+  delete (globalThis as { __toolActivityWaitMs?: number }).__toolActivityWaitMs;
   for (const reset of (globalThis as { __optionalViewResets?: (() => void)[] }).__optionalViewResets ?? []) reset();
   __resetToolActivity();
   window.localStorage.clear();
@@ -724,4 +735,107 @@ test("emitted dynamic chunk retries with a fresh ?retry=N URL to recover from a 
     resetChunkRetry();
     await rm(outDir, { recursive: true, force: true });
   }
+});
+
+test("stalled tool-activity download falls back to already-loaded messages after the bounded wait", async () => {
+  const stalled = deferred();
+  gates.toolActivity = { next: () => stalled.promise };
+  (globalThis as { __toolActivityWaitMs?: number }).__toolActivityWaitMs = 30;
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threadData: {
+      main: {
+        loaded: true,
+        items: {
+          "m-1": { id: "m-1", type: "assistant_message", ordinal: 1, text: "Local history", startedAt: at, updatedAt: at, status: "completed" },
+          "t-1": { id: "t-1", type: "dynamic_tool", ordinal: 2, toolName: "read_file", status: "completed", input: { path: "/repo/a.ts" }, startedAt: at, updatedAt: at },
+          "m-2": { id: "m-2", type: "assistant_message", ordinal: 3, text: "Still readable", startedAt: at, updatedAt: at, status: "completed" },
+        },
+        runs: {},
+        requests: {},
+        subagents: {},
+      },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  assert.equal(container.querySelectorAll(".chat-entry").length, 0, "initially waits within the short paint budget");
+
+  // Once the bounded wait expires, already-loaded messages paint instead of staying hidden behind a spinner.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+  await settle();
+  assert.equal(container.querySelectorAll(".chat-entry").length, 3, "bounded wait falls back to painting messages");
+  assert.ok(container.textContent?.includes("Local history"));
+
+  // If the stalled chunk eventually resolves, tool rows still appear cleanly.
+  stalled.resolve();
+  await settle();
+  assert.equal(container.querySelectorAll(".chat-entry").length, 4, "tool rows still render once stalled chunk arrives");
+  assert.ok(container.textContent?.includes("Read 1 file"));
+});
+
+test("cancelling a pending empty /side fork with Escape cleans up the unused fork without leaving it listed", async () => {
+  const commands: { type: string; threadId?: string; targetThreadId?: string; onlyIfUnused?: boolean }[] = [];
+  mock.method(t3, "dispatch", async (command: { type: string; threadId?: string; targetThreadId?: string; onlyIfUnused?: boolean }) => {
+    commands.push(command);
+    if (command.type === "thread.fork" && command.targetThreadId) {
+      const id = command.targetThreadId;
+      useApp.setState((s: { threads: Record<string, unknown> }) => ({
+        threads: { ...s.threads, [id]: side(id, { title: "Side chat" }) },
+      }));
+    }
+    return { sequence: 1 };
+  });
+  const pendingSheet = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet.promise };
+  useApp.setState({
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  await render(h(Chat, { bot, threadId: "main" }));
+
+  // Start an empty `/side` fork (no prompt): sheet chunk is still pending.
+  await act(async () => {
+    const started = await startSideChat(bot, "main", "");
+    assert.equal(started, true);
+  });
+  const emptyForkId = useApp.getState().sideChat?.threadId;
+  assert.ok(emptyForkId, "empty fork is pending open");
+
+  // Press Escape while SideChatSheet chunk is loading -> PendingCancel cancels open AND cleans up empty fork.
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+
+  assert.equal(useApp.getState().sideChat, null);
+  assert.equal(
+    commands.some((c) => c.type === "thread.delete" && c.threadId === emptyForkId && c.onlyIfUnused === true),
+    true,
+    "cancelling a pending empty /side fork deletes the unused fork",
+  );
+  assert.equal(
+    commands.some((c) => c.type === "thread.visit" && c.threadId === emptyForkId),
+    false,
+    "cancelling before sheet mounts never sends thread.visit",
+  );
+
+  // Starting `/side` WITH a prompt and pressing Escape while loading must NOT delete the prompted fork.
+  await act(async () => {
+    const started = await startSideChat(bot, "main", "why clamp?");
+    assert.equal(started, true);
+  });
+  const promptedForkId = useApp.getState().sideChat?.threadId;
+  assert.ok(promptedForkId);
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(
+    commands.some((c) => c.type === "thread.delete" && c.threadId === promptedForkId),
+    false,
+    "cancelling a pending prompted /side fork never deletes the active fork",
+  );
 });

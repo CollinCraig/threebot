@@ -33,7 +33,7 @@ import { MessageImages } from "./ImageViewer";
 import { voiceChatSupported } from "./voiceSettings";
 import { preloadDetails } from "./LazyDetails";
 import { optionalView, PendingCancel } from "./optionalView";
-import { requestMicrophone } from "../lib/voiceChat";
+import { requestMicrophone } from "../lib/voicePrefs";
 import { shouldProbeMicrophoneForBrowserSpeech } from "../lib/browserDictation";
 import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Menu, type MenuItem } from "./ui";

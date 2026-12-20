@@ -312,6 +312,7 @@ test("actual app build precaches core shell on install and caches optional asset
     "src/components/ThreadFamily.tsx",
     "src/store/routineRuns.ts",
     "src/store/avatarDrawings.ts",
+    "src/lib/voiceChat.ts",
   ]) {
     assert.equal(coreModules.has(extracted), false, `${extracted} stays out of core JS`);
   }
@@ -328,6 +329,15 @@ test("actual app build precaches core shell on install and caches optional asset
     const escapedChunk = chunkName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     assert.match(coreEntryJs, new RegExp(`${retryHelper}\\((['"\`])\\.\\/${escapedChunk}\\1\\)`), `${view} dynamic import is wrapped with retry helper`);
   }
+  // Vite's CSS preload maps and CSS-only chunk pruning must remain intact after the retry transform.
+  for (const cssPrefix of ["ModelPicker-", "ToolCallGroup-", "katex-"]) {
+    const cssEntry = optional.find((entry) => entry.url.endsWith(".css") && entry.url.includes(`/${cssPrefix}`));
+    assert.ok(cssEntry, `${cssPrefix} stylesheet is emitted as an optional asset`);
+    assert.equal(coreEntryJs.includes(cssEntry.url.slice(1)), true, `${cssPrefix} stylesheet stays referenced in Vite preload deps`);
+  }
+  const wrappedTargets = [...coreEntryJs.matchAll(new RegExp(`${retryHelper}\\((['"\`])\\.\\/([^'"\`]+)\\1\\)`, "g"))].map((match) => `assets/${match[2]}`);
+  assert.ok(wrappedTargets.length > 0, "core entry wraps dynamic chunk imports");
+  assert.deepEqual(wrappedTargets.filter((target) => !app.files.has(target)), [], "every wrapped dynamic import resolves to an emitted chunk (no pruned CSS-only chunks)");
   const runtime = worker(app);
   await runtime.lifecycle("install");
   assert.equal(runtime.claimCalls, 0, "installation must finish before activation claims pages");
