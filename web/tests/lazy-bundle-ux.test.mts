@@ -1785,3 +1785,81 @@ test("revisited grown transcript holds paint for a tool group inside the expande
   assert.ok(hydrated, "tool group hydrated in place");
   assert.equal(hydrated.classList.contains("fade-up"), false, "placeholder-hydrated tool group omits fade-up opacity-0 animation");
 });
+
+test("proposed plan in transcript does not flash in the chat footer during initial tool-activity paint hold", async () => {
+  const delayed = deferred();
+  gates.toolActivity = { next: () => delayed.promise };
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threads: { main: shell("main") },
+    threadData: {
+      main: {
+        loaded: true,
+        items: {
+          "c-1": { id: "c-1", type: "command_execution", ordinal: 1, runId: "r-1", command: "npm test", status: "completed", exitCode: 0, stdout: "ok", startedAt: at, updatedAt: at },
+          "p-1": { id: "p-1", type: "proposed_plan", ordinal: 2, runId: "r-1", planId: "plan-42", markdown: "# Plan\n- Ship it", status: "completed", startedAt: at, updatedAt: at },
+        },
+        runs: {},
+        requests: {},
+        subagents: {},
+        work: {
+          plans: [{ id: "plan-42", planId: "plan-42", markdown: "# Plan\n- Ship it", status: "proposed", updatedAt: at }],
+          tasks: [],
+          subagents: [],
+          changedFiles: [],
+          openRequests: [],
+        },
+      },
+    },
+  });
+
+  // During the 150ms paint hold, the transcript is held, AND ConversationWork in the footer
+  // must STILL know plan-42 belongs to the transcript so it never flashes in the footer.
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  assert.equal(container.querySelectorAll(".chat-entry").length, 0, "transcript is held during brief paint wait");
+  assert.equal(container.textContent?.includes("Ship it"), false, "proposed plan does not flash in footer during paint hold");
+
+  delayed.resolve();
+  await settle();
+  assert.ok(container.textContent?.includes("Ship it"), "proposed plan renders in transcript once tool chunk resolves");
+});
+
+test("late-mounting SideChatSheet defers thread.visit while covered by a mobile Details [data-popover] overlay", async () => {
+  const visits: Array<{ type: string; threadId?: string }> = [];
+  mock.method(t3, "dispatch", async (command: { type: string; threadId?: string }) => {
+    visits.push(command);
+    return { sequence: 1 };
+  });
+  const pendingSheet = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-details": side("side-details", { title: "Mobile details test", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  await render(h(Chat, { bot, threadId: "main" }));
+  await act(async () => { openSideChat("main", "side-details"); });
+  const detailsOverlay = document.body.appendChild(document.createElement("div"));
+  detailsOverlay.setAttribute("data-popover", "true");
+
+  pendingSheet.resolve();
+  await settle();
+  assert.equal(
+    visits.some((c) => c.type === "thread.visit" && c.threadId === "side-details"),
+    false,
+    "mobile Details [data-popover] overlay prevents premature thread.visit",
+  );
+
+  await act(async () => { detailsOverlay.remove(); });
+  await settle();
+  assert.equal(
+    visits.some((c) => c.type === "thread.visit" && c.threadId === "side-details"),
+    true,
+    "closing mobile Details overlay dispatches thread.visit",
+  );
+});

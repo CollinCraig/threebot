@@ -230,14 +230,14 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
 
   const dialog = useApp((s) => s.dialog);
   // Acknowledge the side chat only once the sheet actually mounts, the tab is visible,
-  // and no modal dialog (React or native <dialog open>) covers it.
+  // and no modal, native <dialog open>, or full-screen [data-popover] overlay covers it.
   useEffect(() => {
     if (!shell) return;
     const isCovered = () =>
       Boolean(
         dialog ||
         document.visibilityState === "hidden" ||
-        document.querySelector('[data-bot-modal], [aria-modal="true"], dialog[open]'),
+        document.querySelector('[data-bot-modal], [aria-modal="true"], dialog[open], [data-popover]'),
       );
     const acknowledgeIfVisible = () => {
       if (isCovered()) return false;
@@ -257,7 +257,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["aria-modal", "data-bot-modal", "open"],
+      attributeFilter: ["aria-modal", "data-bot-modal", "open", "data-popover"],
     });
     document.addEventListener("visibilitychange", onCheck);
     return cleanup;

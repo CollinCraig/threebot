@@ -312,6 +312,8 @@ test("actual app build precaches core shell on install and caches optional asset
     "src/components/ThreadFamily.tsx",
     "src/store/routineRuns.ts",
     "src/store/avatarDrawings.ts",
+    "src/components/useAvatarDrawing.ts",
+    "src/lib/avatarDrawing.ts",
     "src/lib/voiceChat.ts",
     "src/lib/usageApi.ts",
   ]) {

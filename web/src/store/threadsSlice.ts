@@ -4,12 +4,11 @@ import { checkDestination, dispatchMessage } from "../lib/messageDelivery";
 import { isRetryableStatus, UploadError, uploadFileWithProgress, type UploadTaskContext } from "../lib/uploadQueue";
 import { revokeAssetHandles } from "../lib/assetCopies";
 import { deleteThreadSnapshots } from "../lib/fileSnapshots";
-import { isDrawingJob } from "../lib/avatarDrawing";
 import { isWorkflowStep, listedThreads } from "../lib/workflowSteps";
 import { chatOnScreen, threadNeedsRead } from "../lib/notificationDots";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import { hasLocalDraft } from "../lib/chatDrafts";
-import { canStartSideChat, isArchivedBot, isSideChat, sideChatsOf, sideChatTitle } from "../lib/sideChats";
+import { canStartSideChat, isArchivedBot, isDrawingJob, isSideChat, sideChatsOf, sideChatTitle } from "../lib/sideChats";
 import {
   dispatchThread, environmentHttp, environmentPrefix, environmentT3, t3, t3http, threadClient, threadKey,
   threadTarget, uuid, type StreamHandle, type ThreadTarget,

@@ -361,7 +361,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   // Entries that did not change keep their objects, so memoized rows skip while the last message streams.
   // A new time zone, locale or day changes rows' labels without changing an entry, so it starts afresh.
   const previousEntries = useRef<{ calendar: string; entries: Entry[] }>({ calendar, entries: [] });
-  const { entries, waitingForToolActivity } = useMemo(() => {
+  const { entries, planSource, waitingForToolActivity } = useMemo(() => {
     const holdForTools = showToolActivity && toolActivity.holdingPaint && !toolCallSummary && paintedThread.current !== activeThreadKey;
     // Keep already-painted placeholder slots in place even if a slow chunk download later fails
     // so messages below never jump up on failure and back down on reconnect.
@@ -378,12 +378,12 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     // Hold the brief first-paint window ONLY when the initial visible history window actually
     // contains a deferred tool group; older tool calls hidden behind "Load earlier" never delay paint.
     if (holdForTools && built.slice(-initialVisibleCount(activeThreadKey, built.length)).some((entry) => entry.kind === "tool-group-pending")) {
-      return { entries: [] as Entry[], waitingForToolActivity: true };
+      return { entries: [] as Entry[], planSource: built, waitingForToolActivity: true };
     }
     const previous = previousEntries.current;
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
-    return { entries: next, waitingForToolActivity: false };
+    return { entries: next, planSource: next, waitingForToolActivity: false };
   }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.holdingPaint, toolActivity.loading, toolCallSummary]);
   const transcriptLoaded = data?.loaded === true && !waitingForToolActivity;
   useEffect(() => {
@@ -397,8 +397,8 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     }
   }, [transcriptLoaded, entries.length, activeThreadKey, showToolActivity, toolActivity.loading, toolCallSummary]);
   const transcriptPlanIds = useMemo(
-    () => new Set(entries.flatMap((entry) => (entry.kind === "plan" ? [String(entry.item.planId || entry.item.id)] : []))),
-    [entries],
+    () => new Set(planSource.flatMap((entry) => (entry.kind === "plan" ? [String(entry.item.planId || entry.item.id)] : []))),
+    [planSource],
   );
   const activeRun = runs.filter(run => isActiveRun(run) && run.status !== "queued").sort((a, b) => b.ordinal - a.ordinal)[0];
   // A stale paint is history: it cannot say a run is going on right now.
