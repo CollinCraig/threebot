@@ -198,6 +198,134 @@ export function lowestRemaining(providers: readonly ParsedProviderLimit[], now =
   };
 }
 
+export type ProviderAccountLimitWindow = {
+  window: ProviderLimitWindow;
+  description: QuotaWindowDescription;
+};
+
+/** One provider account with every one of its windows, most urgent first (live windows before stale ones). */
+export type ProviderAccountLimitCard = {
+  provider: ParsedProviderLimit;
+  windows: ProviderAccountLimitWindow[];
+};
+
+/** All accounts of one real provider driver, in first-appearance order. */
+export type ProviderDriverLimitGroup = {
+  driver: string;
+  providerName: string;
+  lab: UsageLabId;
+  accounts: ProviderAccountLimitCard[];
+  accountCount: number;
+  /** Any window is low, exhausted, or stale. */
+  needsAttention: boolean;
+};
+
+const PROVIDER_DRIVER_NAMES: Readonly<Record<string, string>> = {
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+  codex: "Codex",
+  claudeagent: "Claude",
+  claude: "Claude",
+  anthropic: "Claude",
+  gemini: "Gemini",
+  google: "Google",
+  openai: "OpenAI",
+  grok: "Grok",
+  xai: "xAI",
+  "x-ai": "xAI",
+  pi: "Pi",
+  ollama: "Ollama",
+};
+
+const PROVIDER_DRIVER_CANONICAL: Readonly<Record<string, string>> = {
+  claudeagent: "claudeAgent",
+  "claude-agent": "claudeAgent",
+  claude: "claudeAgent",
+  anthropic: "claudeAgent",
+  antigravity: "antigravity",
+  opencode: "opencode",
+  codex: "codex",
+  openai: "codex",
+  gemini: "gemini",
+  google: "google",
+  grok: "grok",
+  xai: "grok",
+  "x-ai": "grok",
+  pi: "pi",
+  ollama: "ollama",
+};
+
+function canonicalDriverKey(driver: string): string {
+  const normalized = driver.trim().toLowerCase();
+  if (!normalized) return "other";
+  return PROVIDER_DRIVER_CANONICAL[normalized] ?? normalized;
+}
+
+/** Faithful display name for a real driver: never "Gemini" for Antigravity, never an account's personal name for unknown drivers. */
+export function providerDriverDisplayName(driver: string): string {
+  const normalized = driver.trim().toLowerCase();
+  const known = PROVIDER_DRIVER_NAMES[normalized];
+  if (known) return known;
+  const trimmed = driver.trim();
+  if (!trimmed || normalized === "other") return "Other";
+  return trimmed[0]!.toUpperCase() + trimmed.slice(1);
+}
+
+function compareQuotaCandidates(a: QuotaCandidate, b: QuotaCandidate): number {
+  if (a.description.stale !== b.description.stale) return a.description.stale ? 1 : -1;
+  if (a.window.usedPercent !== b.window.usedPercent) return b.window.usedPercent - a.window.usedPercent;
+  const urgency = QUOTA_KIND_URGENCY[a.window.kind] - QUOTA_KIND_URGENCY[b.window.kind];
+  if (urgency !== 0) return urgency;
+  const aReset = a.description.resetMs ?? Number.POSITIVE_INFINITY;
+  const bReset = b.description.resetMs ?? Number.POSITIVE_INFINITY;
+  return aReset - bReset;
+}
+
+/**
+ * Group provider limits by real driver → account → every window (urgent first), keeping
+ * appearance order, account metadata, and a per-group attention summary. Additive beside
+ * `groupProviderLimits`: no averaging across accounts, no window dropped.
+ */
+export function groupProviderLimitsByAccount(
+  providers: readonly ParsedProviderLimit[],
+  now = Date.now(),
+): ProviderDriverLimitGroup[] {
+  const groups: ProviderDriverLimitGroup[] = [];
+  const byDriver = new Map<string, ProviderDriverLimitGroup>();
+  for (const provider of providers) {
+    const rawDriver = provider.driver || inferDriverForLab(provider.lab) || "other";
+    const driver = canonicalDriverKey(rawDriver);
+    let group = byDriver.get(driver);
+    if (!group) {
+      group = {
+        driver,
+        providerName: providerDriverDisplayName(driver),
+        lab: provider.lab,
+        accounts: [],
+        accountCount: 0,
+        needsAttention: false,
+      };
+      byDriver.set(driver, group);
+      groups.push(group);
+    }
+    const windows: ProviderAccountLimitWindow[] = [];
+    if (!provider.unavailable) {
+      for (const win of provider.windows) {
+        const description = describeQuotaWindow(win, now);
+        if (!description) continue;
+        windows.push({ window: win, description });
+      }
+      windows.sort((a, b) => compareQuotaCandidates(a, b));
+      if (windows.some(({ description }) => description.stale || description.level === "low" || description.exhausted)) {
+        group.needsAttention = true;
+      }
+    }
+    group.accounts.push({ provider, windows });
+    group.accountCount = group.accounts.length;
+  }
+  return groups;
+}
+
 export const USAGE_LAB_ORDER: readonly UsageLabId[] = ["anthropic", "google", "openai", "xai", "other"];
 
 export const USAGE_LABS: Readonly<Record<UsageLabId, UsageLabMeta>> = {
@@ -232,8 +360,8 @@ export const USAGE_LABS: Readonly<Record<UsageLabId, UsageLabMeta>> = {
   other: {
     id: "other",
     name: "Other",
-    shortLabel: "Other",
-    displayLabel: "Other",
+    shortLabel: "Other models",
+    displayLabel: "Other models",
     color: "#8e8e93",
   },
 };
