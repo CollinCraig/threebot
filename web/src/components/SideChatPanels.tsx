@@ -3,7 +3,9 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { MessageCircle, Plus, Trash2, X } from "lucide-react";
 import { IconButton } from "./ui";
+import { composerBlocked } from "./ComposerFileDrop";
 import { hasBlockingOverlay, hasPendingCancel } from "./optionalView";
+import { MOBILE_CHAT_QUERY } from "../lib/chatBehavior";
 import { HelpTip } from "./HelpTip";
 import { bringBackSideChat, closeSideChat, deleteSideChat, markSideChatShown, openSideChat, setSideChatReady, startSideChat, toast, useApp } from "../store";
 import { bringBackRun, sideChatState, sideChatsOf, threadBusy } from "../lib/sideChats";
@@ -228,7 +230,9 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   // A just-started side chat may reach this device a moment after the sheet opens: keep it in the strip.
   const tabs = shell && !chats.some((chat) => chat.id === threadId) ? [shell, ...chats] : chats;
 
+  const sheetRef = useRef<HTMLElement>(null);
   const acknowledgedThread = useRef<string | null>(null);
+  const pendingFocusThread = useRef<string | null>(null);
   const dialog = useApp((s) => s.dialog);
   // Keep SideChatPill mounted and busy while the lazy chunk loads; hide it the moment the sheet mounts.
   useLayoutEffect(() => {
@@ -237,27 +241,56 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   }, []);
   // Acknowledge each opened side chat once — only after the sheet actually mounts, the tab is
   // visible, and no modal, native <dialog open>, or full-screen [data-popover] overlay covers it.
+  // If an overlay covered the sheet on mount (e.g. a modal opened over a disappearing pill), also
+  // hand focus to the side-chat composer once uncovered if closing the overlay leaves focus stranded.
   useEffect(() => {
     if (acknowledgedThread.current !== threadId) acknowledgedThread.current = null;
-    if (!shell || acknowledgedThread.current === threadId) return;
+    if (pendingFocusThread.current !== threadId) pendingFocusThread.current = null;
     const isCovered = () =>
       Boolean(
         dialog ||
         document.visibilityState === "hidden" ||
         document.querySelector('[data-bot-modal], [aria-modal="true"], dialog[open], [data-popover]:not(.bot-exchange)'),
       );
-    const acknowledgeIfVisible = () => {
-      if (isCovered()) return false;
-      acknowledgedThread.current = threadId;
-      markSideChatShown(threadId);
+    const needsAck = Boolean(shell) && acknowledgedThread.current !== threadId;
+    const needsFocus = pendingFocusThread.current === threadId || (acknowledgedThread.current !== threadId && isCovered());
+    if (!needsAck && !needsFocus) return;
+    const handoffFocus = () => {
+      if (pendingFocusThread.current !== threadId) return;
+      if (isCovered() || hasBlockingOverlay()) return;
+      pendingFocusThread.current = null;
+      if (typeof window.matchMedia === "function" && window.matchMedia(MOBILE_CHAT_QUERY).matches) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const ta = sheetRef.current?.querySelector<HTMLTextAreaElement>(".composer-controls textarea");
+      if (ta && !ta.disabled && !ta.readOnly && !composerBlocked(ta)) ta.focus({ preventScroll: true });
+    };
+    let handoffTimer: number | null = null;
+    const settleWhenVisible = (deferFocus: boolean) => {
+      if (isCovered()) {
+        if (acknowledgedThread.current !== threadId) pendingFocusThread.current = threadId;
+        return false;
+      }
+      if (shell && acknowledgedThread.current !== threadId) {
+        acknowledgedThread.current = threadId;
+        markSideChatShown(threadId);
+      }
+      if (pendingFocusThread.current === threadId) {
+        if (deferFocus) {
+          if (handoffTimer !== null) window.clearTimeout(handoffTimer);
+          handoffTimer = window.setTimeout(() => { handoffTimer = null; handoffFocus(); }, 0);
+        } else {
+          handoffFocus();
+        }
+      }
       return true;
     };
-    if (acknowledgeIfVisible()) return;
+    if (settleWhenVisible(false)) return;
     const onCheck = () => {
-      if (acknowledgeIfVisible()) cleanup();
+      if (settleWhenVisible(true)) stopObserving();
     };
     const observer = new MutationObserver(onCheck);
-    const cleanup = () => {
+    const stopObserving = () => {
       observer.disconnect();
       document.removeEventListener("visibilitychange", onCheck);
     };
@@ -268,7 +301,10 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
       attributeFilter: ["aria-modal", "data-bot-modal", "open", "data-popover"],
     });
     document.addEventListener("visibilitychange", onCheck);
-    return cleanup;
+    return () => {
+      stopObserving();
+      if (handoffTimer !== null) window.clearTimeout(handoffTimer);
+    };
   }, [threadId, Boolean(shell), dialog]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
@@ -314,7 +350,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   };
   const activeTabId = `${tabsId}-${threadId}`;
   const showTabs = tabs.length > 1;
-  return <aside className="side-chat-sheet" role="dialog" aria-label={t("chat.composer.sideChat")}>
+  return <aside ref={sheetRef} className="side-chat-sheet" role="dialog" aria-label={t("chat.composer.sideChat")}>
     <header className="side-chat-bar">
       <span className="side-chat-heading">
         <span className="flex min-w-0 items-center"><span className="side-chat-title">{displayTitle(t, shell?.title)}</span><HelpTip topic="sideChat" /></span>

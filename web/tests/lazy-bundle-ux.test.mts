@@ -2728,3 +2728,100 @@ test("cold side-chat open still hands focus to the side-chat composer when focus
   assert.ok(sideTa);
   assert.equal(document.activeElement, sideTa, "focus hands off from the disappearing pill to the side-chat composer");
 });
+
+test("closing a modal after a cold side-chat sheet mounts hands focus to the side-chat composer when the modal's pill target disappeared, while keeping restored focus on a connected parent composer", async () => {
+  // 1) Modal opened from the focused unread pill while SideChatSheet is loading:
+  // sheet mounts under the modal (removing the pill), then modal closes -> focus lands in side-chat composer, not body.
+  const pending1 = deferred();
+  gates.sideChatSheet = { next: () => pending1.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-modal-pill": side("side-modal-pill", { title: "Modal pill", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "side-modal-pill": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  function Harness() {
+    const dialog = useApp((s) => s.dialog);
+    return h(
+      "div",
+      null,
+      h(Chat, { bot, threadId: "main" }),
+      dialog === "shortcuts" ? h(Modal, { title: "Keyboard shortcuts", onClose: () => useApp.setState({ dialog: null }) }, h("button", { type: "button" }, "Shortcut")) : null,
+    );
+  }
+
+  const container = await render(h(Harness));
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  assert.ok(pill);
+  await act(async () => { pill.focus(); pill.click(); });
+  await settle();
+  assert.equal(document.activeElement, pill);
+
+  // Open Keyboard Shortcuts while the sheet chunk is still pending (Modal captures pill as previousFocus).
+  await act(async () => { useApp.setState({ dialog: "shortcuts" }); });
+  await settle();
+  assert.ok(document.querySelector("[data-bot-modal]"), "Keyboard Shortcuts modal mounted");
+
+  // Resolve SideChatSheet while covered by the modal: pill unmounts, modal keeps focus.
+  pending1.resolve();
+  await settle();
+  const sheet = document.querySelector<HTMLElement>(".side-chat-sheet");
+  assert.ok(sheet, "SideChatSheet mounted behind modal");
+  assert.equal(pill.isConnected, false, "pill unmounted once SideChatSheet mounted");
+
+  // Close the modal: its saved pill target is disconnected, so focus hands off to the side-chat composer.
+  await act(async () => { useApp.setState({ dialog: null }); });
+  await settle();
+  const sideTa = sheet.querySelector<HTMLTextAreaElement>(".composer-controls textarea")!;
+  assert.ok(sideTa);
+  assert.equal(document.activeElement, sideTa, "focus hands off to side-chat composer instead of falling to document.body");
+});
+
+test("closing a modal opened from the parent composer while a cold side-chat sheet mounts preserves restored focus in the parent composer", async () => {
+  const pending = deferred();
+  gates.sideChatSheet = { next: () => pending.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-modal-parent": side("side-modal-parent", { title: "Modal parent", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "side-modal-parent": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  function Harness() {
+    const dialog = useApp((s) => s.dialog);
+    return h(
+      "div",
+      null,
+      h(Chat, { bot, threadId: "main" }),
+      dialog === "shortcuts" ? h(Modal, { title: "Keyboard shortcuts", onClose: () => useApp.setState({ dialog: null }) }, h("button", { type: "button" }, "Shortcut")) : null,
+    );
+  }
+
+  const container = await render(h(Harness));
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  await act(async () => { pill.focus(); pill.click(); });
+  await settle();
+
+  // Move focus to parent composer, then open Keyboard Shortcuts (Modal captures parentTa as previousFocus).
+  const parentTa = container.querySelector<HTMLTextAreaElement>(".composer-controls textarea")!;
+  await act(async () => { parentTa.focus(); });
+  assert.equal(document.activeElement, parentTa);
+  await act(async () => { useApp.setState({ dialog: "shortcuts" }); });
+  await settle();
+
+  // Sheet mounts behind modal, then modal closes and restores focus to parentTa.
+  pending.resolve();
+  await settle();
+  await act(async () => { useApp.setState({ dialog: null }); });
+  await settle();
+  assert.equal(document.activeElement, parentTa, "restored focus stays in the parent composer instead of jumping to the side-chat sheet");
+});
