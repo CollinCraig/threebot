@@ -6,6 +6,7 @@ import { saveRoutine, testRoutine } from "../lib/routines";
 import { uuid } from "../lib/t3";
 import type { Bot } from "../lib/types";
 import { select, selectThread, toast, useApp } from "../store";
+import { hasBlockingOverlay } from "./optionalView";
 import { Modal, Pill, Spinner } from "./ui";
 
 const DAY_NAMES = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"];
@@ -22,9 +23,9 @@ export function starterDays(starter: Pick<StarterRoutine, "weekdays">): string {
  * it once so the first result lands in the chat within a minute.
  */
 export function StarterRoutineDialog({ onClose, initialBot, title = "Your first routine" }: { onClose: () => void; initialBot?: string; title?: string }) {
-  // If another modal dialog (e.g. Search via Ctrl/Cmd+K) opened while this lazy chunk was loading,
+  // If another modal, menu, or overlay opened while this lazy chunk was loading,
   // dismiss immediately without mounting a Modal on top or stealing focus and Escape.
-  const [blockedByModal] = useState(() => Boolean(useApp.getState().dialog || document.querySelector('[data-bot-modal], [aria-modal="true"]')));
+  const [blockedByModal] = useState(() => Boolean(useApp.getState().dialog || hasBlockingOverlay()));
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {

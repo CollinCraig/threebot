@@ -34,17 +34,20 @@ export function optionalView<P extends object>(load: () => Promise<ComponentType
   };
 }
 
+const BLOCKING_OVERLAY_SELECTOR =
+  '[data-bot-modal], [aria-modal="true"], [data-popover], [role="menu"], [role="listbox"], [role="alertdialog"], [role="dialog"]:not(.side-chat-sheet), dialog[open]';
+
 /**
- * Overlays that own Escape above a pending lazy view (modals, popovers, menus, listboxes, and
- * dialog overlays — excluding the non-modal `.side-chat-sheet` panel, which can sit behind a
- * pending popover or dialog).
+ * Overlays that own Escape above a pending or late-mounting lazy view (modals, popovers, menus,
+ * listboxes, and dialog overlays — excluding the non-modal `.side-chat-sheet` panel, which can
+ * sit behind a pending popover or dialog, and excluding `ignore` itself once mounted).
  */
-export const hasBlockingOverlay = () =>
-  Boolean(
-    document.querySelector(
-      '[data-bot-modal], [aria-modal="true"], [data-popover], [role="menu"], [role="listbox"], [role="alertdialog"], [role="dialog"]:not(.side-chat-sheet), dialog[open]',
-    ),
+export const hasBlockingOverlay = (ignore?: Element | null) => {
+  if (!ignore) return Boolean(document.querySelector(BLOCKING_OVERLAY_SELECTOR));
+  return Array.from(document.querySelectorAll(BLOCKING_OVERLAY_SELECTOR)).some(
+    (el) => el !== ignore && !ignore.contains(el),
   );
+};
 
 /**
  * Used as an `optionalView` `loading` fallback so Escape (and optionally an outside click) cancels

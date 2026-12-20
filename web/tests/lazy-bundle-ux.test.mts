@@ -1277,7 +1277,7 @@ test("Escape on a focused composer + menu closes the menu instead of cancelling 
       h(ComposerActions, {
         mobile: false,
         onFiles: () => {},
-        actions: [{ label: "Start side chat", icon: null, onSelect: () => {} }],
+        actions: [{ label: "Start side chat", icon: () => null, onSelect: () => {} }],
       }),
     ),
   );
@@ -1369,4 +1369,142 @@ test("transient tool-activity asset failure while browser stays online retries o
   await settle();
   assert.equal(calls, 2, "bounded backoff timer retried transient asset failure automatically");
   assert.ok(container2.querySelector('[data-tool-group="tool-group-c-1"]'), "tool group rendered after backoff retry");
+});
+
+test("late-mounting SideChatsPopover yields focus and Escape to an open composer + menu", async () => {
+  const pendingPopover = deferred();
+  gates.sideChatPanels = { next: () => pendingPopover.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-1": side("side-1", { title: "Side thread", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(
+    h("div", {},
+      h(SideChatsButton, { bot, threadId: "main" }),
+      h(ComposerActions, {
+        mobile: false,
+        onFiles: () => {},
+        actions: [{ label: "Start side chat", icon: () => null, onSelect: () => {} }],
+      }),
+    ),
+  );
+
+  // Start loading the side-chat popover via keyboard/click.
+  const sideBtn = container.querySelector<HTMLButtonElement>(".side-chats-trigger")!;
+  await act(async () => { sideBtn.click(); });
+  assert.equal(sideBtn.getAttribute("aria-busy"), "true");
+
+  // Before the SideChatPanels chunk resolves, open the composer + menu and focus its first item.
+  const plusBtn = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+  await act(async () => { plusBtn.click(); });
+  const menu = container.querySelector<HTMLElement>('[role="menu"]');
+  assert.ok(menu, "composer + menu opened");
+  const menuItem = menu.querySelector<HTMLElement>('[role="menuitem"]')!;
+  assert.ok(menuItem);
+  menuItem.focus();
+  assert.equal(document.activeElement, menuItem);
+
+  // Now resolve the delayed SideChatPanels chunk while the composer + menu is open.
+  pendingPopover.resolve();
+  await settle();
+  assert.equal(document.querySelector(".side-chats-popover"), null, "late-mounting SideChatsPopover dismisses itself under open composer menu");
+  assert.equal(document.activeElement, menuItem, "late-mounting SideChatsPopover never steals focus from composer menu");
+
+  // Escape closes the composer + menu cleanly.
+  await act(async () => {
+    menuItem.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(container.querySelector('[role="menu"]'), null, "Escape closed the composer + menu");
+});
+
+test("retryChunkImport recovers across transitive poisoned static dependencies (Panel -> HelpTip -> Icon) without a service worker", async () => {
+  resetChunkRetry();
+  const base = "https://lazy-ux.test/assets/index-core.js";
+  const panelUrl = "https://lazy-ux.test/assets/SideChatPanels-aaa.js";
+  const helpUrl = "https://lazy-ux.test/assets/HelpTip-bbb.js";
+  const iconUrl = "https://lazy-ux.test/assets/circle-question-mark-ccc.js";
+
+  const sources: Record<string, string> = {
+    [panelUrl]: `import { core } from "./index-core.js"; import { tip } from "./HelpTip-bbb.js"; export const value = core + ":" + tip;`,
+    [helpUrl]: `import { icon } from "./circle-question-mark-ccc.js"; export const tip = "help(" + icon + ")";`,
+    [iconUrl]: `export const icon = "qmark";`,
+  };
+  let iconAvailable = false;
+
+  // Mock fetch and Blob URLs to model a no-SW browser where WebKit keeps Panel, HelpTip, and Icon
+  // poisoned under their canonical URLs after Icon fails once.
+  const origFetch = globalThis.fetch;
+  const origCreate = URL.createObjectURL;
+  const origRevoke = URL.revokeObjectURL;
+  const blobSources = new Map<string, string>();
+  const revoked: string[] = [];
+  let blobSeq = 0;
+
+  globalThis.fetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url === iconUrl && !iconAvailable) return new Response("unavailable", { status: 503 });
+    const body = sources[url];
+    if (!body) return new Response("not found", { status: 404 });
+    return new Response(body, { status: 200, headers: { "content-type": "text/javascript" } });
+  }) as typeof fetch;
+  URL.createObjectURL = ((blob: Blob) => {
+    const id = `blob:https://lazy-ux.test/${++blobSeq}`;
+    // Store synchronously via Blob.prototype.text when evaluated below.
+    blobSources.set(id, blob as unknown as string);
+    return id;
+  }) as typeof URL.createObjectURL;
+  URL.revokeObjectURL = ((id: string) => { revoked.push(id); }) as typeof URL.revokeObjectURL;
+
+  try {
+    // Attempt 1: icon is down -> WebKit poisons Panel, HelpTip, and Icon in its module map.
+    await assert.rejects(
+      () => retryChunkImport("./SideChatPanels-aaa.js", base, () => Promise.reject(new TypeError("503 icon"))),
+      /503 icon/,
+    );
+
+    // Asset recovers, but in WebKit without SW a plain `?retry=1` on Panel still hits poisoned HelpTip.
+    iconAvailable = true;
+    const importedUrls: string[] = [];
+    const result = await retryChunkImport(
+      "./SideChatPanels-aaa.js",
+      base,
+      () => Promise.reject(new TypeError("canonical Panel poisoned")),
+      async (url: string) => {
+        importedUrls.push(url);
+        if (url.includes("?retry=")) {
+          throw new TypeError("WebKit transitive HelpTip-bbb.js still poisoned");
+        }
+        assert.ok(url.startsWith("blob:"), `expected Blob graph fallback URL, got ${url}`);
+        // Verify the entire transitive optional subgraph was rewritten to Blob URLs while
+        // index-core.js stayed canonical (never duplicated).
+        const panelBlob = blobSources.get(url) as unknown as Blob;
+        const panelText = await panelBlob.text();
+        assert.ok(panelText.includes(`"${base}"`), "core chunk import stayed canonical");
+        const helpMatch = panelText.match(/"(blob:[^"]+)"/);
+        assert.ok(helpMatch, "Panel imports HelpTip via fresh Blob URL");
+        const helpText = await (blobSources.get(helpMatch[1]) as unknown as Blob).text();
+        const iconMatch = helpText.match(/"(blob:[^"]+)"/);
+        assert.ok(iconMatch, "HelpTip imports Icon via fresh Blob URL");
+        const iconText = await (blobSources.get(iconMatch[1]) as unknown as Blob).text();
+        assert.ok(iconText.includes("qmark"));
+        return { recovered: true };
+      },
+    );
+
+    assert.deepEqual(result, { recovered: true });
+    assert.equal(importedUrls.length, 2, "tried ?retry=1 first, then fell back to Blob subgraph");
+    assert.equal(revoked.length, 3, "revoked all 3 temporary Blob URLs after import settled");
+  } finally {
+    globalThis.fetch = origFetch;
+    URL.createObjectURL = origCreate;
+    URL.revokeObjectURL = origRevoke;
+    resetChunkRetry();
+  }
 });

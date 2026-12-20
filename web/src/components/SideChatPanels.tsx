@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { MessageCircle, Plus, Trash2, X } from "lucide-react";
 import { IconButton } from "./ui";
+import { hasBlockingOverlay } from "./optionalView";
 import { HelpTip } from "./HelpTip";
 import { bringBackSideChat, closeSideChat, deleteSideChat, markSideChatShown, openSideChat, startSideChat, toast, useApp } from "../store";
 import { bringBackRun, sideChatState, sideChatsOf, threadBusy } from "../lib/sideChats";
@@ -97,13 +98,14 @@ function SideChatRows({ chats, current, onOpen }: { chats: ThreadShell[]; curren
   </ul>;
 }
 
-const hasActiveModal = () => Boolean(document.querySelector('[data-bot-modal], [aria-modal="true"]'));
-
 /**
  * Every side chat of a conversation and a button for a new one, in a small non-modal popover
  * anchored to the control that opened it. Escape or a click elsewhere closes it.
  */
 export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose, onReady }: { bot: Bot; parentThreadId: string; anchor: HTMLElement | null; id?: string; onClose: () => void; onReady?: () => void }) {
+  // If a modal, menu, listbox, or other overlay opened while this lazy chunk was loading,
+  // dismiss immediately without mounting a popover or stealing focus and Escape.
+  const [blockedByOverlay] = useState(() => Boolean(useApp.getState().dialog || hasBlockingOverlay()));
   const t = useT();
   const chats = useSideChats(parentThreadId);
   const open = useApp((s) => s.sideChat);
@@ -115,8 +117,8 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose, onR
   close.current = onClose;
 
   useLayoutEffect(() => {
-    if (!hasActiveModal()) onReady?.();
-  }, [onReady]);
+    if (!blockedByOverlay && !hasBlockingOverlay(box.current)) onReady?.();
+  }, [blockedByOverlay, onReady]);
 
   // Below the anchor, right-aligned with it; above it when there is no room below (the pill over the composer).
   useLayoutEffect(() => {
@@ -155,9 +157,9 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose, onR
   }, [anchor, chats.length]);
 
   useEffect(() => {
-    // If a modal dialog (e.g. Search via Ctrl/Cmd+K) opened while this popover's chunk was
-    // loading, dismiss immediately without stealing focus or Escape from the active modal.
-    if (hasActiveModal()) {
+    // If a modal, menu, or other overlay opened while this popover's chunk was loading,
+    // dismiss immediately without stealing focus or Escape from the active overlay.
+    if (blockedByOverlay || hasBlockingOverlay(box.current)) {
       close.current();
       return;
     }
@@ -168,21 +170,21 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose, onR
       close.current();
     };
     // Escape closes this popover only, not the side-chat sheet listening on the window,
-    // and yields whenever a real modal dialog is active on top.
+    // and yields to focused element handlers (like menus) and active overlays above it.
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || hasActiveModal()) return;
+      if (event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay(box.current)) return;
       event.preventDefault();
       event.stopPropagation();
       close.current();
       anchor?.focus({ preventScroll: true });
     };
     window.addEventListener("pointerdown", outside);
-    document.addEventListener("keydown", escape, true);
+    document.addEventListener("keydown", escape);
     return () => {
       window.removeEventListener("pointerdown", outside);
-      document.removeEventListener("keydown", escape, true);
+      document.removeEventListener("keydown", escape);
     };
-  }, [anchor]);
+  }, [anchor, blockedByOverlay]);
 
   const navigate = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
@@ -192,6 +194,8 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose, onR
     const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : (index + (event.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length;
     buttons[next]?.focus();
   };
+
+  if (blockedByOverlay) return null;
 
   return createPortal(
     <div ref={box} id={id} role="dialog" aria-labelledby={headingId} className="side-chats-popover pop-in" style={placement ?? { visibility: "hidden" }} onKeyDown={navigate}>
@@ -230,7 +234,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   }, [threadId, Boolean(shell)]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented && !hasActiveModal()) closeSideChat();
+      if (event.key === "Escape" && !event.defaultPrevented && !hasBlockingOverlay()) closeSideChat();
     };
     window.addEventListener("keydown", escape);
     return () => window.removeEventListener("keydown", escape);

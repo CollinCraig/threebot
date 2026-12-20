@@ -313,6 +313,7 @@ test("actual app build precaches core shell on install and caches optional asset
     "src/store/routineRuns.ts",
     "src/store/avatarDrawings.ts",
     "src/lib/voiceChat.ts",
+    "src/lib/usageApi.ts",
   ]) {
     assert.equal(coreModules.has(extracted), false, `${extracted} stays out of core JS`);
   }
@@ -367,18 +368,39 @@ test("actual app build precaches core shell on install and caches optional asset
   const lazyOffline = await runtime.request(lazyEntry.url);
   assert.equal(digest(Buffer.from(await lazyOffline.arrayBuffer())), lazyEntry.sha256);
   assert.equal(seen.length, 0, "subsequent load uses the stored cache without network");
-  // Cache-busted `?retry=N` requests for optional JS chunks resolve to their canonical verified entry and cache key.
-  for (const view of ["ModelPicker", "ToolCallGroup"]) {
+  // Cache-busted `?retry=N` requests for optional JS chunks resolve to their canonical verified
+  // entry and cache key, and propagate `?retry=N` to transitive optional static imports (never
+  // core chunks) so WebKit bypasses poisoned module-map entries at every depth.
+  const coreIndexFile = path.posix.basename(core.find((item) => /\/index-[^/]+\.js$/.test(item.url))!.url);
+  for (const view of ["ModelPicker", "ToolCallGroup", "SideChatPanels", "HelpTip"]) {
     const entry = optional.find((item) => new RegExp(`/${view}-[^/]+\\.js$`).test(item.url))!;
     offline = false; seen.length = 0;
     const retriedOnline = await runtime.request(`${entry.url}?retry=1`);
     assert.ok(retriedOnline, `${view}?retry=1 is handled by the service worker`);
-    assert.equal(digest(Buffer.from(await retriedOnline.arrayBuffer())), entry.sha256, `${view}?retry=1 serves verified bytes`);
+    const retriedBody = await retriedOnline.text();
     assert.equal(seen.includes(entry.url), true, `${view}?retry=1 fetches canonical URL`);
+    assert.equal(retriedBody.includes(`${coreIndexFile}?retry=1`), false, `${view}?retry=1 keeps core chunk import canonical`);
+    if (view === "SideChatPanels") {
+      const helpTipFile = path.posix.basename(optional.find((item) => /\/HelpTip-[^/]+\.js$/.test(item.url))!.url);
+      assert.ok(retriedBody.includes(`./${helpTipFile}?retry=1`), "SideChatPanels?retry=1 propagates ?retry=1 to HelpTip");
+    }
+    if (view === "HelpTip") {
+      const iconFile = path.posix.basename(optional.find((item) => /\/circle-question-mark-[^/]+\.js$/.test(item.url))!.url);
+      assert.ok(retriedBody.includes(`./${iconFile}?retry=1`), "HelpTip?retry=1 propagates ?retry=1 to circle-question-mark");
+    }
     offline = true; seen.length = 0;
+    const canonicalOffline = await runtime.request(entry.url);
+    assert.ok(canonicalOffline, `${view} canonical URL is served from cache offline`);
+    assert.equal(digest(Buffer.from(await canonicalOffline.arrayBuffer())), entry.sha256, `${view} cached canonical bytes remain unmodified and SHA-256 verified`);
+    assert.equal(seen.length, 0);
     const retriedOffline = await runtime.request(`${entry.url}?retry=2`);
     assert.ok(retriedOffline, `${view}?retry=2 serves cached canonical entry offline`);
-    assert.equal(digest(Buffer.from(await retriedOffline.arrayBuffer())), entry.sha256);
+    const retriedOfflineBody = await retriedOffline.text();
+    assert.equal(retriedOfflineBody.includes(`${coreIndexFile}?retry=2`), false, `${view}?retry=2 keeps core chunk import canonical`);
+    if (view === "SideChatPanels") {
+      const helpTipFile = path.posix.basename(optional.find((item) => /\/HelpTip-[^/]+\.js$/.test(item.url))!.url);
+      assert.ok(retriedOfflineBody.includes(`./${helpTipFile}?retry=2`), "SideChatPanels?retry=2 propagates ?retry=2 offline");
+    }
     assert.equal(seen.length, 0);
     assert.equal(await runtime.request(`${entry.url}?other=1`), undefined, "non-retry query params are not intercepted");
   }
