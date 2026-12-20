@@ -1153,37 +1153,52 @@ await withProfilesLock(home, async () => {
   assert.equal(acquiredAfterInterrupt, true, "caller acquires immediately after interrupted publication");
   await rm(abandonedTmp, { force: true });
 
-  // 6) Fallback when hard links are unsupported (ENOTSUP): still stages atomically via rename(tmp, lock),
-  // respects existing live legacy locks, and never exposes a truncated lock file on mid-write interruption.
+  // 6) Fallback when hard links are unsupported (ENOTSUP): uses atomic no-replace O_CREAT|O_EXCL,
+  // never overwrites a live legacy writer that races in right before fallback publication, and cleans up temp files.
   const unsupportedLink = async () => { throw Object.assign(new Error("ENOTSUP"), { code: "ENOTSUP" }); };
   await withProfilesLock(root, async () => {
     const body = JSON.parse(await readFile(marker, "utf8")) as { kernel?: unknown };
     assert.equal(body.kernel, true);
     const tmpFiles = (await readdir(root)).filter((name) => name.startsWith("profiles.json.lock.") && name.endsWith(".tmp"));
-    assert.deepEqual(tmpFiles, [], "rename fallback leaves no temp file");
+    assert.deepEqual(tmpFiles, [], "ENOTSUP fallback unlinks temp file after publication");
   }, { waitMs: 1_000, linkMarker: unsupportedLink });
-  await writeFile(marker, liveBody);
+
+  // Interleaving race: a live legacy writer creates profiles.json.lock right as link() fails with ENOTSUP
+  // (before the fallback runs). The fallback must hit EEXIST and preserve the legacy lock untouched.
+  let enteredDuringLegacyRace = false;
+  let racedOnce = false;
   await assert.rejects(
-    withProfilesLock(root, async () => {}, { waitMs: 50, linkMarker: unsupportedLink }),
+    withProfilesLock(root, async () => { enteredDuringLegacyRace = true; }, {
+      waitMs: 50,
+      linkMarker: async () => {
+        if (!racedOnce) {
+          racedOnce = true;
+          await writeFile(marker, liveBody);
+        }
+        throw Object.assign(new Error("ENOTSUP"), { code: "ENOTSUP" });
+      },
+    }),
     /Another profile change is being saved/,
   );
-  assert.equal(await readFile(marker, "utf8"), liveBody, "rename fallback preserves live legacy lock");
+  assert.equal(enteredDuringLegacyRace, false, "must not enter critical section when a legacy writer wins the race");
+  assert.equal(await readFile(marker, "utf8"), liveBody, "ENOTSUP fallback must not overwrite a racing live legacy lock");
   await rm(marker, { force: true });
+
   await assert.rejects(
     withProfilesLock(root, async () => {}, {
       waitMs: 0,
       linkMarker: unsupportedLink,
       publishMarkerTmp: async (tmpPath) => {
         await writeFile(tmpPath, "", { mode: 0o600 });
-        throw new Error("simulated crash in rename fallback");
+        throw new Error("simulated crash in ENOTSUP fallback");
       },
     }),
-    /simulated crash in rename fallback/,
+    /simulated crash in ENOTSUP fallback/,
   );
   assert.deepEqual(
     (await readdir(root)).filter((name) => name === "profiles.json.lock"),
     [],
-    "interrupted write in ENOTSUP fallback never creates profiles.json.lock",
+    "interrupted staging in ENOTSUP fallback never creates profiles.json.lock",
   );
 });
 

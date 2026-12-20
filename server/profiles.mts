@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, openSync, readFileSync, realpathSync, unlinkSync, writeSync } from "node:fs";
 import { link, mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { get, type IncomingMessage } from "node:http";
 import { createServer, type AddressInfo, type Server } from "node:net";
@@ -397,6 +397,22 @@ const isSqliteBusy = (error: unknown) => {
   return err?.errcode === 5 || err?.errcode === 6 || /database is locked|database table is locked/iu.test(String(err?.message ?? ""));
 };
 
+function writeExclusiveSync(filePath: string, body: string) {
+  const fd = openSync(filePath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL, 0o600);
+  const buf = Buffer.from(body, "utf8");
+  try {
+    let written = 0;
+    while (written < buf.length) {
+      written += writeSync(fd, buf, written, buf.length - written);
+    }
+    closeSync(fd);
+  } catch (error) {
+    try { closeSync(fd); } catch { /* ignore */ }
+    try { unlinkSync(filePath); } catch { /* ignore */ }
+    throw error;
+  }
+}
+
 /**
  * Acquires the profiles store lock across both in-process callers (`withFileLock`) and OS processes
  * (SQLite `BEGIN IMMEDIATE` on `profiles.lock.sqlite`, backed by OS `LockFileEx`/`fcntl` kernel locks
@@ -433,9 +449,9 @@ export async function withProfilesLock<T>(
     let inTx = false;
     let wroteMarker = false;
     let wroteTmp = false;
-    // Publish the marker via write(tmp) + atomic link(tmp, lock) (falling back to atomic rename(tmp, lock)
-    // after existence check if hard links are unsupported) so an abrupt exit/SIGKILL can never leave a
-    // 0-byte or half-written `profiles.json.lock` that looks like a live legacy lock.
+    // Publish the marker via write(tmp) + atomic no-replace link(tmp, lock). If hard links are unsupported
+    // on the filesystem, fall back to synchronous O_CREAT|O_EXCL (`writeExclusiveSync`) so a concurrent
+    // legacy writer can never be overwritten and JS event-loop callbacks cannot interrupt between open and write.
     const placeMarker = async () => {
       if (!wroteTmp) {
         wroteTmp = true;
@@ -446,11 +462,7 @@ export async function withProfilesLock<T>(
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === "EXDEV" || code === "EPERM" || code === "ENOTSUP" || code === "ENOSYS") {
-          if (existsSync(lock)) {
-            throw Object.assign(new Error(`Lock file already exists: ${lock}`), { code: "EEXIST" });
-          }
-          await rename(tmpLock, lock);
-          wroteTmp = false;
+          writeExclusiveSync(lock, lockBody);
           return;
         }
         throw error;
