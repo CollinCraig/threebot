@@ -6,7 +6,6 @@ import { get, type IncomingMessage } from "node:http";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { withFileLock } from "./file-lock.mts";
 import {
@@ -384,6 +383,10 @@ async function releaseOwnedLock(lockPath: string, ownerToken: string) {
   } catch { /* already gone or replaced */ }
 }
 
+let sqliteModule: Promise<typeof import("node:sqlite")> | undefined;
+/** Lazy-loaded so commands that never lock (e.g. `profile list --json`) don't trigger Node 22's SQLite warning. */
+const loadSqlite = () => (sqliteModule ??= import("node:sqlite"));
+
 const isSqliteBusy = (error: unknown) => {
   const err = error as { errcode?: unknown; code?: unknown; message?: unknown } | null;
   return err?.errcode === 5 || err?.errcode === 6 || /database is locked|database table is locked/iu.test(String(err?.message ?? ""));
@@ -393,17 +396,18 @@ const isSqliteBusy = (error: unknown) => {
  * Acquires the profiles store lock across both in-process callers (`withFileLock`) and OS processes
  * (SQLite `BEGIN IMMEDIATE` on `profiles.lock.sqlite`, backed by OS `LockFileEx`/`fcntl` kernel locks
  * that automatically release if a process crashes). Inside the kernel lock, also maintains the legacy
- * `profiles.json.lock` marker so older processes or external lock holders are respected without any
- * cross-process stale-recovery race.
+ * `profiles.json.lock` marker (tagged `kernel: true`) so crashed kernel-backed holders recover cleanly
+ * even if their PID was recycled, while live external legacy markers are still respected.
  */
 export async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitMs = 0, createHome = true }: { waitMs?: number; createHome?: boolean } = {}): Promise<T> {
   return withFileLock(profileFile(home), async () => {
     if (!createHome && !existsSync(home)) return work();
     if (createHome) await mkdir(home, { recursive: true, mode: 0o700 });
+    const { DatabaseSync } = await loadSqlite();
     const lockDbPath = path.join(home, "profiles.lock.sqlite");
     const lock = profileFile(home) + ".lock";
     const ownerToken = randomBytes(12).toString("hex");
-    const lockBody = JSON.stringify({ pid: process.pid, token: ownerToken, createdAt: Date.now() }) + "\n";
+    const lockBody = JSON.stringify({ pid: process.pid, token: ownerToken, kernel: true, createdAt: Date.now() }) + "\n";
     const deadline = Date.now() + waitMs;
     const db = new DatabaseSync(lockDbPath);
     let inTx = false;
@@ -429,7 +433,7 @@ export async function withProfilesLock<T>(home: string, work: () => Promise<T>, 
           break;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-          const state = await inspectLockStaleness(lock);
+          const state = await inspectLockStaleness(lock, { holdsKernelLock: true });
           if (state.stale) {
             if (state.raw !== null) {
               try {
@@ -689,11 +693,14 @@ export async function addProfile(input: AddProfileInput) {
 }
 
 /** Reads a lockfile and its mtime together so callers verify staleness and raw content on the same snapshot. */
-async function inspectLockStaleness(lockPath: string): Promise<{ stale: boolean; raw: string | null }> {
+async function inspectLockStaleness(lockPath: string, { holdsKernelLock = false } = {}): Promise<{ stale: boolean; raw: string | null }> {
   try {
     const [raw, info] = await Promise.all([readFile(lockPath, "utf8"), stat(lockPath)]);
     try {
-      const parsed = JSON.parse(raw) as { pid?: unknown };
+      const parsed = JSON.parse(raw) as { pid?: unknown; kernel?: unknown };
+      // A kernel-backed marker is only written while holding SQLite's BEGIN IMMEDIATE lock; if we now
+      // hold that kernel lock ourselves, the previous holder is guaranteed gone even if its PID was recycled.
+      if (holdsKernelLock && parsed?.kernel === true) return { stale: true, raw };
       if (typeof parsed?.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
         try {
           process.kill(parsed.pid, 0);
