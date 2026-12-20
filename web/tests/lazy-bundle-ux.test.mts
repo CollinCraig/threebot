@@ -2276,3 +2276,93 @@ test("SideChatSheet displayed above Bot Exchange sends thread.visit and owns Esc
   assert.equal(useApp.getState().sideChat, null, "Escape closed SideChatSheet");
   assert.equal(useApp.getState().exchangeBotSlug, "peer", "Bot Exchange behind the sheet stayed open");
 });
+
+test("Bot Exchange still closes on Escape when another Bot's unmounted sideChat remains in store", async () => {
+  const botB = { ...bot, slug: "beta", name: "Beta", mainThreadId: "beta-main" };
+  const peer = { ...bot, slug: "peer", name: "Peer", mainThreadId: "peer-main" };
+  useApp.setState({
+    dialog: null,
+    selected: "beta",
+    bots: { roka: bot, beta: botB, peer },
+    exchangeBotSlug: "peer",
+    // Bot A ("main") still has a sideChat in store, but Bot B ("beta-main") is active with Bot Exchange open.
+    sideChat: { parentThreadId: "main", threadId: "side-a" },
+    threads: {
+      main: shell("main"),
+      "side-a": side("side-a", { title: "Bot A side chat" }),
+      "beta-main": shell("beta-main"),
+      "peer-main": shell("peer-main"),
+    },
+    threadData: {
+      "beta-main": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "peer-main": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  await render(h(Chat, { bot: botB, threadId: "beta-main" }));
+  await settle();
+  const exchange = document.querySelector<HTMLElement>(".bot-exchange")!;
+  assert.ok(exchange, "Bot B's exchange mounted");
+  assert.equal(document.querySelector(".side-chat-sheet"), null, "Bot A's side chat is not mounted");
+
+  await act(async () => {
+    exchange.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(useApp.getState().exchangeBotSlug, null, "Escape closed Bot B's exchange even with Bot A's sideChat in store");
+});
+
+test("mounted SideChatSheet yields Escape to a pending StarterRoutineDialog loading on top", async () => {
+  const pendingStarter = deferred();
+  gates.starterRoutine = { next: () => pendingStarter.promise };
+  useApp.setState({
+    dialog: null,
+    tasks: [],
+    tasksLoaded: true,
+    bots: { roka: bot },
+    machines: [],
+    threads: {
+      main: shell("main"),
+      "side-mounted": side("side-mounted", { title: "Mounted sheet" }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(
+    h("div", {},
+      h(Chat, { bot, threadId: "main" }),
+      h(QuickstartCard, { dismissed: false }),
+    ),
+  );
+
+  // 1) Open and fully mount SideChatSheet first.
+  await act(async () => { openSideChat("main", "side-mounted"); });
+  await settle();
+  assert.ok(document.querySelector(".side-chat-sheet"), "SideChatSheet is mounted");
+
+  // 2) Click "Add a routine" while its lazy chunk stays pending.
+  const addRoutineBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Add a routine"))!;
+  assert.ok(addRoutineBtn);
+  await act(async () => { addRoutineBtn.click(); });
+  await settle();
+
+  // 3) First Escape cancels the loading StarterRoutineDialog and leaves SideChatSheet open.
+  await act(async () => {
+    document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(useApp.getState().sideChat?.threadId, "side-mounted", "SideChatSheet stays open when Escape cancels pending routine dialog");
+
+  pendingStarter.resolve();
+  await settle();
+  assert.equal(document.querySelector('[data-starter-routine]'), null, "cancelled StarterRoutineDialog does not mount");
+
+  // 4) Second Escape now closes SideChatSheet cleanly.
+  await act(async () => {
+    document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(useApp.getState().sideChat, null, "second Escape closes SideChatSheet");
+});

@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { MessageCircle, Plus, Trash2, X } from "lucide-react";
 import { IconButton } from "./ui";
-import { hasBlockingOverlay } from "./optionalView";
+import { hasBlockingOverlay, hasPendingCancel } from "./optionalView";
 import { HelpTip } from "./HelpTip";
 import { bringBackSideChat, closeSideChat, deleteSideChat, markSideChatShown, openSideChat, startSideChat, toast, useApp } from "../store";
 import { bringBackRun, sideChatState, sideChatsOf, threadBusy } from "../lib/sideChats";
@@ -267,7 +267,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   }, [threadId, Boolean(shell), dialog]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay()) return;
+      if (event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay() || hasPendingCancel()) return;
       event.preventDefault();
       event.stopPropagation();
       closeSideChat();

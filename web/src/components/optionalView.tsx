@@ -56,6 +56,9 @@ type PendingEntry = {
 
 const pendingStack: PendingEntry[] = [];
 
+/** True while any lazy view has an active `PendingCancel` / `usePendingCancel` handler waiting on its chunk. */
+export const hasPendingCancel = () => pendingStack.length > 0;
+
 function onPendingEscape(event: KeyboardEvent) {
   const top = pendingStack.at(-1);
   if (!top || event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay()) return;
