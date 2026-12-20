@@ -83,6 +83,7 @@ export type GateTreeKill = (target: {
   exitedAt?: Date;
   hasExited?: () => boolean;
   getExitedAt?: () => Date | undefined;
+  onExit?: (callback: (at: Date) => void) => void;
 }) => void;
 
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ESRCH";
@@ -103,13 +104,14 @@ const isMissing = (error: unknown) => (error as NodeJS.ErrnoException)?.code ===
  * still answers and drops the pipes, so the editor never waits on it.
  */
 export function killGateTree(
-  { pid, shellExited, startedAt, exitedAt, hasExited, getExitedAt }: {
+  { pid, shellExited, startedAt, exitedAt, hasExited, getExitedAt, onExit }: {
     pid: number;
     shellExited: boolean;
     startedAt: Date;
     exitedAt?: Date;
     hasExited?: () => boolean;
     getExitedAt?: () => Date | undefined;
+    onExit?: (callback: (at: Date) => void) => void;
   },
   {
     platform = process.platform,
@@ -160,12 +162,22 @@ export function killGateTree(
   if (shellExited) return sweep(true, getExitedAt?.() ?? exitedAt);
   const fallback = () => {
     // Re-check live exit state: if the shell exited while taskkill was running, never call killPid()
-    // on a potentially recycled PID, and bound the orphan sweep to the exact exit timestamp.
+    // on a potentially recycled PID, and always bound the orphan sweep with exited=true + an exit timestamp.
     const nowExited = Boolean(hasExited?.());
-    if (!nowExited) {
-      try { killPid(pid, "SIGKILL"); } catch { /* already gone */ }
-    }
-    sweep(nowExited, getExitedAt?.() ?? exitedAt);
+    if (nowExited) return sweep(true, getExitedAt?.() ?? exitedAt ?? new Date());
+    try { killPid(pid, "SIGKILL"); } catch { /* already gone */ }
+    if (!onExit) return sweep(true, getExitedAt?.() ?? exitedAt ?? new Date());
+    // Wait briefly for the shell's exit event so sweep() gets the exact exitedAt timestamp + recycled-PID check.
+    let swept = false;
+    const go = (at: Date) => {
+      if (swept) return;
+      swept = true;
+      clearTimeout(bound);
+      sweep(true, at);
+    };
+    const bound = setTimeout(() => go(getExitedAt?.() ?? new Date()), 500);
+    bound.unref?.();
+    onExit(go);
   };
   try {
     const killer = run("taskkill.exe", ["/PID", String(pid), "/T", "/F"]);
@@ -271,6 +283,10 @@ export function runGateTest({
       // Even when the shell has already exited: a background child it left can still hold the pipes.
       if (child.pid !== undefined) {
         const hasExited = () => child.exitCode !== null || child.signalCode !== null;
+        const onExit = (callback: (at: Date) => void) => {
+          if (shellExitedAt) callback(shellExitedAt);
+          else child.once("exit", () => callback(shellExitedAt ?? new Date()));
+        };
         try {
           killTree({
             pid: child.pid,
@@ -279,6 +295,7 @@ export function runGateTest({
             exitedAt: shellExitedAt,
             hasExited,
             getExitedAt: () => shellExitedAt,
+            onExit,
           });
         } catch { /* the grace timer answers */ }
       }

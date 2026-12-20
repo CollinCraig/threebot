@@ -383,6 +383,16 @@ async function releaseOwnedLock(lockPath: string, ownerToken: string) {
   } catch { /* already gone or replaced */ }
 }
 
+async function releaseLockIfUnchanged(lockPath: string, expectedRaw: string) {
+  try {
+    const currentRaw = await readFile(lockPath, "utf8");
+    if (currentRaw !== expectedRaw) return;
+    await unlink(lockPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
 /**
  * Acquires the profiles store lock (in-process + cross-process lockfile).
  * Each lock carries a unique 96-bit owner token so a process only ever releases its own lock.
@@ -405,15 +415,11 @@ export async function withProfilesLock<T>(home: string, work: () => Promise<T>, 
         break;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        if (await isStaleLock(lock)) {
+        const lockState = await inspectLockStaleness(lock);
+        if (lockState.stale) {
+          if (lockState.raw === null) continue; // ENOENT: already removed
           if (++staleAttempts > 3) throw new Error("Another profile change is being saved. Try again");
-          let staleRaw: string;
-          try {
-            staleRaw = await readFile(lock, "utf8");
-          } catch (readErr) {
-            if ((readErr as NodeJS.ErrnoException).code === "ENOENT") continue;
-            throw readErr;
-          }
+          const staleRaw = lockState.raw;
           // Scope recovery to this exact stale lock instance via its content digest.
           const staleHash = createHash("sha256").update(staleRaw).digest("hex").slice(0, 16);
           const recoverLock = `${lock}.recover.${staleHash}`;
@@ -424,14 +430,10 @@ export async function withProfilesLock<T>(home: string, work: () => Promise<T>, 
             gotRecover = true;
           } catch (recErr) {
             if ((recErr as NodeJS.ErrnoException).code !== "EEXIST") throw recErr;
-            // Another contender owns recovery for this exact stale lock instance (or abandoned it);
-            // wait briefly rather than unconditionally unlinking another contender's recovery lock.
-            if (await isStaleLock(recoverLock)) {
-              const recRaw = await readFile(recoverLock, "utf8").catch(() => null);
-              if (recRaw !== null) {
-                const recToken = (() => { try { return (JSON.parse(recRaw) as { token?: unknown }).token; } catch { return undefined; } })();
-                if (typeof recToken === "string") await releaseOwnedLock(recoverLock, recToken);
-              }
+            // Inspect staleness + raw content in one snapshot so a live replacement can never be unlinked.
+            const recState = await inspectLockStaleness(recoverLock);
+            if (recState.stale && recState.raw !== null) {
+              await releaseLockIfUnchanged(recoverLock, recState.raw);
             }
             if (Date.now() < deadline) {
               await new Promise(resolve => setTimeout(resolve, 20));
@@ -441,13 +443,9 @@ export async function withProfilesLock<T>(home: string, work: () => Promise<T>, 
           }
           if (gotRecover) {
             try {
-              const currentRaw = await readFile(lock, "utf8").catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? null : Promise.reject(e)));
-              if (currentRaw === staleRaw && await isStaleLock(lock)) {
-                try {
-                  await unlink(lock);
-                } catch (unlinkError) {
-                  if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError;
-                }
+              const current = await inspectLockStaleness(lock);
+              if (current.stale && current.raw === staleRaw) {
+                await releaseLockIfUnchanged(lock, staleRaw);
               }
             } finally {
               await releaseOwnedLock(recoverLock, recoverToken);
@@ -697,7 +695,8 @@ export async function addProfile(input: AddProfileInput) {
   return addProfileInternal(input, { dirReserved: false, dirCreated: false });
 }
 
-async function isStaleLock(lockPath: string): Promise<boolean> {
+/** Reads a lockfile and its mtime together so callers verify staleness and raw content on the same snapshot. */
+async function inspectLockStaleness(lockPath: string): Promise<{ stale: boolean; raw: string | null }> {
   try {
     const [raw, info] = await Promise.all([readFile(lockPath, "utf8"), stat(lockPath)]);
     try {
@@ -705,18 +704,18 @@ async function isStaleLock(lockPath: string): Promise<boolean> {
       if (typeof parsed?.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
         try {
           process.kill(parsed.pid, 0);
-          return false;
+          return { stale: false, raw };
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code;
-          if (code === "ESRCH") return true;
-          if (code === "EPERM") return false;
+          if (code === "ESRCH") return { stale: true, raw };
+          if (code === "EPERM") return { stale: false, raw };
         }
       }
     } catch { /* Legacy empty or truncated lock falls back to mtime age. */ }
-    return Date.now() - info.mtimeMs > 30_000;
+    return { stale: Date.now() - info.mtimeMs > 30_000, raw };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
-    return false;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { stale: true, raw: null };
+    return { stale: false, raw: null };
   }
 }
 

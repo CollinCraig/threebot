@@ -331,6 +331,30 @@ test("killGateTree on Windows uses taskkill /T while the shell lives and sweeps 
   const racedCmd = racedSweep.args.at(-1)!;
   assert.match(racedCmd, /if\(\$true\)/u, "enables recycled-PID check when shell exited before fallback");
   assert.match(racedCmd, /2026-12-18T12:00:02\.001Z/u, "bounds fallback sweep by live exit time");
+
+  // If the shell is still alive when taskkill fails, fallback kills it and defers the sweep until onExit supplies the exit time.
+  let notifyExit: ((at: Date) => void) | undefined;
+  const deferredKills: number[] = [];
+  const beforeDeferred = runs.length;
+  killGateTree(
+    {
+      pid: 777,
+      shellExited: false,
+      startedAt: started,
+      hasExited: () => false,
+      onExit: (cb) => { notifyExit = cb; },
+    },
+    { platform: "win32", run, killPid: (target) => { deferredKills.push(target); } },
+  );
+  runs[beforeDeferred].helper.emit("exit", 128);
+  assert.deepEqual(deferredKills, [777], "kills the live shell");
+  assert.equal(runs.length, beforeDeferred + 1, "waits for onExit before launching PowerShell sweep");
+  assert.ok(notifyExit, "registered onExit listener");
+  notifyExit(new Date("2026-12-18T12:00:03.000Z"));
+  assert.equal(runs.length, beforeDeferred + 2, "launches sweep once shell exit supplies its timestamp");
+  const deferredCmd = runs.at(-1)!.args.at(-1)!;
+  assert.match(deferredCmd, /if\(\$true\)/u, "deferred sweep enables recycled-PID check");
+  assert.match(deferredCmd, /2026-12-18T12:00:03\.001Z/u, "deferred sweep uses the exact exit timestamp");
 });
 
 test("a background child that outlives the shell is killed at the timeout", async (t) => {

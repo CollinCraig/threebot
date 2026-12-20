@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -997,10 +997,10 @@ test("multi-process stale-lock recovery maintains strict mutual exclusion across
   const root = await fixtureRoot(t);
   const lockPath = path.join(root, "profiles.json.lock");
   const tracePath = path.join(root, "lock-trace.log");
-  // Seed a stale lock referencing a guaranteed-dead PID.
-  const dead = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-  await once(dead, "close");
-  await writeFile(lockPath, JSON.stringify({ pid: dead.pid, token: "dead-owner", createdAt: Date.now() - 60_000 }) + "\n");
+  // Seed an aged legacy stale lock (no pid, mtime > 30s ago) so staleness never depends on a recyclable PID.
+  const past = new Date(Date.now() - 120_000);
+  await writeFile(lockPath, JSON.stringify({ token: "stale-owner", createdAt: past.getTime() }) + "\n");
+  await utimes(lockPath, past, past);
 
   const profilesModuleUrl = new URL("./profiles.mts", import.meta.url).href;
   const workerScript = path.join(root, "lock-worker.mjs");
@@ -1047,4 +1047,40 @@ await withProfilesLock(home, async () => {
   assert.deepEqual(leftovers, [], `stale/recovery lock files cleaned up: ${leftovers.join(", ")}`);
   // Also verify in-process export smoke check.
   await withProfilesLock(root, async () => {}, { waitMs: 1_000 });
+});
+
+test("stale recovery cleans up empty/truncated abandoned recovery locks while preserving live recovery locks", async (t) => {
+  const { createHash } = await import("node:crypto");
+  const past = new Date(Date.now() - 120_000);
+
+  // 1) An empty/truncated abandoned recovery lock (>30s old) is recovered instead of permanently blocking.
+  const rootEmpty = await fixtureRoot(t);
+  const staleRaw = JSON.stringify({ token: "abandoned", createdAt: past.getTime() }) + "\n";
+  const staleHash = createHash("sha256").update(staleRaw).digest("hex").slice(0, 16);
+  const lock1 = path.join(rootEmpty, "profiles.json.lock");
+  const recover1 = `${lock1}.recover.${staleHash}`;
+  await writeFile(lock1, staleRaw);
+  await utimes(lock1, past, past);
+  await writeFile(recover1, "");
+  await utimes(recover1, past, past);
+
+  let entered = false;
+  await withProfilesLock(rootEmpty, async () => { entered = true; }, { waitMs: 1_000 });
+  assert.equal(entered, true, "recovered past an empty abandoned recovery lock");
+  assert.deepEqual((await readdir(rootEmpty)).filter((name) => name.includes(".lock")), []);
+
+  // 2) A live recovery lock owned by an active process is NOT unlinked by a contending caller.
+  const rootLive = await fixtureRoot(t);
+  const lock2 = path.join(rootLive, "profiles.json.lock");
+  const recover2 = `${lock2}.recover.${staleHash}`;
+  const liveRecoverBody = JSON.stringify({ pid: process.pid, token: "live-recoverer", createdAt: Date.now() }) + "\n";
+  await writeFile(lock2, staleRaw);
+  await utimes(lock2, past, past);
+  await writeFile(recover2, liveRecoverBody);
+
+  await assert.rejects(
+    withProfilesLock(rootLive, async () => {}, { waitMs: 50 }),
+    /Another profile change is being saved/,
+  );
+  assert.equal(await readFile(recover2, "utf8"), liveRecoverBody, "live recovery lock was preserved untouched");
 });
