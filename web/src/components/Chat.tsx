@@ -133,7 +133,7 @@ const ConversationWork = memo(function ConversationWork({ threadId, readOnly, of
 });
 
 /** Keep machine access and sharing reachable from a single conversation menu. */
-function ChatActions({ bot, threadId, archived, offline }: { bot: Bot; threadId: string | null; archived: boolean; offline: boolean }) {
+function ChatActions({ bot, threadId, archived, offline, entries }: { bot: Bot; threadId: string | null; archived: boolean; offline: boolean; entries: Entry[] }) {
   const t = useT();
   const guestShareSupported = useT3Feature("guestShare");
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -157,6 +157,21 @@ function ChatActions({ bot, threadId, archived, offline }: { bot: Bot; threadId:
       },
     },
     { label: t("chat.share.copy"), icon: <Download size={14} />, onSelect: () => setExportOpen(true) },
+    {
+      label: t("chat.exportMarkdown"),
+      icon: <Download size={14} />,
+      onSelect: () => {
+        void import("../lib/conversationMarkdown").then(({ downloadConversationMarkdown }) => {
+          downloadConversationMarkdown({
+            kind: "Bot",
+            title: bot.name,
+            messages: entries.flatMap((entry) => entry.kind === "user"
+              ? [{ sender: "You", at: entry.at, text: entry.text }]
+              : entry.kind === "bot" ? [{ sender: bot.name, at: entry.at, text: entry.text }] : []),
+          });
+        }).catch(() => {});
+      },
+    },
     { label: t("chat.share.template"), icon: <Sparkles size={14} />, onSelect: () => setTemplateOpen(true) },
   ];
   return (
@@ -567,7 +582,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
             <ComputerReturnButton bot={bot} />
             <DevServerPill bot={bot} />
             {threadId && !archived && <SideChatsButton bot={bot} threadId={threadId} compact={detailsOpen} />}
-            <ChatActions key={threadId ?? bot.slug} bot={bot} threadId={threadId} archived={archived} offline={offline} />
+            <ChatActions key={threadId ?? bot.slug} bot={bot} threadId={threadId} archived={archived} offline={offline} entries={entries} />
           </div>
         </div>
       </header>}

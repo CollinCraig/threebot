@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
 import type { UrlTransform } from "react-markdown";
-import { ArrowUp, ChevronLeft, ChevronRight, RefreshCw, Square, Users, X } from "lucide-react";
+import { ArrowUp, ChevronLeft, ChevronRight, Download, RefreshCw, Square, Users, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { BotLink } from "./BotMention";
 import { ApprovalCard, DateSep, MessageTime, QuestionCard, SecretCard } from "./Cards";
@@ -296,6 +296,26 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             <span className="chat-status block truncate text-[11px] text-muted">{offline ? (stale ? t("chat.status.offlineSavedCopy") : t("common.offline")) : stale ? t("chat.status.savedCopy") : t("rooms.summaryLine", { members: t("nav.roomMemberCount", { count: room.members.length }), mode: modeLabel })}</span>
           </span>
         </button>
+        <div className="chat-header-actions pointer-events-auto absolute right-2 flex items-center">
+          <IconButton
+            className="chat-actions"
+            title={t("rooms.exportMarkdown")}
+            aria-label={t("rooms.exportMarkdown")}
+            onClick={() => {
+              void import("../lib/conversationMarkdown").then(({ downloadConversationMarkdown }) => {
+                downloadConversationMarkdown({
+                  kind: "Room",
+                  title: room.name,
+                  messages: timeline.flatMap((row) => row.kind === "user"
+                    ? [{ sender: "You", at: row.turn.at, text: row.turn.text }]
+                    : row.kind === "reply" ? [{ sender: row.reply.member.name, at: row.at, text: row.reply.text }] : []),
+                });
+              }).catch(() => {});
+            }}
+          >
+            <Download size={16} />
+          </IconButton>
+        </div>
       </header>
 
       <div
