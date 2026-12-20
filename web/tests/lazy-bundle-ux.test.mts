@@ -65,8 +65,8 @@ const bundle = await buildOnce({
               'const importToolActivityChunk = () => ((globalThis.__lazyGates.toolActivity ? globalThis.__lazyGates.toolActivity.next() : Promise.resolve()).then(() => import("../components/ToolCallGroup")));',
             )
             .replace(
-              "export const TOOL_ACTIVITY_PAINT_WAIT_MS = 1200;",
-              "export const TOOL_ACTIVITY_PAINT_WAIT_MS = 1200; const getWaitMs = () => globalThis.__toolActivityWaitMs ?? TOOL_ACTIVITY_PAINT_WAIT_MS;",
+              "export const TOOL_ACTIVITY_PAINT_WAIT_MS = 150;",
+              "export const TOOL_ACTIVITY_PAINT_WAIT_MS = 150; const getWaitMs = () => globalThis.__toolActivityWaitMs ?? TOOL_ACTIVITY_PAINT_WAIT_MS;",
             )
             .replace(
               "}, TOOL_ACTIVITY_PAINT_WAIT_MS);",
@@ -113,6 +113,7 @@ const bundle = await buildOnce({
             export { ChatBanners } from ${JSON.stringify(src + "components/ChatBanners.tsx")};
             export { SideChatsButton, SideChatPill } from ${JSON.stringify(src + "components/SideChat.tsx")};
             export { QuickstartCard } from ${JSON.stringify(src + "components/QuickstartCard.tsx")};
+            export { Modal } from ${JSON.stringify(src + "components/ui.tsx")};
             export { useToolActivity, __resetToolActivity } from ${JSON.stringify(src + "lib/toolActivity.ts")};
             export { installChunkRetry, resetChunkRetry, retryChunkImport } from ${JSON.stringify(src + "lib/chunkRetry.ts")};
             export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
@@ -138,6 +139,7 @@ const {
   SideChatsButton,
   SideChatPill,
   QuickstartCard,
+  Modal,
   useToolActivity,
   __resetToolActivity,
   installChunkRetry,
@@ -737,7 +739,7 @@ test("emitted dynamic chunk retries with a fresh ?retry=N URL to recover from a 
   }
 });
 
-test("stalled tool-activity download falls back to already-loaded messages after the bounded wait", async () => {
+test("slow or stalled tool-activity download shows messages promptly with in-place tool-group slots that hydrate without inserting rows", async () => {
   const stalled = deferred();
   gates.toolActivity = { next: () => stalled.promise };
   (globalThis as { __toolActivityWaitMs?: number }).__toolActivityWaitMs = 30;
@@ -759,19 +761,85 @@ test("stalled tool-activity download falls back to already-loaded messages after
   });
 
   const container = await render(h(Chat, { bot, threadId: "main" }));
-  assert.equal(container.querySelectorAll(".chat-entry").length, 0, "initially waits within the short paint budget");
+  assert.equal(container.querySelectorAll(".chat-entry").length, 0, "initially waits within the brief paint window");
 
-  // Once the bounded wait expires, already-loaded messages paint instead of staying hidden behind a spinner.
+  // Once the brief wait expires, messages paint with an in-place tool-group slot so no rows are inserted later.
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
   await settle();
-  assert.equal(container.querySelectorAll(".chat-entry").length, 3, "bounded wait falls back to painting messages");
+  const pendingIds = Array.from(container.querySelectorAll<HTMLElement>(".chat-entry")).map((el) => el.dataset.chatEntry);
+  assert.equal(pendingIds.length, 4, "renders date, messages, and reserved tool-group slot");
+  assert.ok(container.querySelector('[data-tool-group-pending="true"]'), "reserved tool-group slot is rendered in place");
   assert.ok(container.textContent?.includes("Local history"));
+  assert.ok(container.textContent?.includes("1 tool call"));
 
-  // If the stalled chunk eventually resolves, tool rows still appear cleanly.
+  // When the slow chunk resolves, the slot hydrates in place with the exact same entry IDs and order.
   stalled.resolve();
   await settle();
-  assert.equal(container.querySelectorAll(".chat-entry").length, 4, "tool rows still render once stalled chunk arrives");
+  const hydratedIds = Array.from(container.querySelectorAll<HTMLElement>(".chat-entry")).map((el) => el.dataset.chatEntry);
+  assert.deepEqual(hydratedIds, pendingIds, "hydrating tool rows preserves exact entry count, IDs, and order without inserting rows");
+  assert.equal(container.querySelector('[data-tool-group-pending="true"]'), null);
   assert.ok(container.textContent?.includes("Read 1 file"));
+});
+
+test("pending lazy loading views yield Escape to an active Modal dialog", async () => {
+  const pendingSheet = deferred();
+  const pendingPopover = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet.promise };
+  gates.sideChatPanels = { next: () => pendingPopover.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-1": side("side-1", { title: "Unread 1", latestRunCompletedAt: later }),
+      "side-2": side("side-2", { title: "Unread 2", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  let modalClosed = 0;
+  function Harness({ showModal }: { showModal: boolean }) {
+    return h("div", {},
+      h(Chat, { bot, threadId: "main" }),
+      h(SideChatsButton, { bot, threadId: "main" }),
+      showModal ? h(Modal, { title: "Search", onClose: () => { modalClosed++; } }, h("input", { type: "text" })) : null,
+    );
+  }
+
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  roots.push(root);
+  const draw = (showModal: boolean) =>
+    act(async () => { root.render(h(I18nProvider, { initialLocale: "en", persist: false }, h(Harness, { showModal }))); });
+
+  await draw(false);
+  // Start both a pending side-chat sheet AND a pending side-chat popover.
+  await act(async () => { openSideChat("main", "side-1"); });
+  const trigger = container.querySelector<HTMLButtonElement>(".side-chats-trigger")!;
+  await act(async () => { trigger.click(); });
+  assert.equal(useApp.getState().sideChat?.threadId, "side-1");
+  assert.equal(trigger.getAttribute("aria-busy"), "true");
+
+  // Open an active Modal on top (e.g. Ctrl/Cmd+K Search) and press Escape.
+  await draw(true);
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert.equal(modalClosed, 1, "active Modal receives Escape and closes");
+  assert.equal(useApp.getState().sideChat?.threadId, "side-1", "pending side chat did not swallow Escape from Modal");
+  assert.equal(trigger.getAttribute("aria-busy"), "true", "pending popover did not swallow Escape from Modal");
+
+  // Once the Modal is gone, Escape cancels the pending popover first (without cancelling the sheet? or cancels pending views cleanly).
+  await draw(false);
+  await act(async () => {
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert.equal(trigger.getAttribute("aria-busy"), null, "with no Modal open, Escape cancels the pending popover");
+
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert.equal(useApp.getState().sideChat, null, "with no Modal open, Escape cancels the pending side chat");
 });
 
 test("cancelling a pending empty /side fork with Escape cleans up the unused fork without leaving it listed", async () => {

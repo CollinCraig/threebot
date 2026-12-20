@@ -47,7 +47,8 @@ export type Entry =
   | { kind: "unknown"; id: string; at?: string; item: TurnItem }
   | { kind: "model-switch"; id: string; at: string; text: string }
   | { kind: "automated"; id: string; at: string; fromBot: Bot | null; message: AutomatedMessage }
-  | { kind: "tool-group"; id: string; at?: string; runId: string | null; calls: ToolCallSummary[] };
+  | { kind: "tool-group"; id: string; at?: string; runId: string | null; calls: ToolCallSummary[] }
+  | { kind: "tool-group-pending"; id: string; at?: string; runId: string | null; count: number };
 
 export type TimelineIcon = "thread" | "fork" | "handoff" | "compaction" | "notice";
 
@@ -81,6 +82,11 @@ type Ctx = {
    * (terminal status, and not already folded into a specialized event/file/card entry).
    */
   onDeferredToolCall?: () => void;
+  /**
+   * When true and `toolCallSummary` is still loading, emit exact-slot `tool-group-pending` entries
+   * grouped identically to `tool-group` so slow downloads hydrate in place without shifting layout.
+   */
+  pendingToolGroups?: boolean;
 };
 
 const isTerminalToolStatus = (status: unknown) => status === "completed" || status === "failed" || status === "error";
@@ -189,7 +195,7 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   function addPeer(peer: Bot, id: string, messageId: string, direction: "sent" | "received", runId: string | null, at?: string) {
     // Adjacent peer rows merge even when tool calls sit between them in the projection.
     let prevIndex = out.length - 1;
-    while (prevIndex >= 0 && out[prevIndex].kind === "tool-group") prevIndex--;
+    while (prevIndex >= 0 && (out[prevIndex].kind === "tool-group" || out[prevIndex].kind === "tool-group-pending")) prevIndex--;
     const prev = prevIndex >= 0 ? out[prevIndex] : undefined;
     if (prev?.kind === "bot-event" && prev.bots[0].slug === peer.slug && (!at || !startsDay(at, prev.at))) {
       peerIds.add(messageId);
@@ -204,7 +210,24 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
 
   function addToolCall(item: TurnItem) {
     if (!ctx.toolCallSummary) {
-      if (isTerminalToolStatus(item.status)) ctx.onDeferredToolCall?.();
+      if (!isTerminalToolStatus(item.status)) return;
+      ctx.onDeferredToolCall?.();
+      if (!ctx.pendingToolGroups) return;
+      const at = item.completedAt ?? item.startedAt ?? item.updatedAt ?? undefined;
+      const prev = out[out.length - 1];
+      const sameRun = !item.runId || !prev || prev.kind !== "tool-group-pending" || !prev.runId || prev.runId === item.runId;
+      const sameDay = !at || !prev || prev.kind !== "tool-group-pending" || !startsDay(at, prev.at);
+      if (prev?.kind === "tool-group-pending" && sameRun && sameDay) {
+        prev.count += 1;
+      } else {
+        out.push({
+          kind: "tool-group-pending",
+          id: `tool-group-${item.id}`,
+          ...(at ? { at } : {}),
+          runId: item.runId ?? null,
+          count: 1,
+        });
+      }
       return;
     }
     const summary = ctx.toolCallSummary(item, ctx.bot.workspaceRoot);

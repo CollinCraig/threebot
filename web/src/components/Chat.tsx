@@ -36,7 +36,7 @@ import { optionalView, PendingCancel } from "./optionalView";
 import { requestMicrophone } from "../lib/voicePrefs";
 import { shouldProbeMicrophoneForBrowserSpeech } from "../lib/browserDictation";
 import { isExecutorUrl } from "../lib/executor";
-import { IconButton, Menu, type MenuItem } from "./ui";
+import { IconButton, Menu, Spinner, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { assetUrl, botMainThreadKey, botReferenceKey, cancelSideChatOpen, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
@@ -352,29 +352,39 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const toolCallSummary = toolActivityModule?.toToolCallSummary;
   const activeThreadKey = threadId ?? `bot:${bot.slug}`;
   const paintedThread = useRef<string | null>(null);
+  const paintedOfflineThread = useRef<string | null>(null);
   const calendar = useLocalCalendar();
   // Entries that did not change keep their objects, so memoized rows skip while the last message streams.
   // A new time zone, locale or day changes rows' labels without changing an entry, so it starts afresh.
   const previousEntries = useRef<{ calendar: string; entries: Entry[] }>({ calendar, entries: [] });
   const { entries, waitingForToolActivity } = useMemo(() => {
     let needsToolActivity = false;
-    const holdForTools = showToolActivity && toolActivity.pending && !toolCallSummary && paintedThread.current !== activeThreadKey;
+    const holdForTools = showToolActivity && toolActivity.holdingPaint && !toolCallSummary && paintedThread.current !== activeThreadKey;
+    const pendingToolGroups = showToolActivity && toolActivity.loading && !toolCallSummary && !holdForTools && paintedOfflineThread.current !== activeThreadKey;
     const built = buildEntries(items, {
       bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle,
       ...(threadId ? threadTarget(threadId) : {}),
       toolCallSummary,
       ...(holdForTools ? { onDeferredToolCall: () => { needsToolActivity = true; } } : {}),
+      ...(pendingToolGroups ? { pendingToolGroups: true } : {}),
     });
     if (needsToolActivity) return { entries: [] as Entry[], waitingForToolActivity: true };
     const previous = previousEntries.current;
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
     return { entries: next, waitingForToolActivity: false };
-  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.pending, toolCallSummary]);
+  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.holdingPaint, toolActivity.loading, toolCallSummary]);
   const transcriptLoaded = data?.loaded === true && !waitingForToolActivity;
   useEffect(() => {
-    if (transcriptLoaded && entries.length > 0) paintedThread.current = activeThreadKey;
-  }, [transcriptLoaded, entries.length, activeThreadKey]);
+    if (transcriptLoaded && entries.length > 0) {
+      paintedThread.current = activeThreadKey;
+      if (showToolActivity && !toolActivity.loading && !toolCallSummary) {
+        paintedOfflineThread.current = activeThreadKey;
+      } else if (toolCallSummary && paintedOfflineThread.current === activeThreadKey) {
+        paintedOfflineThread.current = null;
+      }
+    }
+  }, [transcriptLoaded, entries.length, activeThreadKey, showToolActivity, toolActivity.loading, toolCallSummary]);
   const transcriptPlanIds = useMemo(
     () => new Set(entries.flatMap((entry) => (entry.kind === "plan" ? [String(entry.item.planId || entry.item.id)] : []))),
     [entries],
@@ -898,6 +908,18 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
       return <UnknownItemLine entry={entry} threadId={threadId} />;
     case "tool-group":
       return toolActivity ? <ChatToolCallGroup view={toolActivity} entry={entry} threadId={threadId} onOpenFile={onOpenFile} /> : null;
+    case "tool-group-pending":
+      return (
+        <div
+          className="my-1 flex min-h-[36px] max-w-[min(100%,640px)] min-w-0 items-center gap-2 rounded-[14px] border border-line bg-card px-2.5 py-1.5 text-[13px] leading-[18px] text-muted"
+          role="status"
+          aria-busy="true"
+          data-tool-group-pending="true"
+        >
+          <Spinner size={14} />
+          <span className="truncate">{entry.count === 1 ? "1 tool call" : `${entry.count} tool calls`}</span>
+        </div>
+      );
   }
 });
 

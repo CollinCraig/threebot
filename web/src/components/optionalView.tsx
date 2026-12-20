@@ -33,16 +33,19 @@ export function optionalView<P extends object>(load: () => Promise<ComponentType
   };
 }
 
+const hasActiveModal = () => Boolean(document.querySelector('[data-bot-modal], [aria-modal="true"]'));
+
 /**
  * Used as an `optionalView` `loading` fallback so Escape (and optionally an outside click) cancels
- * an in-flight lazy chunk before its dialog or sheet can mount and steal focus.
+ * an in-flight lazy chunk before its dialog or sheet can mount and steal focus. Yields Escape
+ * whenever a real modal dialog (such as Search or Settings) is already active on top.
  */
 export function PendingCancel({ onCancel, outside = false, ignore }: { onCancel: () => void; outside?: boolean; ignore?: RefObject<HTMLElement | null> }) {
   const cancel = useRef(onCancel);
   cancel.current = onCancel;
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented || hasActiveModal()) return;
       event.preventDefault();
       event.stopPropagation();
       cancel.current();
@@ -54,10 +57,10 @@ export function PendingCancel({ onCancel, outside = false, ignore }: { onCancel:
       if (target instanceof Node && ignore?.current?.contains(target)) return;
       cancel.current();
     };
-    document.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keydown", onKeyDown);
     if (outside) window.addEventListener("pointerdown", onPointerDown);
     return () => {
-      document.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keydown", onKeyDown);
       if (outside) window.removeEventListener("pointerdown", onPointerDown);
     };
   }, [outside, ignore]);
