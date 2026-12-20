@@ -228,11 +228,12 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   // A just-started side chat may reach this device a moment after the sheet opens: keep it in the strip.
   const tabs = shell && !chats.some((chat) => chat.id === threadId) ? [shell, ...chats] : chats;
 
+  const acknowledgedThread = useRef<string | null>(null);
   const dialog = useApp((s) => s.dialog);
-  // Acknowledge the side chat only once the sheet actually mounts, the tab is visible,
-  // and no modal, native <dialog open>, or full-screen [data-popover] overlay covers it.
+  // Acknowledge each opened side chat once — only after the sheet actually mounts, the tab is
+  // visible, and no modal, native <dialog open>, or full-screen [data-popover] overlay covers it.
   useEffect(() => {
-    if (!shell) return;
+    if (!shell || acknowledgedThread.current === threadId) return;
     const isCovered = () =>
       Boolean(
         dialog ||
@@ -241,6 +242,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
       );
     const acknowledgeIfVisible = () => {
       if (isCovered()) return false;
+      acknowledgedThread.current = threadId;
       markSideChatShown(threadId);
       return true;
     };

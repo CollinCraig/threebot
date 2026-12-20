@@ -1996,3 +1996,41 @@ test("synchronous StarterRoutineDialog (mobile Details -> Routines) still opens 
   assert.ok(document.querySelector('[data-starter-routine]'), "StarterRoutineDialog renders over mobile Details drawer");
   detailsDrawer.remove();
 });
+
+test("opening and closing Keyboard Shortcuts never sends a second thread.visit for an already-acknowledged side chat", async () => {
+  const visits: Array<{ type: string; threadId?: string }> = [];
+  mock.method(t3, "dispatch", async (command: { type: string; threadId?: string }) => {
+    visits.push(command);
+    return { sequence: 1 };
+  });
+  useApp.setState({
+    dialog: null,
+    threads: {
+      main: shell("main"),
+      "side-once": side("side-once", { title: "Ack once", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  await render(h(Chat, { bot, threadId: "main" }));
+  await act(async () => { openSideChat("main", "side-once"); });
+  await settle();
+  assert.equal(
+    visits.filter((c) => c.type === "thread.visit" && c.threadId === "side-once").length,
+    1,
+    "initial sheet open sends exactly one thread.visit",
+  );
+
+  // User manually marks the side chat unread, then opens and closes Keyboard Shortcuts.
+  await act(async () => { useApp.setState({ dialog: "shortcuts" }); });
+  await settle();
+  await act(async () => { useApp.setState({ dialog: null }); });
+  await settle();
+  assert.equal(
+    visits.filter((c) => c.type === "thread.visit" && c.threadId === "side-once").length,
+    1,
+    "opening and closing a dialog does not re-send thread.visit and clear manual unread state",
+  );
+});
