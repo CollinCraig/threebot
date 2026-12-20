@@ -255,11 +255,15 @@ test("actual app build precaches core shell on install and caches optional asset
   const bytes = js.reduce((sum, entry) => sum + gzipSync(app.files.get(decodeURIComponent(entry.url.slice(1)))).length, 0);
   assert.ok(bytes <= 512 * 1024, `Core JavaScript is ${bytes} gzip bytes. Keep it within 512 KiB.`);
   // Views most sessions never open stay out of the core shell and load on first use.
-  for (const view of ["Details", "SkillsView", "ObjectAvatar", "ImageViewerModal", "RemoteThread", "Cards", "T3Cards", "ResourceSheet", "VoiceDock", "BotExchange", "ProfileManager", "McpServers", "RemoteAccessPane", "ImageAnnotatorModal", "HtmlRenderDialog", "WhatsNewDialog", "MermaidDiagram", "GuestShareDialog"]) {
+  for (const view of ["Details", "SkillsView", "ObjectAvatar", "ImageViewerModal", "RemoteThread", "Cards", "T3Cards", "ResourceSheet", "VoiceDock", "BotExchange", "ProfileManager", "McpServers", "RemoteAccessPane", "ImageAnnotatorModal", "HtmlRenderDialog", "WhatsNewDialog", "MermaidDiagram", "GuestShareDialog", "conversationMarkdown"]) {
     const chunks = app.manifest.entries.filter((entry) => new RegExp(`/${view}-[^/]+\\.js$`).test(entry.url));
     assert.equal(chunks.length, 1, `${view} has its own chunk`);
     assert.equal(chunks[0].optional, true, `${view} is optional`);
   }
+  const markdownExporter = optional.find((entry) => /\/conversationMarkdown-[^/]+\.js$/.test(entry.url));
+  assert.ok(markdownExporter, "conversation Markdown exporter is a lazy chunk");
+  assert.ok(app.files.get(decodeURIComponent(markdownExporter.url.slice(1))).toString().includes("text/markdown;charset=utf-8"), "Markdown download implementation lives in the lazy chunk");
+  assert.equal(core.some((entry) => entry.url.endsWith(".js") && app.files.get(decodeURIComponent(entry.url.slice(1))).toString().includes("text/markdown;charset=utf-8")), false, "Markdown export adds zero bytes to core JavaScript");
   // Both avatar validators share their error text; only the current one installs with the shell.
   const validators = app.manifest.entries.filter((entry) => entry.url.endsWith(".js") && app.files.get(decodeURIComponent(entry.url.slice(1))).includes("leaves the safe area"));
   assert.deepEqual(validators.map((entry) => Boolean(entry.optional)).sort(), [false, true], "the 0.2 avatar validator is optional");
