@@ -3042,3 +3042,83 @@ test("Export as Markdown during the 150ms tool-activity first-paint hold still e
     await settle();
   }
 });
+
+test("retrying the failover ModelPicker restores focus to Retry on repeat failure, moves focus to the trigger on recovery, and respects focus moved elsewhere", async () => {
+  mock.method(api, "failoverBot", async () => {
+    throw Object.assign(new Error("Choose a model"), {
+      code: "MODEL_SELECTION_REQUIRED",
+      targetEnvironmentId: "remote-1",
+      targetLabel: "Studio",
+    });
+  });
+  let attempt = 0;
+  const thirdAttempt = deferred();
+  gates.modelPicker = {
+    next: () => {
+      attempt += 1;
+      if (attempt <= 2) return Promise.reject(new Error("offline chunk"));
+      return thirdAttempt.promise;
+    },
+  };
+  useApp.setState({
+    machines: [
+      { environmentId: "local", label: "Mac", local: true, status: "offline", route: "local" },
+      { environmentId: "remote-1", label: "Studio", local: false, status: "online", route: "direct" },
+    ],
+  });
+
+  const container = await render(h(
+    "div",
+    null,
+    h(ChatBanners, { bot, threadId: "main", data: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} }, isChild: false, offline: false }),
+    h("button", { id: "outside-control", type: "button" }, "Elsewhere"),
+  ));
+  const continueBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Continue on Studio"))!;
+  await act(async () => { continueBtn.click(); });
+  await settle();
+
+  // 1) First retry fails again -> focus restores to the new Retry button instead of document.body.
+  const retry1 = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Retry")!;
+  assert.ok(retry1);
+  await act(async () => { retry1.focus(); retry1.click(); });
+  await settle();
+  const retry2 = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Retry")!;
+  assert.ok(retry2);
+  assert.equal(document.activeElement, retry2, "repeat retry failure restores focus to Retry");
+
+  // 2) Second retry succeeds while user waits -> focus moves to the ModelPicker trigger button.
+  await act(async () => { retry2.focus(); retry2.click(); });
+  await settle();
+  thirdAttempt.resolve();
+  await settle();
+  const trigger = container.querySelector<HTMLButtonElement>(".model-trigger")!;
+  assert.ok(trigger, "ModelPicker trigger rendered on recovery");
+  assert.equal(document.activeElement, trigger, "successful retry moves focus to the ModelPicker trigger");
+
+  // 3) If the user moves focus elsewhere while retry is pending, settling must not steal focus.
+  const pendingRetry = deferred();
+  let phase2 = 0;
+  gates.modelPicker = {
+    next: () => {
+      phase2 += 1;
+      return phase2 === 1 ? Promise.reject(new Error("offline chunk")) : pendingRetry.promise;
+    },
+  };
+  for (const r of (globalThis as any).__optionalViewResets ?? []) r();
+  const cancelBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Cancel")!;
+  await act(async () => { cancelBtn.click(); });
+  await act(async () => { continueBtn.click(); });
+  await settle();
+  const retry3 = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Retry")!;
+  assert.ok(retry3);
+  await act(async () => { retry3.focus(); retry3.click(); });
+  await settle();
+
+  const outside = container.querySelector<HTMLButtonElement>("#outside-control")!;
+  await act(async () => { outside.focus(); });
+  assert.equal(document.activeElement, outside);
+  pendingRetry.resolve();
+  await settle();
+  assert.ok(container.querySelector(".model-trigger"));
+  assert.equal(document.activeElement, outside, "retry recovery does not steal focus moved elsewhere while loading");
+});

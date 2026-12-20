@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api, isFailoverModelError, type FailoverModelError } from "../lib/api";
 import { botScopedKey } from "../lib/botThreads";
 import { findOnlinePeerNode, switchToNodeUrl, type KnownNode } from "../lib/nodeFailover";
@@ -6,7 +6,7 @@ import { chatModelFrom } from "../lib/routineBasics";
 import { botMainThreadKey, refreshBots, toast, useApp, type ThreadData } from "../store";
 import type { Bot, ModelSelection } from "../lib/types";
 import { useT } from "../i18n";
-import { optionalView } from "./optionalView";
+import { hasBlockingOverlay, optionalView } from "./optionalView";
 import { Spinner } from "./ui";
 // Loads on first use: most chats never had a failover, so it stays out of the core shell.
 const ModelFailoverNotice = lazy(() => import("./ModelFailoverNotice").then((module) => ({ default: module.ModelFailoverNotice })));
@@ -24,6 +24,15 @@ export function ChatBanners({ bot, threadId, data, isChild, offline, loading = f
   const [modelChoice, setModelChoice] = useState<{ environmentId: string; label: string; chosen: ModelSelection | null; error: string | null } | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [pickerAttempt, setPickerAttempt] = useState(0);
+  const restorePickerFocus = useRef(false);
+  const handoffPickerFocus = useCallback((el: HTMLButtonElement | null) => {
+    if (!el || !restorePickerFocus.current) return;
+    restorePickerFocus.current = false;
+    const active = document.activeElement;
+    if ((!active || active === document.body || active === document.documentElement) && !hasBlockingOverlay()) {
+      el.focus({ preventScroll: true });
+    }
+  }, []);
   const [peerNode, setPeerNode] = useState<KnownNode | null>(null);
   useEffect(() => {
     if (!offline) { setPeerNode(null); return; }
@@ -36,7 +45,8 @@ export function ChatBanners({ bot, threadId, data, isChild, offline, loading = f
   const failoverCandidate = !bot.adopted && activeMachine && activeMachine.status !== "online"
     ? machines?.find((m) => m.status === "online" && (m.route === "local" || m.route === "direct") && m.environmentId !== activeMachine.environmentId)
     : undefined;
-  useEffect(() => { setModelChoice(null); setModelError(null); }, [bot.slug, activeEnvId, failoverCandidate?.environmentId]);
+  useEffect(() => { restorePickerFocus.current = false; setModelChoice(null); setModelError(null); }, [bot.slug, activeEnvId, failoverCandidate?.environmentId]);
+  useEffect(() => { if (!modelChoice) restorePickerFocus.current = false; }, [modelChoice]);
   const modelErrorText = (error: FailoverModelError) => {
     const machine = error.targetLabel ?? error.targetEnvironmentId ?? "";
     if (error.code === "NO_READY_MODEL_ON_TARGET") return t("chat.failover.noReadyModel", { machine });
@@ -109,14 +119,16 @@ export function ChatBanners({ bot, threadId, data, isChild, offline, loading = f
                 value={modelChoice.chosen}
                 onChange={(selection) => setModelChoice((previous) => previous ? { ...previous, chosen: selection, error: null } : previous)}
                 title={t("modelPicker.title")}
+                triggerRef={handoffPickerFocus}
                 triggerClassName="min-h-11 min-w-0 max-w-full rounded-2xl bg-card px-3 py-1.5 hover:bg-[var(--bg-hover)]"
                 loading={<span className="inline-flex min-h-11 items-center px-3 text-muted" role="status" aria-label={t("common.loading")}><Spinner size={14} /></span>}
                 failed={
                   <span role="alert" className="inline-flex flex-wrap items-center gap-2 text-[12.5px] text-danger">
                     <span>{t("chat.needsConnection")}</span>
                     <button
+                      ref={handoffPickerFocus}
                       type="button"
-                      onClick={() => setPickerAttempt((attempt) => attempt + 1)}
+                      onClick={() => { restorePickerFocus.current = true; setPickerAttempt((attempt) => attempt + 1); }}
                       className="min-h-9 rounded-full bg-elevated px-3 text-[12.5px] font-medium text-fg hover:bg-hover"
                     >
                       {t("common.retry")}
