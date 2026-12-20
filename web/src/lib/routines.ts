@@ -5,7 +5,25 @@ import { validFailureCount } from "./routineAlerts";
 import { useApp } from "../store";
 import type { Bot, ModelSelection, ProjectShell, ScheduledTask, ThreadShell } from "./types";
 import type { GateTestResult } from "../../../shared/routine-advanced.mts";
+import { reportedRoutineRunStatus } from "../../../shared/routine-status.mts";
 export { isRoutineRunning, reportedRoutineRunStatus, type ScheduledRunStatusFields } from "../../../shared/routine-status.mts";
+
+/**
+ * True when a one-shot routine has already run, disabled itself, and has nothing actionable left
+ * (not running/queued, not blocked, not failed, and not needing attention) so the Routines tab
+ * can tuck it under the collapsed Completed disclosure.
+ */
+export function isCompletedOneShotRoutine(
+  task: Pick<ScheduledTask, "schedule" | "enabled" | "runCount" | "lastRunAt" | "lastRunStatus" | "lastRunQueued" | "lastRunInProgress" | "blockedByPolicy">,
+  options: { actionable?: boolean } = {},
+): boolean {
+  if (task.schedule.type !== "once" || task.enabled) return false;
+  if (!((task.runCount ?? 0) > 0 || Boolean(task.lastRunAt))) return false;
+  if (options.actionable || task.blockedByPolicy) return false;
+  const reported = reportedRoutineRunStatus(task);
+  if (reported === "queued" || reported === "running" || task.lastRunStatus === "failed") return false;
+  return true;
+}
 
 export type WorkspaceStrategy = { type: "root"; branch?: string } | { type: "existing_worktree"; worktreePath: string; branch?: string } | { type: "worktree"; baseRef: string; branch?: string; startFromOrigin?: boolean };
 export type WebhookFilter = { path: string; op: "exists" } | { path: string; op: "equals" | "notEquals" | "startsWith"; value: string } | { path: string; op: "in"; value: string[] };
