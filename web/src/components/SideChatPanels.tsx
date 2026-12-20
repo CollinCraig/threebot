@@ -6,6 +6,7 @@ import { IconButton } from "./ui";
 import { composerBlocked } from "./ComposerFileDrop";
 import { hasBlockingOverlay, hasPendingCancel } from "./optionalView";
 import { MOBILE_CHAT_QUERY } from "../lib/chatBehavior";
+import { disarmDoubleEsc } from "../lib/doubleEsc";
 import { HelpTip } from "./HelpTip";
 import { bringBackSideChat, closeSideChat, deleteSideChat, markSideChatShown, openSideChat, setSideChatReady, startSideChat, toast, useApp } from "../store";
 import { bringBackRun, sideChatState, sideChatsOf, threadBusy } from "../lib/sideChats";
@@ -177,6 +178,7 @@ export function SideChatsPopover({ bot, parentThreadId, anchor, id, onClose, onR
       if (event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay(box.current)) return;
       event.preventDefault();
       event.stopPropagation();
+      disarmDoubleEsc();
       close.current();
       anchor?.focus({ preventScroll: true });
     };
@@ -311,6 +313,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
       if (event.key !== "Escape" || event.defaultPrevented || hasBlockingOverlay() || hasPendingCancel()) return;
       event.preventDefault();
       event.stopPropagation();
+      disarmDoubleEsc();
       closeSideChat();
     };
     document.addEventListener("keydown", escape);

@@ -2825,3 +2825,49 @@ test("closing a modal opened from the parent composer while a cold side-chat she
   await settle();
   assert.equal(document.activeElement, parentTa, "restored focus stays in the parent composer instead of jumping to the side-chat sheet");
 });
+
+test("closing a mounted side-chat sheet with Escape disarms an armed parent double-Escape Stop", async () => {
+  let stops = 0;
+  function ArmedParent() {
+    useDoubleEsc(true, () => { stops += 1; }, true);
+    return h(Chat, { bot, threadId: "main" });
+  }
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-esc": side("side-esc", { title: "Esc sheet", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "side-esc": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(h(ArmedParent));
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  assert.ok(pill);
+
+  // 1) Press Escape on the running parent chat to arm double-Escape Stop.
+  await act(async () => {
+    pill.focus();
+    pill.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert.equal(stops, 0, "first Escape only arms Stop");
+
+  // 2) Open the cached side chat, then press Escape to close the mounted sheet.
+  await act(async () => { pill.click(); });
+  await settle();
+  assert.ok(document.querySelector(".side-chat-sheet"), "SideChatSheet mounted");
+  await act(async () => {
+    document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(document.querySelector(".side-chat-sheet"), null, "Escape closed the mounted side-chat sheet");
+  assert.equal(stops, 0, "closing the sheet did not trigger parent Stop");
+
+  // 3) Press Escape once more within the 1-second window: parent Stop must be disarmed, so this only re-arms it.
+  await act(async () => {
+    document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert.equal(stops, 0, "second Escape after closing the sheet must NOT stop the parent run");
+});
