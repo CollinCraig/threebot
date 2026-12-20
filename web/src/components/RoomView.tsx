@@ -308,7 +308,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
                 messages: timeline.flatMap((row) => row.kind === "user"
                   ? [{ sender: "You", at: row.turn.at, text: row.turn.text }]
                   : row.kind === "reply" ? [{ sender: row.reply.member.name, at: row.at, text: row.reply.text }] : []),
-              });
+              });.catch(() => {});
             });
           }}
         >

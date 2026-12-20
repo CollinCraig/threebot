@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { formatConversationMarkdown } from "../src/lib/conversationMarkdown.ts";
-import { safeDownloadFilename } from "../src/lib/htmlRenderProtocol.ts";
+import { safeDownloadFilename } from "../src/lib/download.ts";
 
 test("exports Bot messages with sender, local timestamp and Markdown body", () => {
   const markdown = formatConversationMarkdown({
@@ -63,4 +63,8 @@ test("special characters and blank names are handled safely in headings", () => 
 
 test("special characters in conversation names produce safe Markdown filenames", () => {
   assert.equal(safeDownloadFilename("Team [A] / B", "md"), "team-a-b.md");
+});
+
+test("symbol-only conversation names use a descriptive fallback filename", () => {
+  assert.equal(safeDownloadFilename("東京 🚀", "md", "conversation"), "conversation.md");
 });

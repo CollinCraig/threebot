@@ -2206,7 +2206,7 @@ export const catalog: MessageCatalog = {
   "rooms.technicalDetails": "Détails techniques",
   "rooms.stopError": "Impossible d’arrêter le salon",
   "rooms.detailsTitle": "Détails du salon et fils des membres",
-  "rooms.exportMarkdown": "Exporter la salle en Markdown",
+  "rooms.exportMarkdown": "Exporter le salon en Markdown",
   "rooms.modeHint.panel": "Panel : chaque Bot répond de son côté sans voir les autres. Mentionnez un Bot avec @ pour choisir qui répond.",
   "rooms.modeHint.roundtable": "Table ronde : ils parlent dans l’ordre et s’entendent. Une @mention d’un membre fait revenir ce coéquipier.",
   "rooms.membersNotReady": "{count, plural, one {{names} n’est pas encore prêt.} other {{names} ne sont pas encore prêts.}}",

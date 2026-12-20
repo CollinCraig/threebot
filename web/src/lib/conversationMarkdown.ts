@@ -1,4 +1,4 @@
-import { safeDownloadFilename, triggerBlobDownload } from "./htmlRenderProtocol";
+import { safeDownloadFilename, triggerBlobDownload } from "./download.ts";
 
 export type ConversationMarkdownMessage = {
   sender: string;
@@ -51,5 +51,5 @@ export function formatConversationMarkdown(input: ConversationMarkdownInput): st
 export function downloadConversationMarkdown(input: ConversationMarkdownInput): void {
   const markdown = formatConversationMarkdown(input);
   const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
-  triggerBlobDownload(blob, safeDownloadFilename(input.title, "md"));
+  triggerBlobDownload(blob, safeDownloadFilename(input.title, "md", "conversation"));
 }

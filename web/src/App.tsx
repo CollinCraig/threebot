@@ -32,6 +32,7 @@ import { optionalView } from "./components/optionalView";
 import { completedReplies, hasOwnRoutine, recordValueSignals } from "./lib/valueSignals";
 import type { ReleaseSummary } from "./components/ReleaseNotes";
 
+const KeyboardShortcutsDialog = optionalView(() => import("./components/KeyboardShortcutsDialog").then(module => module.KeyboardShortcutsDialog));
 const WhatsNewDialog = optionalView(() => import("./components/WhatsNewDialog").then(module => module.WhatsNewDialog));
 const RemoteThread = lazy(() => import("./components/RemoteThread").then((module) => ({ default: module.RemoteThread })));
 const BotMap = lazy(() => import("./components/BotMap").then((module) => ({ default: module.BotMap })));
@@ -128,6 +129,11 @@ export function handleGlobalShortcutKeydown(e: KeyboardEvent): boolean {
   const mod = e.metaKey || e.ctrlKey;
   if (!mod) return false;
   const key = e.key.toLowerCase();
+  if (key === "/" && !e.altKey && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!e.repeat) openDialog("shortcuts");
+    return true;
+  }
   if (key === "k" && !e.altKey && !e.shiftKey) {
     e.preventDefault();
     openDialog("search");
@@ -496,6 +502,7 @@ function Dialogs() {
         {dialog === "adopt-project" && <AdoptProjectDialog />}
         {dialog === "settings" && <SettingsDialog />}
         {dialog === "setup" && <ProviderSetupDialog />}
+        {dialog === "shortcuts" && <KeyboardShortcutsDialog onFail={() => openDialog(null)} />}
         {dialog === "search" && <SearchDialog />}
         {dialog === "mobile" && <MobileDialog />}
         {typeof dialog === "object" && dialog?.kind === "share" && <ShareDialog shareId={dialog.id} />}

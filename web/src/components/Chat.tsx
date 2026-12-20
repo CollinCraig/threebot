@@ -168,7 +168,7 @@ function ChatActions({ bot, threadId, archived, offline, entries }: { bot: Bot; 
             messages: entries.flatMap((entry) => entry.kind === "user"
               ? [{ sender: "You", at: entry.at, text: entry.text }]
               : entry.kind === "bot" ? [{ sender: bot.name, at: entry.at, text: entry.text }] : []),
-          });
+          });.catch(() => {});
         });
       },
     },
