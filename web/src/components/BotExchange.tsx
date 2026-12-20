@@ -7,6 +7,7 @@ import { BotBubble } from "./Chat";
 import { HandoffState } from "./HandoffState";
 import { threadTarget } from "../lib/t3";
 import { IconButton, Spinner } from "./ui";
+import { hasPendingCancel } from "./optionalView";
 import { botMainThreadKey, openExchange, retryThread, sendMessage, useApp, watchThread } from "../store";
 import { botExchange, observedPeerStreak } from "../lib/botMessages";
 import { startsDay, useLocalCalendar } from "../lib/messageTime";
@@ -32,7 +33,19 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
     const cleanups = [leftKey, rightKey].flatMap((id) => id ? [watchThread(id, false)] : []);
     const previousFocus = document.activeElement;
     close.current?.focus();
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !useApp.getState().dialog) openExchange(null); };
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
+        !event.defaultPrevented &&
+        !useApp.getState().dialog &&
+        !document.querySelector(".side-chat-sheet") &&
+        !hasPendingCancel()
+      ) {
+        openExchange(null);
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => { for (const cleanup of cleanups) cleanup(); window.removeEventListener("keydown", onKey); if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({ preventScroll: true }); };
   }, [leftKey, rightKey]);

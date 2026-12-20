@@ -60,7 +60,8 @@ after(async () => {
 
 const STAMP = "2026-12-08T10:00:00.000Z";
 const bot = { slug: "dev", name: "Dev", workspaceRoot: "/repo" };
-const ctx = { bot, botsByThread: new Map(), tasks: [], requests: {} };
+// The chat passes the parser from the lazily loaded tool activity chunk; without it, tool rows stay out.
+const ctx = { bot, botsByThread: new Map(), tasks: [], requests: {}, toolCallSummary: toolCalls.toToolCallSummary };
 
 function makeItem(type: string, extra: Record<string, unknown> = {}) {
   return {
@@ -138,6 +139,19 @@ test("buildEntries groups consecutive completed tool calls into compact summary 
   assert.equal(groups[2].calls[0].additions, 1);
   assert.equal(groups[2].calls[0].deletions, 1);
   assert.equal(groups.flatMap((g: { calls: any[] }) => g.calls).some((c: { id: string }) => c.id === "vault-1" || c.id === "running-1"), false);
+});
+
+test("buildEntries leaves tool calls out until the tool activity parser is passed, keeping every other row", () => {
+  const items = [
+    makeItem("assistant_message", { id: "msg-1", ordinal: 1, text: "Reading." }),
+    makeItem("dynamic_tool", { id: "read-1", ordinal: 2, toolName: "read_file", input: { path: "/repo/src/a.ts" } }),
+    makeItem("assistant_message", { id: "msg-2", ordinal: 3, text: "Done." }),
+  ];
+  const { toolCallSummary: _parser, ...hidden } = ctx;
+  const without = buildEntries(items, hidden).filter((e: { kind: string }) => e.kind !== "date");
+  const withParser = buildEntries(items, ctx).filter((e: { kind: string }) => e.kind !== "date");
+  assert.deepEqual(without.map((e: { kind: string }) => e.kind), ["bot", "bot"]);
+  assert.deepEqual(withParser.map((e: { kind: string }) => e.kind), ["bot", "tool-group", "bot"]);
 });
 
 test("collapsed group expands via accessible button to reveal all items and diff previews with syntax-colored additions/deletions", async () => {
