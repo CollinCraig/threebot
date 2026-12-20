@@ -299,7 +299,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       } catch (error) {
         // The gateway is stopping and has closed its database (a Windows profile gateway runs on for a
         // moment after that); the next start writes the instructions again.
-        if (db.raw?.isOpen === false) return;
+        if (db.raw?.isOpen === false && (error as NodeJS.ErrnoException | null)?.code === "ERR_INVALID_STATE") return;
         console.error("refreshing Bot instructions failed", error);
       }
     },
@@ -790,10 +790,12 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
             await writeAgentsMd(bot, settings, snapshot);
             seen.set(bot.slug, signature);
           } catch (error) {
+            if (db.raw?.isOpen === false && (error as NodeJS.ErrnoException | null)?.code === "ERR_INVALID_STATE") return;
             console.error(`refreshing ${bot.slug}'s memory snapshot failed`, error);
           }
         }
       } catch (error) {
+        if (db.raw?.isOpen === false && (error as NodeJS.ErrnoException | null)?.code === "ERR_INVALID_STATE") return;
         console.error("refreshing memory snapshots failed", error);
       } finally {
         busy = false;

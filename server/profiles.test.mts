@@ -54,7 +54,10 @@ function http(url: string, method = "GET", body?: object, headers: Record<string
         catch (error) { reject(error); }
       });
     });
-    req.on("error", reject);
+    req.on("error", (error: Error) => {
+      if (error.message === "Gateway request timed out") return reject(error);
+      reject(Object.assign(new Error(`${method} ${url}: ${error.message}`, { cause: error }), { code: (error as NodeJS.ErrnoException).code }));
+    });
     // Endpoints like /api/profile-connections and DELETE /api/profiles/:id wait up to 2s on upstream/child
     // shutdown; keep enough headroom for slower Windows CI runners running server tests in parallel.
     req.setTimeout(timeoutMs, () => req.destroy(new Error("Gateway request timed out")));

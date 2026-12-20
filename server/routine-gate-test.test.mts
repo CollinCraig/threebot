@@ -21,9 +21,14 @@ import {
   type GateTestThread,
 } from "./routes/routine-gate-test.mts";
 
-async function folder(t: TestContext): Promise<string> {
+async function folder(t: TestContext, beforeRemove: (() => Promise<void>)[] = []): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "routine-gate-test-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  // Node runs t.after hooks in registration order, so process cleanups run here before the folder
+  // (which holds the pid file and, on POSIX, the liveness socket) is removed.
+  t.after(async () => {
+    for (const cleanup of beforeRemove) await cleanup();
+    await rm(directory, { recursive: true, force: true });
+  });
   return directory;
 }
 
@@ -57,7 +62,12 @@ setInterval(() => {}, 1000);`);
     socket.once("connect", () => { socket.destroy(); resolve(true); });
     socket.once("error", () => resolve(false));
   });
-  const pid = async () => Number(await readFile(pidFile, "utf8"));
+  let cachedPid = 0;
+  const pid = async () => {
+    const value = Number(await readFile(pidFile, "utf8"));
+    if (value > 0) cachedPid = value;
+    return value;
+  };
   /** Waits up to `timeoutMs` for the process to be gone; true once it is. */
   const gone = async (timeoutMs: number) => {
     const deadline = Date.now() + timeoutMs;
@@ -69,8 +79,11 @@ setInterval(() => {}, 1000);`);
   };
   /** Test cleanup: kills the process only while it still answers, never whoever has its pid now. */
   const cleanup = async () => {
-    const id = await pid().catch(() => 0);
-    if (id > 0 && await running()) { try { process.kill(id, "SIGKILL"); } catch { /* gone */ } }
+    const id = await pid().catch(() => cachedPid);
+    if (id > 0 && await running()) {
+      try { process.kill(id, "SIGKILL"); } catch { /* gone */ }
+      await gone(2_000);
+    }
   };
   return { file, command: `"${process.execPath}" "${file}"`, pid, running, gone, cleanup };
 }
@@ -295,9 +308,10 @@ test("killGateTree on Windows uses taskkill /T while the shell lives and sweeps 
 });
 
 test("a background child that outlives the shell is killed at the timeout", async (t) => {
-  const cwd = await folder(t);
+  const cleanups: (() => Promise<void>)[] = [];
+  const cwd = await folder(t, cleanups);
   const lingering = await lingeringProcess(cwd, "lingering");
-  t.after(lingering.cleanup);
+  cleanups.push(lingering.cleanup);
   // The shell starts the child in the background and exits at once; the child keeps the output pipes.
   const script = process.platform === "win32"
     ? `start /b "" "${process.execPath}" "${lingering.file}"`
@@ -316,9 +330,10 @@ test("a background child that outlives the shell is killed at the timeout", asyn
 });
 
 test("a timeout kills the whole process tree and would not run the Bot", async (t) => {
-  const cwd = await folder(t);
+  const cleanups: (() => Promise<void>)[] = [];
+  const cwd = await folder(t, cleanups);
   const grandchild = await lingeringProcess(cwd, "grandchild");
-  t.after(grandchild.cleanup);
+  cleanups.push(grandchild.cleanup);
   const script = await nodeScript(cwd, "parent.cjs", `
     const { spawn } = require("node:child_process");
     spawn(${JSON.stringify(process.execPath)}, [${JSON.stringify(grandchild.file)}], { stdio: "inherit" });
@@ -335,9 +350,10 @@ test("a timeout kills the whole process tree and would not run the Bot", async (
 });
 
 test("an abort stops the script early and kills its tree", async (t) => {
-  const cwd = await folder(t);
+  const cleanups: (() => Promise<void>)[] = [];
+  const cwd = await folder(t, cleanups);
   const slow = await lingeringProcess(cwd, "slow");
-  t.after(slow.cleanup);
+  cleanups.push(slow.cleanup);
   const stop = new AbortController();
   const started = Date.now();
   const pending = runGateTest({ script: slow.command, cwd, timeoutMs: 20_000, signal: stop.signal });

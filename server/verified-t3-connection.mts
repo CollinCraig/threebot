@@ -15,15 +15,21 @@ import { ENVIRONMENT_CHECK_FAILURE } from "./t3rpc.mts";
 
 const MAX_HEAD_BYTES = 16 * 1024;
 const MAX_BODY_BYTES = 64 * 1024;
+/** Total bytes allowed for the whole response on the wire (head, body, chunk framing, extensions, trailers). */
+const MAX_WIRE_BYTES = MAX_HEAD_BYTES + MAX_BODY_BYTES + 16 * 1024;
 const VERIFY_TIMEOUT_MS = 5_000;
 
-export const unavailableError = () => Object.assign(new Error("This profile's T3 Code environment is unavailable"), { status: 503, [ENVIRONMENT_CHECK_FAILURE]: true });
+export const unavailableError = (cause?: unknown) => Object.assign(
+  new Error("This profile's T3 Code environment is unavailable", cause !== undefined ? { cause } : undefined),
+  { status: 503, [ENVIRONMENT_CHECK_FAILURE]: true },
+);
 export const differentEnvironmentError = () => Object.assign(new Error("This address now points to a different T3 Code environment"), { status: 409, [ENVIRONMENT_CHECK_FAILURE]: true });
 
 type Parsed = { end: number; status: number; headers: Map<string, string>; body: Buffer };
 
 /** One complete HTTP/1.1 response at the start of `buffer`, or null while more bytes are needed. Throws on anything malformed. */
 export function parseHttpResponse(buffer: Buffer): Parsed | null {
+  if (buffer.length > MAX_WIRE_BYTES) throw new Error("response too large");
   const headEnd = buffer.indexOf("\r\n\r\n");
   if (headEnd === -1) {
     if (buffer.length > MAX_HEAD_BYTES) throw new Error("response head too large");
@@ -50,6 +56,7 @@ export function parseHttpResponse(buffer: Buffer): Parsed | null {
   let offset = headEnd + 4;
   const transferEncoding = (headers.get("transfer-encoding") ?? "").toLowerCase();
   if (transferEncoding) {
+    if (headers.has("content-length")) throw new Error("conflicting response length headers");
     if (transferEncoding !== "chunked") throw new Error("unsupported transfer encoding");
     const parts: Buffer[] = [];
     let size = 0;
@@ -120,6 +127,7 @@ export function verifyT3Socket(socket: Duplex, { host, path, expected }: Target,
     const onReadable = () => {
       let chunk: Buffer | null;
       while ((chunk = socket.read() as Buffer | null) !== null) {
+        if (buffer.length + chunk.length > MAX_WIRE_BYTES) return finish(unavailableError());
         buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
         let parsed: Parsed | null;
         try { parsed = parseHttpResponse(buffer); } catch { return finish(unavailableError()); }
@@ -167,7 +175,7 @@ export function createVerifiedT3Dispatcher(baseUrl: string, expected: string, { 
   const connect = (options: ConnectOptions, callback: ConnectCallback) => {
     if (!sameOrigin(target.url, options.protocol, options.hostname, options.port)) return base(options, callback);
     base(options, (error, socket) => {
-      if (error || !socket) return callback(error ?? unavailableError(), null);
+      if (error || !socket) return callback(unavailableError(error ?? undefined), null);
       verifyT3Socket(socket, target, timeoutMs).then(
         () => callback(null, socket),
         (failure: Error) => { socket.destroy(); callback(failure, null); },
@@ -203,7 +211,7 @@ export function createVerifiedT3Agent(baseUrl: string, expected: string, { timeo
       socket.destroy();
       callback(error, null as unknown as Duplex);
     };
-    const onError = () => fail(unavailableError());
+    const onError = (error: Error) => fail(unavailableError(error));
     socket.once("error", onError);
     socket.once(secure ? "secureConnect" : "connect", () => {
       verifyT3Socket(socket, target, timeoutMs).then(() => {

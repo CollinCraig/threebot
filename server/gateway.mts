@@ -181,7 +181,10 @@ const checkProfileT3 = secondaryProfile
 const profileT3Agent = secondaryProfile
   ? createVerifiedT3Agent(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
   : undefined;
-if (secondaryProfile) setGlobalDispatcher(createVerifiedT3Dispatcher(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? ""));
+const profileT3Dispatcher = secondaryProfile
+  ? createVerifiedT3Dispatcher(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
+  : undefined;
+if (profileT3Dispatcher) setGlobalDispatcher(profileT3Dispatcher);
 
 const executorConfig = executorConfiguration();
 cfg.botMcpUrl = (process.env.BOT_MCP_URL ?? `http://127.0.0.1:${cfg.port}/mcp/bot`).replace(/\/$/, "");
@@ -1059,6 +1062,8 @@ function stopGateway() {
   environmentPool.closeAll();
   events.closeAll();
   auth.remoteAccess.stop();
+  profileT3Agent?.destroy();
+  void profileT3Dispatcher?.destroy().catch(() => {});
   try { db.close(); } catch {}
   if (!secondaryProfile) {
     try { if (readFileSync(pidFile, "utf8").trim() === String(process.pid)) unlinkSync(pidFile); } catch {}

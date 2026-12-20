@@ -17,8 +17,8 @@ import {
   terminateProvisioningChildren,
   type ManagedT3Status,
 } from "./profile-t3-manager.mts";
-import { T3Client } from "./t3rpc.mts";
-import { Agent } from "undici";
+import { T3Client, environmentCheckFailure } from "./t3rpc.mts";
+import { Agent, type Dispatcher } from "undici";
 import { createVerifiedT3Dispatcher, differentEnvironmentError, unavailableError } from "./verified-t3-connection.mts";
 
 /**
@@ -215,8 +215,8 @@ export type ProfileConnection = {
 };
 
 /** Enabled providers that are not ready on the target T3 (a sign-in is usually missing). Best-effort: any failure reads as none. */
-async function unreadyProvidersFor(url: string, token: string): Promise<Array<{ id: string; name: string; status: string; message?: string | null }>> {
-  const client = new T3Client({ baseUrl: url, token, clientLabel: "threebot profile diagnostics", timeoutMs: 2000 });
+async function unreadyProvidersFor(url: string, token: string, dispatcher?: Dispatcher): Promise<Array<{ id: string; name: string; status: string; message?: string | null }>> {
+  const client = new T3Client({ baseUrl: url, token, clientLabel: "threebot profile diagnostics", timeoutMs: 2000, dispatcher });
   try {
     await client.connect();
     const config = await client.call("server.getConfig", {}, 1500);
@@ -249,20 +249,31 @@ async function inspectProfileConnection(url: string, token: string, expected?: s
   // The credential stays with its original T3 environment even if the configured address is reused.
   if (expected && descriptor.id !== expected) return { ...info, status: "different-environment" };
   if (!token) return { ...info, status: "token-required" };
+  // The descriptor was read on another connection: each one carrying the token proves the environment first.
+  const dispatcher = expected ? createVerifiedT3Dispatcher(url, expected) : undefined;
   try {
-    const response = await fetch(`${url}/api/auth/session`, {
-      signal, redirect: "error", headers: { authorization: `Bearer ${token}`, accept: "application/json" },
-    });
-    if (response.status === 401 || response.status === 403) return { ...info, status: "token-required" };
-    if (response.ok) {
-      const session = await response.json();
-      if (typeof session?.authenticated === "boolean") {
-        if (!session.authenticated) return { ...info, status: "token-required" };
-        return { ...info, status: "connected", unreadyProviders: await unreadyProvidersFor(url, token) };
+    try {
+      const response = await fetch(`${url}/api/auth/session`, {
+        signal, redirect: "error", headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+        ...(dispatcher ? { dispatcher } : {}),
+      } as RequestInit);
+      if (response.status === 401 || response.status === 403) return { ...info, status: "token-required" };
+      if (response.ok) {
+        const session = await response.json();
+        if (typeof session?.authenticated === "boolean") {
+          if (!session.authenticated) return { ...info, status: "token-required" };
+          return { ...info, status: "connected", unreadyProviders: await unreadyProvidersFor(url, token, dispatcher) };
+        }
       }
+    } catch (error) {
+      // The address changed hands after the descriptor was read.
+      if (environmentCheckFailure(error)?.status === 409) return { ...info, status: "different-environment" };
+      /* Older or unreachable auth endpoints leave the descriptor independently verified. */
     }
-  } catch { /* Older or unreachable auth endpoints leave the descriptor independently verified. */ }
-  return { ...info, status: "unchecked", unreadyProviders: await unreadyProvidersFor(url, token) };
+    return { ...info, status: "unchecked", unreadyProviders: await unreadyProvidersFor(url, token, dispatcher) };
+  } finally {
+    void dispatcher?.close().catch(() => {});
+  }
 }
 
 const profileTokenFile = (home: string, id: string) => path.join(profileHome(home, id), "t3-token");
@@ -375,10 +386,12 @@ type AddProfileInput = {
   home: string; primaryPort: number; primaryT3Url: string; primaryT3SecretsDir?: string; primaryToken?: string; reservedPorts?: number[];
   id: string; name: string; port: number; t3Url: string; token: string; t3SecretsDir?: string; color?: unknown; avatar?: unknown;
   managedT3?: boolean; managedT3Port?: number;
+  /** The environment a managed T3 Code reported when it issued `token`; the address must still answer as it. */
+  expectedEnvironmentId?: string;
 };
 
 async function addProfileInternal(
-  { home, primaryPort, primaryT3Url, primaryT3SecretsDir = defaultT3SecretsDir(), primaryToken, reservedPorts = [], id, name, port, t3Url, token, t3SecretsDir, color, avatar, managedT3, managedT3Port }: AddProfileInput,
+  { home, primaryPort, primaryT3Url, primaryT3SecretsDir = defaultT3SecretsDir(), primaryToken, reservedPorts = [], id, name, port, t3Url, token, t3SecretsDir, color, avatar, managedT3, managedT3Port, expectedEnvironmentId }: AddProfileInput,
   ownership: { dirReserved: boolean; dirCreated: boolean },
 ) {
   if (!ID.test(id) || id === primary.id) throw new Error("Choose a profile ID such as work. Personal is the existing profile");
@@ -405,6 +418,8 @@ async function addProfileInternal(
     managedT3 ? environmentId(normalizeT3Url(primaryT3Url)).catch(() => null) : environmentId(normalizeT3Url(primaryT3Url)),
     environmentId(t3Url),
   ]);
+  // A managed T3 Code that exited after issuing the token may have left its address to another environment.
+  if (expectedEnvironmentId !== undefined && targetEnvironment !== expectedEnvironmentId) throw new Error("This address now points to a different T3 Code environment");
   if ((personalEnvironment && targetEnvironment === personalEnvironment) || existing.some(p => p.environmentId === targetEnvironment || p.t3Url === t3Url)) throw new Error("Choose a different T3 Code environment for this profile");
   await checkSignIn(t3Url, token, targetEnvironment, "threebot profile setup");
 
@@ -844,6 +859,7 @@ export async function addLocalProfile({ home, primaryPort, primaryT3Url, primary
         t3SecretsDir: provisioned.secretsDir,
         managedT3: true,
         managedT3Port: provisioned.port,
+        expectedEnvironmentId: provisioned.environmentId,
       }, { dirReserved: true, dirCreated: true });
       committed = true;
       releaseHeldListener(profile.id);
@@ -1176,12 +1192,22 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
     }
   }
   sync(profiles);
+  function stopChildForRestart(child: ChildProcess) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const fallback = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }, 2000);
+    fallback.unref();
+    child.once("exit", () => clearTimeout(fallback));
+    if (child.connected) child.disconnect();
+    else child.kill();
+  }
   function reload(id: string) {
     const entry = running.get(id);
     if (!entry) return;
     if (entry.child) {
       entry.restart = true;
-      if (entry.child.connected) entry.child.disconnect();
+      stopChildForRestart(entry.child);
     } else if (entry.timer) {
       clearTimeout(entry.timer);
       entry.timer = undefined;
@@ -1215,8 +1241,7 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
     }
     if (entry.child) {
       entry.restart = true;
-      if (entry.child.connected) entry.child.disconnect();
-      else entry.child.kill();
+      stopChildForRestart(entry.child);
     } else {
       void start(entry);
     }
