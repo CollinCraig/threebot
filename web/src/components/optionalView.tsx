@@ -1,5 +1,6 @@
 import { Component, lazy, Suspense, useEffect, useRef, type ComponentType, type ReactNode, type RefObject } from "react";
 import { installChunkRetry } from "../lib/chunkRetry";
+import { disarmDoubleEsc } from "../lib/doubleEsc";
 
 installChunkRetry();
 
@@ -48,6 +49,7 @@ export function PendingCancel({ onCancel, outside = false, ignore }: { onCancel:
       if (event.key !== "Escape" || event.defaultPrevented || hasActiveModal()) return;
       event.preventDefault();
       event.stopPropagation();
+      disarmDoubleEsc();
       cancel.current();
       ignore?.current?.focus({ preventScroll: true });
     };
@@ -57,10 +59,10 @@ export function PendingCancel({ onCancel, outside = false, ignore }: { onCancel:
       if (target instanceof Node && ignore?.current?.contains(target)) return;
       cancel.current();
     };
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     if (outside) window.addEventListener("pointerdown", onPointerDown);
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
       if (outside) window.removeEventListener("pointerdown", onPointerDown);
     };
   }, [outside, ignore]);

@@ -364,7 +364,12 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const { entries, waitingForToolActivity } = useMemo(() => {
     let needsToolActivity = false;
     const holdForTools = showToolActivity && toolActivity.holdingPaint && !toolCallSummary && paintedThread.current !== activeThreadKey;
-    const pendingToolGroups = showToolActivity && toolActivity.loading && !toolCallSummary && !holdForTools && paintedOfflineThread.current !== activeThreadKey;
+    // Keep already-painted placeholder slots in place even if a slow chunk download later fails
+    // so messages below never jump up on failure and back down on reconnect.
+    const pendingToolGroups = showToolActivity && !toolCallSummary && !holdForTools && (
+      (toolActivity.loading && paintedOfflineThread.current !== activeThreadKey)
+      || pendingSlots.current.ids.size > 0
+    );
     const built = buildEntries(items, {
       bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle,
       ...(threadId ? threadTarget(threadId) : {}),
@@ -382,7 +387,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   useEffect(() => {
     if (transcriptLoaded && entries.length > 0) {
       paintedThread.current = activeThreadKey;
-      if (showToolActivity && !toolActivity.loading && !toolCallSummary) {
+      if (showToolActivity && !toolActivity.loading && !toolCallSummary && pendingSlots.current.ids.size === 0) {
         paintedOfflineThread.current = activeThreadKey;
       } else if (toolCallSummary && paintedOfflineThread.current === activeThreadKey) {
         paintedOfflineThread.current = null;
@@ -656,7 +661,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           {openDay?.kind === "date" && <DateSep at={openDay.at} />}
           {visibleEntries.map((e, i) => (
             <div key={e.id} className="chat-entry" data-chat-entry={e.id} tabIndex={-1}>
-              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} toolActivity={toolActivityModule} collapseHydratedToolGroup={e.kind === "tool-group" && pendingSlots.current.ids.has(e.id)} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
+              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} toolActivity={toolActivityModule} toolActivityLoading={e.kind === "tool-group-pending" ? toolActivity.loading : undefined} collapseHydratedToolGroup={e.kind === "tool-group" && pendingSlots.current.ids.has(e.id)} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
               {(e.kind === "bot" || e.kind === "user") && <ReviewCards itemId={e.id} />}
             </div>
           ))}
@@ -836,7 +841,7 @@ function duration(seconds: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk, toolActivity, collapseHydratedToolGroup, onRevert }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void>; toolActivity: ToolActivity | null; collapseHydratedToolGroup?: boolean; onRevert?: (entryId: string) => void }) {
+const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk, toolActivity, toolActivityLoading, collapseHydratedToolGroup, onRevert }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void>; toolActivity: ToolActivity | null; toolActivityLoading?: boolean; collapseHydratedToolGroup?: boolean; onRevert?: (entryId: string) => void }) {
   const t = useT();
   const tight = prevKind === entry.kind && (entry.kind === "bot" || entry.kind === "user");
   switch (entry.kind) {
@@ -925,10 +930,10 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
         <div
           className="my-1 flex min-h-[36px] max-w-[min(100%,640px)] min-w-0 items-center gap-2 rounded-[14px] border border-line bg-card px-2.5 py-1.5 text-[13px] leading-[18px] text-muted"
           role="status"
-          aria-busy="true"
-          data-tool-group-pending="true"
+          aria-busy={toolActivityLoading || undefined}
+          data-tool-group-pending={toolActivityLoading ? "true" : "offline"}
         >
-          <Spinner size={14} />
+          {toolActivityLoading ? <Spinner size={14} /> : <span aria-hidden="true" className="inline-block size-3.5 shrink-0 rounded-full border border-line-strong" />}
           <span className="truncate">{t("chat.tools.count", { count: entry.count })}</span>
         </div>
       );

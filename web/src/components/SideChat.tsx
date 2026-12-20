@@ -4,6 +4,7 @@ import { MessageCircle, MessageCirclePlus } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { openSideChat, toast, useApp } from "../store";
 import { canStartSideChat, DEFAULT_SIDE_CHAT_TITLE, isArchivedBot, sideChatSignals, sideChatState, sideChatsOf, type SideChatState } from "../lib/sideChats";
+import { disarmDoubleEsc } from "../lib/doubleEsc";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT, type MessageKey, type TranslateFn } from "../i18n";
 import { optionalView } from "./optionalView";
@@ -66,6 +67,7 @@ function useLazyPopover(open: boolean, setOpen: (value: boolean) => void, anchor
       if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[data-bot-modal], [aria-modal="true"]')) return;
       event.preventDefault();
       event.stopPropagation();
+      disarmDoubleEsc();
       setOpen(false);
       anchor.current?.focus({ preventScroll: true });
     };

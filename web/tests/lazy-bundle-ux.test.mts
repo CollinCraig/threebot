@@ -115,6 +115,7 @@ const bundle = await buildOnce({
             export { QuickstartCard } from ${JSON.stringify(src + "components/QuickstartCard.tsx")};
             export { Modal } from ${JSON.stringify(src + "components/ui.tsx")};
             export { useToolActivity, __resetToolActivity } from ${JSON.stringify(src + "lib/toolActivity.ts")};
+            export { useDoubleEsc } from ${JSON.stringify(src + "lib/doubleEsc.ts")};
             export { installChunkRetry, resetChunkRetry, retryChunkImport } from ${JSON.stringify(src + "lib/chunkRetry.ts")};
             export { I18nProvider } from ${JSON.stringify(src + "i18n/index.tsx")};
             export { api } from ${JSON.stringify(src + "lib/api.ts")};
@@ -141,6 +142,7 @@ const {
   QuickstartCard,
   Modal,
   useToolActivity,
+  useDoubleEsc,
   __resetToolActivity,
   installChunkRetry,
   resetChunkRetry,
@@ -1127,4 +1129,124 @@ test("retryDynamicImport alters chunk filename hashes when toggled or updated so
   assert.notEqual(withPlugin.entry, withoutPlugin.entry, "enabling retryDynamicImport changes the rewritten chunk's immutable filename hash");
   assert.notEqual(withUpdatedSeed.entry, withPlugin.entry, "updating retryDynamicImport changes the rewritten chunk's immutable filename hash");
   assert.equal(withPlugin.lazy, withoutPlugin.lazy, "chunks without dynamic imports keep their hash unchanged");
+});
+
+test("Escape while a lazy side-chat sheet is loading cancels the sheet and disarms an armed parent double-Escape stop", async () => {
+  const pendingSheet = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main", { status: "running", activeRunId: "run-1" }),
+      "side-1": side("side-1", { title: "Unread side chat", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  let stopCount = 0;
+  let lastArmed = false;
+  function Harness() {
+    lastArmed = useDoubleEsc({ threadId: "main", running: true, onStop: () => { stopCount++; } });
+    return h("div", {},
+      h(Chat, { bot, threadId: "main" }),
+      h(SideChatPill, { bot, threadId: "main" }),
+    );
+  }
+
+  const container = await render(h(Harness));
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  assert.ok(pill, "unread side-chat pill rendered");
+  pill.focus();
+
+  // 1) First Escape arms the parent run's double-Escape Stop.
+  await act(async () => {
+    pill.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert.equal(lastArmed, true, "first Escape armed double-Escape stop");
+  assert.equal(stopCount, 0);
+
+  // 2) Open the unread side chat while the sheet chunk stays pending.
+  await act(async () => { pill.click(); });
+  await settle();
+  assert.equal(useApp.getState().sideChat?.threadId, "side-1");
+
+  // 3) Press Escape within the 1s double-Escape window while SideChatPanels is still loading:
+  // must cancel the pending sheet and disarm double-Escape without stopping the parent run.
+  const escapeTarget = () => (pill.isConnected ? pill : document.body);
+  await act(async () => {
+    escapeTarget().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(stopCount, 0, "Escape cancelled the pending sheet instead of stopping the parent run");
+  assert.equal(useApp.getState().sideChat, null, "pending side-chat sheet was cancelled");
+  assert.equal(lastArmed, false, "armed double-Escape stop was disarmed when pending sheet consumed Escape");
+
+  // 4) A follow-up Escape inside the original 1s window starts fresh (arms instead of stopping).
+  await act(async () => {
+    escapeTarget().dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert.equal(stopCount, 0, "follow-up Escape after pending cancel arms fresh rather than stopping");
+  assert.equal(lastArmed, true);
+
+  pendingSheet.resolve();
+  await settle();
+});
+
+test("slow tool-activity failure after placeholders paint keeps slots in place and hydrates cleanly on reconnect", async () => {
+  const firstAttempt = deferred();
+  const secondAttempt = deferred();
+  let calls = 0;
+  gates.toolActivity = {
+    next: () => (++calls === 1 ? firstAttempt.promise : secondAttempt.promise),
+  };
+  (globalThis as { __toolActivityWaitMs?: number }).__toolActivityWaitMs = 30;
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threadData: {
+      main: {
+        loaded: true,
+        items: {
+          "m-1": { id: "m-1", type: "assistant_message", ordinal: 1, text: "Before tool", startedAt: at, updatedAt: at, status: "completed" },
+          "c-1": { id: "c-1", type: "command_execution", ordinal: 2, runId: "r-1", command: "ls -la", status: "completed", exitCode: 0, stdout: "ok", startedAt: at, updatedAt: at },
+          "m-2": { id: "m-2", type: "assistant_message", ordinal: 3, text: "After tool", startedAt: at, updatedAt: at, status: "completed" },
+        },
+        runs: {},
+        requests: {},
+        subagents: {},
+      },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  // Wait past the 30ms paint hold so the placeholder paints between the two messages.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)); });
+  await settle();
+
+  const orderOf = () =>
+    Array.from(container.querySelectorAll<HTMLElement>("[data-chat-entry]")).map((el) => el.getAttribute("data-chat-entry"));
+  const initialOrder = orderOf();
+  assert.ok(container.querySelector('[data-tool-group-pending="true"]'), "loading placeholder painted between messages");
+  assert.equal(initialOrder.filter((id) => id === "m-1" || id === "m-2" || id === "tool-group-c-1").length, 3);
+
+  // Now fail the slow chunk request: the already-painted slot MUST stay in place (no shift up)
+  // while stopping its spinner (offline state).
+  firstAttempt.reject(new Error("network drop"));
+  await settle();
+  const offlineSlot = container.querySelector('[data-tool-group-pending="offline"]');
+  assert.ok(offlineSlot, "already-painted placeholder stays in place in offline state after slow failure");
+  assert.equal(offlineSlot.getAttribute("aria-busy"), null, "offline placeholder stops announcing busy");
+  assert.deepEqual(orderOf(), initialOrder, "message order and slot count stay identical on slow failure");
+
+  // Reconnect: retry resumes in the exact same slot and hydrates into the real tool group without shifting.
+  await act(async () => { window.dispatchEvent(new window.Event("online")); });
+  await settle();
+  assert.ok(container.querySelector('[data-tool-group-pending="true"]'), "reconnect resumes loading spinner in the same slot");
+  assert.deepEqual(orderOf(), initialOrder);
+
+  secondAttempt.resolve();
+  await settle();
+  assert.equal(container.querySelector("[data-tool-group-pending]"), null);
+  assert.ok(container.querySelector('[data-tool-group="tool-group-c-1"]'), "hydrated real tool group in the exact same slot");
+  assert.deepEqual(orderOf(), initialOrder, "entry order remains unchanged across slow -> fail -> reconnect -> hydrate");
 });

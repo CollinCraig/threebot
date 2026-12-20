@@ -59,7 +59,12 @@ export function createDoubleEsc(windowMs = DOUBLE_ESC_WINDOW_MS) {
 // Only the innermost mounted composer with a running turn stops; a side chat or a thread
 // opened over its parent registers later and wins, matching the view the user sees.
 let nextOwner = 0;
-const owners = new Map<number, true>();
+const owners = new Map<number, () => void>();
+
+/** Clears any armed double-Escape stop state when an overlay or pending lazy view consumes Escape. */
+export function disarmDoubleEsc() {
+  for (const disarm of owners.values()) disarm();
+}
 
 /**
  * Arms Stop on the first Esc while `running`, and calls `onStop` on the second inside the window.
@@ -84,7 +89,6 @@ export function useDoubleEsc({ threadId, running, blocked = false, onStop, windo
     setArmed(false);
     if (!enabled) return;
     const id = ++nextOwner;
-    owners.set(id, true);
     let timer: number | undefined;
     const disarm = () => {
       clearTimeout(timer);
@@ -92,6 +96,7 @@ export function useDoubleEsc({ threadId, running, blocked = false, onStop, windo
       machine.current.reset();
       setArmed(false);
     };
+    owners.set(id, disarm);
     const top = () => {
       let last: number | undefined;
       for (const owner of owners.keys()) last = owner;
