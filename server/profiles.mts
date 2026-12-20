@@ -287,10 +287,41 @@ const profileTokenFile = (home: string, id: string) => path.join(profileHome(hom
 const profileTokenMetaFile = (home: string, id: string) => path.join(profileHome(home, id), "t3-token.meta.json");
 const tokenDigest = (token: string) => createHash("sha256").update(token).digest("hex");
 
-/** Writes `t3-token.meta.json` (binding token digest to `environmentId`) before `t3-token` so an interrupted edit fails closed. */
-async function writeBoundToken(home: string, id: string, token: string, environmentId: string) {
-  await writeFileAtomically(profileTokenMetaFile(home, id), JSON.stringify({ environmentId, sha256: tokenDigest(token) }) + "\n");
-  await writeFileAtomically(profileTokenFile(home, id), token + "\n");
+/**
+ * Writes `t3-token.meta.json` (binding token digest to `environmentId`) before `t3-token` so an
+ * interrupted edit fails closed. If writing `t3-token` fails, restores the previous metadata binding
+ * so an ordinary write error does not disable a previously working profile.
+ */
+export async function writeBoundToken(
+  home: string,
+  id: string,
+  token: string,
+  environmentId: string,
+  writeAtomic: (file: string, content: string) => Promise<void> = writeFileAtomically,
+) {
+  const metaFile = profileTokenMetaFile(home, id);
+  const tokenFile = profileTokenFile(home, id);
+  let previousMeta: string | null = null;
+  try {
+    previousMeta = await readFile(metaFile, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  await writeAtomic(metaFile, JSON.stringify({ environmentId, sha256: tokenDigest(token) }) + "\n");
+  try {
+    await writeAtomic(tokenFile, token + "\n");
+  } catch (tokenError) {
+    try {
+      if (previousMeta !== null) await writeAtomic(metaFile, previousMeta);
+      else await unlink(metaFile);
+    } catch (rollbackError) {
+      throw new Error(
+        `Failed to save profile token (${(tokenError as Error).message}) and could not restore previous token metadata (${(rollbackError as Error).message})`,
+        { cause: tokenError },
+      );
+    }
+    throw tokenError;
+  }
 }
 
 /**
@@ -354,16 +385,16 @@ async function releaseOwnedLock(lockPath: string, ownerToken: string) {
 
 /**
  * Acquires the profiles store lock (in-process + cross-process lockfile).
- * Each lock carries a unique owner token so a process only ever releases its own lock, and stale-lock
- * recovery is serialized through `<lock>.recover` + content verification so two contenders can never
- * unlink a fresh lock acquired by another process.
+ * Each lock carries a unique 96-bit owner token so a process only ever releases its own lock.
+ * Stale-lock recovery coordinates on a recovery lock named after the specific stale lock's content hash
+ * (`<lock>.recover.<hash>`): because every new lock gets a fresh random token, a delayed contender for an
+ * older stale lock can never interfere with a newer lock or its recovery lock.
  */
-async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitMs = 0, createHome = true }: { waitMs?: number; createHome?: boolean } = {}): Promise<T> {
+export async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitMs = 0, createHome = true }: { waitMs?: number; createHome?: boolean } = {}): Promise<T> {
   return withFileLock(profileFile(home), async () => {
     if (!createHome && !existsSync(home)) return work();
     if (createHome) await mkdir(home, { recursive: true, mode: 0o700 });
     const lock = profileFile(home) + ".lock";
-    const recoverLock = lock + ".recover";
     const ownerToken = randomBytes(12).toString("hex");
     const lockBody = (token: string) => JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + "\n";
     const deadline = Date.now() + waitMs;
@@ -383,6 +414,9 @@ async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitM
             if ((readErr as NodeJS.ErrnoException).code === "ENOENT") continue;
             throw readErr;
           }
+          // Scope recovery to this exact stale lock instance via its content digest.
+          const staleHash = createHash("sha256").update(staleRaw).digest("hex").slice(0, 16);
+          const recoverLock = `${lock}.recover.${staleHash}`;
           const recoverToken = randomBytes(12).toString("hex");
           let gotRecover = false;
           try {
@@ -390,9 +424,14 @@ async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitM
             gotRecover = true;
           } catch (recErr) {
             if ((recErr as NodeJS.ErrnoException).code !== "EEXIST") throw recErr;
-            // Clean up an abandoned recovery lock only if it is stale.
+            // Another contender owns recovery for this exact stale lock instance (or abandoned it);
+            // wait briefly rather than unconditionally unlinking another contender's recovery lock.
             if (await isStaleLock(recoverLock)) {
-              try { await unlink(recoverLock); } catch (uErr) { if ((uErr as NodeJS.ErrnoException).code !== "ENOENT") throw uErr; }
+              const recRaw = await readFile(recoverLock, "utf8").catch(() => null);
+              if (recRaw !== null) {
+                const recToken = (() => { try { return (JSON.parse(recRaw) as { token?: unknown }).token; } catch { return undefined; } })();
+                if (typeof recToken === "string") await releaseOwnedLock(recoverLock, recToken);
+              }
             }
             if (Date.now() < deadline) {
               await new Promise(resolve => setTimeout(resolve, 20));

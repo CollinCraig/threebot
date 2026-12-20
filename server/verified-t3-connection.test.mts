@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import WebSocket, { WebSocketServer } from "ws";
 import { startFakeT3 } from "../scripts/fixture-t3.mts";
-import { addLocalProfile, addProfile, createProfileT3Guard, editProfile, profileConnections, readProfileStartupToken, readProfiles, renewProfileToken, startProfileGateways } from "./profiles.mts";
+import { addLocalProfile, addProfile, createProfileT3Guard, editProfile, profileConnections, readProfileStartupToken, readProfiles, renewProfileToken, startProfileGateways, withProfilesLock, writeBoundToken } from "./profiles.mts";
 import { T3Client, environmentCheckFailure } from "./t3rpc.mts";
 import { createVerifiedT3Agent, createVerifiedT3Dispatcher, parseHttpResponse } from "./verified-t3-connection.mts";
 
@@ -961,4 +961,90 @@ test("concurrent WebSocket handshakes on a shared verified dispatcher never blee
   assert.equal(resB.status, "rejected");
   assert.equal(environmentCheckFailure(resA.reason)?.status, 409, "client A receives its own 409");
   assert.equal(environmentCheckFailure(resB.reason), undefined, "client B's ordinary handshake failure is NOT turned into a 409");
+});
+
+test("writeBoundToken rolls back t3-token.meta.json if the second rename (t3-token) fails", async (t) => {
+  const root = await fixtureRoot(t);
+  const t3Personal = await startFakeT3(root, 0, { environmentId: "wb-p", tokens: ["tok-p"] });
+  const t3Work = await startFakeT3(root, 0, { environmentId: "wb-w", tokens: ["tok-old", "tok-new"] });
+  t.after(async () => { await Promise.all([t3Personal.close(), t3Work.close()]); });
+
+  const primaryPort = 42_800;
+  const workUrl = `http://127.0.0.1:${t3Work.port}`;
+  await addProfile({
+    home: root, primaryPort, primaryT3Url: `http://127.0.0.1:${t3Personal.port}`, primaryToken: "tok-p",
+    id: "work", name: "Work", port: 42_810, t3Url: workUrl, token: "tok-old",
+  });
+  const metaPath = path.join(root, "profiles", "work", "t3-token.meta.json");
+  const originalMeta = await readFile(metaPath, "utf8");
+
+  // Simulate metadata write succeeding and the second write (t3-token) failing with EPERM.
+  let writes = 0;
+  await assert.rejects(
+    writeBoundToken(root, "work", "tok-new", "wb-w", async (file, content) => {
+      writes++;
+      if (file.endsWith("t3-token")) throw Object.assign(new Error("simulated rename failure"), { code: "EPERM" });
+      await writeFile(file, content, { mode: 0o600 });
+    }),
+    /simulated rename failure/,
+  );
+  assert.ok(writes >= 3, "wrote new meta, failed on token, then restored original meta");
+  assert.equal(await readFile(metaPath, "utf8"), originalMeta, "previous metadata binding was restored");
+  assert.equal(await readProfileStartupToken(root, primaryPort, "work", workUrl, "wb-w"), "tok-old", "existing profile remains usable after failed token write");
+});
+
+test("multi-process stale-lock recovery maintains strict mutual exclusion across contending processes", async (t) => {
+  const root = await fixtureRoot(t);
+  const lockPath = path.join(root, "profiles.json.lock");
+  const tracePath = path.join(root, "lock-trace.log");
+  // Seed a stale lock referencing a guaranteed-dead PID.
+  const dead = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await once(dead, "close");
+  await writeFile(lockPath, JSON.stringify({ pid: dead.pid, token: "dead-owner", createdAt: Date.now() - 60_000 }) + "\n");
+
+  const profilesModuleUrl = new URL("./profiles.mts", import.meta.url).href;
+  const workerScript = path.join(root, "lock-worker.mjs");
+  await writeFile(workerScript, `
+import { appendFileSync } from "node:fs";
+import { withProfilesLock } from ${JSON.stringify(profilesModuleUrl)};
+const [home, trace, id] = process.argv.slice(2);
+await withProfilesLock(home, async () => {
+  appendFileSync(trace, "ENTER " + id + "\\n");
+  await new Promise((r) => setTimeout(r, 50));
+  appendFileSync(trace, "EXIT " + id + "\\n");
+}, { waitMs: 10_000 });
+`, "utf8");
+
+  const workers = Array.from({ length: 4 }, (_, i) =>
+    spawn(process.execPath, [workerScript, root, tracePath, String(i)], { stdio: ["ignore", "pipe", "pipe"] }),
+  );
+  const results = await Promise.all(workers.map(async (child) => {
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+    const [code] = await once(child, "close");
+    return { code, stderr };
+  }));
+  for (const r of results) assert.equal(r.code, 0, `worker exited with ${r.code}: ${r.stderr}`);
+
+  const lines = (await readFile(tracePath, "utf8")).trim().split(/\r?\n/);
+  assert.equal(lines.length, 8, "all 4 processes entered and exited");
+  let depth = 0;
+  let active = "";
+  for (const line of lines) {
+    const [verb, id] = line.split(" ");
+    if (verb === "ENTER") {
+      depth++;
+      assert.equal(depth, 1, `concurrent entry detected in trace:\n${lines.join("\n")}`);
+      active = id!;
+    } else {
+      assert.equal(verb, "EXIT");
+      assert.equal(id, active, `interleaved exit detected in trace:\n${lines.join("\n")}`);
+      depth--;
+    }
+  }
+  assert.equal(depth, 0);
+  const leftovers = (await readdir(root)).filter((name) => name.includes(".lock"));
+  assert.deepEqual(leftovers, [], `stale/recovery lock files cleaned up: ${leftovers.join(", ")}`);
+  // Also verify in-process export smoke check.
+  await withProfilesLock(root, async () => {}, { waitMs: 1_000 });
 });

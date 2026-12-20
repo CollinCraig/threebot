@@ -309,8 +309,28 @@ test("killGateTree on Windows uses taskkill /T while the shell lives and sweeps 
   assert.match(command, /ParentProcessId=654/u);
   assert.match(command, /ProcessId=654/u, "checks if a new process has already recycled the exited shell's pid");
   assert.match(command, /2026-12-18T12:00:00\.000Z/u, "only processes started since the test began");
-  assert.match(command, /2026-12-18T12:00:01\.500Z/u, "only processes started before the shell exited");
+  assert.match(command, /2026-12-18T12:00:01\.001Z/u, "only processes started before the shell exited (+1ms rounding)");
   assert.match(command, /taskkill\.exe \/PID \$_\.ProcessId \/T \/F/u);
+
+  // If the shell exits while taskkill is running, the fallback must NOT call killPid on a potentially recycled PID
+  // and must bound the sweep using the live exit timestamp + recycled-PID check.
+  let shellHasExited = false;
+  let shellExitTime: Date | undefined;
+  const fallbackKills: number[] = [];
+  killGateTree(
+    { pid: 987, shellExited: false, startedAt: started, hasExited: () => shellHasExited, getExitedAt: () => shellExitTime },
+    { platform: "win32", run, killPid: (target) => { fallbackKills.push(target); } },
+  );
+  const taskkillRun = runs.at(-1)!;
+  shellHasExited = true;
+  shellExitTime = new Date("2026-12-18T12:00:02.000Z");
+  taskkillRun.helper.emit("exit", 128);
+  assert.deepEqual(fallbackKills, [], "does not call killPid after the shell already exited");
+  const racedSweep = runs.at(-1)!;
+  assert.equal(racedSweep.command, "powershell.exe");
+  const racedCmd = racedSweep.args.at(-1)!;
+  assert.match(racedCmd, /if\(\$true\)/u, "enables recycled-PID check when shell exited before fallback");
+  assert.match(racedCmd, /2026-12-18T12:00:02\.001Z/u, "bounds fallback sweep by live exit time");
 });
 
 test("a background child that outlives the shell is killed at the timeout", async (t) => {

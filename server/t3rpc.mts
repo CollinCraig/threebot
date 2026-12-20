@@ -3,7 +3,6 @@
 // Uses Node's built-in WebSocket (Node >= 22) and fetch; no dependencies.
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { getGlobalDispatcher, type Dispatcher } from "undici";
 
 // RPC results and stream items are T3 Code's own JSON payloads; T3Adapter models the consumed shapes.
 type RpcValue = any;
@@ -19,6 +18,9 @@ export const ENVIRONMENT_CHECK_FAILURE = Symbol.for("threebot.t3EnvironmentCheck
 
 export type EnvironmentCheckError = Error & { status: number };
 
+/** Minimal structural shape for an undici Dispatcher so t3rpc.mts stays free of external runtime imports. */
+export type T3Dispatcher = { close?: () => Promise<void> };
+
 /**
  * Symbol attached to a verified undici dispatcher (verified-t3-connection.mts) to create a single-attempt
  * dispatcher scoped to one WebSocket handshake, so its verification failure is delivered only to that
@@ -26,7 +28,13 @@ export type EnvironmentCheckError = Error & { status: number };
  */
 export const SCOPED_VERIFIED_DISPATCHER = Symbol.for("threebot.scopedVerifiedDispatcher");
 
-export type ScopedVerifiedDispatcherFactory = (onFailure: (error: EnvironmentCheckError) => void) => Dispatcher;
+export type ScopedVerifiedDispatcherFactory = (onFailure: (error: EnvironmentCheckError) => void) => T3Dispatcher;
+
+/** Reads Node/undici's active global dispatcher without importing `undici` at runtime (check:t3 runs with no server/node_modules). */
+function activeGlobalDispatcher(): unknown {
+  const g = globalThis as Record<symbol, unknown>;
+  return g[Symbol.for("undici.globalDispatcher.2")] ?? g[Symbol.for("undici.globalDispatcher.1")];
+}
 
 /** That failure, when `error` (or one of its causes, as fetch wraps it) is one; its `status` is 409 or 503. */
 export function environmentCheckFailure(error: unknown): EnvironmentCheckError | undefined {
@@ -194,7 +202,7 @@ export class T3Client {
   declare clientLabel: string;
   declare beforeRequest?: () => Promise<unknown>;
   /** Carries this client's HTTP requests and its socket (see verified-t3-connection.mts); the global one when unset. */
-  declare dispatcher?: Dispatcher;
+  declare dispatcher?: T3Dispatcher;
   /** When set, connect, `http` and `call` give up after this many milliseconds instead of waiting forever. */
   declare timeoutMs?: number;
   declare nextId: number;
@@ -207,7 +215,7 @@ export class T3Client {
   /** The most characters (text) or bytes (binary) one message may have before the socket is dropped. */
   declare maxMessageChars: number;
 
-  constructor({ baseUrl, token, clientLabel = "bot", beforeRequest, dispatcher, timeoutMs, maxMessageChars = MAX_JOINED_FRAME_CHARS }: { baseUrl: string; token: string; clientLabel?: string; beforeRequest?: () => Promise<unknown>; dispatcher?: Dispatcher; timeoutMs?: number; maxMessageChars?: number }) {
+  constructor({ baseUrl, token, clientLabel = "bot", beforeRequest, dispatcher, timeoutMs, maxMessageChars = MAX_JOINED_FRAME_CHARS }: { baseUrl: string; token: string; clientLabel?: string; beforeRequest?: () => Promise<unknown>; dispatcher?: T3Dispatcher; timeoutMs?: number; maxMessageChars?: number }) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.token = token;
     this.clientLabel = clientLabel;
@@ -271,7 +279,7 @@ export class T3Client {
     // dispatcher (explicit or global), spin up a single-connection scoped dispatcher for this WebSocket
     // handshake so its refusal reaches only this socket and never bleeds into concurrent connections.
     let verifiedFailure: EnvironmentCheckError | undefined;
-    const baseDispatcher = this.dispatcher ?? getGlobalDispatcher();
+    const baseDispatcher = this.dispatcher ?? activeGlobalDispatcher();
     const scopedFactory = baseDispatcher && typeof baseDispatcher === "object"
       ? (baseDispatcher as unknown as Record<symbol, ScopedVerifiedDispatcherFactory | undefined>)[SCOPED_VERIFIED_DISPATCHER]
       : undefined;
@@ -302,8 +310,8 @@ export class T3Client {
     }).finally(() => {
       clearTimeout(timer);
       if (scopedDispatcher) {
-        if (opened) this.ws.addEventListener("close", () => { void scopedDispatcher.close().catch(() => {}); }, { once: true });
-        else void scopedDispatcher.close().catch(() => {});
+        if (opened) this.ws.addEventListener("close", () => { void scopedDispatcher.close?.().catch(() => {}); }, { once: true });
+        else void scopedDispatcher.close?.().catch(() => {});
       }
     });
     const ws = this.ws;
