@@ -15,6 +15,7 @@ import {
   archiveAdoptedData,
   excludePatterns,
   gitRepo,
+  inspectAllowedMirrorDir,
   mergeJsonFile,
   planAdoption,
   projectAgentsMd,
@@ -31,10 +32,12 @@ import {
   withProjectAgents,
   within,
   writeExcludeBlock,
+  writeMirrorFileSafe,
   type AdoptedBot,
   type AdoptedFile,
   type AdoptedMirror,
   type AdoptedMirrorFile,
+  type VerifiedMirrorDir,
 } from "./adopted-bots.mts";
 import { avatarColorPatch } from "../shared/avatar-color.mts";
 import { avatarImagePatch, decodeAvatarImage, storeAvatarImage, storeAvatarMedia } from "./avatar-images.mts";
@@ -49,7 +52,7 @@ import {
   stripBotPolicyFields,
   type BotPolicyStore,
 } from "./bot-policy.mts";
-import { mergeManaged, renderAgentsMd, splitManaged, type TemplateSettings } from "./bot-template.mts";
+import { locateManaged, mergeManaged, renderAgentsMd, splitManaged, type TemplateSettings } from "./bot-template.mts";
 import { tokenForBot, tokenMatches } from "./bot-token.mts";
 import type { AuditInput, ThreebotDb } from "./db.mts";
 import type { EnvironmentPool } from "./environment-pool.mts";
@@ -558,6 +561,8 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
 
   // Adopted Bots being turned back into plain projects: nothing may write their files meanwhile.
   const releasing = new Set<string>();
+  // Adopted Bots whose last mirror sync or stale-mirror cleanup hit a transient error and must retry.
+  const mirrorRetryNeeded = new Set<string>();
   const adoptedLock = (slug: string) => `adopted:${slug}`;
 
   async function writeAgentsMd(
@@ -627,19 +632,53 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     return { resolved: true, path: wt };
   }
 
+  async function isMirrorClaimedByAnotherBot(dir: string, selfSlug: string, allAdopted: readonly AdoptedBot[]) {
+    if (isPathInside(botsRoot, dir, { allowRoot: true })) return true;
+    for (const other of allAdopted) {
+      if (other.slug === selfSlug) continue;
+      const otherReal = await fs.realpath(other.path).catch(() => other.path);
+      if (samePath(other.path, dir) || samePath(otherReal, dir)) return true;
+      if ((other.mirrors ?? []).some((mirror) => samePath(mirror.dir, dir))) return true;
+    }
+    return false;
+  }
+
   /**
    * Syncs an adopted Bot's managed instructions to its active thread directory (e.g. a Scratch per-thread
    * subfolder or linked git worktree) right after T3 launches or binds its main thread.
+   * Throws when a requested child dir/worktree could not be verified or mirrored cleanly so the
+   * provisioner holds the first brief until instructions are on disk.
    */
   async function syncAdoptedThreadInstructions(bot: Bot, worktreePath: string | null | undefined) {
     if (!bot.adopted) return;
     const settings = await settingsOrDefaults();
     if (worktreePath === undefined) {
       await writeAgentsMd(bot, settings);
+      if (mirrorRetryNeeded.has(bot.slug)) {
+        throw Object.assign(new Error(`Could not finish syncing mirrored instructions for ${bot.slug}`), { status: 503 });
+      }
       return;
     }
     const normalizedPath = typeof worktreePath === "string" && worktreePath.trim() ? worktreePath : null;
+    if (normalizedPath) {
+      const realRoot = await fs.realpath(bot.workspaceRoot).catch(() => bot.workspaceRoot);
+      const realCandidate = await fs.realpath(normalizedPath).catch(() => null);
+      if (!realCandidate) {
+        throw Object.assign(new Error(`Thread workspace directory does not exist yet: ${normalizedPath}`), { status: 503 });
+      }
+      if (!samePath(realCandidate, realRoot)) {
+        // Only check readiness when it is a separate path; unrelated paths are safely ignored rather than retried forever.
+        await writeAgentsMd(bot, settings, undefined, { activeWorktree: { resolved: true, path: normalizedPath } });
+        if (mirrorRetryNeeded.has(bot.slug)) {
+          throw Object.assign(new Error(`Could not finish syncing mirrored instructions for ${bot.slug}`), { status: 503 });
+        }
+        return;
+      }
+    }
     await writeAgentsMd(bot, settings, undefined, { activeWorktree: { resolved: true, path: normalizedPath } });
+    if (mirrorRetryNeeded.has(bot.slug)) {
+      throw Object.assign(new Error(`Could not finish syncing mirrored instructions for ${bot.slug}`), { status: 503 });
+    }
   }
 
   /**
@@ -667,40 +706,63 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     }
 
     const active = await resolveActiveWorktree(bot, providedWorktree);
+    const allAdopted = await readAdopted(botsRoot);
     const previousMirrors = adoption.mirrors ?? [];
     const previousExcludes = previousMirrors
       .map((mirror) => mirror.git?.exclude)
       .filter((exclude): exclude is string => Boolean(exclude));
 
-    const targetDir = active.resolved && active.path
-      ? await resolveAllowedMirrorDir(adoption.path, active.path)
+    const targetVerified = active.resolved && active.path
+      ? await inspectAllowedMirrorDir(adoption.path, active.path)
       : null;
 
-    const dirsToSync: string[] = [];
+    let needsRetry = false;
+    const retainedStaleMirrors: AdoptedMirror[] = [];
+    const verifiedToSync: VerifiedMirrorDir[] = [];
+
     if (active.resolved) {
       for (const oldMirror of previousMirrors) {
-        if (targetDir && samePath(oldMirror.dir, targetDir)) continue;
-        await undoMirrorDir(adoption.path, oldMirror).catch((error) => {
+        if (targetVerified && samePath(oldMirror.dir, targetVerified.dir)) continue;
+        const result = await undoMirrorDir(adoption.path, oldMirror).catch((error) => {
           console.warn(`[adopted-mirror] cleaning stale mirror ${oldMirror.dir} failed:`, error instanceof Error ? error.message : error);
+          return { cleaned: false };
         });
+        if (!result.cleaned) {
+          // Retain record + exclude rules until cleanup succeeds or the directory is confirmed absent.
+          retainedStaleMirrors.push(oldMirror);
+          needsRetry = true;
+        }
       }
-      if (targetDir) dirsToSync.push(targetDir);
+      if (targetVerified) {
+        if (await isMirrorClaimedByAnotherBot(targetVerified.dir, adoption.slug, allAdopted)) {
+          console.warn(`[adopted-mirror] skipping ${targetVerified.dir} for ${adoption.slug}: destination belongs to another Bot`);
+        } else {
+          verifiedToSync.push(targetVerified);
+        }
+      }
     } else {
       for (const oldMirror of previousMirrors) {
-        const verified = await resolveAllowedMirrorDir(adoption.path, oldMirror.dir);
-        if (verified && !dirsToSync.some((dir) => samePath(dir, verified))) dirsToSync.push(verified);
+        const verified = await inspectAllowedMirrorDir(adoption.path, oldMirror.dir);
+        if (verified && !verifiedToSync.some((entry) => samePath(entry.dir, verified.dir))) {
+          if (!(await isMirrorClaimedByAnotherBot(verified.dir, adoption.slug, allAdopted))) {
+            verifiedToSync.push(verified);
+          }
+        }
       }
     }
 
-    const nextMirrors: AdoptedMirror[] = [];
-    for (const mirrorDir of dirsToSync) {
+    const activeMirrors: Array<{ mirror: AdoptedMirror; verified: VerifiedMirrorDir }> = [];
+    const keptExistingMirrors: AdoptedMirror[] = [];
+    for (const verified of verifiedToSync) {
+      const mirrorDir = verified.dir;
       const existingMirror = previousMirrors.find((mirror) => samePath(mirror.dir, mirrorDir));
       let mirrorGit: AdoptedBot["git"];
       try {
         mirrorGit = await gitRepo(mirrorDir);
       } catch (error) {
         console.warn(`[adopted-mirror] skipping ${mirrorDir}: ${error instanceof Error ? error.message : error}`);
-        if (existingMirror) nextMirrors.push(existingMirror);
+        if (existingMirror) keptExistingMirrors.push(existingMirror);
+        needsRetry = true;
         continue;
       }
       let tracked = new Set<string>();
@@ -709,7 +771,8 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           tracked = await trackedPaths(mirrorDir, [CLAUDE_FILE, CODEX_FILE]);
         } catch (error) {
           console.warn(`[adopted-mirror] skipping ${mirrorDir}: couldn't check tracked files: ${error instanceof Error ? error.message : error}`);
-          if (existingMirror) nextMirrors.push(existingMirror);
+          if (existingMirror) keptExistingMirrors.push(existingMirror);
+          needsRetry = true;
           continue;
         }
       }
@@ -734,8 +797,14 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           : stat ? "merged" : "created";
         mirrorFiles.push({ path: name, mode });
       }
-      nextMirrors.push({ dir: mirrorDir, git: mirrorGit, files: mirrorFiles });
+      activeMirrors.push({ mirror: { dir: mirrorDir, git: mirrorGit, files: mirrorFiles }, verified });
     }
+
+    const nextMirrors: AdoptedMirror[] = [
+      ...activeMirrors.map((entry) => entry.mirror),
+      ...keptExistingMirrors,
+      ...retainedStaleMirrors,
+    ];
 
     const beforeJson = JSON.stringify(previousMirrors);
     const afterJson = JSON.stringify(nextMirrors);
@@ -748,7 +817,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     // Write/update git exclude blocks BEFORE creating or updating mirrored files so `git status` never flickers dirty.
     await syncMirrorExcludes(adoption.slug, nextMirrors, previousExcludes);
 
-    for (const mirror of nextMirrors) {
+    for (const { mirror, verified } of activeMirrors) {
       const mirrorAgentsMd = (await projectAgentsMd(mirror.dir)) || rootAgentsMd;
       for (const fileEntry of mirror.files) {
         if (fileEntry.mode === "skipped") continue;
@@ -757,10 +826,24 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           ? withProjectAgents(block, mirrorAgentsMd)
           : block;
         const content = mergeManaged(await readTextIfExists(full), text);
-        if (fileEntry.path === CODEX_FILE) await writeProjectInstructions(mirror.dir, fileEntry.path, adoption.slug, content);
-        else await writeInside(mirror.dir, fileEntry.path, content);
+        try {
+          if (fileEntry.path === CODEX_FILE) {
+            const rendered = budgetProjectInstructions(content);
+            await writeMirrorFileSafe(verified, fileEntry.path, rendered);
+            warnProjectInstructions(adoption.slug, fileEntry.path, Buffer.byteLength(rendered, "utf8"));
+          } else {
+            await writeMirrorFileSafe(verified, fileEntry.path, content);
+          }
+        } catch (error) {
+          needsRetry = true;
+          mirrorRetryNeeded.add(adoption.slug);
+          throw error;
+        }
       }
     }
+
+    if (needsRetry) mirrorRetryNeeded.add(adoption.slug);
+    else mirrorRetryNeeded.delete(adoption.slug);
   }
 
   async function resolvedExecutorForInstructions() {
@@ -934,17 +1017,27 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
             );
           }
         }
+        const adoptedRecords = bots.some((bot) => bot.adopted) ? await readAdopted(botsRoot).catch(() => []) : [];
+        const adoptedBySlug = new Map(adoptedRecords.map((entry) => [entry.slug, entry]));
         const mirrorSignaturePart = async (bot: Bot, activeWorktree: ActiveWorktreeOption) => {
           if (!bot.adopted) return "";
           const activePath = activeWorktree.resolved ? (activeWorktree.path ?? "") : "";
           const mirrorDir = activePath ? await resolveAllowedMirrorDir(bot.workspaceRoot, activePath) : null;
           if (!mirrorDir) return `|wt:${activePath}`;
-          const [hasClaude, hasCodex, mirrorAgents] = await Promise.all([
-            fs.lstat(path.join(mirrorDir, CLAUDE_FILE)).then(() => "1", () => "0"),
-            fs.lstat(path.join(mirrorDir, CODEX_FILE)).then(() => "1", () => "0"),
+          const [claudeText, codexText, mirrorAgents] = await Promise.all([
+            readTextIfExists(path.join(mirrorDir, CLAUDE_FILE)).catch(() => ""),
+            readTextIfExists(path.join(mirrorDir, CODEX_FILE)).catch(() => ""),
             projectAgentsMd(mirrorDir).catch(() => ""),
           ]);
-          return `|wt:${mirrorDir}|c:${hasClaude}|x:${hasCodex}|a:${mirrorAgents}`;
+          const hasClaude = locateManaged(claudeText, undefined, { allowFencedTail: false }) ? "1" : "0";
+          const hasCodex = locateManaged(codexText, undefined, { allowFencedTail: false }) ? "1" : "0";
+          const recordedMirror = adoptedBySlug.get(bot.slug)?.mirrors?.find((m) => samePath(m.dir, mirrorDir));
+          let skippedTracked = "";
+          if (recordedMirror?.git && recordedMirror.files.some((f) => f.mode === "skipped")) {
+            const trackedNow = await trackedPaths(mirrorDir, [CLAUDE_FILE, CODEX_FILE]).catch(() => null);
+            skippedTracked = trackedNow ? [...trackedNow].sort().join(",") : "?";
+          }
+          return `|wt:${mirrorDir}|c:${hasClaude}|x:${hasCodex}|t:${skippedTracked}|a:${mirrorAgents}`;
         };
         for (const bot of bots) {
           try {
@@ -968,9 +1061,10 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
                   .digest("hex")
               : createHash("sha256").update(custom).digest("hex"));
             const signature = await buildSignature();
-            if (seen.get(bot.slug) === signature) continue;
+            if (!mirrorRetryNeeded.has(bot.slug) && seen.get(bot.slug) === signature) continue;
             await writeAgentsMd(bot, settings, snapshot, { activeWorktree });
-            seen.set(bot.slug, await buildSignature());
+            if (mirrorRetryNeeded.has(bot.slug)) seen.delete(bot.slug);
+            else seen.set(bot.slug, await buildSignature());
           } catch (error) {
             if (db.raw?.isOpen === false && (error as NodeJS.ErrnoException | null)?.code === "ERR_INVALID_STATE") return;
             console.error(`refreshing ${bot.slug}'s memory snapshot failed`, error);
@@ -1276,6 +1370,9 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           if (!allowedMirror) {
             throw Object.assign(new Error("That thread works in a separate worktree. Pick a thread in the project's own folder, or start a new conversation."), { status: 400 });
           }
+          if (await isMirrorClaimedByAnotherBot(allowedMirror, "", await readAdopted(botsRoot))) {
+            throw Object.assign(new Error("That thread's directory is already used by another Bot. Pick another thread or start a new conversation."), { status: 409 });
+          }
           adoptedThreadWorktree = allowedMirror;
         }
       }
@@ -1358,11 +1455,13 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
   async function releaseAdopted(slug: string) {
     let archive: string | null = null;
     const bots = await mainBots.release(slug, async (bot) => {
-      const entry = (await readAdopted(botsRoot)).find((candidate) => candidate.slug === bot.slug);
-      if (!entry) throw Object.assign(new Error("Bot not found"), { status: 404 });
       releasing.add(slug);
       try {
         await withFileLock(adoptedLock(slug), async () => {
+          // Read the adoption record INSIDE adoptedLock so any in-flight mirror sync that just finished
+          // persisting a new mirror is included in cleanup.
+          const entry = (await readAdopted(botsRoot)).find((candidate) => candidate.slug === bot.slug);
+          if (!entry) throw Object.assign(new Error("Bot not found"), { status: 404 });
           // Before `.bot/` is archived: the projected copies are Threebot's, and the manifest that names them
           // travels with the archive. A copy edited by hand is left where it is.
           const skills = await cleanupAdoptedSkills({ entry }).catch((error) => {
@@ -1374,6 +1473,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           if (entry.codexTrust) await untrustInCodex(entry.path);
           archive = await archiveAdoptedData(botsRoot, entry);
           await unregisterAdopted(botsRoot, entry.slug);
+          mirrorRetryNeeded.delete(slug);
           const priorInstanceId = readStoredOpenTasksInstanceId(slug);
           rotateOpenTasksInstanceId(slug);
           retireWorkspaceToken(slug);

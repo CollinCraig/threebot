@@ -512,13 +512,18 @@ test('resolveAllowedMirrorDir allows project subdirectories and same-repo git wo
     assert.equal(await resolveAllowedMirrorDir(dir, escapeLink), null);
   }
 
-  // Monorepo subproject: sibling directory in the same main worktree is rejected, linked worktree is allowed.
+  // Monorepo subproject: sibling directory in the same main worktree AND worktree root/other package are rejected;
+  // only the matching subproject path inside a linked worktree is allowed.
   const pkgApp = path.join(dir, 'packages', 'app');
   const pkgOther = path.join(dir, 'packages', 'other');
+  const wtPkgOther = path.join(wt, 'packages', 'other');
   await mkdir(pkgApp, { recursive: true });
   await mkdir(pkgOther, { recursive: true });
+  await mkdir(wtPkgOther, { recursive: true });
   assert.equal(await resolveAllowedMirrorDir(pkgApp, pkgOther), null);
-  assert.equal(await resolveAllowedMirrorDir(pkgApp, wt), await realpath(wt));
+  assert.equal(await resolveAllowedMirrorDir(pkgApp, wt), null, 'nested package must not claim worktree root');
+  assert.equal(await resolveAllowedMirrorDir(pkgApp, wtPkgOther), null, 'nested package must not claim sibling package in worktree');
+  assert.equal(await resolveAllowedMirrorDir(pkgApp, wtSub), await realpath(wtSub), 'matching package path inside linked worktree is allowed');
 });
 
 test('adopted Bot mirrors instructions into a Scratch child directory, refreshes on memory/instruction updates, and cleans up on release', async (t) => {
@@ -685,4 +690,96 @@ test('adopted Bot refuses to mirror instructions to an unrelated directory outsi
   await writeExcludeBlock(excludeFile, mirrorExcludeKey('x'), ['/sub/CLAUDE.local.md']);
   await syncMirrorExcludes('x', [], [excludeFile]);
   assert.equal(await readFile(excludeFile, 'utf8'), '*.tmp\n');
+});
+
+test('mirror cleanup preserves user edits, user replacements, and files newly tracked by git after mirroring', async (t) => {
+  const root = await tempDir(t, 'adopt-preserve-');
+  const botsRoot = path.join(root, 'bots');
+  const dataRoot = path.join(root, 'data');
+  const scratch = path.join(root, 'scratch');
+  const childEdited = path.join(scratch, 'thread-edited');
+  const childReplaced = path.join(scratch, 'thread-replaced');
+  const childGitInit = path.join(scratch, 'thread-git');
+  await mkdir(childEdited, { recursive: true });
+  await mkdir(childReplaced, { recursive: true });
+  await mkdir(childGitInit, { recursive: true });
+
+  let activeDir: string | null = childEdited;
+  const workspace = workspaceFixture(t, {
+    botsRoot,
+    dataRoot,
+    projects: [{ id: 'proj-p', title: 'Scratch', workspaceRoot: scratch }],
+    threads: () => [{ id: 'thread-main', projectId: 'proj-p', worktreePath: activeDir }],
+  });
+  await mkdir(path.join(botsRoot, 'anchor', '.bot'), { recursive: true });
+  await writeFile(path.join(botsRoot, 'anchor', '.bot', 'bot.json'), JSON.stringify({ name: 'Anchor', primary: true, createdAt: '2026-01-01T00:00:00Z' }));
+
+  const bot = (await workspace.adoptProject({ projectId: 'proj-p', threadId: 'thread-main', name: 'Preserve Bot' })) as Bot;
+
+  // 1. User appends their own notes to a `created` mirror file: cleanup strips only the managed block and keeps user notes.
+  const appended = '\n# My added notes\nDo not delete me.\n';
+  await writeFile(path.join(childEdited, 'CLAUDE.local.md'), (await readFile(path.join(childEdited, 'CLAUDE.local.md'), 'utf8')) + appended);
+
+  // Move to childReplaced -> cleans childEdited.
+  activeDir = childReplaced;
+  await workspace.writeAgentsMd(bot, { userName: 'Sam' });
+  assert.equal(existsSync(path.join(childEdited, 'AGENTS.override.md')), false, 'unmodified created file is deleted');
+  assert.equal(await readFile(path.join(childEdited, 'CLAUDE.local.md'), 'utf8'), '# My added notes\nDo not delete me.\n', 'user notes appended to created file survive cleanup');
+
+  // 2. User completely replaces a `created` mirror file with content that has no managed block: cleanup leaves it intact.
+  const customFile = '# Completely hand-written override\n';
+  await writeFile(path.join(childReplaced, 'AGENTS.override.md'), customFile);
+  activeDir = childGitInit;
+  await workspace.writeAgentsMd(bot, { userName: 'Sam' });
+  assert.equal(await readFile(path.join(childReplaced, 'AGENTS.override.md'), 'utf8'), customFile, 'user replacement without managed block is never deleted');
+  assert.equal(existsSync(path.join(childReplaced, 'CLAUDE.local.md')), false);
+
+  // 3. User initializes git inside a previously non-git scratch child dir and tracks CLAUDE.local.md before release.
+  git(childGitInit, 'init', '-q');
+  git(childGitInit, 'add', 'CLAUDE.local.md');
+  git(childGitInit, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'track claude local');
+  const trackedContent = await readFile(path.join(childGitInit, 'CLAUDE.local.md'), 'utf8');
+
+  await workspace.releaseAdopted(bot.slug);
+  assert.equal(await readFile(path.join(childGitInit, 'CLAUDE.local.md'), 'utf8'), trackedContent, 'newly git-tracked mirror file is never deleted or modified on release');
+  assert.equal(existsSync(path.join(childGitInit, 'AGENTS.override.md')), false, 'untracked mirror file is still cleaned up');
+});
+
+test('two adopted Bots cannot claim the same mirror destination', async (t) => {
+  const root = await tempDir(t, 'adopt-exclusive-');
+  const botsRoot = path.join(root, 'bots');
+  const dataRoot = path.join(root, 'data');
+  const parentProj = path.join(root, 'parent');
+  const nestedProj = path.join(parentProj, 'nested');
+  await mkdir(nestedProj, { recursive: true });
+
+  const workspace = workspaceFixture(t, {
+    botsRoot,
+    dataRoot,
+    projects: [
+      { id: 'proj-parent', title: 'Parent', workspaceRoot: parentProj },
+      { id: 'proj-nested', title: 'Nested', workspaceRoot: nestedProj },
+    ],
+    threads: () => [
+      { id: 'thread-parent', projectId: 'proj-parent', worktreePath: nestedProj },
+    ],
+  });
+
+  // Adopt nestedProj first so it owns nestedProj.
+  const nestedBot = (await workspace.adoptProject({ projectId: 'proj-nested', threadId: null, name: 'Nested Bot' })) as Bot;
+  assert.ok(existsSync(path.join(nestedProj, 'CLAUDE.local.md')));
+
+  // Adopting parentProj with a thread pointing at nestedProj must be rejected (409: claimed by another Bot).
+  await assert.rejects(
+    () => workspace.adoptProject({ projectId: 'proj-parent', threadId: 'thread-parent', name: 'Parent Bot' }),
+    /already used by another Bot/,
+  );
+
+  // Even if parentProj is adopted separately and later points at nestedProj, writeAgentsMd refuses to clobber nestedBot's files.
+  const parentBot = (await workspace.adoptProject({ projectId: 'proj-parent', threadId: null, name: 'Parent Bot' })) as Bot;
+  await workspace.syncAdoptedThreadInstructions(parentBot, nestedProj);
+  assert.match(await readFile(path.join(nestedProj, 'CLAUDE.local.md'), 'utf8'), /# You are Nested Bot/);
+  assert.doesNotMatch(await readFile(path.join(nestedProj, 'CLAUDE.local.md'), 'utf8'), /# You are Parent Bot/);
+  assert.equal((await readAdopted(botsRoot)).find((entry) => entry.slug === parentBot.slug)?.mirrors, undefined);
+  assert.equal(nestedBot.slug, 'nested-bot');
 });

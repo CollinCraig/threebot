@@ -13,7 +13,7 @@
 // fetch: Node then loads neither its TypeScript stripper nor undici. Measured on Linux (Node 24),
 // that is about 50 MB of RSS per process instead of about 97 MB. Keep it dependency-free and keep
 // imports to node:fs, node:path, node:http and node:https.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
@@ -38,36 +38,78 @@ function configsAt(dir) {
 }
 
 /**
- * If `worktreeRoot/.git` is a linked git worktree file (`gitdir: ...` with a `commondir` pointing to
- * `<mainRepo>/.git`), returns `<mainRepo>`. Otherwise returns null.
- * @param {string} worktreeRoot
- * @returns {string | null}
+ * Returns whether `child` is strictly inside `parent` (lexical check on canonicalized paths).
+ * @param {string} parent
+ * @param {string} child
+ * @returns {boolean}
  */
-function mainRepoFromLinkedWorktree(worktreeRoot) {
+function isStrictlyInside(parent, child) {
+  const rel = path.relative(parent, child);
+  return Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+/**
+ * Verifies a genuine linked git worktree bidirectionally:
+ * 1. `<worktreeRoot>/.git` is a regular file with `gitdir: <metaDir>`
+ * 2. `<metaDir>/commondir` resolves to `<commonGitDir>`
+ * 3. `<metaDir>` lives inside `<commonGitDir>/worktrees/`
+ * 4. `<metaDir>/gitdir` points back to `<worktreeRoot>/.git`
+ * Returns verified candidate checkout roots (primary checkout + registered sibling worktrees)
+ * for `<commonGitDir>`, or [] if verification fails.
+ * @param {string} worktreeRoot
+ * @returns {string[]}
+ */
+function verifiedCheckoutsForLinkedWorktree(worktreeRoot) {
   const dotGit = path.join(worktreeRoot, ".git");
   try {
-    if (!statSync(dotGit).isFile()) return null;
-    const raw = readFileSync(dotGit, "utf8");
+    if (!lstatSync(dotGit).isFile()) return [];
+    const realDotGit = realpathSync(dotGit);
+    const raw = readFileSync(realDotGit, "utf8");
     const firstLine = raw.split(/\r?\n/, 1)[0] ?? "";
-    if (!firstLine.startsWith("gitdir:")) return null;
-    const gitdir = path.resolve(worktreeRoot, firstLine.slice(7).trim());
+    if (!firstLine.startsWith("gitdir:")) return [];
+    const gitdir = realpathSync(path.resolve(worktreeRoot, firstLine.slice(7).trim()));
     const commondirFile = path.join(gitdir, "commondir");
-    if (!existsSync(commondirFile)) return null;
+    const backpointerFile = path.join(gitdir, "gitdir");
+    if (!lstatSync(commondirFile).isFile() || !lstatSync(backpointerFile).isFile()) return [];
     const commonRel = readFileSync(commondirFile, "utf8").trim();
-    if (!commonRel) return null;
-    const commonGitDir = path.resolve(gitdir, commonRel);
-    if (path.basename(commonGitDir) !== ".git") return null;
-    return path.dirname(commonGitDir);
+    const backRaw = readFileSync(backpointerFile, "utf8").trim();
+    if (!commonRel || !backRaw) return [];
+    const commonGitDir = realpathSync(path.resolve(gitdir, commonRel));
+    const worktreesMetaDir = path.join(commonGitDir, "worktrees");
+    if (!isStrictlyInside(worktreesMetaDir, gitdir)) return [];
+    const backResolved = realpathSync(path.resolve(gitdir, backRaw));
+    if (backResolved !== realDotGit) return [];
+
+    /** @type {string[]} */
+    const checkouts = [];
+    if (path.basename(commonGitDir) === ".git") {
+      checkouts.push(path.dirname(commonGitDir));
+    }
+    try {
+      for (const entry of readdirSync(worktreesMetaDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const siblingGitdirFile = path.join(worktreesMetaDir, entry.name, "gitdir");
+        try {
+          if (!lstatSync(siblingGitdirFile).isFile()) continue;
+          const siblingDotGit = realpathSync(path.resolve(path.dirname(siblingGitdirFile), readFileSync(siblingGitdirFile, "utf8").trim()));
+          if (siblingDotGit === realDotGit) continue;
+          const siblingRoot = path.dirname(siblingDotGit);
+          if (!checkouts.includes(siblingRoot)) checkouts.push(siblingRoot);
+        } catch { /* skip stale worktree entry */ }
+      }
+    } catch { /* ignore */ }
+    return checkouts;
   } catch {
-    return null;
+    return [];
   }
 }
 
 /**
  * The config files of the Bot folder around `start`, later ones winning. A Bot made from a project
  * keeps its own servers in `.bot/mcp.json` too, because the repo may track `.mcp.json`, which the
- * gateway then leaves alone. When started inside a linked git worktree of an adopted Bot's repo,
- * follows `.git` -> `commondir` back to the main checkout to find the Bot's configs.
+ * gateway then leaves alone. When started inside a verified linked git worktree of an adopted Bot's
+ * repo, follows the bidirectionally verified `.git` <-> `commondir/worktrees/<name>/gitdir` link to
+ * locate the Bot's configs in the primary checkout or another registered linked worktree.
  * @param {string} start
  * @returns {string[]}
  */
@@ -76,13 +118,13 @@ function findConfigs(start) {
   let current = resolvedStart;
   /** @type {string | null} */
   let linkedWorktreeRoot = null;
-  for (let depth = 0; depth < 6; depth += 1) {
+  for (let depth = 0; depth < 32; depth += 1) {
     // Only a Bot workspace gets the bridge. A normal T3 project with a .mcp.json is not ours.
     const files = configsAt(current);
     if (files.length) return files;
     if (!linkedWorktreeRoot && existsSync(path.join(current, ".git"))) {
       try {
-        if (statSync(path.join(current, ".git")).isFile()) linkedWorktreeRoot = current;
+        if (lstatSync(path.join(current, ".git")).isFile()) linkedWorktreeRoot = current;
       } catch { /* ignore */ }
     }
     const parent = path.dirname(current);
@@ -90,14 +132,14 @@ function findConfigs(start) {
     current = parent;
   }
   if (linkedWorktreeRoot) {
-    const mainRepo = mainRepoFromLinkedWorktree(linkedWorktreeRoot);
-    if (mainRepo) {
-      const rel = path.relative(linkedWorktreeRoot, resolvedStart);
-      let candidate = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? path.join(mainRepo, rel) : mainRepo;
-      for (let depth = 0; depth < 6; depth += 1) {
+    const rel = path.relative(linkedWorktreeRoot, resolvedStart);
+    const hasRel = Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+    for (const checkout of verifiedCheckoutsForLinkedWorktree(linkedWorktreeRoot)) {
+      let candidate = hasRel ? path.join(checkout, rel) : checkout;
+      for (let depth = 0; depth < 32; depth += 1) {
         const files = configsAt(candidate);
         if (files.length) return files;
-        if (candidate === mainRepo) break;
+        if (candidate === checkout) break;
         const parent = path.dirname(candidate);
         if (parent === candidate) break;
         candidate = parent;

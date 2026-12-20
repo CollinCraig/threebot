@@ -744,3 +744,55 @@ test("deliverBrief syncs adopted instructions before dispatching when resuming a
     "dispatch:message.dispatch",
   ]);
 });
+
+test("launchMain holds the brief pending when adopted instruction sync fails and delivers once retry succeeds", async () => {
+  const childDir = "/tmp/scratch/retry-child";
+  let current = bot({ projectId: "project-1", adopted: true, brief: "Do turn 1" });
+  const dispatches: any[] = [];
+  const client = {
+    call: async (tag: string, payload: any) => {
+      if (tag === "orchestration.launchThread") return { thread: { id: payload.threadId, worktreePath: childDir } };
+      if (tag === "orchestration.getThreadProjection") return { thread: { id: payload.threadId, worktreePath: childDir } };
+      if (tag === "orchestration.dispatchCommand") { dispatches.push(payload); return {}; }
+      return {};
+    },
+    dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
+  } as any;
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+
+  await assert.rejects(
+    launchMain(client, current, {}, TEST_MODEL, saveBot, Date.now, async () => { throw new Error("child dir not ready yet"); }),
+    /child dir not ready yet/,
+  );
+  assert.ok(current.mainThreadId, "mainThreadId is recorded so the thread is never duplicated");
+  assert.equal(owesBrief(current), true, "brief stays pending for retry");
+  assert.equal(dispatches.length, 0, "brief is NOT dispatched when sync failed");
+
+  // Retry via deliverBrief once sync succeeds: sync runs first, then brief dispatches.
+  let syncedPath: string | null | undefined;
+  await deliverBrief(client, current, saveBot, async (_b, wt) => { syncedPath = wt; });
+  assert.equal(syncedPath, childDir);
+  assert.equal(dispatches.length, 1);
+  assert.equal(current.brief, null);
+});
+
+test("deliverBrief refuses to dispatch when adopted thread workspace cannot be resolved", async () => {
+  let current = bot({ projectId: "project-1", mainThreadId: "thread-1", adopted: true, pendingBrief: "Do not fire blind" });
+  const dispatches: any[] = [];
+  const client = {
+    call: async (tag: string, payload: any) => {
+      if (tag === "orchestration.getThreadProjection") throw new Error("temporary projection miss");
+      if (tag === "orchestration.dispatchCommand") dispatches.push(payload);
+      return {};
+    },
+    dispatch(command: object) { return this.call("orchestration.dispatchCommand", command); },
+  } as any;
+  const saveBot = async (_slug: string, patch: any) => { current = { ...current, ...patch }; };
+
+  await assert.rejects(
+    deliverBrief(client, current, saveBot, async () => {}),
+    /Could not resolve thread workspace directory/,
+  );
+  assert.equal(dispatches.length, 0);
+  assert.equal(owesBrief(current), true);
+});

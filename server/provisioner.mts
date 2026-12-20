@@ -224,16 +224,27 @@ export async function launchMain(
   // Reserve the brief in the same write that records the thread, so it is never left unowed.
   const text = briefText(bot);
   const brief = text ? briefFor(bot, threadId, text) : null;
-  await saveBot(bot.slug, { mainThreadId: threadId, provisioningMain: null, model: null, ...(brief ? { provisioningBrief: brief } : {}) });
-  console.log(`[provisioner] started main thread for ${bot.slug}`);
   const launchedBot: Bot = { ...bot, mainThreadId: threadId, ...(brief ? { provisioningBrief: brief } : {}) };
+  let syncError: unknown = null;
   if (bot.adopted && syncAdoptedThread) {
     const worktreePath = await resolveThreadWorktree(c, threadId, launchResult);
-    try {
-      await syncAdoptedThread(launchedBot, worktreePath);
-    } catch (syncError) {
-      console.error(`[provisioner] ${bot.slug}: syncing adopted instructions failed:`, (syncError as Error).message ?? syncError);
+    if (brief && worktreePath === undefined) {
+      syncError = new Error(`Could not resolve thread workspace directory for ${bot.slug} before brief delivery.`);
+    } else {
+      try {
+        await syncAdoptedThread(launchedBot, worktreePath);
+      } catch (error) {
+        syncError = error;
+      }
     }
+  }
+  await saveBot(bot.slug, { mainThreadId: threadId, provisioningMain: null, model: null, ...(brief ? { provisioningBrief: brief } : {}) });
+  console.log(`[provisioner] started main thread for ${bot.slug}`);
+  if (syncError) {
+    // Keep the brief pending (it was just reserved in saveBot) so the next tick retries sync before turn 1.
+    if (brief) throw syncError;
+    console.error(`[provisioner] ${bot.slug}: syncing adopted instructions failed:`, (syncError as Error).message ?? syncError);
+    return;
   }
   if (brief) await deliverBrief(c, launchedBot, saveBot);
 }
@@ -246,16 +257,15 @@ export async function deliverBrief(
 ) {
   const text = briefText(bot);
   if (!text || !isString(bot.mainThreadId)) return;
-  if (bot.adopted && syncAdoptedThread) {
-    const worktreePath = await resolveThreadWorktree(c, bot.mainThreadId);
-    try {
-      await syncAdoptedThread(bot, worktreePath);
-    } catch (syncError) {
-      console.error(`[provisioner] ${bot.slug}: syncing adopted instructions failed:`, (syncError as Error).message ?? syncError);
-    }
-  }
   const operation = briefFor(bot, bot.mainThreadId, text);
   if (operation !== bot.provisioningBrief) await saveBot(bot.slug, { provisioningBrief: operation });
+  if (bot.adopted && syncAdoptedThread) {
+    const worktreePath = await resolveThreadWorktree(c, bot.mainThreadId);
+    if (worktreePath === undefined) {
+      throw new Error(`Could not resolve thread workspace directory for ${bot.slug} before brief delivery.`);
+    }
+    await syncAdoptedThread(bot, worktreePath);
+  }
   try {
     await c.dispatch({
       commandId: operation.commandId,

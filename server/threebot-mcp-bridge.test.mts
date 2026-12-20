@@ -154,6 +154,21 @@ test("the stdio bridge finds an adopted Bot's .bot/mcp.json from both a child di
   try {
     assert.deepEqual(await listFrom(childDir), ["bot__vault_list"]);
     assert.deepEqual(await listFrom(worktree), ["bot__vault_list"]);
+
+    // A spoofed `.git` file pointing into the victim repo's worktree metadata (without matching backpointer) must be rejected.
+    const spoofed = path.join(root, "spoofed-project");
+    await mkdir(spoofed, { recursive: true });
+    await writeFile(path.join(spoofed, ".git"), `gitdir: ${path.join(project, ".git", "worktrees", "branch-1")}\n`);
+    assert.deepEqual(await listFrom(spoofed), [], "spoofed .git file must not leak another Bot's MCP tools");
+
+    // Linked-to-linked worktree: a Bot adopted in worktree1 is discovered from worktree2 of the same repo.
+    const wt2 = path.join(root, "worktrees", "branch-2");
+    execFileSync("git", ["-C", project, "worktree", "add", "-q", "-b", "bridge-wt-2", wt2], { env: gitEnv });
+    await rm(path.join(project, ".bot"), { recursive: true, force: true });
+    await mkdir(path.join(worktree, ".bot"), { recursive: true });
+    await writeFile(path.join(worktree, ".bot", "bot.json"), JSON.stringify({ name: "WT1 Bot" }));
+    await writeFile(path.join(worktree, ".bot", "mcp.json"), JSON.stringify({ mcpServers: { bot: { url, headers: { Authorization: "Bearer wt1" } } } }));
+    assert.deepEqual(await listFrom(wt2), ["bot__vault_list"], "linked-to-linked worktree discovers sibling registered worktree's Bot config");
   } finally {
     await new Promise((resolve) => upstream.close(resolve));
     await rm(root, { recursive: true, force: true });
