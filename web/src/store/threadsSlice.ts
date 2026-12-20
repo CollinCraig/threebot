@@ -880,6 +880,11 @@ export async function startSideChat(bot: Bot, parentThreadId: string, prompt = "
   }
 }
 
+/** Records whether the lazily loaded SideChatSheet is currently mounted in the DOM. */
+export function setSideChatReady(ready: boolean) {
+  if (get().sideChatReady !== ready) set({ sideChatReady: ready });
+}
+
 /** Records that SideChatSheet actually rendered `threadId`, sending its read receipt and enabling close/switch receipts. */
 export function markSideChatShown(threadId: string) {
   const open = get().sideChat;
@@ -911,8 +916,9 @@ export function openSideChat(parentThreadId: string, threadId: string) {
   }
   sheetSideChatsParent = parentThreadId;
   sheetSideChats.add(threadId);
+  const keepReady = previous?.parentThreadId === parentThreadId && get().sideChatReady;
   // The read receipt waits for SideChatSheet to mount so a failed or cancelled chunk load never clears an unread reply.
-  set({ sideChat: { parentThreadId, threadId }, ...closeMobileDetails() });
+  set({ sideChat: { parentThreadId, threadId }, sideChatReady: keepReady, ...closeMobileDetails() });
 }
 
 export function closeSideChat() {
@@ -925,7 +931,7 @@ export function closeSideChat() {
   sheetSideChatsParent = null;
   sheetSideChats.clear();
   for (const id of candidates) unusedSideChatForks.delete(id);
-  set({ sideChat: null });
+  set({ sideChat: null, sideChatReady: false });
   if (wasShown && get().threads[open.threadId]) void markThreadRead(open.threadId).catch(() => {});
   cleanupUnusedSideChats(candidates);
 }
@@ -939,7 +945,7 @@ export function cancelSideChatOpen(threadId: string) {
   const candidates = [open.threadId, ...(sheetSideChatsParent === open.parentThreadId ? sheetSideChats : [])];
   sheetSideChatsParent = null;
   sheetSideChats.clear();
-  set({ sideChat: null });
+  set({ sideChat: null, sideChatReady: false });
   // Clean up freshly forked empty `/side` threads so cancelling while loading never leaves orphans,
   // while leaving existing unread/active side chats untouched without read receipts or delete calls.
   const unused = candidates.filter((id) => unusedSideChatForks.delete(id));
@@ -973,7 +979,7 @@ export async function deleteSideChat(threadId: string) {
       } else {
         sheetSideChatsParent = null;
         sheetSideChats.clear();
-        set({ sideChat: null });
+        set({ sideChat: null, sideChatReady: false });
       }
     }
   } finally {

@@ -228,6 +228,7 @@ beforeEach(() => {
     bots: { roka: bot },
     historicalBots: {},
     sideChat: null,
+    sideChatReady: false,
   });
 });
 
@@ -1707,6 +1708,7 @@ test("late-mounting SideChatSheet defers thread.visit for native <dialog open> a
   gates.sideChatSheet = { next: () => pendingSheet2.promise };
   useApp.setState({
     sideChat: null,
+    sideChatReady: false,
     threads: {
       main: shell("main"),
       "side-hidden": side("side-hidden", { title: "Background tab test", latestRunCompletedAt: later }),
@@ -2488,4 +2490,54 @@ test("cold-opening SideChatsButton and SideChatPill retains focus in the popover
   await settle();
   assert.equal(document.querySelector(".side-chats-popover"), null, "cancelled popover does not mount");
   assert.equal(document.activeElement, composer, "focus remains in the composer");
+});
+
+test("cold-opening a single unread SideChatPill keeps the pill mounted, busy, and focused until the sheet mounts or Escape cancels", async () => {
+  const pendingSheet = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-single": side("side-single", { title: "Unread single", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(
+    h("div", {},
+      h(Chat, { bot, threadId: "main" }),
+      h(SideChatPill, { bot, threadId: "main", parentThreadId: "main" }),
+    ),
+  );
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  assert.ok(pill);
+  pill.focus();
+  assert.equal(document.activeElement, pill);
+
+  // Activate the single unread pill while SideChatPanels is delayed: pill stays mounted, busy, and focused.
+  await act(async () => { pill.click(); });
+  await settle();
+  assert.equal(pill.isConnected, true, "pill stays mounted while SideChatSheet chunk is loading");
+  assert.equal(pill.getAttribute("aria-busy"), "true", "pill announces aria-busy while sheet chunk is loading");
+  assert.equal(document.activeElement, pill, "keyboard focus stays on the pill instead of dropping to document.body");
+
+  // Pressing Escape cancels cleanly without losing focus from the pill.
+  await act(async () => {
+    pill.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(useApp.getState().sideChat, null, "Escape cancelled the pending side chat");
+  assert.equal(pill.getAttribute("aria-busy"), null, "aria-busy cleared after cancel");
+  assert.equal(document.activeElement, pill, "focus stays right on the pill after cancel");
+
+  // Reopen and let the chunk resolve: once SideChatSheet mounts, the pill hides.
+  await act(async () => { pill.click(); });
+  await settle();
+  assert.equal(pill.getAttribute("aria-busy"), "true");
+  pendingSheet.resolve();
+  await settle();
+  assert.ok(document.querySelector(".side-chat-sheet"), "SideChatSheet mounted");
+  assert.equal(container.querySelector(".side-chat-pill"), null, "pill hides once SideChatSheet is ready");
 });

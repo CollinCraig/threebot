@@ -114,11 +114,13 @@ export function SideChatPill({ bot, parentThreadId }: { bot: Bot; parentThreadId
   const t = useT();
   const chats = useSideChats(parentThreadId);
   const open = useApp((s) => s.sideChat);
+  const sideChatReady = useApp((s) => s.sideChatReady);
   const [listOpen, setListOpen] = useState(false);
   const pill = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
   const popover = useLazyPopover(listOpen, setListOpen);
-  const hidden = open?.parentThreadId === parentThreadId;
+  const openingSheet = open?.parentThreadId === parentThreadId && !sideChatReady;
+  const hidden = open?.parentThreadId === parentThreadId && sideChatReady;
   const signals = hidden ? [] : sideChatSignals(chats);
   const multi = signals.length > 1;
   useEffect(() => { setListOpen(false); }, [parentThreadId]);
@@ -128,7 +130,12 @@ export function SideChatPill({ bot, parentThreadId }: { bot: Bot; parentThreadId
   const firstState = t(STATE_KEYS[first.state]);
   if (!multi) {
     return <div className="side-chat-pill-row">
-      <button type="button" className="side-chat-pill" onClick={() => openSideChat(parentThreadId, first.thread.id)}>
+      <button
+        type="button"
+        className="side-chat-pill"
+        aria-busy={openingSheet || undefined}
+        onClick={() => { if (!openingSheet) openSideChat(parentThreadId, first.thread.id); }}
+      >
         <MessageCircle size={13} aria-hidden="true" /><span className="truncate">{displayTitle(t, first.thread.title)}</span><span className="side-chat-pill-state">{firstState}</span>
       </button>
     </div>;

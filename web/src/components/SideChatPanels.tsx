@@ -5,7 +5,7 @@ import { MessageCircle, Plus, Trash2, X } from "lucide-react";
 import { IconButton } from "./ui";
 import { hasBlockingOverlay, hasPendingCancel } from "./optionalView";
 import { HelpTip } from "./HelpTip";
-import { bringBackSideChat, closeSideChat, deleteSideChat, markSideChatShown, openSideChat, startSideChat, toast, useApp } from "../store";
+import { bringBackSideChat, closeSideChat, deleteSideChat, markSideChatShown, openSideChat, setSideChatReady, startSideChat, toast, useApp } from "../store";
 import { bringBackRun, sideChatState, sideChatsOf, threadBusy } from "../lib/sideChats";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT } from "../i18n";
@@ -230,6 +230,11 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
 
   const acknowledgedThread = useRef<string | null>(null);
   const dialog = useApp((s) => s.dialog);
+  // Keep SideChatPill mounted and busy while the lazy chunk loads; hide it the moment the sheet mounts.
+  useLayoutEffect(() => {
+    setSideChatReady(true);
+    return () => setSideChatReady(false);
+  }, []);
   // Acknowledge each opened side chat once — only after the sheet actually mounts, the tab is
   // visible, and no modal, native <dialog open>, or full-screen [data-popover] overlay covers it.
   useEffect(() => {
