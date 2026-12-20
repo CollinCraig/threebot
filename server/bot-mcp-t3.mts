@@ -181,9 +181,9 @@ export async function clearBotMcpViaT3({
       const toRemove = new Set(explicit);
       if (matchBotUrl) {
         const botEntry = current.mcpServers[BOT_SERVER] as T3Entry | undefined;
-        if (botEntry?.transport?.type === "http" && botEntry.transport.url === matchBotUrl) {
-          toRemove.add(BOT_SERVER);
-        }
+        const matchesOurBot = botEntry?.transport?.type === "http" && botEntry.transport.url === matchBotUrl;
+        if (matchesOurBot) toRemove.add(BOT_SERVER);
+        else toRemove.delete(BOT_SERVER);
       }
       if (![...toRemove].some((name) => name in current.mcpServers)) return { write: false, value: true };
       const servers = { ...current.mcpServers };

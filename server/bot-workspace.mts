@@ -1434,6 +1434,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     const isLocal = !envId || envId === "local" || (localId !== null && envId === localId);
     const syncedAfterRotate = Boolean(bot.projectId && [...botMcpFingerprints.keys()].some((k) => k.endsWith(`:${bot.projectId}`)));
     if (isLocal && !syncedAfterRotate) {
+      if (bot.projectId) failedLocalT3Syncs.add(bot.slug);
       await reconcileAntigravityBridge("install");
       await writeT3ManagedMcpMarker(bot.workspaceRoot, null);
     }

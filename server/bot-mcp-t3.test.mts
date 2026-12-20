@@ -113,8 +113,8 @@ test("rejects invalid input before calling T3", async () => {
 
 test("clearBotMcpViaT3 removes only the Bot's servers (and respects an explicit server subset or matchBotUrl)", async () => {
   const t3 = fakeT3({ mcpServers: {}, projectSettingsOverrides: { p1: { mcpServers: { bot: t3HttpEntry({ url: "http://x", headers: { Authorization: "Bearer t" } }), executor: { enabled: true }, mine: { enabled: true } } } } });
-  assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1", servers: [], matchBotUrl: "http://other" }), true);
-  assert.deepEqual(Object.keys(t3.settings().projectSettingsOverrides.p1.mcpServers).sort(), ["bot", "executor", "mine"], "non-matching matchBotUrl preserves user-owned bot server");
+  assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1", servers: ["bot"], matchBotUrl: "http://other" }), true);
+  assert.deepEqual(Object.keys(t3.settings().projectSettingsOverrides.p1.mcpServers).sort(), ["bot", "executor", "mine"], "non-matching matchBotUrl preserves user-owned bot server even when bot was previously registered");
   assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1", servers: [], matchBotUrl: "http://x" }), true);
   assert.deepEqual(Object.keys(t3.settings().projectSettingsOverrides.p1.mcpServers).sort(), ["executor", "mine"], "matching matchBotUrl removes Threebot's bot server even when marker was cleared");
   assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1" }), true);
