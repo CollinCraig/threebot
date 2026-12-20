@@ -49,6 +49,8 @@ import { commitProposalToMemory, createMemoryGuardRoutes, createPendingMemorySto
 import { memoryTidyPrompt, setMemoryTidy } from "./memory-tidy.mts";
 import { createPreviewBroker } from "./preview-broker.mts";
 import { createProfileT3Guard, isLocalProfileRequest } from "./profiles.mts";
+import { setGlobalDispatcher } from "undici";
+import { createVerifiedT3Agent, createVerifiedT3Dispatcher } from "./verified-t3-connection.mts";
 import { createProjects } from "./projects.mts";
 import { createProjectRoutes } from "./projects-routes.mts";
 import { startProvisioner } from "./provisioner.mts";
@@ -172,6 +174,14 @@ const profileRootPort = secondaryProfile ? Number(process.env.THREEBOT_PROFILE_R
 const checkProfileT3 = secondaryProfile
   ? createProfileT3Guard(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
   : undefined;
+// checkProfileT3 answers with a clear 409 or 503, but a check and the request after it are separate
+// connections. So in a profile's gateway every connection to its T3 Code, for fetch and Node's WebSocket
+// (the global dispatcher) and for the `ws` proxies (profileT3Agent), first proves on that same socket that
+// it reaches this profile's environment; its token never goes to a server that took the address since.
+const profileT3Agent = secondaryProfile
+  ? createVerifiedT3Agent(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
+  : undefined;
+if (secondaryProfile) setGlobalDispatcher(createVerifiedT3Dispatcher(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? ""));
 
 const executorConfig = executorConfiguration();
 cfg.botMcpUrl = (process.env.BOT_MCP_URL ?? `http://127.0.0.1:${cfg.port}/mcp/bot`).replace(/\/$/, "");
@@ -220,7 +230,7 @@ const connectLocalT3 = createSharedT3Client(() => new T3Client({
 }));
 async function t3rpc() { requireLocalT3(); return connectLocalT3(); }
 const projectsClient = new T3Client({ baseUrl: cfg.t3Url, token: localToken, beforeRequest: checkProfileT3 });
-const localTarget = { baseUrl: cfg.t3Url, get token() { return localToken; } };
+const localTarget = { baseUrl: cfg.t3Url, get token() { return localToken; }, ...(profileT3Agent ? { agent: profileT3Agent } : {}) };
 const environmentRouter = createEnvironmentRouter({ local: localTarget, localId: localEnvironmentId, file: routeFiles });
 async function resolveEnvironment(environmentId: string | null | undefined) {
   if (!environmentId || environmentId === localIdentity?.id) {

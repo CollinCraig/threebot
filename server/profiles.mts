@@ -18,6 +18,8 @@ import {
   type ManagedT3Status,
 } from "./profile-t3-manager.mts";
 import { T3Client } from "./t3rpc.mts";
+import { Agent } from "undici";
+import { createVerifiedT3Dispatcher, differentEnvironmentError, unavailableError } from "./verified-t3-connection.mts";
 
 /**
  * Another user profile: its own gateway process, data folder and T3 Code environment. It never gets
@@ -141,8 +143,12 @@ export function readProfiles(home: string, primaryPort: number): Profile[] {
   return value as Profile[];
 }
 
+// The environment check carries no credential, so it never needs a verified connection: a profile gateway
+// verifies its own connections process-wide (gateway.mts), and the check must still tell a 409 from a 503.
+const checkDispatcher = new Agent({ pipelining: 0 });
+
 async function readEnvironment(url: string, signal = AbortSignal.timeout(3000)) {
-  const response = await fetch(`${url}/.well-known/t3/environment`, { signal, redirect: "error" });
+  const response = await fetch(`${url}/.well-known/t3/environment`, { signal, redirect: "error", dispatcher: checkDispatcher } as RequestInit);
   if (!response.ok) throw new Error(`T3 Code at ${url} returned HTTP ${response.status}`);
   const descriptor = await response.json();
   if (typeof descriptor?.environmentId !== "string" || !descriptor.environmentId) throw new Error(`T3 Code at ${url} did not give an environment ID`);
@@ -164,14 +170,30 @@ export function createProfileT3Guard(url: string, expected: string) {
   return () => {
     // Coalesce only overlapping reads; a finished check cannot authorize a later connection.
     pending ??= readEnvironment(url)
-      .catch(() => { throw Object.assign(new Error("This profile's T3 Code environment is unavailable"), { status: 503 }); })
+      .catch(() => { throw unavailableError(); })
       .then(descriptor => {
-        if (descriptor.environmentId !== expected) throw Object.assign(new Error("This address now points to a different T3 Code environment"), { status: 409 });
+        if (descriptor.environmentId !== expected) throw differentEnvironmentError();
         return descriptor;
       })
       .finally(() => { pending = undefined; });
     return pending;
   };
+}
+
+/**
+ * Signs in to a profile's T3 Code once, to prove its token works. Each connection first proves it reaches
+ * `environment` (verified-t3-connection.mts), so the token can't reach a server that took the address
+ * after the environment was read.
+ */
+async function checkSignIn(t3Url: string, token: string, environment: string, clientLabel: string) {
+  const dispatcher = createVerifiedT3Dispatcher(t3Url, environment);
+  const client = new T3Client({ baseUrl: t3Url, token, clientLabel, beforeRequest: createProfileT3Guard(t3Url, environment), dispatcher });
+  try { await client.connect(); }
+  catch { throw new Error("Could not sign in to the T3 Code environment. Check its URL and token"); }
+  finally {
+    client.close();
+    void dispatcher.close().catch(() => {});
+  }
 }
 const environmentId = async (url: string) => (await environmentDescriptor(url)).id;
 
@@ -384,10 +406,7 @@ async function addProfileInternal(
     environmentId(t3Url),
   ]);
   if ((personalEnvironment && targetEnvironment === personalEnvironment) || existing.some(p => p.environmentId === targetEnvironment || p.t3Url === t3Url)) throw new Error("Choose a different T3 Code environment for this profile");
-  const client = new T3Client({ baseUrl: t3Url, token, clientLabel: "threebot profile setup", beforeRequest: createProfileT3Guard(t3Url, targetEnvironment) });
-  try { await client.connect(); }
-  catch { throw new Error("Could not sign in to the T3 Code environment. Check its URL and token"); }
-  finally { client.close(); }
+  await checkSignIn(t3Url, token, targetEnvironment, "threebot profile setup");
 
   const selfReserved = !ownership.dirReserved;
   if (selfReserved) {
@@ -555,29 +574,13 @@ export async function editProfile(
       throw new Error("Choose a different T3 Code environment for this profile");
     }
 
-    const client = new T3Client({
-      baseUrl: nextT3Url,
-      token: nextToken!,
-      clientLabel: "threebot profile edit",
-      beforeRequest: createProfileT3Guard(nextT3Url, nextEnvironmentId),
-    });
-    try { await client.connect(); }
-    catch { throw new Error("Could not sign in to the T3 Code environment. Check its URL and token"); }
-    finally { client.close(); }
+    await checkSignIn(nextT3Url, nextToken!, nextEnvironmentId, "threebot profile edit");
   } else if (nextToken) {
     const existing = readProfiles(home, primaryPort).find(p => p.id === id);
     if (!existing) throw new Error("Choose an additional profile to edit");
     if (existing.managedT3) throw new Error("Managed T3 connection settings are automatic");
     checkedExistingConnection = { t3Url: existing.t3Url, environmentId: existing.environmentId };
-    const client = new T3Client({
-      baseUrl: existing.t3Url,
-      token: nextToken,
-      clientLabel: "threebot profile edit",
-      beforeRequest: createProfileT3Guard(existing.t3Url, existing.environmentId),
-    });
-    try { await client.connect(); }
-    catch { throw new Error("Could not sign in to the T3 Code environment. Check its URL and token"); }
-    finally { client.close(); }
+    await checkSignIn(existing.t3Url, nextToken, existing.environmentId, "threebot profile edit");
   }
 
   return updateProfiles(home, primaryPort, async (profiles, save) => {

@@ -3,6 +3,7 @@
 // Uses Node's built-in WebSocket (Node >= 22) and fetch; no dependencies.
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import type { Dispatcher } from "undici";
 
 // RPC results and stream items are T3 Code's own JSON payloads; T3Adapter models the consumed shapes.
 type RpcValue = any;
@@ -11,6 +12,19 @@ type Pending = { resolve: (value: RpcValue) => void; reject: (error: unknown) =>
 export function loadToken(path: string): string {
   if (process.env.T3_TOKEN) return process.env.T3_TOKEN.trim();
   return readFileSync(path, "utf8").trim();
+}
+
+/** A connection that refused to carry credentials because it reaches the wrong T3 Code environment, or none (verified-t3-connection.mts). */
+export const ENVIRONMENT_CHECK_FAILURE = Symbol.for("threebot.t3EnvironmentCheckFailure");
+
+/** That failure, when `error` (or one of its causes, as fetch wraps it) is one; its `status` is 409 or 503. */
+export function environmentCheckFailure(error: unknown): (Error & { status: number }) | undefined {
+  let current = error;
+  for (let depth = 0; current && typeof current === "object" && depth < 5; depth++) {
+    if ((current as Record<symbol, unknown>)[ENVIRONMENT_CHECK_FAILURE]) return current as Error & { status: number };
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
 }
 
 // Node's built-in WebSocket closes with 1006 on a compressed message that inflates past 4 MiB, and one shell
@@ -168,6 +182,8 @@ export class T3Client {
   declare token: string;
   declare clientLabel: string;
   declare beforeRequest?: () => Promise<unknown>;
+  /** Carries this client's HTTP requests and its socket (see verified-t3-connection.mts); the global one when unset. */
+  declare dispatcher?: Dispatcher;
   /** When set, connect, `http` and `call` give up after this many milliseconds instead of waiting forever. */
   declare timeoutMs?: number;
   declare nextId: number;
@@ -180,11 +196,12 @@ export class T3Client {
   /** The most characters (text) or bytes (binary) one message may have before the socket is dropped. */
   declare maxMessageChars: number;
 
-  constructor({ baseUrl, token, clientLabel = "bot", beforeRequest, timeoutMs, maxMessageChars = MAX_JOINED_FRAME_CHARS }: { baseUrl: string; token: string; clientLabel?: string; beforeRequest?: () => Promise<unknown>; timeoutMs?: number; maxMessageChars?: number }) {
+  constructor({ baseUrl, token, clientLabel = "bot", beforeRequest, dispatcher, timeoutMs, maxMessageChars = MAX_JOINED_FRAME_CHARS }: { baseUrl: string; token: string; clientLabel?: string; beforeRequest?: () => Promise<unknown>; dispatcher?: Dispatcher; timeoutMs?: number; maxMessageChars?: number }) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
     this.token = token;
     this.clientLabel = clientLabel;
     this.beforeRequest = beforeRequest;
+    this.dispatcher = dispatcher;
     this.timeoutMs = timeoutMs;
     this.maxMessageChars = maxMessageChars;
     this.nextId = 1;
@@ -209,12 +226,19 @@ export class T3Client {
 
   async http(path: string, init: RequestInit = {}): Promise<RpcValue> {
     if (this.beforeRequest) await this.beforeRequest();
-    const res = await fetch(this.#url(path), {
-      ...init,
-      ...(this.beforeRequest ? { redirect: "error" } : {}),
-      ...(this.timeoutMs && !init.signal ? { signal: AbortSignal.timeout(this.timeoutMs) } : {}),
-      headers: { authorization: `Bearer ${this.token}`, ...(init.headers ?? {}) },
-    });
+    let res: Response;
+    try {
+      res = await fetch(this.#url(path), {
+        ...init,
+        ...(this.beforeRequest ? { redirect: "error" } : {}),
+        ...(this.timeoutMs && !init.signal ? { signal: AbortSignal.timeout(this.timeoutMs) } : {}),
+        ...(this.dispatcher ? { dispatcher: this.dispatcher } : {}),
+        headers: { authorization: `Bearer ${this.token}`, ...(init.headers ?? {}) },
+      } as RequestInit);
+    } catch (error) {
+      // A connection that failed its environment check says why (409 or 503) under fetch's generic failure.
+      throw environmentCheckFailure(error) ?? error;
+    }
     const text = await res.text();
     let body: RpcValue;
     try { body = JSON.parse(text); } catch { body = text; }
@@ -232,7 +256,10 @@ export class T3Client {
     url.searchParams.set("wsTicket", ticket);
     url.searchParams.set("clientSurface", "web");
     url.searchParams.set(FRAME_PARTS_QUERY_PARAM, "1");
-    this.ws = new WebSocket(url);
+    this.ws = this.dispatcher
+      // Node's WebSocket takes undici's init object, which DOM's typings don't describe.
+      ? new WebSocket(url, { dispatcher: this.dispatcher } as unknown as string[])
+      : new WebSocket(url);
     // Binary frames as ArrayBuffer, which can be read synchronously; a Blob cannot.
     this.ws.binaryType = "arraybuffer";
     let timer: ReturnType<typeof setTimeout> | undefined;

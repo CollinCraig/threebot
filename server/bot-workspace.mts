@@ -297,6 +297,9 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       try {
         await writeAgentsMd(await withBotPolicy(bot), await getSettings());
       } catch (error) {
+        // The gateway is stopping and has closed its database (a Windows profile gateway runs on for a
+        // moment after that); the next start writes the instructions again.
+        if (db.raw?.isOpen === false) return;
         console.error("refreshing Bot instructions failed", error);
       }
     },
