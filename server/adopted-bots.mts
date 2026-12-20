@@ -139,7 +139,17 @@ async function writeAdopted(botsRoot: string, bots: AdoptedBot[]) {
 export async function registerAdopted(botsRoot: string, entry: AdoptedBot) {
   await withFileLock(adoptedRegistryFile(botsRoot), async () => {
     const bots = await readAdopted(botsRoot);
-    if (bots.some((bot) => bot.slug === entry.slug || samePath(bot.path, entry.path))) throw failure("That project is already a Bot.");
+    const realEntry = await fs.realpath(entry.path).catch(() => entry.path);
+    for (const bot of bots) {
+      if (bot.slug === entry.slug) throw failure("That project is already a Bot.");
+      const realBot = await fs.realpath(bot.path).catch(() => bot.path);
+      if (samePath(bot.path, entry.path) || samePath(realBot, realEntry)) {
+        throw failure("That project is already a Bot.");
+      }
+      if ((bot.mirrors ?? []).some((mirror) => samePath(mirror.dir, entry.path) || samePath(mirror.dir, realEntry))) {
+        throw failure("That folder is currently in use as a mirrored workspace for another Bot.");
+      }
+    }
     await writeAdopted(botsRoot, [...bots, entry]);
   });
 }

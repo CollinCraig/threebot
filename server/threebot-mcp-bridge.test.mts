@@ -174,6 +174,10 @@ test("the stdio bridge finds an adopted Bot's .bot/mcp.json from both a child di
       `<!-- bot:managed:start -->\n# You are WT1 Bot\n- Your folder is Sam's project at ${worktree}, made into you; its code, threads and history are theirs.\n<!-- bot:managed:end -->\n`,
     );
     assert.deepEqual(await listFrom(wt2), ["wt1__vault_list"], "disambiguates multi-adopted worktrees using mirrored owner path");
+
+    // Without an owner hint when multiple adopted Bots share the repo, the bridge fails closed instead of guessing.
+    await rm(path.join(wt2, "AGENTS.override.md"), { force: true });
+    assert.deepEqual(await listFrom(wt2), [], "fails closed on ambiguous multi-adopted worktree with no owner hint");
   } finally {
     await new Promise((resolve) => upstream.close(resolve));
     await rm(root, { recursive: true, force: true });

@@ -785,6 +785,16 @@ test('two adopted Bots cannot claim the same mirror destination', async (t) => {
   assert.doesNotMatch(await readFile(path.join(nestedProj, 'CLAUDE.local.md'), 'utf8'), /# You are Parent Bot/);
   assert.equal((await readAdopted(botsRoot)).find((entry) => entry.slug === parentBot.slug)?.mirrors, undefined);
   assert.equal(nestedBot.slug, 'nested-bot');
+
+  // Reverse direction: adopting a directory already claimed as a mirror by another Bot must be refused by registerAdopted.
+  const childMirror = path.join(parentProj, 'claimed-child');
+  await mkdir(childMirror, { recursive: true });
+  await workspace.syncAdoptedThreadInstructions(parentBot, childMirror);
+  assert.ok((await readAdopted(botsRoot)).find((entry) => entry.slug === parentBot.slug)?.mirrors?.some((m) => m.dir === childMirror));
+  await assert.rejects(
+    () => registerAdopted(botsRoot, entryFor(childMirror, 'impostor-child')),
+    /mirrored workspace for another Bot/,
+  );
 });
 
 test('strict undoAdoptionFiles aborts before deleting root files or exclude rules when a mirror cannot be inspected', async (t) => {

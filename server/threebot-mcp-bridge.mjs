@@ -88,14 +88,21 @@ function verifiedCheckoutsForLinkedWorktree(worktreeRoot) {
     try {
       for (const entry of readdirSync(worktreesMetaDir, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
-        const siblingGitdirFile = path.join(worktreesMetaDir, entry.name, "gitdir");
+        const siblingMetaDir = path.join(worktreesMetaDir, entry.name);
+        const siblingGitdirFile = path.join(siblingMetaDir, "gitdir");
         try {
           if (!lstatSync(siblingGitdirFile).isFile()) continue;
-          const siblingDotGit = realpathSync(path.resolve(path.dirname(siblingGitdirFile), readFileSync(siblingGitdirFile, "utf8").trim()));
+          const siblingDotGit = realpathSync(path.resolve(siblingMetaDir, readFileSync(siblingGitdirFile, "utf8").trim()));
           if (siblingDotGit === realDotGit) continue;
+          if (!lstatSync(siblingDotGit).isFile()) continue;
+          // Verify bidirectional link for the sibling too so a stale/repurposed directory never qualifies.
+          const siblingFirstLine = readFileSync(siblingDotGit, "utf8").split(/\r?\n/, 1)[0] ?? "";
+          if (!siblingFirstLine.startsWith("gitdir:")) continue;
           const siblingRoot = path.dirname(siblingDotGit);
+          const siblingPointedMeta = realpathSync(path.resolve(siblingRoot, siblingFirstLine.slice(7).trim()));
+          if (siblingPointedMeta !== realpathSync(siblingMetaDir)) continue;
           if (!checkouts.includes(siblingRoot)) checkouts.push(siblingRoot);
-        } catch { /* skip stale worktree entry */ }
+        } catch { /* skip stale or repurposed worktree entry */ }
       }
     } catch { /* ignore */ }
     return checkouts;
@@ -182,7 +189,9 @@ function findConfigs(start) {
         });
         if (preferred) return preferred.files;
       }
-      return matched[0].files;
+      // Fail closed when multiple adopted Bots share this repo and no owner hint disambiguates them:
+      // never guess and hand a thread another Bot's MCP bearer.
+      return [];
     }
   }
   return [];
