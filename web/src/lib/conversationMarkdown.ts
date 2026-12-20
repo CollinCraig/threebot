@@ -33,8 +33,8 @@ export function formatConversationMarkdown(input: ConversationMarkdownInput): st
   ];
 
   for (const message of input.messages) {
-    const text = message.text.trim();
-    if (!text) continue;
+    const text = message.text;
+    if (!text.trim()) continue;
     lines.push(
       "",
       `## ${headingText(message.sender)}`,

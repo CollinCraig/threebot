@@ -68,3 +68,33 @@ test("special characters in conversation names produce safe Markdown filenames",
 test("symbol-only conversation names use a descriptive fallback filename", () => {
   assert.equal(safeDownloadFilename("東京 🚀", "md", "conversation"), "conversation.md");
 });
+
+test("preserves message indentation and trailing Markdown whitespace", () => {
+  const code = "    const first = 1;\n    const second = 2;";
+  const hardBreak = "Keep this line break  ";
+  const markdown = formatConversationMarkdown({
+    kind: "Bot",
+    title: "Formatting",
+    exportedAt: new Date("2026-12-20T10:00:00.000Z"),
+    messages: [
+      { sender: "Helper", at: "2026-12-20T09:00:00.000Z", text: code },
+      { sender: "You", at: "2026-12-20T09:01:00.000Z", text: hardBreak },
+    ],
+  });
+  assert.ok(markdown.includes("\n\n" + code + "\n"));
+  assert.ok(markdown.includes("\n\n" + hardBreak + "\n"));
+});
+
+test("skips whitespace-only messages without dropping nonempty messages", () => {
+  const markdown = formatConversationMarkdown({
+    kind: "Room",
+    title: "Formatting",
+    messages: [
+      { sender: "Empty Bot", at: "2026-12-20T09:00:00.000Z", text: " \t\n " },
+      { sender: "Helper", at: "2026-12-20T09:01:00.000Z", text: "Hello" },
+    ],
+  });
+  assert.doesNotMatch(markdown, /## Empty Bot/);
+  assert.match(markdown, /## Helper/);
+  assert.match(markdown, /Hello/);
+});
