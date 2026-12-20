@@ -50,16 +50,17 @@ function findBotWorkspace(start) {
 }
 
 /**
- * Whether this bridge was launched inside a T3 Code Antigravity session (as opposed to standalone
- * Antigravity CLI or Pi). T3 isolates each Antigravity instance by pointing GEMINI_HOME (and
- * Antigravity's derived ANTIGRAVITY_APP_DATA_DIR) under `<t3StateDir>/providers/antigravity/<instance>`,
- * and T3 sessions also expose T3_* variables.
+ * Whether this bridge was launched inside a T3 Code Antigravity / ACP session (as opposed to
+ * standalone Antigravity CLI, Pi, or a shell spawned from a T3 session). T3 isolates each
+ * Antigravity instance by pointing GEMINI_HOME (and Antigravity's derived ANTIGRAVITY_APP_DATA_DIR)
+ * under `<t3StateDir>/providers/antigravity/<instance>`, and T3 ACP sessions expose T3_ACP_MCP_*.
+ * Deliberately ignores generic T3CODE_THREAD_ID / T3CODE_CLI_PATH so Pi and standalone CLIs stay unaffected.
  * @param {NodeJS.ProcessEnv} env
  * @returns {boolean}
  */
 function isT3ManagedSession(env) {
   if (env.THREEBOT_BRIDGE_INCLUDE_T3_MANAGED === "1") return false;
-  if (env.T3_ACP_MCP_ENDPOINT || env.T3_ACP_MCP_NODE || env.T3CODE_THREAD_ID || env.T3CODE_CLI_PATH) return true;
+  if (env.T3_ACP_MCP_ENDPOINT || env.T3_ACP_MCP_NODE) return true;
   for (const key of ["GEMINI_HOME", "ANTIGRAVITY_APP_DATA_DIR"]) {
     const value = env[key];
     if (typeof value === "string" && /(?:^|[/\\])providers[/\\]antigravity(?:[/\\]|$)/i.test(value)) return true;

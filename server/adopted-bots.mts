@@ -13,6 +13,7 @@ import { execFile } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { locateManaged, MANAGED_END, MANAGED_START } from "./bot-template.mts";
+import { assertInside } from "./fs-safe.mts";
 import { withFileLock } from "./file-lock.mts";
 
 /** Which machine the folder is on. Only this machine for now; the field is there for adopting elsewhere later. */
@@ -338,6 +339,17 @@ async function unmergeJsonFile(file: string, keys: string[], originals: Record<s
   await fs.writeFile(file, JSON.stringify(current, null, 2) + "\n");
 }
 
+/** Removes a regular file strictly inside `root`, refusing symlinks so a linked `.bot/` can't delete external files. */
+async function removeInsideFile(root: string, relPath: string): Promise<void> {
+  try {
+    const target = await assertInside(root, relPath, { allowRoot: false, rejectSymlinks: true, mustExist: true });
+    const info = await fs.lstat(target);
+    if (info.isFile()) await fs.unlink(target);
+  } catch {
+    // Missing, directory, or symlink escape: leave alone.
+  }
+}
+
 /**
  * Takes away everything adoption added to the project folder, except `.bot/` (the caller archives it):
  * the Bot's files, its part of merged files, its folders if they are empty, and its exclude lines.
@@ -358,7 +370,7 @@ export async function undoAdoptionFiles(entry: AdoptedBot) {
   }
   // It holds the Bot's bearer, which must not end up in the archive.
   for (const file of [BRIDGE_CONFIG, `${BRIDGE_CONFIG}.tmp`, T3_MANAGED_MCP_FILE, `${T3_MANAGED_MCP_FILE}.tmp`]) {
-    await fs.rm(path.join(entry.path, file), { force: true });
+    await removeInsideFile(entry.path, file);
   }
   for (const folder of entry.createdDirs) await fs.rmdir(path.join(entry.path, folder)).catch(() => {});
   if (entry.git) await removeExcludeBlock(entry.git.exclude, entry.slug);

@@ -187,9 +187,16 @@ test("inside a T3 Antigravity session, the bridge skips servers listed in .bot/m
   const t3Acp = await queryBridge(bot, standaloneEnv({ T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:9999/mcp" }), listReq);
   assert.deepEqual(t3Acp[0].result.tools.map((tool: { name: string }) => tool.name), ["docs__docs_search"]);
 
-  // 3. Standalone Antigravity CLI (outside T3): exposes ALL servers including bot & executor.
+  // 3. Standalone Antigravity CLI (outside T3), and Pi / standalone shells inheriting T3CODE_THREAD_ID / T3CODE_CLI_PATH:
+  // expose ALL servers including bot & executor.
   const standalone = await queryBridge(bot, standaloneEnv({ GEMINI_HOME: "/home/me/.gemini" }), listReq);
   assert.deepEqual(standalone[0].result.tools.map((tool: { name: string }) => tool.name).sort(), [
+    "bot__vault_list",
+    "docs__docs_search",
+    "executor__exec_search",
+  ]);
+  const piOrShell = await queryBridge(bot, standaloneEnv({ T3CODE_THREAD_ID: "thread-1", T3CODE_CLI_PATH: "/usr/bin/t3" }), listReq);
+  assert.deepEqual(piOrShell[0].result.tools.map((tool: { name: string }) => tool.name).sort(), [
     "bot__vault_list",
     "docs__docs_search",
     "executor__exec_search",

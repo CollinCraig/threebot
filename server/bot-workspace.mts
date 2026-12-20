@@ -51,7 +51,7 @@ import type { EnvironmentPool } from "./environment-pool.mts";
 import { executorMcpDefinition, type ExecutorConfiguration, type ExecutorProfile } from "./executor-config.mts";
 import { withFileLock } from "./file-lock.mts";
 import type { FileSnapshots } from "./file-snapshots.mts";
-import { isPathInside, writeInside } from "./fs-safe.mts";
+import { assertInside, isPathInside, writeInside } from "./fs-safe.mts";
 import { readJson, SLUG_RE, slugify } from "./gateway-http.mts";
 import { BRIDGE_FILE, pruneT3AntigravityBridge, syncT3AntigravityBridge } from "./harness-bridge.mts";
 import {
@@ -390,18 +390,36 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
   // Antigravity reads MCP servers from its profile's mcp_config.json. When local T3 Code supports
   // per-project `mcpServers` (`managedByT3: true`), T3 injects `bot` and `executor` directly into
   // Antigravity ACP sessions, so we skip installing the duplicate `threebot` stdio bridge and prune
-  // any previous Threebot-installed entry from T3-owned regular profile files (leaving symlinked
-  // `~/.gemini/config/mcp_config.json` intact). On older T3 Code we keep installing the bridge.
+  // any previous Threebot-installed entry from strictly T3-owned regular profile files (leaving
+  // symlinked `~/.gemini/config/mcp_config.json` intact while refreshing any pre-existing Threebot
+  // bridge path there so upgrades run the deduplicating bridge). On older T3 Code we keep
+  // installing the bridge.
   const antigravityNode = stableNode();
   let antigravityBridge = Promise.resolve();
   let localT3McpSupported: boolean | null = null;
+  const failedLocalT3Syncs = new Set<string>();
+  const botsWithExtraBridgeServers = new Set<string>();
+
+  function resolveT3StateDir(): string | null {
+    if (process.env.T3_STATE_DIR) return process.env.T3_STATE_DIR;
+    // Secondary profile gateways only touch their own T3_STATE_DIR (never the primary ~/.t3/userdata).
+    if (process.env.THREEBOT_PROFILE_ID) return null;
+    return path.join(homedir(), ".t3", "userdata");
+  }
+
   function reconcileAntigravityBridge(mode: "install" | "prune") {
     antigravityBridge = antigravityBridge.then(async () => {
-      const t3StateDir = process.env.T3_STATE_DIR ?? path.join(homedir(), ".t3", "userdata");
+      const t3StateDir = resolveT3StateDir();
+      if (!t3StateDir) return;
       const bridgePath = path.join(here, BRIDGE_FILE);
       if (mode === "prune") {
-        const { changed, failed } = await pruneT3AntigravityBridge({ t3StateDir, bridgePath });
-        for (const file of changed) console.log(`[antigravity] Removed duplicate Bot tools bridge from ${file}`);
+        const { removed, refreshed, failed } = await pruneT3AntigravityBridge({
+          t3StateDir,
+          bridgePath,
+          command: antigravityNode,
+        });
+        for (const file of removed) console.log(`[antigravity] Removed duplicate Bot tools bridge from ${file}`);
+        for (const file of refreshed) console.log(`[antigravity] Updated Bot tools bridge in ${file}`);
         for (const file of failed) console.warn(`[antigravity] Couldn't update Antigravity profile ${file}`);
         return;
       }
@@ -416,14 +434,36 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     return antigravityBridge;
   }
 
+  /** Whether the Bot's `.mcp.json` defines any HTTP MCP servers besides Threebot's own `bot` / `executor`. */
+  async function hasExtraBridgeServers(dir: string): Promise<boolean> {
+    const raw = await readJson(path.join(dir, ".mcp.json"), null);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+    const mcpServers = (raw as { mcpServers?: unknown }).mcpServers;
+    if (!mcpServers || typeof mcpServers !== "object" || Array.isArray(mcpServers)) return false;
+    for (const [name, value] of Object.entries(mcpServers as Record<string, unknown>)) {
+      if (name === "bot" || name === "executor") continue;
+      if (value && typeof value === "object" && !Array.isArray(value) && typeof (value as { url?: unknown }).url === "string") {
+        return true;
+      }
+    }
+    return false;
+  }
+
   async function writeT3ManagedMcpMarker(dir: string, managedServers: string[] | null) {
-    const markerPath = path.join(dir, T3_MANAGED_MCP_FILE);
-    if (managedServers && managedServers.length > 0) {
-      const sorted = [...managedServers].sort();
-      await writeInside(dir, T3_MANAGED_MCP_FILE, `${JSON.stringify({ managedServers: sorted }, null, 2)}\n`, { mode: 0o600 });
-      await fs.chmod(markerPath, 0o600).catch(() => {});
-    } else {
-      await fs.rm(markerPath, { force: true }).catch(() => {});
+    try {
+      if (managedServers && managedServers.length > 0) {
+        const sorted = [...managedServers].sort();
+        const target = await writeInside(dir, T3_MANAGED_MCP_FILE, `${JSON.stringify({ managedServers: sorted }, null, 2)}\n`, { mode: 0o600 });
+        await fs.chmod(target, 0o600).catch(() => {});
+      } else {
+        const target = await assertInside(dir, T3_MANAGED_MCP_FILE, { allowRoot: false, rejectSymlinks: true, mustExist: true });
+        const info = await fs.lstat(target);
+        if (info.isFile()) await fs.unlink(target);
+      }
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === "ENOENT") return;
+      console.warn(`[antigravity] Couldn't update ${T3_MANAGED_MCP_FILE} in ${dir}:`, error instanceof Error ? error.message : error);
     }
   }
 
@@ -508,14 +548,38 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       return Boolean(servers.executor);
     }
     if (!isRemote) {
-      await reconcileAntigravityBridge(localT3McpSupported === true ? "prune" : "install");
+      if (await hasExtraBridgeServers(dir)) botsWithExtraBridgeServers.add(slug);
+      else botsWithExtraBridgeServers.delete(slug);
+
       if (t3SyncOutcome === "managed") {
+        failedLocalT3Syncs.delete(slug);
+        if (botsWithExtraBridgeServers.size > 0) {
+          await reconcileAntigravityBridge("install");
+        } else if (failedLocalT3Syncs.size === 0) {
+          await reconcileAntigravityBridge("prune");
+        }
         await writeT3ManagedMcpMarker(dir, Object.keys(servers));
-      } else if (
-        t3SyncOutcome === "unsupported"
-        || !t3Target?.projectId
-        || !(localT3McpSupported === true && t3Key && botMcpFingerprints.has(t3Key))
-      ) {
+      } else if (t3SyncOutcome === "unsupported") {
+        failedLocalT3Syncs.delete(slug);
+        await reconcileAntigravityBridge("install");
+        await writeT3ManagedMcpMarker(dir, null);
+      } else if (t3Target?.projectId) {
+        if (localT3McpSupported === true) {
+          // Modern T3 answered settings, but saving this Bot's MCP servers failed: keep the bridge
+          // fallback intact and only clear the marker if this Bot was never confirmed synced.
+          failedLocalT3Syncs.add(slug);
+          if (!(t3Key && botMcpFingerprints.has(t3Key))) await writeT3ManagedMcpMarker(dir, null);
+        } else if (localT3McpSupported === false) {
+          await reconcileAntigravityBridge("install");
+          await writeT3ManagedMcpMarker(dir, null);
+        }
+        // When localT3McpSupported === null (cold start during a T3 RPC outage), leave existing
+        // Antigravity profiles and `.bot/mcp-t3.json` untouched until T3 answers.
+      } else {
+        // Pre-provisioned Bot (no projectId yet) or direct test call without t3Target.
+        if (localT3McpSupported === false) {
+          await reconcileAntigravityBridge("install");
+        }
         await writeT3ManagedMcpMarker(dir, null);
       }
       if (t3SyncOutcome === "managed" && process.env.THREEBOT_T3_ONLY_MCP === "1") {
@@ -1220,12 +1284,23 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     await unregisterAdopted(botsRoot, entry.slug);
   }
 
+  function forgetBotMcpTracking(slug: string, projectId?: string | null) {
+    failedLocalT3Syncs.delete(slug);
+    botsWithExtraBridgeServers.delete(slug);
+    if (projectId) {
+      for (const key of [...botMcpFingerprints.keys()]) {
+        if (key.endsWith(`:${projectId}`)) botMcpFingerprints.delete(key);
+      }
+    }
+  }
+
   /**
    * "Turn back into a plain project": the project, its T3 project and its threads stay as they are; the
    * Bot's files go, and its profile, memory and library are archived under .botapp/adopted-archive/.
    */
   async function releaseAdopted(slug: string) {
     let archive: string | null = null;
+    let releasedProject: { environmentId: string | undefined; projectId: string } | null = null;
     const bots = await mainBots.release(slug, async (bot) => {
       const entry = (await readAdopted(botsRoot)).find((candidate) => candidate.slug === bot.slug);
       if (!entry) throw Object.assign(new Error("Bot not found"), { status: 404 });
@@ -1248,11 +1323,20 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
           retireWorkspaceToken(slug);
           await policyStore.remove(slug).catch(() => {});
           await cleanupBotOpenTasksFiles(slug, priorInstanceId);
+          forgetBotMcpTracking(slug, bot.projectId ?? entry.projectId);
+          const targetProjectId = bot.projectId ?? entry.projectId;
+          if (targetProjectId) {
+            releasedProject = { environmentId: bot.activeEnvironmentId ?? bot.environmentId, projectId: targetProjectId };
+          }
         });
       } finally {
         releasing.delete(slug);
       }
     });
+    if (releasedProject && typeof environmentPool?.call === "function") {
+      const { environmentId, projectId } = releasedProject;
+      void clearBotMcpViaT3({ pool: environmentPool, environmentId, projectId }).catch(() => {});
+    }
     console.log(`bots: ${slug} is a plain project again${archive ? `; its memory and library are in ${archive}` : ""}`);
     scheduleSync();
     return { bots: await Promise.all(bots.map(withBotPolicy)), archive };
@@ -1267,6 +1351,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     await policyStore.remove(slug).catch(() => {});
     await cleanupBotOpenTasksFiles(slug, priorInstanceId);
     mcpTokenBroker.revokeBot(slug);
+    forgetBotMcpTracking(slug, existing?.projectId);
     if (existing?.projectId) {
       void clearBotMcpViaT3({
         pool: environmentPool,

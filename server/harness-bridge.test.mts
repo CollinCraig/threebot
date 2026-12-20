@@ -260,28 +260,40 @@ test("status lines name the command and keep the plain status when nothing is wr
   assert.deepEqual(antigravityBridgeStatusLines({ ...status, installed: false, bridgeExists: false }), ["Status: not installed (bridge file missing)"]);
 });
 
-test("isThreebotBridgeEntry matches only Threebot's own stdio bridge entries", () => {
+test("isThreebotBridgeEntry matches only exact Threebot stdio bridge invocations", () => {
   assert.equal(isThreebotBridgeEntry({ command: "node", args: ["/opt/threebot/server/threebot-mcp-bridge.mjs"] }), true);
   assert.equal(isThreebotBridgeEntry({ command: "node", args: ["/opt/threebot/server/threebot-mcp-bridge.mts"] }), true);
   assert.equal(isThreebotBridgeEntry({ command: "node.exe", args: ["C:\\threebot\\server\\threebot-mcp-bridge.mjs"] }), true);
+  assert.equal(isThreebotBridgeEntry({ command: "node", args: ["--inspect", "/opt/threebot/server/threebot-mcp-bridge.mjs"] }), false);
+  assert.equal(isThreebotBridgeEntry({ command: "node", args: ["/opt/threebot/server/threebot-mcp-bridge.mjs"], env: { CUSTOM: "1" } }), false);
+  assert.equal(isThreebotBridgeEntry({ command: "", args: ["/opt/threebot/server/threebot-mcp-bridge.mjs"] }), false);
   assert.equal(isThreebotBridgeEntry({ command: "node", args: ["/custom/other-bridge.mjs"] }), false);
   assert.equal(isThreebotBridgeEntry({ command: "node" }), false);
   assert.equal(isThreebotBridgeEntry(null), false);
 });
 
-test("pruneT3AntigravityBridge removes Threebot entries from T3-owned profiles while preserving symlinks and custom servers", async (t) => {
+test("pruneT3AntigravityBridge removes Threebot entries from T3-owned profiles, preserves symlinked file/dir targets, and refreshes old bridge paths in shared configs", async (t) => {
   const { root, t3StateDir, userHome, profile, read } = await t3Fixture();
   t.after(() => rm(root, { recursive: true, force: true }));
+  const newBridgePath = "/opt/threebot/runtime/versions/0.1.62/server/threebot-mcp-bridge.mjs";
+  const oldBridgePath = "/opt/threebot/runtime/versions/0.1.61/server/threebot-mcp-bridge.mjs";
   const userConfig = path.join(userHome, ".gemini", "config", "mcp_config.json");
   await mkdir(path.dirname(userConfig), { recursive: true });
-  const userEntry = { mcpServers: { unity: { serverUrl: "http://127.0.0.1:8080/mcp" }, threebot: { command: "node", args: ["/opt/threebot/server/threebot-mcp-bridge.mjs"] } } };
-  await writeFile(userConfig, JSON.stringify(userEntry));
+  await writeFile(userConfig, JSON.stringify({
+    mcpServers: {
+      unity: { serverUrl: "http://127.0.0.1:8080/mcp" },
+      threebot: { command: "node", args: [oldBridgePath] },
+    },
+  }));
+  const freshUserConfig = path.join(root, "fresh-gemini", "config", "mcp_config.json");
+  await mkdir(path.dirname(freshUserConfig), { recursive: true });
+  await writeFile(freshUserConfig, JSON.stringify({ mcpServers: { unity: { serverUrl: "http://127.0.0.1:8080/mcp" } } }));
 
   // Regular profile with Threebot .mjs bridge + another server.
   await mkdir(path.dirname(profile("regular")), { recursive: true });
   await writeFile(profile("regular"), JSON.stringify({
     mcpServers: {
-      threebot: { command: "/usr/bin/node", args: ["/opt/threebot/server/threebot-mcp-bridge.mjs"] },
+      threebot: { command: "/usr/bin/node", args: [oldBridgePath] },
       hermes: { command: "python3" },
     },
     keep: true,
@@ -291,10 +303,10 @@ test("pruneT3AntigravityBridge removes Threebot entries from T3-owned profiles w
   await writeFile(profile("legacy"), JSON.stringify({
     mcpServers: { threebot: { command: "node", args: ["/old/server/threebot-mcp-bridge.mts"] } },
   }));
-  // Regular profile with a custom non-Threebot server named `threebot`.
+  // Regular profile with a custom non-Threebot server named `threebot` (extra args or custom env).
   await mkdir(path.dirname(profile("custom")), { recursive: true });
   await writeFile(profile("custom"), JSON.stringify({
-    mcpServers: { threebot: { command: "python3", args: ["/custom/tool.py"] } },
+    mcpServers: { threebot: { command: "python3", args: ["/custom/tool.py", oldBridgePath] } },
   }));
   // Profile directory with no mcp_config.json yet.
   await mkdir(path.join(path.dirname(profile("missing")), ".."), { recursive: true });
@@ -304,28 +316,44 @@ test("pruneT3AntigravityBridge removes Threebot entries from T3-owned profiles w
 
   const posix = process.platform !== "win32";
   if (posix) {
-    await mkdir(path.dirname(profile("linked")), { recursive: true });
-    await symlink(userConfig, profile("linked"));
+    // Profile with symlinked mcp_config.json -> ~/.gemini/config/mcp_config.json (has old bridge).
+    await mkdir(path.dirname(profile("linked-file")), { recursive: true });
+    await symlink(userConfig, profile("linked-file"));
+    // Profile with symlinked `config` directory -> ~/.gemini/config (must NOT be pruned!).
+    await mkdir(path.join(t3StateDir, "providers", "antigravity", "linked-dir"), { recursive: true });
+    await symlink(path.dirname(userConfig), path.join(t3StateDir, "providers", "antigravity", "linked-dir", "config"));
+    // Profile symlinked to a fresh ~/.gemini without threebot (must NOT add threebot!).
+    await mkdir(path.dirname(profile("linked-fresh")), { recursive: true });
+    await symlink(freshUserConfig, profile("linked-fresh"));
   }
 
-  const first = await pruneT3AntigravityBridge({ t3StateDir });
-  assert.deepEqual(first, { changed: [profile("legacy"), profile("regular")], failed: [profile("broken")] });
+  const first = await pruneT3AntigravityBridge({ t3StateDir, bridgePath: newBridgePath, command: "/usr/bin/node" });
+  assert.deepEqual(first.removed, [profile("legacy"), profile("regular")]);
+  assert.deepEqual(first.failed, [profile("broken")]);
   assert.deepEqual(await read(profile("regular")), { mcpServers: { hermes: { command: "python3" } }, keep: true });
   assert.deepEqual(await read(profile("legacy")), { mcpServers: {} });
-  assert.deepEqual(await read(profile("custom")), { mcpServers: { threebot: { command: "python3", args: ["/custom/tool.py"] } } });
+  assert.deepEqual(await read(profile("custom")), { mcpServers: { threebot: { command: "python3", args: ["/custom/tool.py", oldBridgePath] } } });
   assert.equal(existsSync(profile("missing")), false, "missing profile config is not created");
   assert.equal(await readFile(profile("broken"), "utf8"), "{ invalid");
   if (posix) {
-    assert.equal((await lstat(profile("linked"))).isSymbolicLink(), true, "symlink is preserved");
-    assert.deepEqual(await read(userConfig), userEntry, "~/.gemini/config/mcp_config.json is never modified through a symlink");
+    assert.equal(first.refreshed.length, 1, "shared ~/.gemini config with old bridge is refreshed once");
+    assert.equal((await lstat(profile("linked-file"))).isSymbolicLink(), true, "file symlink is preserved");
+    assert.equal((await lstat(path.join(t3StateDir, "providers", "antigravity", "linked-dir", "config"))).isSymbolicLink(), true, "dir symlink is preserved");
+    assert.deepEqual(await read(userConfig), {
+      mcpServers: {
+        unity: { serverUrl: "http://127.0.0.1:8080/mcp" },
+        threebot: { command: "/usr/bin/node", args: [newBridgePath] },
+      },
+    }, "shared ~/.gemini config keeps threebot for standalone CLI and upgrades its bridge path");
+    assert.deepEqual(await read(freshUserConfig), { mcpServers: { unity: { serverUrl: "http://127.0.0.1:8080/mcp" } } }, "fresh shared config without threebot stays untouched");
   }
 
   // Idempotent on second run.
-  const second = await pruneT3AntigravityBridge({ t3StateDir });
-  assert.deepEqual(second, { changed: [], failed: [profile("broken")] });
+  const second = await pruneT3AntigravityBridge({ t3StateDir, bridgePath: newBridgePath, command: "/usr/bin/node" });
+  assert.deepEqual(second, { changed: [], removed: [], refreshed: [], failed: [profile("broken")] });
 });
 
-function fakeMcpPool(initialSettings: Record<string, any> | "throw") {
+function fakeMcpPool(initialSettings: Record<string, any> | "throw", { failUpdate = false } = {}) {
   const settings = initialSettings === "throw" ? "throw" : structuredClone(initialSettings);
   return {
     settings: () => settings,
@@ -335,6 +363,7 @@ function fakeMcpPool(initialSettings: Record<string, any> | "throw") {
         if (tag === "server.getSettings") return structuredClone(settings);
         if (tag === "server.getConfig") return { settings: structuredClone(settings) };
         if (tag === "server.updateSettings") {
+          if (failUpdate) throw new Error("update rejected");
           for (const [id, entry] of Object.entries(payload.patch?.projectSettingsOverrides ?? {})) {
             settings.projectSettingsOverrides = { ...(settings.projectSettingsOverrides ?? {}), [id]: entry };
           }
@@ -354,7 +383,7 @@ test("writeMcpConfig deduplicates Antigravity when T3 manages MCP (fresh + upgra
   process.env = { ...env, T3_STATE_DIR: t3StateDir, THREEBOT_ALLOW_GLOBAL_CONFIG: "0" };
 
   // Upgrade state: one T3-owned regular profile has a prior Threebot bridge entry + another server;
-  // one fresh profile has no mcp_config.json; one profile (POSIX) is symlinked to ~/.gemini.
+  // one fresh profile has no mcp_config.json; one profile (POSIX) is symlinked to ~/.gemini with an old bridge path.
   const regularProfile = profile("regular");
   const freshProfile = profile("fresh");
   await mkdir(path.dirname(regularProfile), { recursive: true });
@@ -367,8 +396,12 @@ test("writeMcpConfig deduplicates Antigravity when T3 manages MCP (fresh + upgra
   await mkdir(path.join(path.dirname(freshProfile), ".."), { recursive: true });
   const userConfig = path.join(userHome, ".gemini", "config", "mcp_config.json");
   await mkdir(path.dirname(userConfig), { recursive: true });
-  const userBefore = { mcpServers: { custom: { command: "x" }, threebot: { command: "node", args: [path.join(root, "threebot-mcp-bridge.mjs")] } } };
-  await writeFile(userConfig, JSON.stringify(userBefore));
+  await writeFile(userConfig, JSON.stringify({
+    mcpServers: {
+      custom: { command: "x" },
+      threebot: { command: "node", args: ["/old/release/server/threebot-mcp-bridge.mjs"] },
+    },
+  }));
   const posix = process.platform !== "win32";
   if (posix) {
     await mkdir(path.dirname(profile("linked")), { recursive: true });
@@ -403,15 +436,20 @@ test("writeMcpConfig deduplicates Antigravity when T3 manages MCP (fresh + upgra
   await mkdir(path.join(botDir, ".bot"), { recursive: true });
   await writeFile(path.join(botDir, ".bot", "bot.json"), JSON.stringify({ name: "Alpha" }));
 
-  // 1. Pre-provisioned Bot (projectId: null) probes local T3, sees mcpServers supported -> does NOT install bridge or write marker yet.
+  // 1. Pre-provisioned Bot (projectId: null) probes local T3, sees mcpServers supported -> neither installs nor prunes yet, and writes no marker.
   await workspace.writeMcpConfig(botDir, "alpha", undefined, undefined, { environmentId: "local", projectId: null });
-  assert.deepEqual(await read(regularProfile), { mcpServers: { unity: { serverUrl: "http://127.0.0.1:8080/mcp" } } });
+  assert.ok((await read(regularProfile)).mcpServers.threebot, "unprovisioned Bot does not prune fallback yet");
   assert.equal(existsSync(freshProfile), false, "fresh T3 profile does not get threebot bridge installed");
   assert.equal(existsSync(path.join(botDir, T3_MANAGED_MCP_FILE)), false, "unprovisioned Bot has no T3 marker yet");
-  if (posix) assert.deepEqual(await read(userConfig), userBefore, "symlinked ~/.gemini is preserved untouched");
 
-  // 2. Provisioned Bot syncs to T3 -> writes .bot/mcp-t3.json listing `bot`, keeps dotfiles for Claude/Codex/Pi/standalone.
+  // 2. Provisioned Bot syncs to T3 -> prunes T3-owned regular profile, upgrades symlinked ~/.gemini bridge path, writes .bot/mcp-t3.json.
   await workspace.writeMcpConfig(botDir, "alpha", undefined, undefined, { environmentId: "local", projectId: "proj-alpha" });
+  assert.deepEqual(await read(regularProfile), { mcpServers: { unity: { serverUrl: "http://127.0.0.1:8080/mcp" } } });
+  if (posix) {
+    const refreshedUser = await read(userConfig);
+    assert.deepEqual(refreshedUser.mcpServers.custom, { command: "x" });
+    assert.deepEqual(refreshedUser.mcpServers.threebot.args, [path.join(root, "threebot-mcp-bridge.mjs")], "symlinked ~/.gemini bridge path is upgraded to current release");
+  }
   assert.deepEqual(await read(path.join(botDir, T3_MANAGED_MCP_FILE)), { managedServers: ["bot"] });
   assert.ok((await read(path.join(botDir, ".mcp.json"))).mcpServers.bot.url.endsWith("/mcp/bot"));
   assert.ok((await read(path.join(botDir, ".pi", "mcp.json"))).mcpServers.bot.url.endsWith("/mcp/bot"));
@@ -447,6 +485,141 @@ test("writeMcpConfig deduplicates Antigravity when T3 manages MCP (fresh + upgra
   await undoAdoptionFiles(adoption);
   assert.equal(existsSync(path.join(repoDir, T3_MANAGED_MCP_FILE)), false, "release removes .bot/mcp-t3.json");
   assert.equal(existsSync(path.join(repoDir, ".bot", "mcp.json")), false, "release removes .bot/mcp.json");
+});
+
+test("writeMcpConfig keeps fallback when T3 updateSettings fails, during cold-start outage, and when a Bot has custom .mcp.json servers", async (t) => {
+  const { root, t3StateDir, profile, read } = await t3Fixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { env } = process;
+  t.after(() => { process.env = env; });
+  process.env = { ...env, T3_STATE_DIR: t3StateDir, THREEBOT_ALLOW_GLOBAL_CONFIG: "0" };
+
+  const regularProfile = profile("default");
+  await mkdir(path.dirname(regularProfile), { recursive: true });
+  const initialBridge = { mcpServers: { threebot: { command: process.execPath, args: [path.join(root, "threebot-mcp-bridge.mjs")] } } };
+  await writeFile(regularProfile, JSON.stringify(initialBridge));
+
+  // 1. Rejected updateSettings on modern T3: must NOT prune fallback and must NOT write marker.
+  const failingT3 = fakeMcpPool({ mcpServers: {}, projectSettingsOverrides: {} }, { failUpdate: true });
+  const botsRoot = path.join(root, "bots");
+  const wsFail = createBotWorkspace({
+    here: root, dataRoot: root, appDir: root, botsRoot, vaultKeyFile: path.join(root, "vault.key"),
+    botMcpUrl: "http://127.0.0.1:3780/mcp/bot", botMcpToken: "test-token",
+    db: { getMeta: (_key: string): string | null => null },
+    executorLabOn: async (): Promise<boolean> => false,
+    environmentPool: failingT3.pool,
+    localEnvironmentId: async () => "env-local",
+  } as unknown as BotWorkspaceDeps);
+  const botA = path.join(botsRoot, "bot-a");
+  await mkdir(path.join(botA, ".bot"), { recursive: true });
+  await wsFail.writeMcpConfig(botA, "bot-a", undefined, undefined, { environmentId: "local", projectId: "proj-a" });
+  assert.deepEqual(await read(regularProfile), initialBridge, "failed T3 write preserves fallback bridge");
+  assert.equal(existsSync(path.join(botA, T3_MANAGED_MCP_FILE)), false, "failed T3 write writes no marker");
+
+  // 2. Cold start during T3 RPC outage: leaves existing profile and existing marker untouched.
+  const unreachableT3 = fakeMcpPool("throw");
+  const wsOutage = createBotWorkspace({
+    here: root, dataRoot: root, appDir: root, botsRoot, vaultKeyFile: path.join(root, "vault.key"),
+    botMcpUrl: "http://127.0.0.1:3780/mcp/bot", botMcpToken: "test-token",
+    db: { getMeta: (_key: string): string | null => null },
+    executorLabOn: async (): Promise<boolean> => false,
+    environmentPool: unreachableT3.pool,
+    localEnvironmentId: async () => "env-local",
+  } as unknown as BotWorkspaceDeps);
+  await writeFile(regularProfile, JSON.stringify({ mcpServers: { unity: { serverUrl: "http://127.0.0.1:8080/mcp" } } }));
+  await writeFile(path.join(botA, T3_MANAGED_MCP_FILE), JSON.stringify({ managedServers: ["bot"] }));
+  await wsOutage.writeMcpConfig(botA, "bot-a", undefined, undefined, { environmentId: "local", projectId: "proj-a" });
+  assert.deepEqual(await read(regularProfile), { mcpServers: { unity: { serverUrl: "http://127.0.0.1:8080/mcp" } } }, "cold-start outage does not reinstall bridge");
+  assert.deepEqual(await read(path.join(botA, T3_MANAGED_MCP_FILE)), { managedServers: ["bot"] }, "cold-start outage preserves existing marker");
+
+  // 3. Adopted Bot with custom HTTP server `docs` in .mcp.json: keeps bridge available while marking `bot` T3-managed.
+  const modernT3 = fakeMcpPool({ mcpServers: {}, projectSettingsOverrides: {} });
+  const wsModern = createBotWorkspace({
+    here: root, dataRoot: root, appDir: root, botsRoot, vaultKeyFile: path.join(root, "vault.key"),
+    botMcpUrl: "http://127.0.0.1:3780/mcp/bot", botMcpToken: "test-token",
+    db: { getMeta: (_key: string): string | null => null },
+    executorLabOn: async (): Promise<boolean> => false,
+    environmentPool: modernT3.pool,
+    localEnvironmentId: async () => "env-local",
+  } as unknown as BotWorkspaceDeps);
+  const customRepo = path.join(root, "custom-repo");
+  await mkdir(path.join(customRepo, ".bot"), { recursive: true });
+  await writeFile(path.join(customRepo, ".mcp.json"), JSON.stringify({ mcpServers: { docs: { url: "http://127.0.0.1:9999/docs" } } }));
+  await wsModern.writeMcpConfig(customRepo, "custom-repo", undefined, undefined, { environmentId: "local", projectId: "proj-custom" });
+  assert.ok((await read(regularProfile)).mcpServers.threebot, "bridge stays available when a Bot has custom .mcp.json servers");
+  assert.deepEqual(await read(path.join(customRepo, T3_MANAGED_MCP_FILE)), { managedServers: ["bot"] });
+});
+
+test("marker I/O errors never abort writeMcpConfig and symlinked .bot never deletes external files", async (t) => {
+  const { root, t3StateDir } = await t3Fixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { env } = process;
+  t.after(() => { process.env = env; });
+  process.env = { ...env, T3_STATE_DIR: t3StateDir, THREEBOT_ALLOW_GLOBAL_CONFIG: "0" };
+
+  const modernT3 = fakeMcpPool({ mcpServers: {}, projectSettingsOverrides: {} });
+  const botsRoot = path.join(root, "bots");
+  const workspace = createBotWorkspace({
+    here: root, dataRoot: root, appDir: root, botsRoot, vaultKeyFile: path.join(root, "vault.key"),
+    botMcpUrl: "http://127.0.0.1:3780/mcp/bot", botMcpToken: "test-token",
+    db: { getMeta: (_key: string): string | null => null },
+    executorLabOn: async (): Promise<boolean> => false,
+    environmentPool: modernT3.pool,
+    localEnvironmentId: async () => "env-local",
+  } as unknown as BotWorkspaceDeps);
+
+  // Directory at `.bot/mcp-t3.json`: marker write fails cleanly, workspace `.mcp.json` still gets updated.
+  const botDir = path.join(botsRoot, "dir-conflict");
+  await mkdir(path.join(botDir, ".bot", "mcp-t3.json"), { recursive: true });
+  await workspace.writeMcpConfig(botDir, "dir-conflict", undefined, undefined, { environmentId: "local", projectId: "proj-conflict" });
+  assert.ok((JSON.parse(await readFile(path.join(botDir, ".mcp.json"), "utf8"))).mcpServers.bot.url.endsWith("/mcp/bot"));
+
+  // Symlinked `.bot` pointing outside workspace: undoAdoptionFiles must NEVER delete the external file.
+  if (process.platform !== "win32") {
+    const external = path.join(root, "outside");
+    await mkdir(external, { recursive: true });
+    const victim = path.join(external, "mcp-t3.json");
+    await writeFile(victim, "keep-me");
+    const linkedBot = path.join(root, "linked-bot");
+    await mkdir(linkedBot, { recursive: true });
+    await symlink(external, path.join(linkedBot, ".bot"));
+    const adoption: AdoptedBot = {
+      slug: "linked-bot", path: linkedBot, environmentId: "local", projectId: "proj-linked",
+      adoptedAt: new Date().toISOString(), git: null, files: [], createdDirs: [], codexTrust: false,
+    };
+    await undoAdoptionFiles(adoption);
+    assert.equal(await readFile(victim, "utf8"), "keep-me");
+  }
+});
+
+test("secondary profile gateway without T3_STATE_DIR never touches primary ~/.t3/userdata", async (t) => {
+  const { root, userHome, read } = await t3Fixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const primaryProfile = path.join(userHome, ".t3", "userdata", "providers", "antigravity", "default", "config", "mcp_config.json");
+  await mkdir(path.dirname(primaryProfile), { recursive: true });
+  const initial = { mcpServers: { threebot: { command: process.execPath, args: [path.join(root, "threebot-mcp-bridge.mjs")] } } };
+  await writeFile(primaryProfile, JSON.stringify(initial));
+
+  const { env } = process;
+  t.after(() => { process.env = env; });
+  const nextEnv: NodeJS.ProcessEnv = { ...env, HOME: userHome, USERPROFILE: userHome, THREEBOT_PROFILE_ID: "work", THREEBOT_ALLOW_GLOBAL_CONFIG: "0" };
+  delete nextEnv.T3_STATE_DIR;
+  process.env = nextEnv;
+
+  const modernT3 = fakeMcpPool({ mcpServers: {}, projectSettingsOverrides: {} });
+  const botsRoot = path.join(root, "bots");
+  const workspace = createBotWorkspace({
+    here: root, dataRoot: root, appDir: root, botsRoot, vaultKeyFile: path.join(root, "vault.key"),
+    botMcpUrl: "http://127.0.0.1:3780/mcp/bot", botMcpToken: "test-token",
+    db: { getMeta: (_key: string): string | null => null },
+    executorLabOn: async (): Promise<boolean> => false,
+    environmentPool: modernT3.pool,
+    localEnvironmentId: async () => "env-work",
+  } as unknown as BotWorkspaceDeps);
+  const botDir = path.join(botsRoot, "work-bot");
+  await mkdir(path.join(botDir, ".bot"), { recursive: true });
+  await workspace.writeMcpConfig(botDir, "work-bot", undefined, undefined, { environmentId: "local", projectId: "proj-work" });
+  assert.deepEqual(await read(primaryProfile), initial, "primary ~/.t3/userdata profile is untouched by secondary profile gateway");
 });
 
 test("writeMcpConfig keeps installing the Antigravity bridge on older T3 without mcpServers and clears stale markers", async (t) => {
