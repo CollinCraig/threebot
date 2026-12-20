@@ -105,6 +105,25 @@ function verifiedCheckoutsForLinkedWorktree(worktreeRoot) {
 }
 
 /**
+ * Reads the adopted Bot folder path mentioned in mirrored instruction files at `dir`, if any.
+ * Used only as a tie-breaker among checkouts that already passed bidirectional git worktree verification.
+ * @param {string} dir
+ * @returns {string | null}
+ */
+function mirroredOwnerPath(dir) {
+  for (const name of ["AGENTS.override.md", "CLAUDE.local.md"]) {
+    const file = path.join(dir, name);
+    try {
+      if (!lstatSync(file).isFile()) continue;
+      const head = readFileSync(file, "utf8").slice(0, 8192);
+      const match = /Your folder is [^\n]*? project at ([^\n]+?), made into you/.exec(head);
+      if (match?.[1]) return path.resolve(match[1].trim());
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+/**
  * The config files of the Bot folder around `start`, later ones winning. A Bot made from a project
  * keeps its own servers in `.bot/mcp.json` too, because the repo may track `.mcp.json`, which the
  * gateway then leaves alone. When started inside a verified linked git worktree of an adopted Bot's
@@ -134,16 +153,36 @@ function findConfigs(start) {
   if (linkedWorktreeRoot) {
     const rel = path.relative(linkedWorktreeRoot, resolvedStart);
     const hasRel = Boolean(rel) && !rel.startsWith("..") && !path.isAbsolute(rel);
+    /** @type {Array<{ dir: string; files: string[] }>} */
+    const matched = [];
     for (const checkout of verifiedCheckoutsForLinkedWorktree(linkedWorktreeRoot)) {
       let candidate = hasRel ? path.join(checkout, rel) : checkout;
       for (let depth = 0; depth < 32; depth += 1) {
         const files = configsAt(candidate);
-        if (files.length) return files;
+        if (files.length) {
+          matched.push({ dir: candidate, files });
+          break;
+        }
         if (candidate === checkout) break;
         const parent = path.dirname(candidate);
         if (parent === candidate) break;
         candidate = parent;
       }
+    }
+    if (matched.length === 1) return matched[0].files;
+    if (matched.length > 1) {
+      const owner = mirroredOwnerPath(resolvedStart) ?? mirroredOwnerPath(linkedWorktreeRoot);
+      if (owner) {
+        let realOwner = owner;
+        try { realOwner = realpathSync(owner); } catch { /* use resolved */ }
+        const preferred = matched.find((entry) => {
+          let realDir = entry.dir;
+          try { realDir = realpathSync(entry.dir); } catch { /* use resolved */ }
+          return entry.dir === owner || realDir === realOwner;
+        });
+        if (preferred) return preferred.files;
+      }
+      return matched[0].files;
     }
   }
   return [];

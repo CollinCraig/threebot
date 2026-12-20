@@ -775,11 +775,51 @@ test('two adopted Bots cannot claim the same mirror destination', async (t) => {
     /already used by another Bot/,
   );
 
-  // Even if parentProj is adopted separately and later points at nestedProj, writeAgentsMd refuses to clobber nestedBot's files.
+  // Even if parentProj is adopted separately and later points at nestedProj, sync refuses to clobber nestedBot's files and reports failure.
   const parentBot = (await workspace.adoptProject({ projectId: 'proj-parent', threadId: null, name: 'Parent Bot' })) as Bot;
-  await workspace.syncAdoptedThreadInstructions(parentBot, nestedProj);
+  await assert.rejects(
+    () => workspace.syncAdoptedThreadInstructions(parentBot, nestedProj),
+    /Could not finish syncing mirrored instructions/,
+  );
   assert.match(await readFile(path.join(nestedProj, 'CLAUDE.local.md'), 'utf8'), /# You are Nested Bot/);
   assert.doesNotMatch(await readFile(path.join(nestedProj, 'CLAUDE.local.md'), 'utf8'), /# You are Parent Bot/);
   assert.equal((await readAdopted(botsRoot)).find((entry) => entry.slug === parentBot.slug)?.mirrors, undefined);
   assert.equal(nestedBot.slug, 'nested-bot');
+});
+
+test('strict undoAdoptionFiles aborts before deleting root files or exclude rules when a mirror cannot be inspected', async (t) => {
+  const dir = await repo(t);
+  const child = path.join(dir, 'child-thread');
+  await mkdir(child, { recursive: true });
+  const repoInfo = (await gitRepo(dir))!;
+  const childGit = (await gitRepo(child))!;
+  const { files, createdDirs } = await planAdoption(dir, repoInfo);
+  const entry = entryFor(dir, 'strict-bot', {
+    git: repoInfo,
+    files,
+    createdDirs,
+    mirrors: [{ dir: child, git: childGit, files: [{ path: 'CLAUDE.local.md', mode: 'created' }] }],
+  });
+  await writeExcludeBlock(repoInfo.exclude, entry.slug, excludePatterns(entry));
+  await syncMirrorExcludes(entry.slug, entry.mirrors!);
+  await writeFile(path.join(dir, 'CLAUDE.local.md'), 'root\n');
+  await writeFile(path.join(child, 'CLAUDE.local.md'), `${MANAGED_START}\n# You are Strict Bot\n${MANAGED_END}\n`);
+
+  const failingGit = async () => { throw Object.assign(new Error('git temporarily unavailable'), { code: 128 }); };
+  await assert.rejects(
+    () => undoAdoptionFiles(entry, failingGit, { strictMirrors: true }),
+    /Release was stopped/,
+  );
+  // Root file, mirror file, and both exclude blocks remain intact so git status stays clean for retry.
+  assert.equal(existsSync(path.join(dir, 'CLAUDE.local.md')), true);
+  assert.equal(existsSync(path.join(child, 'CLAUDE.local.md')), true);
+  const excludeText = await readFile(repoInfo.exclude, 'utf8');
+  assert.ok(excludeText.includes(`threebot:${entry.slug}:start`));
+  assert.ok(excludeText.includes(`threebot:${mirrorExcludeKey(entry.slug)}:start`));
+
+  // Once git recovers, strict undo succeeds and removes everything cleanly.
+  await undoAdoptionFiles(entry, undefined, { strictMirrors: true });
+  assert.equal(existsSync(path.join(dir, 'CLAUDE.local.md')), false);
+  assert.equal(existsSync(path.join(child, 'CLAUDE.local.md')), false);
+  assert.equal(status(dir), '');
 });

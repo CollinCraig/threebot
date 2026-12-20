@@ -11,7 +11,7 @@
 // remembers what adoption added, so "Turn back into a plain project" can take exactly that away again.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, promises as fs } from "node:fs";
+import { constants, existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { locateManaged, MANAGED_END, MANAGED_START } from "./bot-template.mts";
 import { withFileLock } from "./file-lock.mts";
@@ -206,25 +206,22 @@ const EXCLUDE_END = (slug: string) => `# threebot:${slug}:end`;
 /** Separate exclude block key for mirrored thread dirs so skill sync and mirror sync never clobber each other. */
 export const mirrorExcludeKey = (slug: string) => `${slug}:mirrors`;
 
-/** The worktree root and shared git common dir for `dir`, or null when `dir` is not inside a git work tree. */
+/** The worktree root and shared git common dir for `dir`, or null when `dir` is not in a git repo. Throws on transient git failures inside a repo. */
 async function gitWorktreeInfo(dir: string, git: Git = runGit): Promise<{ toplevel: string; commonDir: string } | null> {
   let out: string;
   try {
     out = await git(dir, ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-common-dir"]);
-  } catch {
-    return null;
+  } catch (error) {
+    if (!(await hasGitMarker(dir))) return null;
+    throw error;
   }
   const [inside, top, common] = out.split("\n").map((line) => line.trim());
   if (inside !== "true" || !top || !common) return null;
-  try {
-    const [toplevel, commonDir] = await Promise.all([
-      fs.realpath(path.resolve(dir, top)),
-      fs.realpath(path.resolve(dir, common)),
-    ]);
-    return { toplevel, commonDir };
-  } catch {
-    return null;
-  }
+  const [toplevel, commonDir] = await Promise.all([
+    fs.realpath(path.resolve(dir, top)),
+    fs.realpath(path.resolve(dir, common)),
+  ]);
+  return { toplevel, commonDir };
 }
 
 /** Verified mirror destination bound to its directory identity to guard against TOCTOU swaps. */
@@ -295,14 +292,18 @@ export async function inspectAllowedMirrorDir(
 
 /**
  * Verifies that `candidateDir` is an existing directory safe to mirror an adopted Bot's instructions into,
- * returning its canonical realpath or null if it is the root itself, missing, or disallowed.
+ * returning its canonical realpath or null if it is the root itself, missing, disallowed, or unreadable.
  */
 export async function resolveAllowedMirrorDir(
   adoptionPath: string,
   candidateDir: string,
   git: Git = runGit,
 ): Promise<string | null> {
-  return (await inspectAllowedMirrorDir(adoptionPath, candidateDir, git))?.dir ?? null;
+  try {
+    return (await inspectAllowedMirrorDir(adoptionPath, candidateDir, git))?.dir ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** Re-verifies that a mirror directory's realpath and (dev, ino) identity have not been swapped. */
@@ -573,7 +574,12 @@ export async function undoMirrorDir(
   if (dirExists === false) return { cleaned: true };
   if (dirExists === null) return { cleaned: false };
 
-  const verified = await inspectAllowedMirrorDir(adoptionPath, mirror.dir, git);
+  let verified: VerifiedMirrorDir | null;
+  try {
+    verified = await inspectAllowedMirrorDir(adoptionPath, mirror.dir, git);
+  } catch {
+    return { cleaned: false };
+  }
   if (!verified) return { cleaned: false };
 
   // Always inspect current git state (a non-git folder may have been initialized into a repo later).
@@ -597,6 +603,7 @@ export async function undoMirrorDir(
   for (const file of mirror.files) {
     if (file.path !== CLAUDE_FILE && file.path !== CODEX_FILE) continue;
     if (file.mode === "skipped" || tracked.has(file.path)) continue;
+    let handle: fs.FileHandle | undefined;
     try {
       await assertMirrorDirUnchanged(verified);
       const full = path.join(verified.dir, file.path);
@@ -605,17 +612,26 @@ export async function undoMirrorDir(
         throw error;
       });
       if (!beforeStat || beforeStat.isSymbolicLink() || !beforeStat.isFile()) continue;
-      const text = await fs.readFile(full, "utf8");
+      const openFlags = constants.O_RDONLY | (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
+      handle = await fs.open(full, openFlags);
+      const openedStat = await handle.stat();
+      if (!openedStat.isFile() || openedStat.dev !== beforeStat.dev || openedStat.ino !== beforeStat.ino) {
+        allCleaned = false;
+        continue;
+      }
+      const text = await handle.readFile({ encoding: "utf8" });
+      await handle.close();
+      handle = undefined;
       // Only touch files that actually contain Threebot's managed block; a user replacement stays untouched.
       if (!locateManaged(text, undefined, { allowFencedTail: false })) continue;
       const rest = stripManaged(text);
+      await assertMirrorDirUnchanged(verified);
+      const afterStat = await fs.lstat(full).catch(() => null);
+      if (!afterStat || afterStat.isSymbolicLink() || !afterStat.isFile() || afterStat.dev !== beforeStat.dev || afterStat.ino !== beforeStat.ino) {
+        allCleaned = false;
+        continue;
+      }
       if (file.mode === "created" && rest.trim() === "") {
-        await assertMirrorDirUnchanged(verified);
-        const afterStat = await fs.lstat(full).catch(() => null);
-        if (!afterStat || afterStat.isSymbolicLink() || !afterStat.isFile() || afterStat.dev !== beforeStat.dev || afterStat.ino !== beforeStat.ino) {
-          allCleaned = false;
-          continue;
-        }
         await fs.rm(full, { force: true });
       } else if (rest !== text) {
         // Preserves user-authored notes in both `merged` files and `created` files the user later edited.
@@ -623,6 +639,8 @@ export async function undoMirrorDir(
       }
     } catch {
       allCleaned = false;
+    } finally {
+      await handle?.close().catch(() => {});
     }
   }
   return { cleaned: allCleaned };
@@ -631,8 +649,25 @@ export async function undoMirrorDir(
 /**
  * Takes away everything adoption added to the project folder, except `.bot/` (the caller archives it):
  * the Bot's files, its part of merged files, its folders if they are empty, mirrored thread files, and its exclude lines.
+ * Cleans mirrored directories first; when `strictMirrors` is true (used by release), aborts before touching
+ * root files or exclude blocks if any mirror directory could not be verified/cleaned.
  */
-export async function undoAdoptionFiles(entry: AdoptedBot, git: Git = runGit) {
+export async function undoAdoptionFiles(
+  entry: AdoptedBot,
+  git: Git = runGit,
+  options: { strictMirrors?: boolean } = {},
+) {
+  const uncleanedMirrors: AdoptedMirror[] = [];
+  for (const mirror of entry.mirrors ?? []) {
+    const result = await undoMirrorDir(entry.path, mirror, git);
+    if (!result.cleaned) uncleanedMirrors.push(mirror);
+  }
+  if (options.strictMirrors && uncleanedMirrors.length > 0) {
+    throw failure(
+      `Couldn't verify or clean mirrored instructions in ${uncleanedMirrors.map((m) => m.dir).join(", ")}. Release was stopped so nothing is left exposed in git; try again once git and disk access recover.`,
+      409,
+    );
+  }
   for (const file of entry.files) {
     const full = path.join(entry.path, file.path);
     if (file.mode === "created") await fs.rm(full, { force: true });
@@ -646,21 +681,17 @@ export async function undoAdoptionFiles(entry: AdoptedBot, git: Git = runGit) {
       } else if (file.keys?.length || file.originals) await unmergeJsonFile(full, file.keys ?? [], file.originals);
     }
   }
-  for (const mirror of entry.mirrors ?? []) {
-    await undoMirrorDir(entry.path, mirror, git);
-  }
   // It holds the Bot's bearer, which must not end up in the archive.
   for (const file of [BRIDGE_CONFIG, `${BRIDGE_CONFIG}.tmp`]) await fs.rm(path.join(entry.path, file), { force: true });
   for (const folder of entry.createdDirs) await fs.rmdir(path.join(entry.path, folder)).catch(() => {});
   if (entry.git) await removeExcludeBlock(entry.git.exclude, entry.slug);
-  const mirrorExcludes = new Set<string>();
-  if (entry.git) mirrorExcludes.add(entry.git.exclude);
+  const allMirrorExcludes = new Set<string>();
+  if (entry.git) allMirrorExcludes.add(entry.git.exclude);
   for (const mirror of entry.mirrors ?? []) {
-    if (mirror.git) mirrorExcludes.add(mirror.git.exclude);
+    if (mirror.git) allMirrorExcludes.add(mirror.git.exclude);
   }
-  for (const exclude of mirrorExcludes) {
-    await removeExcludeBlock(exclude, mirrorExcludeKey(entry.slug));
-  }
+  // Keep `:mirrors` excludes for any uncleaned mirrors so they never leak into `git status`; remove all others.
+  await syncMirrorExcludes(entry.slug, uncleanedMirrors, allMirrorExcludes);
 }
 
 /** Moves the Bot's own folder (profile, memory, library) to `.botapp/adopted-archive/`, never deleting it. */
@@ -683,5 +714,51 @@ export async function updateAdopted(botsRoot: string, entry: AdoptedBot) {
   await withFileLock(adoptedRegistryFile(botsRoot), async () => {
     const bots = await readAdopted(botsRoot);
     await writeAdopted(botsRoot, bots.map((bot) => bot.slug === entry.slug ? entry : bot));
+  });
+}
+
+/**
+ * Atomically checks mirror destination exclusivity across all adopted Bots and persists `nextMirrors`
+ * under the `adopted.json` registry lock, preventing concurrent Bots from claiming the same directory.
+ */
+export async function claimAdoptedMirrors(
+  botsRoot: string,
+  slug: string,
+  nextMirrors: AdoptedMirror[],
+): Promise<{ claimed: AdoptedMirror[]; conflicts: string[] }> {
+  return withFileLock(adoptedRegistryFile(botsRoot), async () => {
+    const bots = await readAdopted(botsRoot);
+    const others = bots.filter((bot) => bot.slug !== slug);
+    const otherPaths = new Set<string>();
+    for (const other of others) {
+      otherPaths.add(path.resolve(other.path));
+      const realOther = await fs.realpath(other.path).catch(() => null);
+      if (realOther) otherPaths.add(path.resolve(realOther));
+      for (const mirror of other.mirrors ?? []) otherPaths.add(path.resolve(mirror.dir));
+    }
+    const isTaken = (dir: string) => {
+      if (isPathInside(botsRoot, dir, { allowRoot: true })) return true;
+      for (const taken of otherPaths) {
+        if (samePath(taken, dir)) return true;
+      }
+      return false;
+    };
+    const claimed: AdoptedMirror[] = [];
+    const conflicts: string[] = [];
+    for (const mirror of nextMirrors) {
+      if (isTaken(mirror.dir)) conflicts.push(mirror.dir);
+      else claimed.push(mirror);
+    }
+    const updated = bots.map((bot) => {
+      if (bot.slug !== slug) return bot;
+      const next = { ...bot };
+      if (claimed.length) next.mirrors = claimed;
+      else delete next.mirrors;
+      return next;
+    });
+    if (JSON.stringify(updated) !== JSON.stringify(bots)) {
+      await writeAdopted(botsRoot, updated);
+    }
+    return { claimed, conflicts };
   });
 }

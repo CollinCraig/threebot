@@ -745,13 +745,17 @@ test("deliverBrief syncs adopted instructions before dispatching when resuming a
   ]);
 });
 
-test("launchMain holds the brief pending when adopted instruction sync fails and delivers once retry succeeds", async () => {
+test("launchMain keeps provisioningMain reserved when adopted instruction sync fails and replays cleanly once sync succeeds", async () => {
   const childDir = "/tmp/scratch/retry-child";
   let current = bot({ projectId: "project-1", adopted: true, brief: "Do turn 1" });
+  const launches: Array<{ commandId: string; threadId: string }> = [];
   const dispatches: any[] = [];
   const client = {
     call: async (tag: string, payload: any) => {
-      if (tag === "orchestration.launchThread") return { thread: { id: payload.threadId, worktreePath: childDir } };
+      if (tag === "orchestration.launchThread") {
+        launches.push({ commandId: payload.commandId, threadId: payload.threadId });
+        return { thread: { id: payload.threadId, worktreePath: childDir } };
+      }
       if (tag === "orchestration.getThreadProjection") return { thread: { id: payload.threadId, worktreePath: childDir } };
       if (tag === "orchestration.dispatchCommand") { dispatches.push(payload); return {}; }
       return {};
@@ -764,14 +768,17 @@ test("launchMain holds the brief pending when adopted instruction sync fails and
     launchMain(client, current, {}, TEST_MODEL, saveBot, Date.now, async () => { throw new Error("child dir not ready yet"); }),
     /child dir not ready yet/,
   );
-  assert.ok(current.mainThreadId, "mainThreadId is recorded so the thread is never duplicated");
-  assert.equal(owesBrief(current), true, "brief stays pending for retry");
+  assert.equal(current.mainThreadId, undefined, "mainThreadId is not published until instructions are synced");
+  assert.ok(current.provisioningMain, "provisioningMain stays reserved so replay reuses the same command/thread IDs");
   assert.equal(dispatches.length, 0, "brief is NOT dispatched when sync failed");
 
-  // Retry via deliverBrief once sync succeeds: sync runs first, then brief dispatches.
+  // Retry launchMain once sync succeeds: replays the same commandId/threadId, syncs, publishes mainThreadId, then dispatches brief.
   let syncedPath: string | null | undefined;
-  await deliverBrief(client, current, saveBot, async (_b, wt) => { syncedPath = wt; });
+  await launchMain(client, current, {}, TEST_MODEL, saveBot, Date.now, async (_b, wt) => { syncedPath = wt; });
+  assert.equal(launches.length, 2);
+  assert.deepEqual(launches[0], launches[1], "replay uses the exact same threadId and commandId");
   assert.equal(syncedPath, childDir);
+  assert.equal(current.mainThreadId, launches[0].threadId);
   assert.equal(dispatches.length, 1);
   assert.equal(current.brief, null);
 });

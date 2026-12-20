@@ -161,14 +161,19 @@ test("the stdio bridge finds an adopted Bot's .bot/mcp.json from both a child di
     await writeFile(path.join(spoofed, ".git"), `gitdir: ${path.join(project, ".git", "worktrees", "branch-1")}\n`);
     assert.deepEqual(await listFrom(spoofed), [], "spoofed .git file must not leak another Bot's MCP tools");
 
-    // Linked-to-linked worktree: a Bot adopted in worktree1 is discovered from worktree2 of the same repo.
+    // Linked-to-linked worktree + multi-adopted tie-breaking:
+    // Both primary checkout AND worktree1 are adopted Bots with distinct tools; worktree2 has mirrored instructions
+    // from worktree1, so the bridge must choose worktree1's Bot config instead of the primary checkout's.
     const wt2 = path.join(root, "worktrees", "branch-2");
     execFileSync("git", ["-C", project, "worktree", "add", "-q", "-b", "bridge-wt-2", wt2], { env: gitEnv });
-    await rm(path.join(project, ".bot"), { recursive: true, force: true });
     await mkdir(path.join(worktree, ".bot"), { recursive: true });
     await writeFile(path.join(worktree, ".bot", "bot.json"), JSON.stringify({ name: "WT1 Bot" }));
-    await writeFile(path.join(worktree, ".bot", "mcp.json"), JSON.stringify({ mcpServers: { bot: { url, headers: { Authorization: "Bearer wt1" } } } }));
-    assert.deepEqual(await listFrom(wt2), ["bot__vault_list"], "linked-to-linked worktree discovers sibling registered worktree's Bot config");
+    await writeFile(path.join(worktree, ".bot", "mcp.json"), JSON.stringify({ mcpServers: { wt1: { url, headers: { Authorization: "Bearer wt1" } } } }));
+    await writeFile(
+      path.join(wt2, "AGENTS.override.md"),
+      `<!-- bot:managed:start -->\n# You are WT1 Bot\n- Your folder is Sam's project at ${worktree}, made into you; its code, threads and history are theirs.\n<!-- bot:managed:end -->\n`,
+    );
+    assert.deepEqual(await listFrom(wt2), ["wt1__vault_list"], "disambiguates multi-adopted worktrees using mirrored owner path");
   } finally {
     await new Promise((resolve) => upstream.close(resolve));
     await rm(root, { recursive: true, force: true });

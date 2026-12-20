@@ -225,27 +225,17 @@ export async function launchMain(
   const text = briefText(bot);
   const brief = text ? briefFor(bot, threadId, text) : null;
   const launchedBot: Bot = { ...bot, mainThreadId: threadId, ...(brief ? { provisioningBrief: brief } : {}) };
-  let syncError: unknown = null;
   if (bot.adopted && syncAdoptedThread) {
     const worktreePath = await resolveThreadWorktree(c, threadId, launchResult);
-    if (brief && worktreePath === undefined) {
-      syncError = new Error(`Could not resolve thread workspace directory for ${bot.slug} before brief delivery.`);
-    } else {
-      try {
-        await syncAdoptedThread(launchedBot, worktreePath);
-      } catch (error) {
-        syncError = error;
-      }
+    if (worktreePath === undefined) {
+      // Keep provisioningMain reserved (do not publish mainThreadId yet) so the next tick replays
+      // the idempotent launch and mirrors instructions before any user or brief turn can start.
+      throw new Error(`Could not resolve thread workspace directory for ${bot.slug} before publishing main thread.`);
     }
+    await syncAdoptedThread(launchedBot, worktreePath);
   }
   await saveBot(bot.slug, { mainThreadId: threadId, provisioningMain: null, model: null, ...(brief ? { provisioningBrief: brief } : {}) });
   console.log(`[provisioner] started main thread for ${bot.slug}`);
-  if (syncError) {
-    // Keep the brief pending (it was just reserved in saveBot) so the next tick retries sync before turn 1.
-    if (brief) throw syncError;
-    console.error(`[provisioner] ${bot.slug}: syncing adopted instructions failed:`, (syncError as Error).message ?? syncError);
-    return;
-  }
   if (brief) await deliverBrief(c, launchedBot, saveBot);
 }
 
