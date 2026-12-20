@@ -8,7 +8,7 @@
 // Older T3 Code has no `mcpServers` setting: `syncBotMcpViaT3` then answers `{ managedByT3: false }` and the
 // caller keeps writing `.mcp.json` / `.codex/config.toml` as before.
 import { createHash } from "node:crypto";
-import { updateProjectSettingsEntry } from "./t3-project-settings.mts";
+import { readT3Settings, updateProjectSettingsEntry } from "./t3-project-settings.mts";
 
 /** The part of the environment pool this needs (EnvironmentPool satisfies it). */
 export type SettingsPool = {
@@ -35,6 +35,27 @@ const isRecord = (value: unknown): value is Record<string, any> => Boolean(value
 /** Whether this T3 Code's settings carry MCP servers (T3 Code before late 2026 doesn't). */
 export function supportsMcpSettings(settings: unknown): boolean {
   return isRecord(settings) && isRecord(settings.mcpServers);
+}
+
+/**
+ * Probes whether T3 Code on `environmentId` supports per-project MCP server settings.
+ * Returns `true` when supported, `false` when T3 answered without `mcpServers`, or `null` when unreachable.
+ */
+export async function probeT3McpSupport({
+  pool,
+  environmentId,
+  timeoutMs = 5_000,
+}: {
+  pool: SettingsPool;
+  environmentId: string | null | undefined;
+  timeoutMs?: number;
+}): Promise<boolean | null> {
+  const settings = await readT3Settings(
+    (environment, tag, payload) => pool.call(environment, tag, payload, timeoutMs),
+    environmentId,
+  ).catch(() => null);
+  if (!settings) return null;
+  return supportsMcpSettings(settings);
 }
 
 /** The T3 settings entry for one HTTP server, with every credential header marked sensitive. */

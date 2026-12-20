@@ -206,6 +206,58 @@ export async function t3AntigravityConfigPaths(t3StateDir: string, userHome = ho
 }
 
 /**
+ * Whether an `mcpServers.threebot` entry points at Threebot's own stdio bridge
+ * (`threebot-mcp-bridge.mjs` or legacy `threebot-mcp-bridge.mts`).
+ */
+export function isThreebotBridgeEntry(entry: unknown): boolean {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+  const args = (entry as { args?: unknown }).args;
+  if (!Array.isArray(args)) return false;
+  return args.some((arg) => typeof arg === "string" && /(?:^|[/\\])threebot-mcp-bridge\.m[jt]s$/u.test(arg));
+}
+
+/**
+ * Removes Threebot's stdio bridge entry from T3-owned (non-symlinked) Antigravity profile configs
+ * when T3 Code injects Bot MCP servers directly (`managedByT3: true`). Symlinks such as
+ * `~/.gemini/config/mcp_config.json`, missing files, custom servers, and unrelated entries are left
+ * untouched.
+ */
+export async function pruneT3AntigravityBridge(options: { t3StateDir: string; bridgePath?: string; now?: Date }): Promise<{ changed: string[]; failed: string[] }> {
+  const changed: string[] = [];
+  const failed: string[] = [];
+  const root = path.join(options.t3StateDir, "providers", "antigravity");
+  const instances = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
+  for (const instance of instances) {
+    if (!instance.isDirectory()) continue;
+    const file = path.join(root, instance.name, "config", "mcp_config.json");
+    let info: Awaited<ReturnType<typeof fs.lstat>> | null;
+    try {
+      info = await fs.lstat(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      failed.push(file);
+      continue;
+    }
+    // Never remove through a symlink (e.g. ~/.gemini/config/mcp_config.json): that file is shared
+    // with standalone Antigravity CLI, where the bridge skips T3-managed servers via `.bot/mcp-t3.json`.
+    if (info.isSymbolicLink() || !info.isFile()) continue;
+    try {
+      const config = await readConfig(file);
+      if (!isThreebotBridgeEntry(config.mcpServers?.threebot)) continue;
+      const result = await uninstallAntigravityBridge({
+        configPath: file,
+        bridgePath: options.bridgePath ?? BRIDGE_FILE,
+        now: options.now,
+      });
+      if (result.changed) changed.push(file);
+    } catch {
+      failed.push(file);
+    }
+  }
+  return { changed: changed.sort(), failed: failed.sort() };
+}
+
+/**
  * Puts the bridge in every T3 Antigravity profile. Idempotent; a file it can't parse is left alone.
  * ~/.gemini's own config is only touched when `threebot bridge install` put an entry there that still
  * runs the old TypeScript bridge, so that one moves to the lighter .mjs too.

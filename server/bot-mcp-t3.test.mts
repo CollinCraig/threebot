@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clearBotMcpViaT3, supportsMcpSettings, syncBotMcpViaT3, t3HttpEntry, type SettingsPool } from "./bot-mcp-t3.mts";
+import { clearBotMcpViaT3, probeT3McpSupport, supportsMcpSettings, syncBotMcpViaT3, t3HttpEntry, type SettingsPool } from "./bot-mcp-t3.mts";
 
 /** A T3 whose settings live in memory; secrets come back redacted, as T3 answers them. */
 function fakeT3(initial: any, { failUpdate = false } = {}) {
@@ -119,4 +119,10 @@ test("clearBotMcpViaT3 removes only the Bot's servers", async () => {
   assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1" }), true);
   assert.equal(t3.calls.filter((c) => c.tag === "server.updateSettings").length, 1);
   assert.equal(await clearBotMcpViaT3({ pool: fakeT3({}).pool, environmentId: null, projectId: "p1" }), false);
+});
+
+test("probeT3McpSupport distinguishes modern T3, older T3, and unreachable T3", async () => {
+  assert.equal(await probeT3McpSupport({ pool: fakeT3({ mcpServers: {} }).pool, environmentId: "local" }), true);
+  assert.equal(await probeT3McpSupport({ pool: fakeT3({ defaultModel: null }).pool, environmentId: "local" }), false);
+  assert.equal(await probeT3McpSupport({ pool: fakeT3("throw").pool, environmentId: "local" }), null);
 });

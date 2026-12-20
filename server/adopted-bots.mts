@@ -192,6 +192,11 @@ export const CONFIG_FILES = { mcp: ".mcp.json", claude: ".claude/settings.local.
  * tracked, so the bridge finds them even when the repo tracks `.mcp.json` and adoption skipped it.
  */
 export const BRIDGE_CONFIG = `${ADOPTED_DATA}/mcp.json`;
+/**
+ * Server names synced into T3 Code's per-project MCP settings for this Bot (contains no secrets).
+ * The Antigravity stdio bridge reads it inside T3 sessions to skip servers T3 already injects.
+ */
+export const T3_MANAGED_MCP_FILE = `${ADOPTED_DATA}/mcp-t3.json`;
 
 /**
  * Decides, before anything is written, what adoption may do to each file. Instruction files the
@@ -352,7 +357,9 @@ export async function undoAdoptionFiles(entry: AdoptedBot) {
     }
   }
   // It holds the Bot's bearer, which must not end up in the archive.
-  for (const file of [BRIDGE_CONFIG, `${BRIDGE_CONFIG}.tmp`]) await fs.rm(path.join(entry.path, file), { force: true });
+  for (const file of [BRIDGE_CONFIG, `${BRIDGE_CONFIG}.tmp`, T3_MANAGED_MCP_FILE, `${T3_MANAGED_MCP_FILE}.tmp`]) {
+    await fs.rm(path.join(entry.path, file), { force: true });
+  }
   for (const folder of entry.createdDirs) await fs.rmdir(path.join(entry.path, folder)).catch(() => {});
   if (entry.git) await removeExcludeBlock(entry.git.exclude, entry.slug);
 }

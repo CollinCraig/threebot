@@ -100,3 +100,155 @@ test("a Bot made from a project whose repo tracks .mcp.json still gets its own t
     await rm(root, { recursive: true, force: true });
   }
 });
+
+/** Clean environment without T3 / Antigravity session markers, for deterministic standalone vs T3 tests. */
+function standaloneEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (/^(?:T3_ACP_|T3CODE_|GEMINI_HOME$|ANTIGRAVITY_APP_DATA_DIR$|THREEBOT_BRIDGE_)/u.test(key)) delete env[key];
+  }
+  return { ...env, ...extra };
+}
+
+async function queryBridge(cwd: string, env: NodeJS.ProcessEnv, requests: object[]) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./threebot-mcp-bridge.mjs", import.meta.url))], {
+    cwd,
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const lines: string[] = [];
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => lines.push(...chunk.split("\n").filter(Boolean)));
+  try {
+    for (const req of requests) child.stdin.write(`${JSON.stringify(req)}\n`);
+    const deadline = Date.now() + 10_000;
+    const expected = requests.filter((req) => "id" in req).length;
+    while (lines.length < expected && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(lines.length >= expected, `bridge answered ${lines.length}/${expected}`);
+    return lines.map((line) => JSON.parse(line));
+  } finally {
+    child.kill();
+    await once(child, "exit").catch(() => {});
+  }
+}
+
+test("inside a T3 Antigravity session, the bridge skips servers listed in .bot/mcp-t3.json while preserving standalone CLI and non-T3 servers", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "threebot-bridge-dedup-"));
+  const bot = path.join(root, "bots", "alpha");
+  await mkdir(path.join(bot, ".bot"), { recursive: true });
+  await writeFile(path.join(bot, ".bot", "bot.json"), JSON.stringify({ name: "Alpha" }));
+
+  const upstream = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const message = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const reply = (result: unknown) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+    };
+    if (message.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } });
+    if (message.method === "notifications/initialized") { res.writeHead(202); res.end(); return; }
+    if (message.method === "tools/list") {
+      const tool = req.url === "/bot" ? "vault_list" : req.url === "/executor" ? "exec_search" : "docs_search";
+      return reply({ tools: [{ name: tool, inputSchema: { type: "object" } }] });
+    }
+    return reply({});
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  t.after(async () => {
+    await new Promise((resolve) => upstream.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
+  await writeFile(path.join(bot, ".mcp.json"), JSON.stringify({
+    mcpServers: {
+      bot: { url: `${base}/bot`, headers: { Authorization: "Bearer tok" } },
+      executor: { url: `${base}/executor`, headers: { Authorization: "Bearer exec" } },
+      docs: { url: `${base}/docs` },
+    },
+  }));
+  await writeFile(path.join(bot, ".bot", "mcp-t3.json"), JSON.stringify({ managedServers: ["bot", "executor"] }));
+
+  const listReq = [{ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }];
+  const listAndCallBot = [
+    { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "bot__vault_list", arguments: {} } },
+  ];
+
+  // 1. T3 Antigravity session (GEMINI_HOME points inside T3's Antigravity providers dir): skips bot & executor, keeps docs.
+  const t3Posix = await queryBridge(bot, standaloneEnv({ GEMINI_HOME: "/home/me/.t3/userdata/providers/antigravity/default" }), listAndCallBot);
+  assert.deepEqual(t3Posix.find((m) => m.id === 1)?.result.tools.map((tool: { name: string }) => tool.name), ["docs__docs_search"]);
+  assert.equal(t3Posix.find((m) => m.id === 2)?.error?.code, -32602, "skipped server tools cannot be invoked through the bridge");
+
+  // 2. Windows-style T3 GEMINI_HOME and T3_ACP_MCP_ENDPOINT are also recognized as T3 sessions.
+  const t3Win = await queryBridge(bot, standaloneEnv({ GEMINI_HOME: "C:\\Users\\me\\.t3\\userdata\\providers\\antigravity\\default" }), listReq);
+  assert.deepEqual(t3Win[0].result.tools.map((tool: { name: string }) => tool.name), ["docs__docs_search"]);
+  const t3Acp = await queryBridge(bot, standaloneEnv({ T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:9999/mcp" }), listReq);
+  assert.deepEqual(t3Acp[0].result.tools.map((tool: { name: string }) => tool.name), ["docs__docs_search"]);
+
+  // 3. Standalone Antigravity CLI (outside T3): exposes ALL servers including bot & executor.
+  const standalone = await queryBridge(bot, standaloneEnv({ GEMINI_HOME: "/home/me/.gemini" }), listReq);
+  assert.deepEqual(standalone[0].result.tools.map((tool: { name: string }) => tool.name).sort(), [
+    "bot__vault_list",
+    "docs__docs_search",
+    "executor__exec_search",
+  ]);
+
+  // 4. Explicit escape hatch includes T3-managed servers even inside a T3 Antigravity profile.
+  const overridden = await queryBridge(bot, standaloneEnv({
+    GEMINI_HOME: "/home/me/.t3/userdata/providers/antigravity/default",
+    THREEBOT_BRIDGE_INCLUDE_T3_MANAGED: "1",
+  }), listReq);
+  assert.deepEqual(overridden[0].result.tools.map((tool: { name: string }) => tool.name).sort(), [
+    "bot__vault_list",
+    "docs__docs_search",
+    "executor__exec_search",
+  ]);
+
+  // 5. Older T3 (no .bot/mcp-t3.json): bridge exposes bot & executor even inside T3 Antigravity session.
+  await rm(path.join(bot, ".bot", "mcp-t3.json"));
+  const olderT3 = await queryBridge(bot, standaloneEnv({ GEMINI_HOME: "/home/me/.t3/userdata/providers/antigravity/default" }), listReq);
+  assert.deepEqual(olderT3[0].result.tools.map((tool: { name: string }) => tool.name).sort(), [
+    "bot__vault_list",
+    "docs__docs_search",
+    "executor__exec_search",
+  ]);
+});
+
+test("adopted Bot with .mcp.json + .bot/mcp.json + .bot/mcp-t3.json skips only T3-managed servers inside T3 sessions", async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), "threebot-bridge-adopted-dedup-"));
+  const project = path.join(root, "work", "app");
+  await mkdir(path.join(project, ".bot"), { recursive: true });
+  await writeFile(path.join(project, ".bot", "bot.json"), JSON.stringify({ name: "App Keeper" }));
+  const upstream = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const message = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const reply = (result: unknown) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+    };
+    if (message.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } });
+    if (message.method === "notifications/initialized") { res.writeHead(202); res.end(); return; }
+    if (message.method === "tools/list") return reply({ tools: [{ name: req.url === "/docs" ? "search" : "vault_list", inputSchema: { type: "object" } }] });
+    return reply({});
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  t.after(async () => {
+    await new Promise((resolve) => upstream.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${(upstream.address() as { port: number }).port}`;
+  await writeFile(path.join(project, ".mcp.json"), JSON.stringify({ mcpServers: { docs: { url: `${base}/docs` }, bot: { url: `${base}/stale` } } }));
+  await writeFile(path.join(project, ".bot", "mcp.json"), JSON.stringify({ mcpServers: { bot: { url: `${base}/bot`, headers: { Authorization: "Bearer adopted" } } } }));
+  await writeFile(path.join(project, ".bot", "mcp-t3.json"), JSON.stringify({ managedServers: ["bot"] }));
+
+  const listReq = [{ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }];
+  const inT3 = await queryBridge(project, standaloneEnv({ GEMINI_HOME: "/home/me/.t3/userdata/providers/antigravity/default" }), listReq);
+  assert.deepEqual(inT3[0].result.tools.map((tool: { name: string }) => tool.name), ["docs__search"]);
+
+  const outsideT3 = await queryBridge(project, standaloneEnv(), listReq);
+  assert.deepEqual(outsideT3[0].result.tools.map((tool: { name: string }) => tool.name).sort(), ["bot__vault_list", "docs__search"]);
+});
