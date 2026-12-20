@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import http from "node:http";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
@@ -96,6 +96,65 @@ test("a Bot made from a project whose repo tracks .mcp.json still gets its own t
   } finally {
     child.kill();
     await once(child, "exit").catch(() => {});
+    await new Promise((resolve) => upstream.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the stdio bridge finds an adopted Bot's .bot/mcp.json from both a child directory and a linked git worktree", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "threebot-bridge-wt-"));
+  const project = path.join(root, "repo");
+  const childDir = path.join(project, "threads", "scratch-1");
+  const worktree = path.join(root, "worktrees", "branch-1");
+  await mkdir(path.join(project, ".bot"), { recursive: true });
+  await mkdir(childDir, { recursive: true });
+  await writeFile(path.join(project, "README.md"), "hello\n");
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
+  execFileSync("git", ["-C", project, "init", "-q"], { env: gitEnv });
+  execFileSync("git", ["-C", project, "add", "README.md"], { env: gitEnv });
+  execFileSync("git", ["-C", project, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init"], { env: gitEnv });
+  execFileSync("git", ["-C", project, "worktree", "add", "-q", "-b", "bridge-wt", worktree], { env: gitEnv });
+
+  await writeFile(path.join(project, ".bot", "bot.json"), JSON.stringify({ name: "Repo Bot" }));
+  const upstream = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const message = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const reply = (result: unknown) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+    };
+    if (message.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "1" } });
+    if (message.method === "notifications/initialized") { res.writeHead(202); res.end(); return; }
+    if (message.method === "tools/list") return reply({ tools: [{ name: "vault_list", inputSchema: { type: "object" } }] });
+    return reply({});
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const url = `http://127.0.0.1:${(upstream.address() as { port: number }).port}/mcp`;
+  await writeFile(path.join(project, ".bot", "mcp.json"), JSON.stringify({ mcpServers: { bot: { url, headers: { Authorization: "Bearer wt-test" } } } }));
+
+  const listFrom = async (cwd: string) => {
+    const child = spawn(process.execPath, [fileURLToPath(new URL("./threebot-mcp-bridge.mjs", import.meta.url))], { cwd, stdio: ["pipe", "pipe", "pipe"] });
+    const lines: string[] = [];
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => lines.push(...chunk.split("\n").filter(Boolean)));
+    try {
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) + "\n");
+      const deadline = Date.now() + 10_000;
+      while (lines.length < 1 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.ok(lines.length >= 1, `bridge answered from ${cwd}`);
+      return JSON.parse(lines[0]).result.tools.map((tool: { name: string }) => tool.name);
+    } finally {
+      child.kill();
+      await once(child, "exit").catch(() => {});
+    }
+  };
+
+  try {
+    assert.deepEqual(await listFrom(childDir), ["bot__vault_list"]);
+    assert.deepEqual(await listFrom(worktree), ["bot__vault_list"]);
+  } finally {
     await new Promise((resolve) => upstream.close(resolve));
     await rm(root, { recursive: true, force: true });
   }

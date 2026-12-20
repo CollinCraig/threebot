@@ -13,7 +13,7 @@
 // fetch: Node then loads neither its TypeScript stripper nor undici. Measured on Linux (Node 24),
 // that is about 50 MB of RSS per process instead of about 97 MB. Keep it dependency-free and keep
 // imports to node:fs, node:path, node:http and node:https.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
@@ -28,23 +28,81 @@ const PROTOCOL = "2025-06-18";
 const REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
+ * Returns the Bot MCP config files at `dir` if `dir` is a Bot workspace (contains `.bot/bot.json`).
+ * @param {string} dir
+ * @returns {string[]}
+ */
+function configsAt(dir) {
+  if (!existsSync(path.join(dir, ".bot", "bot.json"))) return [];
+  return [path.join(dir, ".mcp.json"), path.join(dir, ".bot", "mcp.json")].filter((file) => existsSync(file));
+}
+
+/**
+ * If `worktreeRoot/.git` is a linked git worktree file (`gitdir: ...` with a `commondir` pointing to
+ * `<mainRepo>/.git`), returns `<mainRepo>`. Otherwise returns null.
+ * @param {string} worktreeRoot
+ * @returns {string | null}
+ */
+function mainRepoFromLinkedWorktree(worktreeRoot) {
+  const dotGit = path.join(worktreeRoot, ".git");
+  try {
+    if (!statSync(dotGit).isFile()) return null;
+    const raw = readFileSync(dotGit, "utf8");
+    const firstLine = raw.split(/\r?\n/, 1)[0] ?? "";
+    if (!firstLine.startsWith("gitdir:")) return null;
+    const gitdir = path.resolve(worktreeRoot, firstLine.slice(7).trim());
+    const commondirFile = path.join(gitdir, "commondir");
+    if (!existsSync(commondirFile)) return null;
+    const commonRel = readFileSync(commondirFile, "utf8").trim();
+    if (!commonRel) return null;
+    const commonGitDir = path.resolve(gitdir, commonRel);
+    if (path.basename(commonGitDir) !== ".git") return null;
+    return path.dirname(commonGitDir);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The config files of the Bot folder around `start`, later ones winning. A Bot made from a project
  * keeps its own servers in `.bot/mcp.json` too, because the repo may track `.mcp.json`, which the
- * gateway then leaves alone.
+ * gateway then leaves alone. When started inside a linked git worktree of an adopted Bot's repo,
+ * follows `.git` -> `commondir` back to the main checkout to find the Bot's configs.
  * @param {string} start
  * @returns {string[]}
  */
 function findConfigs(start) {
-  let current = path.resolve(start);
+  const resolvedStart = path.resolve(start);
+  let current = resolvedStart;
+  /** @type {string | null} */
+  let linkedWorktreeRoot = null;
   for (let depth = 0; depth < 6; depth += 1) {
     // Only a Bot workspace gets the bridge. A normal T3 project with a .mcp.json is not ours.
-    if (existsSync(path.join(current, ".bot", "bot.json"))) {
-      const files = [path.join(current, ".mcp.json"), path.join(current, ".bot", "mcp.json")].filter((file) => existsSync(file));
-      if (files.length) return files;
+    const files = configsAt(current);
+    if (files.length) return files;
+    if (!linkedWorktreeRoot && existsSync(path.join(current, ".git"))) {
+      try {
+        if (statSync(path.join(current, ".git")).isFile()) linkedWorktreeRoot = current;
+      } catch { /* ignore */ }
     }
     const parent = path.dirname(current);
     if (parent === current) break;
     current = parent;
+  }
+  if (linkedWorktreeRoot) {
+    const mainRepo = mainRepoFromLinkedWorktree(linkedWorktreeRoot);
+    if (mainRepo) {
+      const rel = path.relative(linkedWorktreeRoot, resolvedStart);
+      let candidate = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? path.join(mainRepo, rel) : mainRepo;
+      for (let depth = 0; depth < 6; depth += 1) {
+        const files = configsAt(candidate);
+        if (files.length) return files;
+        if (candidate === mainRepo) break;
+        const parent = path.dirname(candidate);
+        if (parent === candidate) break;
+        candidate = parent;
+      }
+    }
   }
   return [];
 }
