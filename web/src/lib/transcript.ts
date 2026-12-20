@@ -8,7 +8,7 @@ import { startsDay } from "./messageTime";
 import { signInNotice, type McpSignInNotice } from "./mcp";
 import { KNOWN_ITEM_TYPES, askedHere, cardState, compactionLine, isUnknownRequest, notificationLine } from "./t3Cards";
 import { stableEntries } from "./sameEntry";
-import { toToolCallSummary, type ToolCallSummary } from "./toolCalls";
+import type { ToolCallSummary } from "./toolCalls";
 import type { WorkflowView } from "./t3Extensions";
 import type { MessageKey } from "../../../shared/i18n/types.mts";
 
@@ -71,8 +71,11 @@ type Ctx = {
   /** The T3 thread shown (no machine prefix): a card from another thread (a fork's inherited one) is answered there. */
   threadId?: string;
   environmentId?: string;
-  /** Whether to include grouped tool/command call rows in the built timeline (defaults to true for direct callers). */
-  includeToolCalls?: boolean;
+  /**
+   * Turns a tool/command item into its grouped row. Without it the timeline leaves tool calls out:
+   * the parser ships in the tool activity chunk (`loadToolActivity`), not in the core bundle.
+   */
+  toolCallSummary?: (item: TurnItem, workspaceRoot: string) => ToolCallSummary | null;
 };
 
 const SENDER_PREFIX = /^From ([^:\n]{1,60}):\s*/;
@@ -193,8 +196,8 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   }
 
   function addToolCall(item: TurnItem) {
-    if (ctx.includeToolCalls === false) return;
-    const summary = toToolCallSummary(item, ctx.bot.workspaceRoot);
+    if (!ctx.toolCallSummary) return;
+    const summary = ctx.toolCallSummary(item, ctx.bot.workspaceRoot);
     if (!summary) return;
     const prev = out[out.length - 1];
     const sameRun = !item.runId || !prev || prev.kind !== "tool-group" || !prev.runId || prev.runId === item.runId;

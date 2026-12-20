@@ -18,6 +18,7 @@ import { rememberNodes } from "../lib/nodeFailover";
 import { flushCache, flushPendingOutbox, loadArchivedThreads, resubscribeThreads, subscribeShell, syncRemoteShells } from "./threadsSlice";
 import { openBotMap, openWork } from "./uiSlice";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
+import { loadToolActivity } from "../lib/toolActivity";
 
 let booted = false;
 let runtimeStarted = false;
@@ -87,6 +88,7 @@ async function initialize() {
     const [config, settings, bots, historical] = await initialData();
     const needsT3Setup = config.needsT3Setup === true;
     set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup, settings, settingsConfirmed: true, bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
+    preloadToolActivity(settings);
     keepBoot({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, settings, bots, historical });
     openRoute(bots, historical);
     void loadRooms().catch(() => {});
@@ -115,6 +117,7 @@ async function confirmLaunch() {
     const [config, settings, bots, historical] = await initialData((read) => void confirmSettings(() => read));
     if (get().auth !== "ready") return;
     set({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, executorConfigured: config.executorConfigured === true, needsT3Setup: config.needsT3Setup === true, settings, settingsConfirmed: true });
+    preloadToolActivity(settings);
     if (revision === storeShared.botsRevision && !storeShared.pendingBotMutations) {
       set({ bots: Object.fromEntries(bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
       keepBoot({ botsRoot: config.botsRoot, executorUrl: config.executorUrl ?? null, settings, bots, historical });
@@ -138,6 +141,7 @@ function confirmSettings(read: () => Promise<Settings> = () => api.settings()) {
   return confirming ??= read().then((settings) => {
     if (get().settingsConfirmed) return;
     set({ settings, settingsConfirmed: true });
+    preloadToolActivity(settings);
     keepBoot({ botsRoot: get().botsRoot, executorUrl: get().executorUrl, settings, bots: Object.values(get().bots), historical: Object.values(get().historicalBots) });
   }, () => {}).finally(() => { confirming = null; });
 }
@@ -229,9 +233,15 @@ function openShareRoute() {
   if (id) set({ dialog: { kind: "share", id } });
 }
 
+// Tool rows load on demand; start alongside boot/cached copy when enabled so they paint with the chat.
+const preloadToolActivity = (settings?: Settings | null) => {
+  if (settings?.showToolActivity === true) void loadToolActivity().catch(() => {});
+};
+
 function openFromCopy(cachedBoot: CachedBoot) {
   storeShared.copied = true;
   set({ botsRoot: cachedBoot.botsRoot, executorUrl: cachedBoot.executorUrl, settings: cachedBoot.settings, settingsConfirmed: false, bots: Object.fromEntries(cachedBoot.bots.map((b) => [b.slug, b])), historicalBots: Object.fromEntries(cachedBoot.historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
+  preloadToolActivity(cachedBoot.settings);
   // The share waits for confirmLaunch: an expired session must keep it through sign-in.
   launchSearch = openRoute(cachedBoot.bots, cachedBoot.historical, { share: false }) ? null : location.search;
   void hydrateRooms();

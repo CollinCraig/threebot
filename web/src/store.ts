@@ -28,8 +28,6 @@ export {
 
 export {
   refreshRoutineAlerts,
-  updateRoutineAlerts,
-  refreshRoutineRuns,
   refreshBots,
   refreshPreviews,
   subscribeTasks,
@@ -61,10 +59,6 @@ export {
   setBotMainThreadModel,
   retryBotModelWrite,
   dismissBotModelSync,
-  avatarDrawingModel,
-  startAvatarDrawing,
-  readDrawingOption,
-  discardAvatarDrawing,
   saveFallbackModel,
   resolvedSnoozes,
   saveSettings,

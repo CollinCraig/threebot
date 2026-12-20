@@ -2,14 +2,16 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { api, isFailoverModelError, type FailoverModelError } from "../lib/api";
 import { botScopedKey } from "../lib/botThreads";
 import { findOnlinePeerNode, switchToNodeUrl, type KnownNode } from "../lib/nodeFailover";
-import { chatModelFrom } from "../lib/routines";
+import { chatModelFrom } from "../lib/routineBasics";
 import { botMainThreadKey, refreshBots, toast, useApp, type ThreadData } from "../store";
 import type { Bot, ModelSelection } from "../lib/types";
 import { useT } from "../i18n";
-import { ModelPicker } from "./ModelPicker";
+import { optionalView } from "./optionalView";
 import { Spinner } from "./ui";
 // Loads on first use: most chats never had a failover, so it stays out of the core shell.
 const ModelFailoverNotice = lazy(() => import("./ModelFailoverNotice").then((module) => ({ default: module.ModelFailoverNotice })));
+// The picker (its panel, provider logos and account UI) only shows in a failover's model step, so it loads then.
+const ModelPicker = optionalView(() => import("./ModelPicker").then((module) => module.ModelPicker));
 
 export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bot; threadId: string | null; data: ThreadData | undefined; isChild: boolean; offline: boolean }) {
   const t = useT();
@@ -105,6 +107,8 @@ export function ChatBanners({ bot, threadId, data, isChild, offline }: { bot: Bo
                 onChange={(selection) => setModelChoice((previous) => previous ? { ...previous, chosen: selection, error: null } : previous)}
                 title={t("modelPicker.title")}
                 triggerClassName="min-h-11 min-w-0 max-w-full rounded-2xl bg-card px-3 py-1.5 hover:bg-[var(--bg-hover)]"
+                loading={<span className="inline-flex min-h-11 items-center px-3 text-muted" role="status" aria-label={t("common.loading")}><Spinner size={14} /></span>}
+                failed={<span role="alert" className="text-[12.5px] text-danger">{t("chat.needsConnection")}</span>}
               />
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={failoverBusy || !modelChoice.chosen} onClick={() => void runFailover(modelChoice.chosen ?? undefined)} className="min-h-11 rounded-full bg-pill px-3.5 text-[12.5px] font-medium text-pill-fg disabled:opacity-50">

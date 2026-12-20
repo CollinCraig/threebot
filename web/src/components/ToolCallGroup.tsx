@@ -29,6 +29,9 @@ import { workspaceFilePath } from "../lib/workspaceLinks";
 import { useOpenImage, type ViewerImage } from "./ImageViewer";
 import "./ToolCallGroup.css";
 
+// The chat builds its tool rows with this parser; both load together, only when tool activity shows.
+export { toToolCallSummary } from "../lib/toolCalls";
+
 const DIFF_PREVIEW_LIMIT = 80;
 
 export type ToolCallGroupEntry = {

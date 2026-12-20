@@ -7,7 +7,8 @@ import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
 import { WatchdogNotice } from "./WatchdogNotice";
 import { DateSep, ErrorLine, EventLine, FileCard, MessageTime, RetryableCard, RoutineReportLine, SubagentCard, ToolImage, useBotsByThread } from "./ChatRows";
-import { isCanonicalAssetUrl, ToolCallGroup, type ToolImageResolver } from "./ToolCallGroup";
+import { useToolActivity, type ToolActivity } from "../lib/toolActivity";
+import type { ToolImageResolver } from "./ToolCallGroup";
 import { assetKey, assetSource } from "../lib/assetCopies";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { workspaceClient } from "../lib/workspaceTransport";
@@ -38,7 +39,7 @@ import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Menu, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
-import { assetUrl, botMainThreadKey, botReferenceKey, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { assetUrl, botMainThreadKey, botReferenceKey, canStartFresh, closeSideChat, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
 import { threadKey, threadTarget } from "../lib/t3";
 import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
@@ -49,9 +50,9 @@ import { buildEntries, describeActivity, isActiveRun, modelSwitches, stableEntri
 import { ChatActivityLine } from "./ChatActivity";
 import { markdownBlocks } from "../lib/streamingMarkdown";
 import { ownConversationRoutines, readRoutineReports, reportKey, routineThreadKey, type RoutineReport } from "../lib/routineReports";
-import { isRoutineRunning, reportedRoutineRunStatus, threadMode } from "../lib/routines";
+import { isRoutineRunning, reportedRoutineRunStatus, threadMode } from "../lib/routineBasics";
 import { getTriggerDisplayModelName } from "../lib/modelTraits";
-import { SideChatPill, SideChatSheet, SideChatsButton } from "./SideChat";
+import { SideChatPill, SideChatsButton } from "./SideChat";
 import { ContextMeter, type ContextUsage } from "./ContextMeter";
 import { detectEmptyTurnFromTranscript } from "../lib/turnRecovery";
 import type { VerifiedOutputFile } from "./TurnRecovery";
@@ -82,6 +83,8 @@ import { onPhone, useCompletedTurns } from "../lib/valueSignals";
 // Overlays most chats never open load on first use, outside the startup code.
 const loadVoiceDock = () => import("./VoiceDock");
 const VoiceDock = optionalView(() => loadVoiceDock().then((module) => module.VoiceDock));
+// Opened by the user (a side chat starts closed): the sheet loads then.
+const SideChatSheet = optionalView(() => import("./SideChatPanels").then((module) => module.SideChatSheet));
 const BotExchange = optionalView(() => import("./BotExchange").then((module) => module.BotExchange));
 const BotExportDialog = optionalView(() => import("./BotArchive").then((module) => module.BotExportDialog));
 const ShareTemplateModal = optionalView(() => import("./TemplateStore").then((module) => module.ShareTemplateModal));
@@ -341,17 +344,20 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     return (id: string) => byId.get(id) ?? undefined;
   }, [senderIds, senderTitles]);
   const showToolActivity = settings?.showToolActivity === true;
+  // Tool rows and their parser load on demand: most people never turn tool activity on.
+  const toolActivity = useToolActivity(showToolActivity);
+  const toolCallSummary = toolActivity?.toToolCallSummary;
   const calendar = useLocalCalendar();
   // Entries that did not change keep their objects, so memoized rows skip while the last message streams.
   // A new time zone, locale or day changes rows' labels without changing an entry, so it starts afresh.
   const previousEntries = useRef<{ calendar: string; entries: Entry[] }>({ calendar, entries: [] });
   const entries = useMemo(() => {
-    const built = buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle, ...(threadId ? threadTarget(threadId) : {}), includeToolCalls: showToolActivity });
+    const built = buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle, ...(threadId ? threadTarget(threadId) : {}), toolCallSummary });
     const previous = previousEntries.current;
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
     return next;
-  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, showToolActivity]);
+  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, toolCallSummary]);
   const transcriptPlanIds = useMemo(
     () => new Set(entries.flatMap((entry) => (entry.kind === "plan" ? [String(entry.item.planId || entry.item.id)] : []))),
     [entries],
@@ -612,7 +618,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           {openDay?.kind === "date" && <DateSep at={openDay.at} />}
           {visibleEntries.map((e, i) => (
             <div key={e.id} className="chat-entry" data-chat-entry={e.id} tabIndex={-1}>
-              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} showToolActivity={showToolActivity} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
+              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} toolActivity={toolActivity} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
               {(e.kind === "bot" || e.kind === "user") && <ReviewCards itemId={e.id} />}
             </div>
           ))}
@@ -710,7 +716,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       {openFile && <FileViewer bot={bot} threadId={threadId} path={openFile.path} itemId={openFile.itemId} onOpenFile={openWorkspaceFile} onClose={() => setOpenFile(null)} onAsk={archived ? undefined : askAboutFile} />}
       </div>
       {exchangeBot && !embedded && <BotExchange bot={bot} other={exchangeBot} loading={<section className="bot-exchange absolute inset-0 z-30 bg-chat" aria-busy="true" aria-label={`Bot exchange between ${bot.name} and ${exchangeBot.name}`} />} onFail={() => { toast(t("chat.needsConnection")); openExchange(null); }} />}
-      {!embedded && threadId && sideChat?.parentThreadId === threadId && <SideChatSheet bot={bot} parentThreadId={threadId} threadId={sideChat.threadId}><Chat key={sideChat.threadId} bot={bot} threadId={sideChat.threadId} embedded /></SideChatSheet>}
+      {!embedded && threadId && sideChat?.parentThreadId === threadId && <SideChatSheet bot={bot} parentThreadId={threadId} threadId={sideChat.threadId} onFail={() => { closeSideChat(); toast(t("chat.needsConnection")); }}><Chat key={sideChat.threadId} bot={bot} threadId={sideChat.threadId} embedded /></SideChatSheet>}
     </section>
   );
 }
@@ -792,7 +798,7 @@ function duration(seconds: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk, showToolActivity, onRevert }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void>; showToolActivity: boolean; onRevert?: (entryId: string) => void }) {
+const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk, toolActivity, onRevert }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void>; toolActivity: ToolActivity | null; onRevert?: (entryId: string) => void }) {
   const tight = prevKind === entry.kind && (entry.kind === "bot" || entry.kind === "user");
   switch (entry.kind) {
     case "date":
@@ -874,15 +880,17 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
     case "unknown":
       return <UnknownItemLine entry={entry} threadId={threadId} />;
     case "tool-group":
-      return showToolActivity ? <ChatToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} /> : null;
+      return toolActivity ? <ChatToolCallGroup view={toolActivity} entry={entry} threadId={threadId} onOpenFile={onOpenFile} /> : null;
   }
 });
 
 const ChatToolCallGroup = memo(function ChatToolCallGroup({
+  view,
   entry,
   threadId,
   onOpenFile,
 }: {
+  view: ToolActivity;
   entry: Extract<Entry, { kind: "tool-group" }>;
   threadId: string;
   onOpenFile: (path: string) => void;
@@ -895,7 +903,7 @@ const ChatToolCallGroup = memo(function ChatToolCallGroup({
           async () => {
             workspaceClient(threadId);
             const signed = await workspaceAssetUrl(resource);
-            if (!isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
+            if (!view.isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
             return signed;
           },
           assetKey(resource, threadId),
@@ -906,16 +914,16 @@ const ChatToolCallGroup = memo(function ChatToolCallGroup({
       return assetSource(
         async () => {
           const signed = await assetUrl(resource);
-          if (!isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
+          if (!view.isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
           return signed;
         },
         assetKey(resource, threadId),
         { owner: `view:${threadId}` },
       );
     },
-    [threadId],
+    [threadId, view],
   );
-  return <ToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} resolveImage={resolveImage} />;
+  return <view.ToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} resolveImage={resolveImage} />;
 });
 
 function BotReplyRow({

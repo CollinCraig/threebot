@@ -14,7 +14,7 @@ import { useReportLocalActivity } from "./ActivityAvatar";
 import { botProject, canStartFresh, setBotModel, setDetailsOpen, startSideChat, toast, useApp } from "../store";
 import { dispatchThread } from "../lib/t3";
 import { Outbox } from "./Outbox";
-import { chatModelFrom } from "../lib/routines";
+import { chatModelFrom } from "../lib/routineBasics";
 import { evaluateVisionGuard } from "../lib/visionGuard";
 import { canStartSideChat, parseSideCommand } from "../lib/sideChats";
 import type { Bot } from "../lib/types";
