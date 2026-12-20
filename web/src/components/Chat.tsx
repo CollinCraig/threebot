@@ -784,14 +784,23 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
               key={openSideChatId}
               onCancel={() => cancelSideChatOpen(openSideChatId)}
               onInteract={(target) => {
-                if (target instanceof Element && target.closest(".side-chat-pill")) return;
-                sideChatInteracted.current = openSideChatId;
+                sideChatInteracted.current = target instanceof Element && target.closest(".side-chat-pill") ? null : openSideChatId;
               }}
             />
           }
           onFail={() => { cancelSideChatOpen(openSideChatId); toast(t("chat.needsConnection")); }}
         >
-          <Chat key={openSideChatId} bot={bot} threadId={openSideChatId} embedded suppressEntryFocus={() => sideChatInteracted.current === openSideChatId} />
+          <Chat
+            key={openSideChatId}
+            bot={bot}
+            threadId={openSideChatId}
+            embedded
+            suppressEntryFocus={() => {
+              if (sideChatInteracted.current !== openSideChatId) return false;
+              const active = document.activeElement;
+              return Boolean(active && active !== document.body && active !== document.documentElement && !active.closest(".side-chat-sheet"));
+            }}
+          />
         </SideChatSheet>
       )}
     </section>

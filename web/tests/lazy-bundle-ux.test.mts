@@ -2691,3 +2691,40 @@ test("untouched cold side-chat open still moves focus into the side-chat compose
   assert.ok(sideTa);
   assert.equal(document.activeElement, sideTa, "untouched cold open still moves focus into the side-chat composer");
 });
+
+test("cold side-chat open still hands focus to the side-chat composer when focus returns to the disappearing pill", async () => {
+  const pending = deferred();
+  gates.sideChatSheet = { next: () => pending.promise };
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-return": side("side-return", { title: "Return focus", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "side-return": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(h(Chat, { bot, threadId: "main" }));
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  assert.ok(pill);
+  await act(async () => { pill.focus(); pill.click(); });
+  await settle();
+
+  // Move focus away to the parent composer (and even simulate a modal opening/closing), then return focus to the pill.
+  const parentTa = container.querySelector<HTMLTextAreaElement>(".composer-controls textarea")!;
+  await act(async () => { parentTa.focus(); });
+  assert.equal(document.activeElement, parentTa);
+  await act(async () => { pill.focus(); });
+  assert.equal(document.activeElement, pill);
+
+  // When SideChatSheet mounts and removes the pill, focus must hand off to the embedded composer rather than document.body.
+  pending.resolve();
+  await settle();
+  const sheet = document.querySelector<HTMLElement>(".side-chat-sheet");
+  assert.ok(sheet, "SideChatSheet mounted");
+  const sideTa = sheet.querySelector<HTMLTextAreaElement>(".composer-controls textarea")!;
+  assert.ok(sideTa);
+  assert.equal(document.activeElement, sideTa, "focus hands off from the disappearing pill to the side-chat composer");
+});
