@@ -2402,13 +2402,15 @@ test("Bot Exchange closes on Escape on a secondary conversation even when the sa
   assert.equal(useApp.getState().exchangeBotSlug, null, "Escape closed Bot Exchange on secondary conversation");
 });
 
-test("tabbing focus away from a pending SideChatsButton cancels the popover before it can steal focus", async () => {
-  const pendingPopover = deferred();
-  gates.sideChatPanels = { next: () => pendingPopover.promise };
+test("cold-opening SideChatsButton and SideChatPill retains focus in the popover, while tabbing away cancels before focus theft", async () => {
+  // 1) Cold open of header SideChatsButton keeping focus on trigger: popover stays open and focuses first button.
+  const pendingHeader = deferred();
+  gates.sideChatPanels = { next: () => pendingHeader.promise };
   useApp.setState({
     threads: {
       main: shell("main"),
-      "side-1": side("side-1", { title: "Side thread", latestRunCompletedAt: later }),
+      "side-1": side("side-1", { title: "Side 1", latestRunCompletedAt: later }),
+      "side-2": side("side-2", { title: "Side 2", latestRunCompletedAt: later }),
     },
     threadData: {
       main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
@@ -2421,23 +2423,68 @@ test("tabbing focus away from a pending SideChatsButton cancels the popover befo
       h("textarea", { id: "composer-input" }),
     ),
   );
-
   const sideBtn = container.querySelector<HTMLButtonElement>(".side-chats-trigger")!;
-  const composer = container.querySelector<HTMLTextAreaElement>("#composer-input")!;
   sideBtn.focus();
   await act(async () => { sideBtn.click(); });
   assert.equal(sideBtn.getAttribute("aria-busy"), "true");
 
-  // User tabs away to the composer while SideChatPanels is still loading.
+  pendingHeader.resolve();
+  await settle();
+  const headerPopover = document.querySelector<HTMLElement>(".side-chats-popover");
+  assert.ok(headerPopover, "cold header open keeps SideChatsPopover open after autofocus");
+  assert.equal(sideBtn.getAttribute("aria-expanded"), "true", "cold header open sets aria-expanded=true");
+  assert.ok(headerPopover.contains(document.activeElement), "focus lands on first button inside SideChatsPopover");
+
+  // 2) Cold open of multi-unread SideChatPill keeping focus on pill: popover stays open and focuses first button.
+  for (const root of roots) await act(async () => { root.unmount(); });
+  roots = [];
+  document.body.innerHTML = "";
+  for (const reset of (globalThis as { __optionalViewResets?: (() => void)[] }).__optionalViewResets ?? []) reset();
+  const pendingPill = deferred();
+  gates.sideChatPanels = { next: () => pendingPill.promise };
+
+  const pillContainer = await render(h(SideChatPill, { bot, parentThreadId: "main" }));
+  const pill = pillContainer.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  assert.ok(pill);
+  pill.focus();
+  await act(async () => { pill.click(); });
+  assert.equal(pill.getAttribute("aria-busy"), "true");
+
+  pendingPill.resolve();
+  await settle();
+  const pillPopover = document.querySelector<HTMLElement>(".side-chats-popover");
+  assert.ok(pillPopover, "cold pill open keeps SideChatsPopover open after autofocus");
+  assert.equal(pill.getAttribute("aria-expanded"), "true", "cold pill open sets aria-expanded=true");
+  assert.ok(pillPopover.contains(document.activeElement), "focus lands inside pill SideChatsPopover");
+
+  // 3) Tabbing focus away to composer while pending cancels the popover before it can steal focus.
+  for (const root of roots) await act(async () => { root.unmount(); });
+  roots = [];
+  document.body.innerHTML = "";
+  for (const reset of (globalThis as { __optionalViewResets?: (() => void)[] }).__optionalViewResets ?? []) reset();
+  const pendingTabAway = deferred();
+  gates.sideChatPanels = { next: () => pendingTabAway.promise };
+
+  const tabContainer = await render(
+    h("div", {},
+      h(SideChatsButton, { bot, threadId: "main" }),
+      h("textarea", { id: "composer-input" }),
+    ),
+  );
+  const sideBtn2 = tabContainer.querySelector<HTMLButtonElement>(".side-chats-trigger")!;
+  const composer = tabContainer.querySelector<HTMLTextAreaElement>("#composer-input")!;
+  sideBtn2.focus();
+  await act(async () => { sideBtn2.click(); });
+  assert.equal(sideBtn2.getAttribute("aria-busy"), "true");
+
   await act(async () => {
     composer.focus();
     composer.dispatchEvent(new window.FocusEvent("focusin", { bubbles: true }));
   });
   await settle();
-  assert.equal(sideBtn.getAttribute("aria-busy"), null, "moving focus away cancelled the pending popover");
+  assert.equal(sideBtn2.getAttribute("aria-busy"), null, "moving focus away cancelled the pending popover");
 
-  // Chunk resolves later: popover must NOT mount or steal focus from composer.
-  pendingPopover.resolve();
+  pendingTabAway.resolve();
   await settle();
   assert.equal(document.querySelector(".side-chats-popover"), null, "cancelled popover does not mount");
   assert.equal(document.activeElement, composer, "focus remains in the composer");

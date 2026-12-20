@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
 import { MessageCircle, MessageCirclePlus } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
@@ -6,7 +6,7 @@ import { openSideChat, toast, useApp } from "../store";
 import { canStartSideChat, DEFAULT_SIDE_CHAT_TITLE, isArchivedBot, sideChatSignals, sideChatState, sideChatsOf, type SideChatState } from "../lib/sideChats";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT, type MessageKey, type TranslateFn } from "../i18n";
-import { optionalView, usePendingCancel } from "./optionalView";
+import { optionalView, PendingCancel } from "./optionalView";
 import "./SideChat.css";
 
 // A Bot's conversation can have several side chats at once. Every place that shows them (the header
@@ -47,19 +47,14 @@ export function useSideChats(parentThreadId: string) {
 }
 
 /**
- * Tracks whether a lazily loaded popover dialog actually exists in the DOM, and lets Escape or an
- * outside click cancel while its chunk is still in flight so a late popover never steals focus.
+ * Tracks whether a lazily loaded popover dialog has mounted in the DOM so `aria-expanded` and
+ * `aria-controls` are only advertised once the popover exists.
  */
-function useLazyPopover(open: boolean, setOpen: (value: boolean) => void, anchor: RefObject<HTMLElement | null>) {
+function useLazyPopover(open: boolean, setOpen: (value: boolean) => void) {
   const [ready, setReady] = useState(false);
   const dialog = useApp((s) => s.dialog);
   useEffect(() => { if (!open) setReady(false); }, [open]);
   useEffect(() => { if (dialog) setOpen(false); }, [dialog, setOpen]);
-  usePendingCancel(open && !ready, {
-    outside: true,
-    ignore: anchor,
-    onCancel: () => setOpen(false),
-  });
   const onReady = useCallback(() => setReady(true), []);
   return { expanded: open && ready, loading: open && !ready, onReady };
 }
@@ -72,7 +67,7 @@ export function SideChatsButton({ bot, threadId, compact = false }: { bot: Bot; 
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
-  const popover = useLazyPopover(open, setOpen, trigger);
+  const popover = useLazyPopover(open, setOpen);
   useEffect(() => { setOpen(false); }, [threadId]);
   useEffect(() => { if (!on) setOpen(false); }, [on]);
   if (!on) return null;
@@ -96,7 +91,18 @@ export function SideChatsButton({ bot, threadId, compact = false }: { bot: Bot; 
       {chats.length > 0 && <span className="side-chats-count" aria-hidden="true">{chats.length}</span>}
       {news > 0 && <span className="side-chats-news" aria-hidden="true" />}
     </button>
-    {open && <SideChatsPopover bot={bot} parentThreadId={threadId} anchor={trigger.current} id={popoverId} onReady={popover.onReady} onClose={() => setOpen(false)} onFail={() => { toast(t("chat.needsConnection")); setOpen(false); }} />}
+    {open && (
+      <SideChatsPopover
+        bot={bot}
+        parentThreadId={threadId}
+        anchor={trigger.current}
+        id={popoverId}
+        onReady={popover.onReady}
+        onClose={() => setOpen(false)}
+        loading={<PendingCancel outside ignore={trigger} onCancel={() => setOpen(false)} />}
+        onFail={() => { toast(t("chat.needsConnection")); setOpen(false); }}
+      />
+    )}
   </>;
 }
 
@@ -111,7 +117,7 @@ export function SideChatPill({ bot, parentThreadId }: { bot: Bot; parentThreadId
   const [listOpen, setListOpen] = useState(false);
   const pill = useRef<HTMLButtonElement>(null);
   const popoverId = useId();
-  const popover = useLazyPopover(listOpen, setListOpen, pill);
+  const popover = useLazyPopover(listOpen, setListOpen);
   const hidden = open?.parentThreadId === parentThreadId;
   const signals = hidden ? [] : sideChatSignals(chats);
   const multi = signals.length > 1;
@@ -143,6 +149,17 @@ export function SideChatPill({ bot, parentThreadId }: { bot: Bot; parentThreadId
       <MessageCircle size={13} aria-hidden="true" /><span className="truncate">{many}</span><span className="side-chat-pill-state">{firstState}</span>
       <span className="side-chats-count" aria-hidden="true">{signals.length}</span>
     </button>
-    {listOpen && <SideChatsPopover bot={bot} parentThreadId={parentThreadId} anchor={pill.current} id={popoverId} onReady={popover.onReady} onClose={() => setListOpen(false)} onFail={() => { toast(t("chat.needsConnection")); setListOpen(false); }} />}
+    {listOpen && (
+      <SideChatsPopover
+        bot={bot}
+        parentThreadId={parentThreadId}
+        anchor={pill.current}
+        id={popoverId}
+        onReady={popover.onReady}
+        onClose={() => setListOpen(false)}
+        loading={<PendingCancel outside ignore={pill} onCancel={() => setListOpen(false)} />}
+        onFail={() => { toast(t("chat.needsConnection")); setListOpen(false); }}
+      />
+    )}
   </div>;
 }

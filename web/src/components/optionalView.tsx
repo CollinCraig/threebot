@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useRef, type ComponentType, type ReactNode, type RefObject } from "react";
+import { Component, lazy, Suspense, useLayoutEffect, useRef, type ComponentType, type ReactNode, type RefObject } from "react";
 import { installChunkRetry } from "../lib/chunkRetry";
 import { disarmDoubleEsc } from "../lib/doubleEsc";
 
@@ -70,18 +70,16 @@ function onPendingEscape(event: KeyboardEvent) {
 }
 
 /**
- * Registers an in-flight lazy view on the shared LIFO Escape-cancel stack (and optional outside
- * pointer dismissal) so Escape always cancels the most recently opened pending view first,
- * yields to focused element handlers and active overlays, and disarms double-Escape Stop.
+ * Used as an `optionalView` `loading` fallback so Escape (LIFO across pending views), outside
+ * pointer presses, and moving focus away (`focusin`) cancel an in-flight lazy chunk before its
+ * dialog, popover, or sheet can mount and steal focus. Because Suspense unmounts this fallback
+ * synchronously during the same commit that mounts the loaded view, its `useLayoutEffect` cleanup
+ * detaches before the loaded view's `useEffect` autofocus runs.
  */
-export function usePendingCancel(
-  active: boolean,
-  { onCancel, outside = false, ignore }: { onCancel: () => void; outside?: boolean; ignore?: RefObject<HTMLElement | null> },
-) {
+export function PendingCancel({ onCancel, outside = false, ignore }: { onCancel: () => void; outside?: boolean; ignore?: RefObject<HTMLElement | null> }) {
   const cancel = useRef(onCancel);
   cancel.current = onCancel;
-  useEffect(() => {
-    if (!active) return;
+  useLayoutEffect(() => {
     const entry: PendingEntry = {
       cancel: () => cancel.current(),
       focusBack: () => ignore?.current?.focus({ preventScroll: true }),
@@ -114,14 +112,6 @@ export function usePendingCancel(
         document.removeEventListener("focusin", onFocusIn);
       }
     };
-  }, [active, outside, ignore]);
-}
-
-/**
- * Used as an `optionalView` `loading` fallback so Escape (and optionally an outside click) cancels
- * an in-flight lazy chunk before its dialog or sheet can mount and steal focus.
- */
-export function PendingCancel(props: { onCancel: () => void; outside?: boolean; ignore?: RefObject<HTMLElement | null> }) {
-  usePendingCancel(true, props);
+  }, [outside, ignore]);
   return null;
 }
