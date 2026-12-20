@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -1115,7 +1115,8 @@ await withProfilesLock(home, async () => {
   assert.equal(await readFile(marker, "utf8"), liveBody, "live external legacy lock marker was preserved untouched");
   await rm(marker, { force: true });
 
-  // 5) Atomic marker publication via tmp + link leaves zero leftover temp files on normal or failed release.
+  // 5) Atomic marker publication via tmp + link leaves zero leftover temp files on normal or failed release,
+  // and an interruption mid-write before link() never exposes a 0-byte/truncated profiles.json.lock.
   await withProfilesLock(root, async () => {
     const body = JSON.parse(await readFile(marker, "utf8")) as { kernel?: unknown; token?: unknown };
     assert.equal(body.kernel, true);
@@ -1125,4 +1126,130 @@ await withProfilesLock(home, async () => {
   }, { waitMs: 1_000 });
   const afterFiles = (await readdir(root)).filter((name) => name.startsWith("profiles.json.lock"));
   assert.deepEqual(afterFiles, [], "no lock marker or temp files remain after lock release");
+
+  // Deterministic mid-write interruption: simulate process abort after creating an empty/truncated temp file
+  // before link() publishes profiles.json.lock. The real lock file must not exist and the next caller must
+  // acquire immediately with waitMs: 0 (a direct writeFile(wx) would have left a 0-byte lock for 30s).
+  let seenTmpPath = "";
+  await assert.rejects(
+    withProfilesLock(root, async () => { throw new Error("work should not run"); }, {
+      waitMs: 0,
+      publishMarkerTmp: async (tmpPath) => {
+        seenTmpPath = tmpPath;
+        await writeFile(tmpPath, "", { mode: 0o600 });
+        throw new Error("simulated crash mid-write");
+      },
+    }),
+    /simulated crash mid-write/,
+  );
+  assert.notEqual(seenTmpPath, marker, "marker content is staged in a separate temp path before link()");
+  const afterInterrupt = (await readdir(root)).filter((name) => name.startsWith("profiles.json.lock"));
+  assert.deepEqual(afterInterrupt, [], "interrupted write leaves neither profiles.json.lock nor temp files");
+  // Even if SIGKILL left a stray 0-byte temp file behind, it must not block acquisition.
+  await writeFile(path.join(root, "profiles.json.lock.abandoned.tmp"), "", { mode: 0o600 });
+  let acquiredAfterInterrupt = false;
+  await withProfilesLock(root, async () => { acquiredAfterInterrupt = true; }, { waitMs: 0 });
+  assert.equal(acquiredAfterInterrupt, true, "caller acquires immediately after interrupted publication");
+});
+
+test("standalone cli.mjs without node_modules runs profile status --json with full same-socket verification", async (t) => {
+  const root = await fixtureRoot(t);
+  const standalone = path.join(root, "standalone");
+  const serverDir = path.join(standalone, "server");
+  await mkdir(serverDir, { recursive: true });
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  for (const name of await readdir(here)) {
+    if (/\.mjs$|\.mts$/u.test(name) && !name.endsWith(".test.mts")) {
+      await copyFile(path.join(here, name), path.join(serverDir, name));
+    }
+  }
+  await writeFile(path.join(standalone, "package.json"), JSON.stringify({ version: "0.0.0-test" }) + "\n");
+
+  const home = path.join(root, "home");
+  await mkdir(home, { recursive: true });
+  const t3Personal = await startFakeT3(root, 0, { environmentId: "standalone-personal", tokens: ["tok-p"] });
+  t.after(() => t3Personal.close());
+  const t3Work = await startFakeT3(root, 0, { environmentId: "standalone-work", tokens: ["tok-w"] });
+  t.after(() => t3Work.close());
+  const freePort = async () => {
+    const s = createNetServer().listen(0, "127.0.0.1");
+    await once(s, "listening");
+    const port = (s.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => s.close(() => resolve()));
+    return port;
+  };
+  const ports = await Promise.all([freePort(), freePort(), freePort()]);
+  const [primaryPort, , workPort] = ports.sort((a, b) => a - b) as [number, number, number];
+  await addProfile({
+    home,
+    primaryPort,
+    primaryT3Url: `http://127.0.0.1:${t3Personal.port}`,
+    primaryToken: "tok-p",
+    id: "work",
+    name: "Work",
+    port: workPort,
+    t3Url: `http://127.0.0.1:${t3Work.port}`,
+    token: "tok-w",
+  });
+
+  const runCli = (...args: string[]) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn(process.execPath, [path.join(serverDir, "cli.mjs"), ...args], {
+      cwd: standalone,
+      env: {
+        PATH: process.env.PATH,
+        SYSTEMROOT: process.env.SYSTEMROOT,
+        HOME: home,
+        USERPROFILE: home,
+        THREEBOT_HOME: home,
+        PORT: String(primaryPort),
+        T3_URL: `http://127.0.0.1:${t3Personal.port}`,
+        T3_TOKEN: "tok-p",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+    child.once("close", (code) => resolve({ code, stdout, stderr }));
+  });
+
+  // 1) Reachable profile succeeds without server/node_modules (no `undici` package present).
+  const okRun = await runCli("profile", "status", "--json");
+  assert.equal(okRun.code, 0, `standalone profile status failed: ${okRun.stderr || okRun.stdout}`);
+  const okBody = JSON.parse(okRun.stdout);
+  assert.equal(okBody.personal.status, "connected");
+  assert.equal(okBody.work.status, "connected");
+
+  // 2) Address swap after the unauthenticated descriptor check must still be caught on the same socket
+  // without sending `tok-w` to the replacement environment.
+  let probeCount = 0;
+  const swapSeen: Seen[] = [];
+  const swapServer = createServer((req, res) => {
+    const urlPath = (req.url ?? "/").split("?")[0]!;
+    swapSeen.push({ path: urlPath, credentialed: Boolean(req.headers.authorization) });
+    if (urlPath === "/.well-known/t3/environment") {
+      probeCount++;
+      const envId = probeCount === 1 ? "standalone-work" : "standalone-impostor";
+      res.writeHead(200, { "content-type": "application/json", connection: "keep-alive" });
+      res.end(JSON.stringify({ environmentId: envId, label: "Swap", version: "1.0.0" }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ authenticated: true }));
+  });
+  await new Promise<void>((resolve) => swapServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => swapServer.close(() => resolve())));
+  const swapPort = (swapServer.address() as AddressInfo).port;
+  const profilesFile = path.join(home, "profiles.json");
+  const manifest = JSON.parse(await readFile(profilesFile, "utf8")) as Array<{ id: string; t3Url: string }>;
+  manifest[0]!.t3Url = `http://127.0.0.1:${swapPort}`;
+  await writeFile(profilesFile, JSON.stringify(manifest, null, 2) + "\n");
+
+  const swapRun = await runCli("profile", "status", "--json");
+  assert.equal(swapRun.code, 0, `standalone swap check failed: ${swapRun.stderr || swapRun.stdout}`);
+  const swapBody = JSON.parse(swapRun.stdout);
+  assert.equal(swapBody.work.status, "different-environment");
+  assert.deepEqual(swapSeen.filter((e) => e.credentialed), [], "standalone CLI must never send credentials to a swapped environment");
+  assert.deepEqual([...new Set(swapSeen.map((e) => e.path))], ["/.well-known/t3/environment"]);
 });

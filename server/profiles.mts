@@ -18,6 +18,7 @@ import {
   type ManagedT3Status,
 } from "./profile-t3-manager.mts";
 import { T3Client, differentEnvironmentError, environmentCheckFailure, unavailableError, type T3Dispatcher } from "./t3rpc.mts";
+import { createPlainT3Dispatcher, createVerifiedT3Dispatcher } from "./verified-t3-connection.mts";
 
 /**
  * Another user profile: its own gateway process, data folder and T3 Code environment. It never gets
@@ -143,21 +144,15 @@ export function readProfiles(home: string, primaryPort: number): Profile[] {
 
 // The environment check carries no credential, so it never needs a verified connection: a profile gateway
 // verifies its own connections process-wide (gateway.mts), and the check must still tell a 409 from a 503.
-// Lazy-loaded so `cli.mjs` (e.g. `threebot update`) keeps zero external runtime dependencies when run standalone.
-let checkDispatcherPromise: Promise<T3Dispatcher | undefined> | undefined;
-const loadCheckDispatcher = () => (checkDispatcherPromise ??= import("undici")
-  .then(({ Agent }) => new Agent({ pipelining: 0 }))
-  .catch(() => undefined));
-
-let verifiedT3Promise: Promise<typeof import("./verified-t3-connection.mts")> | undefined;
-const loadVerifiedT3 = () => (verifiedT3Promise ??= import("./verified-t3-connection.mts"));
+// Constructed lazily via `createPlainT3Dispatcher()` so standalone CLI runs without node_modules work too.
+let checkDispatcher: T3Dispatcher | undefined;
+const getCheckDispatcher = () => (checkDispatcher ??= createPlainT3Dispatcher());
 
 async function readEnvironment(url: string, signal = AbortSignal.timeout(3000)) {
-  const dispatcher = await loadCheckDispatcher();
   const response = await fetch(`${url}/.well-known/t3/environment`, {
     signal,
     redirect: "error",
-    ...(dispatcher ? { dispatcher } : {}),
+    dispatcher: getCheckDispatcher(),
   } as RequestInit);
   if (!response.ok) throw new Error(`T3 Code at ${url} returned HTTP ${response.status}`);
   const descriptor = await response.json();
@@ -196,7 +191,6 @@ export function createProfileT3Guard(url: string, expected: string) {
  * after the environment was read.
  */
 async function checkSignIn(t3Url: string, token: string, environment: string, clientLabel: string) {
-  const { createVerifiedT3Dispatcher } = await loadVerifiedT3();
   const dispatcher = createVerifiedT3Dispatcher(t3Url, environment);
   const client = new T3Client({ baseUrl: t3Url, token, clientLabel, beforeRequest: createProfileT3Guard(t3Url, environment), dispatcher });
   try { await client.connect(); }
@@ -263,7 +257,7 @@ async function inspectProfileConnection(url: string, token: string, expected?: s
   if (expected && descriptor.id !== expected) return { ...info, status: "different-environment" };
   if (!token) return { ...info, status: "token-required" };
   // The descriptor was read on another connection: each one carrying the token proves the environment first.
-  const dispatcher = expected ? (await loadVerifiedT3()).createVerifiedT3Dispatcher(url, expected) : undefined;
+  const dispatcher = expected ? createVerifiedT3Dispatcher(url, expected) : undefined;
   try {
     try {
       const response = await fetch(`${url}/api/auth/session`, {
@@ -410,7 +404,19 @@ const isSqliteBusy = (error: unknown) => {
  * `profiles.json.lock` marker (tagged `kernel: true`) so crashed kernel-backed holders recover cleanly
  * even if their PID was recycled, while live external legacy markers are still respected.
  */
-export async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitMs = 0, createHome = true }: { waitMs?: number; createHome?: boolean } = {}): Promise<T> {
+export async function withProfilesLock<T>(
+  home: string,
+  work: () => Promise<T>,
+  {
+    waitMs = 0,
+    createHome = true,
+    publishMarkerTmp = (tmpPath, body) => writeFile(tmpPath, body, { mode: 0o600 }),
+  }: {
+    waitMs?: number;
+    createHome?: boolean;
+    publishMarkerTmp?: (tmpPath: string, body: string) => Promise<void>;
+  } = {},
+): Promise<T> {
   return withFileLock(profileFile(home), async () => {
     if (!createHome && !existsSync(home)) return work();
     if (createHome) await mkdir(home, { recursive: true, mode: 0o700 });
@@ -429,8 +435,8 @@ export async function withProfilesLock<T>(home: string, work: () => Promise<T>, 
     // leave a 0-byte or half-written `profiles.json.lock` that looks like a live legacy lock.
     const placeMarker = async () => {
       if (!wroteTmp) {
-        await writeFile(tmpLock, lockBody, { mode: 0o600 });
         wroteTmp = true;
+        await publishMarkerTmp(tmpLock, lockBody);
       }
       try {
         await link(tmpLock, lock);

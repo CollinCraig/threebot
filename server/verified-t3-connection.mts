@@ -7,13 +7,95 @@
 // move to another process, so every request it then carries goes to the environment it proved.
 import http from "node:http";
 import https from "node:https";
+import { createRequire } from "node:module";
 import net from "node:net";
 import type { Duplex } from "node:stream";
 import tls from "node:tls";
-import { Agent, buildConnector } from "undici";
+import type { Agent as UndiciAgent, buildConnector as UndiciBuildConnector } from "undici";
 import { SCOPED_VERIFIED_DISPATCHER, differentEnvironmentError, environmentCheckFailure, unavailableError, type EnvironmentCheckError, type ScopedVerifiedDispatcherFactory } from "./t3rpc.mts";
 
 export { differentEnvironmentError, unavailableError };
+
+type ConnectOptions = UndiciBuildConnector.Options;
+type ConnectCallback = UndiciBuildConnector.Callback;
+type ConnectFn = (options: ConnectOptions, callback: ConnectCallback) => void;
+type AgentConstructor = new (options?: Record<string, unknown>) => UndiciAgent;
+
+// Load optional `undici` package when server/node_modules is present, and otherwise reuse Node's
+// built-in undici Agent (available in Node >= 22) with a pure node:net/node:tls connector so
+// standalone CLI invocations without node_modules keep identical same-socket verification.
+const builtinGlobalDispatcher = (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalDispatcher.2")]
+  ?? (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalDispatcher.1")];
+
+let undiciRuntime: { Agent: AgentConstructor; buildConnector?: typeof UndiciBuildConnector } | null | undefined;
+
+function loadUndiciRuntime(): { Agent: AgentConstructor; buildConnector?: typeof UndiciBuildConnector } {
+  if (undiciRuntime !== undefined) {
+    if (!undiciRuntime) throw new Error("Verified T3 connection dispatcher is unavailable in this Node runtime");
+    return undiciRuntime;
+  }
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req("undici") as { Agent?: AgentConstructor; buildConnector?: typeof UndiciBuildConnector };
+    if (typeof mod?.Agent === "function") {
+      undiciRuntime = { Agent: mod.Agent, buildConnector: typeof mod.buildConnector === "function" ? mod.buildConnector : undefined };
+      return undiciRuntime;
+    }
+  } catch { /* Standalone checkout without node_modules: fall back to Node's built-in undici Agent. */ }
+  // Touch globalThis.fetch so lazy undici initialization (Node 22) populates the global dispatcher symbol.
+  if (!builtinGlobalDispatcher) void globalThis.fetch;
+  const fallback = (builtinGlobalDispatcher
+    ?? (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalDispatcher.2")]
+    ?? (globalThis as Record<symbol, unknown>)[Symbol.for("undici.globalDispatcher.1")]) as { constructor?: unknown; dispatch?: unknown } | undefined;
+  if (fallback && typeof fallback.dispatch === "function" && typeof fallback.constructor === "function") {
+    undiciRuntime = { Agent: fallback.constructor as AgentConstructor };
+    return undiciRuntime;
+  }
+  undiciRuntime = null;
+  throw new Error("Verified T3 connection dispatcher is unavailable in this Node runtime");
+}
+
+function createRawConnector(timeoutMs: number): ConnectFn {
+  return (options, callback) => {
+    const secure = options.protocol === "https:";
+    const host = String(options.hostname ?? "").replace(/^\[|\]$/gu, "");
+    const port = Number(options.port || defaultPort(options.protocol ?? "http:"));
+    const socket = secure
+      ? tls.connect({
+        host,
+        port,
+        servername: options.servername || (net.isIP(host) ? undefined : host),
+        ALPNProtocols: ["http/1.1"],
+      })
+      : net.connect({ host, port });
+    let done = false;
+    const finish = (error: Error | null, result: net.Socket | tls.TLSSocket | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      socket.off("error", onError);
+      socket.off(secure ? "secureConnect" : "connect", onConnect);
+      if (error || !result) {
+        socket.destroy();
+        callback(error ?? new Error("Connection failed"), null);
+      } else {
+        callback(null, result);
+      }
+    };
+    const onError = (error: Error) => finish(error, null);
+    const onConnect = () => finish(null, socket);
+    const timer = setTimeout(() => finish(new Error("Timed out connecting"), null), timeoutMs);
+    timer.unref?.();
+    socket.once("error", onError);
+    socket.once(secure ? "secureConnect" : "connect", onConnect);
+  };
+}
+
+/** Unverified `pipelining: 0` dispatcher for credential-free environment probes, usable with or without node_modules. */
+export function createPlainT3Dispatcher(): UndiciAgent {
+  const { Agent } = loadUndiciRuntime();
+  return new Agent({ pipelining: 0 });
+}
 
 const MAX_HEAD_BYTES = 16 * 1024;
 const MAX_BODY_BYTES = 64 * 1024;
@@ -157,9 +239,6 @@ function sameOrigin(url: URL, protocol: string | undefined, hostname: string | u
   return (protocol === undefined || protocol === url.protocol) && host === wantedHost && actualPort === wantedPort;
 }
 
-type ConnectOptions = buildConnector.Options;
-type ConnectCallback = buildConnector.Callback;
-
 /**
  * An undici connector that verifies every new connection to `baseUrl`'s origin before handing it to
  * undici; connections elsewhere pass straight through. For `fetch` (`dispatcher`), Node's `WebSocket`
@@ -169,14 +248,15 @@ export function createVerifiedT3Dispatcher(
   baseUrl: string,
   expected: string,
   { timeoutMs = VERIFY_TIMEOUT_MS, onFailure }: { timeoutMs?: number; onFailure?: (error: EnvironmentCheckError) => void } = {},
-) {
+): UndiciAgent {
   const target = targetOf(baseUrl, expected);
-  const base = buildConnector({ timeout: timeoutMs });
+  const { Agent, buildConnector } = loadUndiciRuntime();
+  const base: ConnectFn = buildConnector ? buildConnector({ timeout: timeoutMs }) : createRawConnector(timeoutMs);
   const report = (failure: Error) => {
     const tagged = environmentCheckFailure(failure);
     if (tagged) onFailure?.(tagged);
   };
-  const connect = (options: ConnectOptions, callback: ConnectCallback) => {
+  const connect: ConnectFn = (options, callback) => {
     if (!sameOrigin(target.url, options.protocol, options.hostname, options.port)) return base(options, callback);
     base(options, (error, socket) => {
       if (error || !socket) {
