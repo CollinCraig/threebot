@@ -380,9 +380,13 @@ function isCustomNonThreebotEntry(entry: unknown): boolean {
   if (isThreebotBridgeEntry(entry)) return false;
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
   const record = entry as Record<string, unknown>;
-  // Legacy incomplete `{ command }` test/upgrade stubs with no `args` and no extra keys are safe to heal.
+  // Legacy incomplete `{ command: ".../node" }` stubs with no `args` and no extra keys are safe to heal,
+  // whereas any custom zero-arg non-Node server binary must be preserved untouched.
   const keys = Object.keys(record);
-  if (keys.length === 1 && keys[0] === "command" && typeof record.command === "string") return false;
+  if (keys.length === 1 && keys[0] === "command" && typeof record.command === "string") {
+    const base = path.basename(record.command.replace(/\\/gu, "/"));
+    if (/^node(?:\.exe)?$/iu.test(base)) return false;
+  }
   return true;
 }
 

@@ -366,13 +366,17 @@ test("pruneT3AntigravityBridge refreshes ~/.gemini even with no T3 instances yet
   assert.equal(refreshed.refreshed.length, 1);
   assert.deepEqual((await read(userConfig)).mcpServers.threebot, { command: "/usr/bin/node", args: [nextBridge] });
 
-  // Custom non-Threebot `threebot` entry must NOT be clobbered by syncT3AntigravityBridge.
+  // Custom non-Threebot `threebot` entries (both multi-arg and zero-arg non-Node binaries) must NOT be clobbered.
   const customEntry = { command: "python3", args: ["/custom/server.py"] };
+  const customZeroArg = { command: "/usr/local/bin/my-threebot-mcp" };
   await mkdir(path.dirname(profile("custom")), { recursive: true });
   await writeFile(profile("custom"), JSON.stringify({ mcpServers: { threebot: customEntry } }));
+  await mkdir(path.dirname(profile("custom-zero-arg")), { recursive: true });
+  await writeFile(profile("custom-zero-arg"), JSON.stringify({ mcpServers: { threebot: customZeroArg } }));
   const synced = await syncT3AntigravityBridge({ t3StateDir, userHome, bridgePath: nextBridge, command: "/usr/bin/node" });
   assert.deepEqual(synced, { changed: [], failed: [] });
   assert.deepEqual((await read(profile("custom"))).mcpServers.threebot, customEntry);
+  assert.deepEqual((await read(profile("custom-zero-arg"))).mcpServers.threebot, customZeroArg);
 });
 
 function fakeMcpPool(initialSettings: Record<string, any> | "throw", { failUpdate = false } = {}) {

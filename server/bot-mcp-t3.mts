@@ -146,10 +146,12 @@ export async function syncBotMcpViaT3({
  * Takes the Bot's own servers out of its T3 project's settings (when the Bot is deleted or turned back into a
  * plain project). Returns false when that T3 Code has no MCP settings, so there was nothing to remove there.
  */
-export async function clearBotMcpViaT3({ pool, environmentId, projectId, timeoutMs = 15_000 }: {
-  pool: SettingsPool; environmentId: string | null | undefined; projectId: string; timeoutMs?: number;
+export async function clearBotMcpViaT3({ pool, environmentId, projectId, servers: targetServers, timeoutMs = 15_000 }: {
+  pool: SettingsPool; environmentId: string | null | undefined; projectId: string; servers?: readonly string[]; timeoutMs?: number;
 }): Promise<boolean> {
   if (!PROJECT_ID.test(projectId)) throw failure("Invalid project.");
+  const toRemove = (targetServers ?? [BOT_SERVER, EXECUTOR_SERVER]).filter((name) => name === BOT_SERVER || name === EXECUTOR_SERVER);
+  if (toRemove.length === 0) return true;
   const result = await updateProjectSettingsEntry<boolean>({
     call: (environment, tag, payload) => pool.call(environment, tag, payload, timeoutMs),
     environmentId,
@@ -158,10 +160,9 @@ export async function clearBotMcpViaT3({ pool, environmentId, projectId, timeout
     change: (settings, current) => {
       if (!supportsMcpSettings(settings)) return { write: false, value: false };
       if (!isRecord(current.mcpServers)) return { write: false, value: true };
-      if (!(BOT_SERVER in current.mcpServers) && !(EXECUTOR_SERVER in current.mcpServers)) return { write: false, value: true };
+      if (!toRemove.some((name) => name in current.mcpServers)) return { write: false, value: true };
       const servers = { ...current.mcpServers };
-      delete servers[BOT_SERVER];
-      delete servers[EXECUTOR_SERVER];
+      for (const name of toRemove) delete servers[name];
       return { write: true, entry: { ...current, mcpServers: servers }, value: true };
     },
   });

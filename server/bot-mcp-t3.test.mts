@@ -111,13 +111,15 @@ test("rejects invalid input before calling T3", async () => {
   assert.equal(t3.calls.length, 0);
 });
 
-test("clearBotMcpViaT3 removes only the Bot's servers", async () => {
+test("clearBotMcpViaT3 removes only the Bot's servers (and respects an explicit server subset)", async () => {
   const t3 = fakeT3({ mcpServers: {}, projectSettingsOverrides: { p1: { mcpServers: { bot: t3HttpEntry({ url: "http://x", headers: { Authorization: "Bearer t" } }), executor: { enabled: true }, mine: { enabled: true } } } } });
+  assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1", servers: ["bot"] }), true);
+  assert.deepEqual(Object.keys(t3.settings().projectSettingsOverrides.p1.mcpServers).sort(), ["executor", "mine"]);
   assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1" }), true);
   assert.deepEqual(Object.keys(t3.settings().projectSettingsOverrides.p1.mcpServers), ["mine"]);
   // Nothing left to remove: no second write.
   assert.equal(await clearBotMcpViaT3({ pool: t3.pool, environmentId: "env-nas", projectId: "p1" }), true);
-  assert.equal(t3.calls.filter((c) => c.tag === "server.updateSettings").length, 1);
+  assert.equal(t3.calls.filter((c) => c.tag === "server.updateSettings").length, 2);
   assert.equal(await clearBotMcpViaT3({ pool: fakeT3({}).pool, environmentId: null, projectId: "p1" }), false);
 });
 
