@@ -113,7 +113,12 @@ function bareAddress(text: string, at: number): [number, string] | null {
   let end = at;
   while (end < text.length && end - at <= MAX_URL && !URL_STOP.test(text[end])) end++;
   // Cut off by the length limit: the whole address is too long, so no shorter part of it is a link.
-  if (end - at > MAX_URL) return [end, text.slice(at, end)];
+  // The scan resumes after the whole run, so no address nested in its tail links either.
+  if (end - at > MAX_URL) {
+    let runEnd = end;
+    while (runEnd < text.length && !URL_STOP.test(text[runEnd])) runEnd++;
+    return [runEnd, text.slice(at, end)];
+  }
   const url = trimAddress(text.slice(at, end));
   return [at + url.length, url];
 }

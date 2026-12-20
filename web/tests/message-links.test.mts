@@ -169,6 +169,8 @@ test("a message crafted to be slow to read is read in bounded time, and its bare
   assert.deepEqual(labelsOf("https://x.example/".repeat(10_000)), [], "an address longer than 4096 characters stays text");
   assert.deepEqual(labelsOf("https://a.com/" + "a".repeat(4082) + ".bbbb"), [], "no cut-off part of a too-long address links");
   assert.deepEqual(labelsOf("(https://example.com/" + ")".repeat(50_000)), [], "nor one cut off inside its closing brackets");
+  assert.deepEqual(labelsOf("https://a.com/" + "a".repeat(5000) + "?u=https://b.example/x"), [], "nor an address nested in its tail");
+  assert.deepEqual(labelsOf("https://x.example?".repeat(1000) + " https://next.example"), [["https://next.example", "https://next.example"]], "the next address after it still links");
   assert.deepEqual(labelsOf("[1, 2, 3] ".repeat(30_000) + "[ok](https://ok.example)").map(([label]) => label), ["ok"], "ordinary brackets in a long message don't use up the budget");
   assert.ok(performance.now() - started < 400);
   // Past the budget only Markdown syntax stops being read: a link early in the message still works.
