@@ -154,15 +154,15 @@ function mirroredOwnerPath(dir) {
 }
 
 /**
- * The config files of the Bot folder around `start`, later ones winning. A Bot made from a project
- * keeps its own servers in `.bot/mcp.json` too, because the repo may track `.mcp.json`, which the
- * gateway then leaves alone. When started inside a verified linked git worktree of an adopted Bot's
- * repo, follows the bidirectionally verified `.git` <-> `commondir/worktrees/<name>/gitdir` link to
- * locate the Bot's configs in the primary checkout or another registered linked worktree.
+ * The Bot folder and MCP config files around `start`, later files winning. A Bot made from a
+ * project keeps its own servers in `.bot/mcp.json` too, because the repo may track `.mcp.json`,
+ * which the gateway then leaves alone. When started inside a verified linked git worktree of an
+ * adopted Bot's repo, follows the bidirectionally verified `.git` <-> `commondir/worktrees/<name>/gitdir`
+ * link to locate the Bot's workspace in the primary checkout or another registered linked worktree.
  * @param {string} start
- * @returns {string[]}
+ * @returns {{ dir: string; files: string[] } | null}
  */
-function findConfigs(start) {
+function findBotWorkspace(start) {
   const resolvedStart = path.resolve(start);
   let current = resolvedStart;
   /** @type {string | null} */
@@ -170,7 +170,7 @@ function findConfigs(start) {
   for (let depth = 0; depth < 32; depth += 1) {
     // Only a Bot workspace gets the bridge. A normal T3 project with a .mcp.json is not ours.
     const files = configsAt(current);
-    if (files.length) return files;
+    if (files.length) return { dir: current, files };
     if (!linkedWorktreeRoot && existsSync(path.join(current, ".git"))) {
       try {
         if (lstatSync(path.join(current, ".git")).isFile()) linkedWorktreeRoot = current;
@@ -199,7 +199,7 @@ function findConfigs(start) {
         candidate = parent;
       }
     }
-    if (matched.length === 1) return matched[0].files;
+    if (matched.length === 1) return matched[0];
     if (matched.length > 1) {
       const owner = mirroredOwnerPath(resolvedStart) ?? mirroredOwnerPath(linkedWorktreeRoot);
       if (owner) {
@@ -210,14 +210,59 @@ function findConfigs(start) {
           try { dirKey = canonicalKey(entry.dir); } catch { /* use resolved */ }
           return dirKey === ownerKey;
         });
-        if (preferred) return preferred.files;
+        if (preferred) return preferred;
       }
       // Fail closed when multiple adopted Bots share this repo and no owner hint disambiguates them:
       // never guess and hand a thread another Bot's MCP bearer.
-      return [];
+      return null;
     }
   }
-  return [];
+  return null;
+}
+
+/**
+ * Whether this bridge was launched inside a T3 Code Antigravity / ACP session (as opposed to
+ * standalone Antigravity CLI, Pi, or a shell spawned from a T3 session). T3 isolates each
+ * Antigravity instance by pointing GEMINI_HOME (and Antigravity's derived ANTIGRAVITY_APP_DATA_DIR)
+ * under `<t3StateDir>/providers/antigravity/<instance>`, and T3 ACP sessions expose T3_ACP_MCP_*.
+ * Deliberately ignores generic T3CODE_THREAD_ID / T3CODE_CLI_PATH so Pi and standalone CLIs stay unaffected.
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {boolean}
+ */
+function isT3ManagedSession(env) {
+  if (env.THREEBOT_BRIDGE_INCLUDE_T3_MANAGED === "1") return false;
+  for (const key of ["GEMINI_HOME", "ANTIGRAVITY_APP_DATA_DIR"]) {
+    const value = env[key];
+    if (typeof value === "string" && value.trim()) {
+      if (/(?:^|[/\\])providers[/\\]antigravity(?:[/\\]|$)/i.test(value)) return true;
+      // An explicit non-T3 GEMINI_HOME (e.g. ~/.gemini) identifies standalone Antigravity even if
+      // the shell inherited T3_ACP_MCP_* from a parent T3 session.
+      if (key === "GEMINI_HOME") return false;
+    }
+  }
+  return Boolean(env.T3_ACP_MCP_ENDPOINT || env.T3_ACP_MCP_NODE);
+}
+
+/**
+ * Server names T3 Code already injects directly into this Bot's sessions (recorded in
+ * `.bot/mcp-t3.json` by the gateway). Only skipped inside T3 sessions so standalone Antigravity
+ * CLI keeps exposing them.
+ * @param {string} botDir
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {Set<string>}
+ */
+function t3ManagedServers(botDir, env) {
+  if (!isT3ManagedSession(env)) return new Set();
+  const file = path.join(botDir, ".bot", "mcp-t3.json");
+  if (!existsSync(file)) return new Set();
+  try {
+    /** @type {{ managedServers?: unknown }} */
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    if (!Array.isArray(raw?.managedServers)) return new Set();
+    return new Set(raw.managedServers.filter((name) => typeof name === "string" && name.length > 0));
+  } catch {
+    return new Set();
+  }
 }
 
 /**
@@ -367,8 +412,14 @@ function write(message) {
 }
 
 function main() {
-  const configs = findConfigs(process.env.THREEBOT_BOT_DIR ?? process.cwd());
-  const clients = new Map(configs.flatMap(serversFromConfig).map((server) => [server.name, new HttpMcp(server)]));
+  const workspace = findBotWorkspace(process.env.THREEBOT_BOT_DIR ?? process.cwd());
+  const skipped = workspace ? t3ManagedServers(workspace.dir, process.env) : new Set();
+  const clients = new Map(
+    (workspace ? workspace.files : [])
+      .flatMap(serversFromConfig)
+      .filter((server) => !skipped.has(server.name))
+      .map((server) => [server.name, new HttpMcp(server)]),
+  );
   let buffer = "";
 
   /** @param {Rpc} message */

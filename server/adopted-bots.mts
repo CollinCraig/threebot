@@ -14,6 +14,7 @@ import { randomBytes } from "node:crypto";
 import { constants, existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { locateManaged, MANAGED_END, MANAGED_START } from "./bot-template.mts";
+import { assertInside } from "./fs-safe.mts";
 import { withFileLock } from "./file-lock.mts";
 import { isPathInside, writeInside } from "./fs-safe.mts";
 
@@ -424,6 +425,11 @@ export const CONFIG_FILES = { mcp: ".mcp.json", claude: ".claude/settings.local.
  * tracked, so the bridge finds them even when the repo tracks `.mcp.json` and adoption skipped it.
  */
 export const BRIDGE_CONFIG = `${ADOPTED_DATA}/mcp.json`;
+/**
+ * Server names synced into T3 Code's per-project MCP settings for this Bot (contains no secrets).
+ * The Antigravity stdio bridge reads it inside T3 sessions to skip servers T3 already injects.
+ */
+export const T3_MANAGED_MCP_FILE = `${ADOPTED_DATA}/mcp-t3.json`;
 
 /**
  * Decides, before anything is written, what adoption may do to each file. Instruction files the
@@ -565,6 +571,17 @@ async function unmergeJsonFile(file: string, keys: string[], originals: Record<s
   await fs.writeFile(file, JSON.stringify(current, null, 2) + "\n");
 }
 
+/** Removes a regular file strictly inside `root`, refusing symlinks so a linked `.bot/` can't delete external files. */
+async function removeInsideFile(root: string, relPath: string): Promise<void> {
+  try {
+    const target = await assertInside(root, relPath, { allowRoot: false, rejectSymlinks: true, mustExist: true });
+    const info = await fs.lstat(target);
+    if (info.isFile()) await fs.unlink(target);
+  } catch {
+    // Missing, directory, or symlink escape: leave alone.
+  }
+}
+
 /**
  * Removes or unmerges mirrored instruction files in one child dir or worktree.
  * Re-checks containment, directory identity, current git tracking state, and managed-block ownership
@@ -692,7 +709,9 @@ export async function undoAdoptionFiles(
     }
   }
   // It holds the Bot's bearer, which must not end up in the archive.
-  for (const file of [BRIDGE_CONFIG, `${BRIDGE_CONFIG}.tmp`]) await fs.rm(path.join(entry.path, file), { force: true });
+  for (const file of [BRIDGE_CONFIG, `${BRIDGE_CONFIG}.tmp`, T3_MANAGED_MCP_FILE, `${T3_MANAGED_MCP_FILE}.tmp`]) {
+    await removeInsideFile(entry.path, file);
+  }
   for (const folder of entry.createdDirs) await fs.rmdir(path.join(entry.path, folder)).catch(() => {});
   if (entry.git) await removeExcludeBlock(entry.git.exclude, entry.slug);
   const allMirrorExcludes = new Set<string>();

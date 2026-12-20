@@ -1369,6 +1369,7 @@ export function startProfileGateways({ home, profiles, primaryPort, primaryT3Url
       const t3 = {
         T3_URL: profile.t3Url, T3_TOKEN_FILE: path.join(dir, "t3-token"),
         THREEBOT_PROFILE_ENVIRONMENT: profile.environmentId, T3_SECRETS_DIR: effectiveSecretsDir(home, profile),
+        ...(profile.managedT3 ? { T3_STATE_DIR: path.join(dir, "t3-data", "userdata") } : {}),
       };
       entry.token = currentToken(profile.id);
       // A new profile's port is still held here: the gateway asks for the listener and takes it over.
