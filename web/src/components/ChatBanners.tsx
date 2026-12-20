@@ -24,15 +24,50 @@ export function ChatBanners({ bot, threadId, data, isChild, offline, loading = f
   const [modelChoice, setModelChoice] = useState<{ environmentId: string; label: string; chosen: ModelSelection | null; error: string | null } | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [pickerAttempt, setPickerAttempt] = useState(0);
+  const dialog = useApp((s) => s.dialog);
   const restorePickerFocus = useRef(false);
-  const handoffPickerFocus = useCallback((el: HTMLButtonElement | null) => {
-    if (!el || !restorePickerFocus.current) return;
+  const pickerFocusTarget = useRef<HTMLButtonElement | null>(null);
+  const pickerFocusCleanup = useRef<(() => void) | null>(null);
+  const clearPickerFocusWatch = useCallback(() => {
+    pickerFocusCleanup.current?.();
+    pickerFocusCleanup.current = null;
+  }, []);
+  const tryFocusPicker = useCallback(() => {
+    const el = pickerFocusTarget.current;
+    if (!restorePickerFocus.current || !el?.isConnected) return false;
+    if (useApp.getState().dialog || hasBlockingOverlay()) return false;
     restorePickerFocus.current = false;
+    clearPickerFocusWatch();
     const active = document.activeElement;
-    if ((!active || active === document.body || active === document.documentElement) && !hasBlockingOverlay()) {
+    if (!active || active === document.body || active === document.documentElement) {
       el.focus({ preventScroll: true });
     }
-  }, []);
+    return true;
+  }, [clearPickerFocusWatch]);
+  const handoffPickerFocus = useCallback((el: HTMLButtonElement | null) => {
+    pickerFocusTarget.current = el;
+    if (!el || !restorePickerFocus.current || tryFocusPicker()) return;
+    // Wait until a covering overlay (e.g. Keyboard Shortcuts) closes so focus hands off if stranded.
+    clearPickerFocusWatch();
+    let timer: number | null = null;
+    const observer = new MutationObserver(() => {
+      if (useApp.getState().dialog || hasBlockingOverlay()) return;
+      observer.disconnect();
+      timer = window.setTimeout(() => { timer = null; tryFocusPicker(); }, 0);
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["aria-modal", "data-bot-modal", "open", "data-popover", "role"],
+    });
+    pickerFocusCleanup.current = () => {
+      observer.disconnect();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [clearPickerFocusWatch, tryFocusPicker]);
+  useEffect(() => { if (!dialog) tryFocusPicker(); }, [dialog, tryFocusPicker]);
+  useEffect(() => clearPickerFocusWatch, [clearPickerFocusWatch]);
   const [peerNode, setPeerNode] = useState<KnownNode | null>(null);
   useEffect(() => {
     if (!offline) { setPeerNode(null); return; }
@@ -45,8 +80,8 @@ export function ChatBanners({ bot, threadId, data, isChild, offline, loading = f
   const failoverCandidate = !bot.adopted && activeMachine && activeMachine.status !== "online"
     ? machines?.find((m) => m.status === "online" && (m.route === "local" || m.route === "direct") && m.environmentId !== activeMachine.environmentId)
     : undefined;
-  useEffect(() => { restorePickerFocus.current = false; setModelChoice(null); setModelError(null); }, [bot.slug, activeEnvId, failoverCandidate?.environmentId]);
-  useEffect(() => { if (!modelChoice) restorePickerFocus.current = false; }, [modelChoice]);
+  useEffect(() => { restorePickerFocus.current = false; clearPickerFocusWatch(); setModelChoice(null); setModelError(null); }, [bot.slug, activeEnvId, failoverCandidate?.environmentId, clearPickerFocusWatch]);
+  useEffect(() => { if (!modelChoice) { restorePickerFocus.current = false; clearPickerFocusWatch(); } }, [modelChoice, clearPickerFocusWatch]);
   const modelErrorText = (error: FailoverModelError) => {
     const machine = error.targetLabel ?? error.targetEnvironmentId ?? "";
     if (error.code === "NO_READY_MODEL_ON_TARGET") return t("chat.failover.noReadyModel", { machine });

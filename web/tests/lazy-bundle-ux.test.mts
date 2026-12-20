@@ -3122,3 +3122,63 @@ test("retrying the failover ModelPicker restores focus to Retry on repeat failur
   assert.ok(container.querySelector(".model-trigger"));
   assert.equal(document.activeElement, outside, "retry recovery does not steal focus moved elsewhere while loading");
 });
+
+test("retrying the failover ModelPicker while Keyboard Shortcuts opens defers focus handoff until the dialog closes", async () => {
+  mock.method(api, "failoverBot", async () => {
+    throw Object.assign(new Error("Choose a model"), {
+      code: "MODEL_SELECTION_REQUIRED",
+      targetEnvironmentId: "remote-1",
+      targetLabel: "Studio",
+    });
+  });
+  let attempt = 0;
+  const secondAttempt = deferred();
+  gates.modelPicker = {
+    next: () => {
+      attempt += 1;
+      return attempt === 1 ? Promise.reject(new Error("offline chunk")) : secondAttempt.promise;
+    },
+  };
+  useApp.setState({
+    dialog: null,
+    machines: [
+      { environmentId: "local", label: "Mac", local: true, status: "offline", route: "local" },
+      { environmentId: "remote-1", label: "Studio", local: false, status: "online", route: "direct" },
+    ],
+  });
+
+  function Harness() {
+    const dialog = useApp((s) => s.dialog);
+    return h(
+      "div",
+      null,
+      h(ChatBanners, { bot, threadId: "main", data: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} }, isChild: false, offline: false }),
+      dialog === "shortcuts" ? h(Modal, { title: "Keyboard shortcuts", onClose: () => useApp.setState({ dialog: null }) }, h("button", { type: "button" }, "Shortcut")) : null,
+    );
+  }
+
+  const container = await render(h(Harness));
+  const continueBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Continue on Studio"))!;
+  await act(async () => { continueBtn.click(); });
+  await settle();
+
+  // Focus Retry and activate it, then open Keyboard Shortcuts while the picker chunk is loading.
+  const retryBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Retry")!;
+  assert.ok(retryBtn);
+  await act(async () => { retryBtn.focus(); retryBtn.click(); });
+  await settle();
+  await act(async () => { useApp.setState({ dialog: "shortcuts" }); });
+  await settle();
+  assert.ok(document.querySelector("[data-bot-modal]"), "Keyboard Shortcuts mounted");
+
+  // Resolve ModelPicker while covered by Keyboard Shortcuts, then close Keyboard Shortcuts.
+  secondAttempt.resolve();
+  await settle();
+  const trigger = container.querySelector<HTMLButtonElement>(".model-trigger")!;
+  assert.ok(trigger, "ModelPicker mounted behind dialog");
+  assert.notEqual(document.activeElement, trigger, "picker does not steal focus while dialog is open");
+
+  await act(async () => { useApp.setState({ dialog: null }); });
+  await settle();
+  assert.equal(document.activeElement, trigger, "focus hands off to ModelPicker trigger once Keyboard Shortcuts closes");
+});
