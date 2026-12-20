@@ -233,6 +233,7 @@ export function SideChatSheet({ bot, parentThreadId, threadId, children }: { bot
   // Acknowledge each opened side chat once — only after the sheet actually mounts, the tab is
   // visible, and no modal, native <dialog open>, or full-screen [data-popover] overlay covers it.
   useEffect(() => {
+    if (acknowledgedThread.current !== threadId) acknowledgedThread.current = null;
     if (!shell || acknowledgedThread.current === threadId) return;
     const isCovered = () =>
       Boolean(

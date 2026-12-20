@@ -2100,3 +2100,115 @@ test("Escape cancels the most recently opened pending lazy view first (LIFO orde
   pendingSheet.resolve();
   await settle();
 });
+
+test("replacing a pending side chat moves the new side chat to the top of the LIFO Escape stack", async () => {
+  const pendingSheet = deferred();
+  const pendingStarter = deferred();
+  gates.sideChatSheet = { next: () => pendingSheet.promise };
+  gates.starterRoutine = { next: () => pendingStarter.promise };
+  useApp.setState({
+    dialog: null,
+    tasks: [],
+    tasksLoaded: true,
+    bots: { roka: bot },
+    machines: [],
+    threads: {
+      main: shell("main"),
+      "side-a": side("side-a", { title: "Side A", latestRunCompletedAt: later }),
+      "side-b": side("side-b", { title: "Side B", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(
+    h("div", {},
+      h(Chat, { bot, threadId: "main" }),
+      h(QuickstartCard, { dismissed: false }),
+    ),
+  );
+
+  // 1) Open side chat A (pending).
+  await act(async () => { openSideChat("main", "side-a"); });
+  await settle();
+  // 2) Open Add a routine (pending, above A).
+  const addRoutineBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Add a routine"))!;
+  await act(async () => { addRoutineBtn.click(); });
+  await settle();
+  // 3) Replace pending side chat A with side chat B (now most recent, above Add a routine).
+  await act(async () => { openSideChat("main", "side-b"); });
+  await settle();
+  assert.equal(useApp.getState().sideChat?.threadId, "side-b");
+
+  // First Escape MUST cancel side chat B (not Add a routine).
+  await act(async () => {
+    document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  await settle();
+  assert.equal(useApp.getState().sideChat, null, "Escape cancelled the newly opened side chat B first");
+
+  // Resolving Add a routine confirms it was NOT cancelled by the first Escape.
+  pendingStarter.resolve();
+  await settle();
+  assert.ok(document.querySelector('[data-starter-routine]'), "StarterRoutineDialog stayed pending and mounted after B was cancelled");
+
+  pendingSheet.resolve();
+  await settle();
+});
+
+test("switching from A to B while covered and deleting B re-acknowledges A when the sheet is uncovered", async () => {
+  const visits: Array<{ type: string; threadId?: string }> = [];
+  mock.method(t3, "dispatch", async (command: { type: string; threadId?: string }) => {
+    visits.push(command);
+    return { sequence: 1 };
+  });
+  useApp.setState({
+    dialog: null,
+    threads: {
+      main: shell("main"),
+      "side-a": side("side-a", { title: "Side A", latestRunCompletedAt: later }),
+      "side-b": side("side-b", { title: "Side B", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  await render(h(Chat, { bot, threadId: "main" }));
+  // 1) Open A while visible -> acknowledges A once.
+  await act(async () => { openSideChat("main", "side-a"); });
+  await settle();
+  assert.equal(visits.filter((c) => c.type === "thread.visit" && c.threadId === "side-a").length, 1);
+
+  // 2) Cover the sheet with a modal, switch to B (sending A's departure visit), then delete B so the sheet falls back to A.
+  await act(async () => { useApp.setState({ dialog: "shortcuts" }); });
+  await act(async () => { openSideChat("main", "side-b"); });
+  await settle();
+  assert.equal(visits.filter((c) => c.type === "thread.visit" && c.threadId === "side-b").length, 0);
+  const visitsForABeforeReturn = visits.filter((c) => c.type === "thread.visit" && c.threadId === "side-a").length;
+
+  // Delete B from another client: SideChatSheet switches back to surviving tab A while still covered.
+  await act(async () => {
+    useApp.setState((s: { threads: Record<string, any> }) => {
+      const { "side-b": _removed, ...rest } = s.threads;
+      return { threads: rest };
+    });
+  });
+  await settle();
+  assert.equal(useApp.getState().sideChat?.threadId, "side-a");
+  assert.equal(
+    visits.filter((c) => c.type === "thread.visit" && c.threadId === "side-a").length,
+    visitsForABeforeReturn,
+    "still covered -> no return visit yet",
+  );
+
+  // 3) Uncover the sheet: A MUST send a fresh thread.visit now that it is visible again.
+  await act(async () => { useApp.setState({ dialog: null }); });
+  await settle();
+  assert.equal(
+    visits.filter((c) => c.type === "thread.visit" && c.threadId === "side-a").length,
+    visitsForABeforeReturn + 1,
+    "returning to A after B was deleted while covered sends thread.visit once uncovered",
+  );
+});

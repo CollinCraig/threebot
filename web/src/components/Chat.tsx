@@ -765,7 +765,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       {openFile && <FileViewer bot={bot} threadId={threadId} path={openFile.path} itemId={openFile.itemId} onOpenFile={openWorkspaceFile} onClose={() => setOpenFile(null)} onAsk={archived ? undefined : askAboutFile} />}
       </div>
       {exchangeBot && !embedded && <BotExchange bot={bot} other={exchangeBot} loading={<section className="bot-exchange absolute inset-0 z-30 bg-chat" aria-busy="true" aria-label={`Bot exchange between ${bot.name} and ${exchangeBot.name}`} />} onFail={() => { toast(t("chat.needsConnection")); openExchange(null); }} />}
-      {!embedded && threadId && sideChat?.parentThreadId === threadId && <SideChatSheet bot={bot} parentThreadId={threadId} threadId={sideChat.threadId} loading={<PendingCancel onCancel={() => cancelSideChatOpen(sideChat.threadId)} />} onFail={() => { cancelSideChatOpen(sideChat.threadId); toast(t("chat.needsConnection")); }}><Chat key={sideChat.threadId} bot={bot} threadId={sideChat.threadId} embedded /></SideChatSheet>}
+      {!embedded && threadId && sideChat?.parentThreadId === threadId && <SideChatSheet bot={bot} parentThreadId={threadId} threadId={sideChat.threadId} loading={<PendingCancel key={sideChat.threadId} onCancel={() => cancelSideChatOpen(sideChat.threadId)} />} onFail={() => { cancelSideChatOpen(sideChat.threadId); toast(t("chat.needsConnection")); }}><Chat key={sideChat.threadId} bot={bot} threadId={sideChat.threadId} embedded /></SideChatSheet>}
     </section>
   );
 }
