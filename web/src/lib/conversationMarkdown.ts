@@ -14,8 +14,8 @@ export type ConversationMarkdownInput = {
 };
 
 function headingText(value: string): string {
-  const normalized = value.replace(/[\\r\\n]+/g, " ").trim() || "Conversation";
-  return normalized.replace(/([\\\\`*_{}\\[\\]()#+.!|>])/g, "\\\\$1");
+  const normalized = value.replace(/[\r\n]+/g, " ").trim() || "Conversation";
+  return normalized.replace(/([\\`*_{}\[\]()#+.!|>])/g, "\\$1");
 }
 
 function localTimestamp(value: string): string {
