@@ -55,7 +55,7 @@
 :is(.md-link, .message-link):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; border-radius: 3px; }
 /* A finger needs more than the glyphs: inline padding grows the tap target without moving the text. */
 @media (pointer: coarse) {
-  a.message-link, a.md-link:not(.inline-flex) { padding-block: 4px; }
+  a.message-link, .md a.md-link:not(.inline-flex) { padding-block: 4px; }
 }
 .md .md-link-pending { opacity: 0.72; cursor: default; text-decoration-line: none; }
 .md .md-link-pending:hover { text-decoration-line: none; }

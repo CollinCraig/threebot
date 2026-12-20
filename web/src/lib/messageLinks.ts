@@ -4,13 +4,21 @@
 
 /** Longest address made into a link; anything longer stays text. */
 const MAX_URL = 4096;
-/** Longest `[label]` read as a link label (bounds the work a message full of `[` can cause). */
+/** Longest `[label]` read as a link label. */
 const MAX_LABEL = 300;
+/**
+ * Characters one message may spend reading `[label](url)` and `<autolink>` syntax. Text that keeps
+ * opening links it never closes (a minified paste, a crafted message in a linked thread) stops
+ * being read as Markdown links past it; bare addresses, read in one linear pass, still link.
+ */
+const SYNTAX_BUDGET = 200_000;
 
 /** `rel` for every link that leaves the app: no `window.opener`, no referrer. */
 export const EXTERNAL_LINK_REL = "noopener noreferrer";
 
-const CONTROL_OR_SPACE = /[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200f\u2028-\u202f\u205f\u2060\u3000\ufeff]/u;
+// Controls, spaces and invisible marks, including every bidirectional override and isolate: an address
+// that holds one can display as something it is not.
+const CONTROL_OR_SPACE = /[\u0000-\u0020\u007f-\u00a0\u061c\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\ufeff]/u;
 const MAIL = /^mailto:[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+$/i;
 
 /**
@@ -63,36 +71,45 @@ const TRAILING = new Set([".", ",", ":", ";", "!", "?", "*", "_", "~", "'", "\""
 const PAIRS: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
 const URL_STOP = /[\s<>"`\u0000-\u001f\u007f]/u;
 
-const count = (text: string, char: string) => {
-  let total = 0;
-  for (const c of text) if (c === char) total++;
-  return total;
-};
-
 /** The address as written, without the punctuation of the sentence around it: "(see https://x.y/a_(b))." */
 function trimAddress(candidate: string): string {
-  let url = candidate;
-  for (;;) {
-    const last = url.at(-1);
-    if (last === undefined) return url;
-    if (TRAILING.has(last)) {
-      url = url.slice(0, -1);
-      continue;
-    }
+  // Brackets are counted once and kept up to date as characters drop: one linear pass.
+  const counts = new Map<string, number>();
+  for (const c of candidate) if (c in PAIRS || c === "(" || c === "[" || c === "{") counts.set(c, (counts.get(c) ?? 0) + 1);
+  let end = candidate.length;
+  while (end > 0) {
+    const last = candidate[end - 1];
     const open = PAIRS[last];
-    if (open !== undefined && count(url, last) > count(url, open)) {
-      url = url.slice(0, -1);
+    if (TRAILING.has(last) || (open !== undefined && (counts.get(last) ?? 0) > (counts.get(open) ?? 0))) {
+      if (open !== undefined) counts.set(last, (counts.get(last) ?? 0) - 1);
+      end--;
       continue;
     }
-    return url;
+    break;
   }
+  return candidate.slice(0, end);
+}
+
+/** What is left of a message's `SYNTAX_BUDGET`. */
+type Budget = { left: number };
+
+/** The first `char` at or after `from`, within `limit` characters and the budget; -1 if none. */
+function find(text: string, char: string, from: number, limit: number, budget: Budget, stop?: string): number {
+  const end = Math.min(text.length, from + limit);
+  for (let i = from; i < end; i++) {
+    if (--budget.left < 0) return -1;
+    if (text[i] === char) return i;
+    if (stop !== undefined && stop.includes(text[i])) return -1;
+  }
+  return -1;
 }
 
 /** A bare `http(s)://` address starting at `at`: [end, address] or null. */
 function bareAddress(text: string, at: number): [number, string] | null {
   if (!/^https?:\/\//i.test(text.slice(at, at + 8))) return null;
-  // "xhttps://", "git+https://" or "a/https://" is not an address that starts here; "@Bot:https://" is.
-  if (at > 0 && /[\p{L}\p{N}_+.\-/]/u.test(text[at - 1])) return null;
+  // "xhttps://", "git+https://" or "a/https://" is not an address that starts here; "@Bot:https://"
+  // and "_https://…_" are (the underscore is part of the literal text, and trimmed from the end).
+  if (at > 0 && /[\p{L}\p{N}+.\-/]/u.test(text[at - 1])) return null;
   let end = at;
   while (end < text.length && end - at <= MAX_URL && !URL_STOP.test(text[end])) end++;
   const url = trimAddress(text.slice(at, end));
@@ -100,10 +117,11 @@ function bareAddress(text: string, at: number): [number, string] | null {
 }
 
 /** `[label](url)`, `[label](<url>)` or `[label](url "title")` starting at `at`: [end, label, url] or null. */
-function markdownLink(text: string, at: number): [number, string, string] | null {
+function markdownLink(text: string, at: number, budget: Budget): [number, string, string] | null {
   let depth = 0;
   let close = -1;
   for (let i = at; i < text.length && i - at <= MAX_LABEL; i++) {
+    if (--budget.left < 0) return null;
     const c = text[i];
     if (c === "\n" || c === "\r") return null;
     if (c === "\\") { i++; continue; }
@@ -114,8 +132,8 @@ function markdownLink(text: string, at: number): [number, string, string] | null
   let i = close + 2;
   let url = "";
   if (text[i] === "<") {
-    const end = text.indexOf(">", i + 1);
-    if (end < 0 || end - i > MAX_URL) return null;
+    const end = find(text, ">", i + 1, MAX_URL, budget, "\n<");
+    if (end < 0) return null;
     url = text.slice(i + 1, end);
     if (/[\s<]/.test(url)) return null;
     i = end + 1;
@@ -123,6 +141,7 @@ function markdownLink(text: string, at: number): [number, string, string] | null
     let parens = 0;
     const start = i;
     for (; i < text.length && i - start <= MAX_URL; i++) {
+      if (--budget.left < 0) return null;
       const c = text[i];
       if (/\s/.test(c)) break;
       if (c === "(") parens++;
@@ -138,8 +157,8 @@ function markdownLink(text: string, at: number): [number, string, string] | null
     while (text[i] === " ") i++;
     const quote = text[i];
     if (quote === "\"" || quote === "'") {
-      const end = text.indexOf(quote, i + 1);
-      if (end < 0 || text.slice(i, end).includes("\n")) return null;
+      const end = find(text, quote, i + 1, MAX_LABEL, budget, "\n");
+      if (end < 0) return null;
       i = end + 1;
       while (text[i] === " ") i++;
     }
@@ -149,9 +168,10 @@ function markdownLink(text: string, at: number): [number, string, string] | null
 }
 
 /** `<https://…>` or `<mailto:…>` starting at `at`: [end, url] or null. */
-function autolink(text: string, at: number): [number, string] | null {
-  const end = text.indexOf(">", at + 1);
-  if (end < 0 || end - at > MAX_URL) return null;
+function autolink(text: string, at: number, budget: Budget): [number, string] | null {
+  if (!/^<(?:https?:\/\/|mailto:)/i.test(text.slice(at, at + 9))) return null;
+  const end = find(text, ">", at + 1, MAX_URL, budget, " \t\n\r<");
+  if (end < 0) return null;
   const url = text.slice(at + 1, end);
   if (!/^(?:https?:\/\/|mailto:)/i.test(url) || /[\s<]/.test(url)) return null;
   return [end + 1, url];
@@ -165,12 +185,13 @@ export function findMessageLinks(text: string): MessageLink[] {
   if (!/https?:\/\/|mailto:|\/\//i.test(text)) return [];
   const masked = maskCode(text);
   const links: MessageLink[] = [];
+  const budget: Budget = { left: SYNTAX_BUDGET };
   let i = 0;
   while (i < text.length) {
     const c = text[i];
     const inCode = masked[i] !== c;
     if (!inCode && c === "[" && text[i - 1] !== "!" && text[i - 1] !== "\\") {
-      const found = markdownLink(text, i);
+      const found = budget.left > 0 ? markdownLink(text, i, budget) : null;
       // Code inside the label (`[`npm`](https://…)`) is fine; a link that ends inside code is not one.
       const href = found && masked[found[0] - 1] === ")" ? safeExternalHref(found[2]) : null;
       if (found && href) {
@@ -180,7 +201,7 @@ export function findMessageLinks(text: string): MessageLink[] {
         continue;
       }
     } else if (!inCode && c === "<") {
-      const found = autolink(text, i);
+      const found = budget.left > 0 ? autolink(text, i, budget) : null;
       const href = found ? safeExternalHref(found[1]) : null;
       if (found && href) {
         links.push({ start: i, end: found[0], label: found[1], address: found[1], href });

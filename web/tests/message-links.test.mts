@@ -76,7 +76,7 @@ test("only http(s) addresses with a host and no credentials, and mailto addresse
     "javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)", "java\tscript:alert(1)", "data:text/html,<script>alert(1)</script>", "vbscript:msgbox(1)",
     "file:///etc/passwd", "ftp://example.com", "blob:https://example.com/x", "t3-citation://v1/x", "bot:example", "/etc/passwd", "./notes.md", "notes.md",
     "C:\\tmp\\a.png", "#notes", "?bot=x", "https://", "https:example.com", "https:/\\example.com", "https://bank.com@evil.example", "https://user:pass@example.com",
-    "https://example.com/\u202Egnp.exe", "https://exa mple.com", "mailto:", "mailto:nobody", "mailto:<script>@x", "",
+    "https://example.com/\u202Egnp.exe", "https://evil.example/\u2067moc.knab", "https://evil.example/\u2066x", "https://evil.example/\u2069x", "https://evil.example/\u061cx", "https://evil.example/\u200bx", "https://exa mple.com", "mailto:", "mailto:nobody", "mailto:<script>@x", "",
   ]) assert.equal(safeExternalHref(unsafe), null, unsafe);
   assert.equal(isInAppHref("?bot=x"), true);
   assert.equal(isInAppHref("/?item=abc"), true);
@@ -109,6 +109,7 @@ test("balanced parentheses stay in an address and the sentence's punctuation doe
   assert.deepEqual(labelsOf(`([Mercury](${wiki}))`), [["Mercury", wiki]]);
   for (const end of [".", ",", ")", ";", ":", "!", "?", "...", "?!", "\"", "'", "*", "_", "~", "]"]) assert.deepEqual(labelsOf(`Go to https://example.com/page${end}`), [["https://example.com/page", "https://example.com/page"]], end);
   assert.deepEqual(labelsOf("\"https://example.com/q\""), [["https://example.com/q", "https://example.com/q"]]);
+  assert.deepEqual(labelsOf("_https://example.com/u_ and **https://example.com/b**"), [["https://example.com/u", "https://example.com/u"], ["https://example.com/b", "https://example.com/b"]]);
   assert.deepEqual(labelsOf("https://example.com/search?q=a&b=c#frag"), [["https://example.com/search?q=a&b=c#frag", "https://example.com/search?q=a&b=c#frag"]]);
   assert.deepEqual(labelsOf("[a](https://example.com/x_(y)_z) tail"), [["a", "https://example.com/x_(y)_z"]]);
 });
@@ -118,10 +119,10 @@ test("unsafe or local destinations stay text, written exactly as sent", () => {
     "[x](javascript:alert(1))", "[x](JAVASCRIPT:alert(1))", "[x]( javascript:alert(1))", "[x](data:text/html;base64,PHNjcmlwdD4=)", "[x](vbscript:msgbox(1))",
     "[x](file:///etc/passwd)", "<javascript:alert(1)>", "<file:///etc/passwd>", "[x](/etc/passwd)", "[x](./notes.md)", "[x](C:\\tmp\\a.png)", "[x](#section)",
     "[x](t3-citation://v9/x?text=a)", "[x](https://bank.com@evil.example)", "https://bank.com@evil.example/login", "https://example.com/\u202Egnp.exe", "xhttps://example.com",
-    "1https://example.com", "https://", "[label] (https://example.com/a b)",
+    "1https://example.com", "https://", "[label] (https://example.com/a b)", "https://evil.example/\u2067moc.knab", "[bank.com](https://evil.example/\u2066x)",
   ]) {
     const links = findMessageLinks(text);
-    assert.ok(links.every((link) => /^(https?:\/\/|mailto:)/i.test(link.href) && !/@evil|\u202E|javascript/i.test(link.href)), text);
+    assert.ok(links.every((link) => /^(https?:\/\/|mailto:)/i.test(link.href) && !/@evil|[\u202a-\u202e\u2066-\u2069\u061c]|javascript/i.test(link.href)), text);
   }
   assert.deepEqual(labelsOf("[x](javascript:alert(1))"), []);
   assert.deepEqual(labelsOf("[x](/etc/passwd) and /home/me/secret.txt and C:\\Users\\me"), []);
@@ -145,13 +146,30 @@ test("mentions next to and inside links: a link keeps its label, a mention besid
   assert.deepEqual(pieces("https://example.com/@Example/post"), [["link", "https://example.com/@Example/post"]]);
 });
 
-test("a message full of brackets or addresses parses in linear-ish time", () => {
+test("a message crafted to be slow to read is read in bounded time, and its bare addresses still link", () => {
+  const cases = [
+    "[".repeat(100_000) + "https://example.com",
+    "https://a.example " + "[x](".repeat(25_000),
+    "https://a.example " + "a[b](c".repeat(20_000),
+    "https://a.example " + "<".repeat(100_000),
+    "https://a.example " + "<https://b.example/".repeat(10_000),
+    "https://a.example " + "[x](https://b.example \"".repeat(10_000),
+    ("https://a.com/" + ")".repeat(4000) + " ").repeat(25),
+    "(".repeat(50_000) + "https://example.com/" + ")".repeat(50_000),
+  ];
+  for (const text of cases) {
+    const started = performance.now();
+    const links = findMessageLinks(text);
+    const took = performance.now() - started;
+    assert.ok(took < 400, `${JSON.stringify(text.slice(0, 30))}… took ${Math.round(took)}ms`);
+    assert.ok(links.length > 0, `a bare address still links in ${JSON.stringify(text.slice(0, 30))}…`);
+  }
+  assert.deepEqual(labelsOf("https://a.com/" + ")".repeat(4000)), [["https://a.com/", "https://a.com/"]]);
   const started = performance.now();
-  findMessageLinks("[".repeat(100_000) + "https://example.com");
-  findMessageLinks("[a](".repeat(30_000));
-  findMessageLinks("https://x.example/".repeat(10_000));
-  findMessageLinks("(".repeat(50_000) + "https://example.com/" + ")".repeat(50_000));
-  assert.ok(performance.now() - started < 3000, `took ${Math.round(performance.now() - started)}ms`);
+  assert.deepEqual(labelsOf("https://x.example/".repeat(10_000)), [], "an address longer than 4096 characters stays text");
+  assert.ok(performance.now() - started < 400);
+  // Past the budget only Markdown syntax stops being read: a link early in the message still works.
+  assert.deepEqual(labelsOf("[ok](https://ok.example) " + "[x](".repeat(60_000) + " https://late.example").map(([label]) => label), ["ok", "https://late.example"]);
 });
 
 test("a user's message draws safe links as new-tab links and keeps every other character literal", async () => {
@@ -197,7 +215,7 @@ test("a link in a Bot-coloured user bubble takes the bubble's text colour and an
   assert.match(rule(".message-link"), /color:\s*inherit/u);
   assert.match(rule(".message-link"), /text-decoration-line:\s*underline/u);
   assert.match(rule(".md-link"), /text-decoration-line:\s*underline/u, "Markdown links are underlined: the accent is the text colour in several palettes");
-  assert.match(css, /@media \(pointer: coarse\)\s*\{\s*a\.message-link, a\.md-link:not\(\.inline-flex\) \{ padding-block: 4px; \}/u, "a larger tap target on touch screens");
+  assert.match(css, /@media \(pointer: coarse\)\s*\{\s*a\.message-link, \.md a\.md-link:not\(\.inline-flex\) \{ padding-block: 4px; \}/u, "a larger tap target on touch screens");
   assert.match(css, /:is\(\.md-link, \.message-link\):focus-visible \{ outline: 2px solid currentColor;/u);
   const style = document.createElement("style");
   style.textContent = `.message-link {${rule(".message-link")}}`;
