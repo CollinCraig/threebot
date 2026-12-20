@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import type { ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import WebSocket, { WebSocketServer } from "ws";
 import { startFakeT3 } from "../scripts/fixture-t3.mts";
-import { addLocalProfile, addProfile, createProfileT3Guard, editProfile, profileConnections, renewProfileToken, startProfileGateways } from "./profiles.mts";
+import { addLocalProfile, addProfile, createProfileT3Guard, editProfile, profileConnections, readProfileStartupToken, readProfiles, renewProfileToken, startProfileGateways } from "./profiles.mts";
 import { T3Client, environmentCheckFailure } from "./t3rpc.mts";
 import { createVerifiedT3Agent, createVerifiedT3Dispatcher, parseHttpResponse } from "./verified-t3-connection.mts";
 
@@ -189,7 +189,11 @@ test("T3Client signs in and opens its socket only over connections that reach it
   const swapDispatcher = createVerifiedT3Dispatcher(swappedUrl, "work");
   t.after(() => swapDispatcher.close());
   const refusedClient = new T3Client({ baseUrl: swappedUrl, token: "fixture-only", dispatcher: swapDispatcher, timeoutMs: 5_000 });
-  await assert.rejects(refusedClient.connect());
+  await assert.rejects(
+    refusedClient.connect(),
+    (error: unknown) => environmentCheckFailure(error)?.status === 409,
+    "WebSocket-only environment swap preserves the 409 verification failure",
+  );
   assert.ok(swapped.events.some((entry) => entry.path === "/api/auth/websocket-ticket/rpc"), "ticket step completed first");
   assert.deepEqual(swapped.events.filter((entry) => entry.kind === "upgrade"), [], "the replacement never saw the WS upgrade or ticket");
 });
@@ -644,4 +648,183 @@ test("duplicate reload() calls shut a profile gateway down gracefully once inste
   assert.deepEqual(firstExit, { code: 0, signal: null }, "gateway exited cleanly instead of being killed");
   assert.equal(disconnectCalls, 1, "disconnect() was called once, not twice");
   assert.equal(killCalls, 0, "duplicate reload() did not immediately kill() the gracefully shutting-down child");
+});
+
+test("profileConnections and renewProfileToken report different-environment when swap happens after WS ticket issuance", async (t) => {
+  const root = await fixtureRoot(t);
+  const t3Personal = await startFakeT3(root, 0, { environmentId: "ws-swap-personal", tokens: ["tok-p"] });
+  t.after(() => t3Personal.close());
+
+  // Probe #1 (descriptor) and #2 (verified HTTP socket for /api/auth/session + /api/auth/websocket-ticket/rpc)
+  // report "env-work"; once ticket is issued, all subsequent probes (the WS socket) report "env-replacement".
+  let swappedAfterTicket = false;
+  const events: { kind: "http" | "upgrade"; path: string; credentialed: boolean }[] = [];
+  const wss = new WebSocketServer({ noServer: true });
+  const srv = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url!, "http://127.0.0.1");
+    events.push({ kind: "http", path: url.pathname, credentialed: Boolean(req.headers.authorization) });
+    if (url.pathname === "/.well-known/t3/environment") {
+      const body = JSON.stringify({ environmentId: swappedAfterTicket ? "env-replacement" : "env-work", label: "Swap T3", serverVersion: "fixture" });
+      res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) }).end(body);
+      return;
+    }
+    if (url.pathname === "/api/auth/session") {
+      const body = JSON.stringify({ authenticated: true });
+      // Close pooled HTTP sockets so each step dials a fresh connection, simulating the old server exiting before the WS upgrade.
+      res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body), connection: "close" }).end(body);
+      return;
+    }
+    if (url.pathname === "/api/auth/websocket-ticket/rpc") {
+      swappedAfterTicket = true;
+      const body = JSON.stringify({ ticket: "ticket-ws-swap" });
+      // Close the HTTP socket so the WS upgrade must dial a fresh connection (as when the old T3 exited and a replacement bound the port).
+      res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body), connection: "close" }).end(body);
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json", "content-length": 2 }).end("{}");
+  });
+  srv.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url!, "http://127.0.0.1");
+    events.push({ kind: "upgrade", path: url.pathname, credentialed: true });
+    wss.handleUpgrade(req, socket, head, (ws) => ws.close());
+  });
+  srv.listen(0, "127.0.0.1");
+  await once(srv, "listening");
+  const port = (srv.address() as AddressInfo).port;
+  t.after(async () => {
+    await new Promise<void>((r) => wss.close(() => r()));
+    await new Promise<void>((r) => { srv.close(() => r()); srv.closeAllConnections(); });
+  });
+
+  await mkdir(path.join(root, "profiles", "work"), { recursive: true });
+  await writeFile(path.join(root, "profiles", "work", "t3-token"), "tok-work\n");
+  const conns = await profileConnections({
+    home: root,
+    profiles: [{ id: "work", name: "Work", port: 42_310, t3Url: `http://127.0.0.1:${port}`, environmentId: "env-work" }],
+    current: "personal",
+    t3Url: `http://127.0.0.1:${t3Personal.port}`,
+    token: "tok-p",
+  });
+  assert.equal(conns.work?.status, "different-environment", "WS-only 409 propagates through unreadyProvidersFor to profileConnections");
+  assert.ok(events.some((e) => e.path === "/api/auth/websocket-ticket/rpc"), "swap occurred after WS ticket issuance");
+  assert.deepEqual(events.filter((e) => e.kind === "upgrade"), [], "replacement never received the WS upgrade");
+
+  // Same boundary on standalone renewProfileToken.
+  swappedAfterTicket = false;
+  events.length = 0;
+  await mkdir(path.join(root, "profiles", "work"), { recursive: true });
+  await writeFile(path.join(root, "profiles.json"), JSON.stringify([
+    { id: "work", name: "Work", port: 42_310, t3Url: `http://127.0.0.1:${port}`, environmentId: "env-work" },
+  ]));
+  await assert.rejects(
+    renewProfileToken(root, 42_300, "work", "tok-renew-ws-swap", "tok-p"),
+    /different T3 Code environment/,
+  );
+  assert.ok(events.some((e) => e.path === "/api/auth/websocket-ticket/rpc"));
+  assert.deepEqual(events.filter((e) => e.kind === "upgrade"), []);
+});
+
+test("secondary gateway startup validates its profile identity under lock and exits cleanly after a concurrent URL+token edit", async (t) => {
+  const root = await fixtureRoot(t);
+  const t3Personal = await startFakeT3(root, 0, { environmentId: "start-p", tokens: ["tok-p"] });
+  const seenByA: string[] = [];
+  const t3A = await startFakeT3(root, 0, {
+    environmentId: "start-a",
+    tokens: ["tok-a"],
+    observeRequest: (req) => { if (req.authorization) seenByA.push(req.authorization); },
+  });
+  const t3B = await startFakeT3(root, 0, { environmentId: "start-b", tokens: ["tok-b"] });
+  t.after(async () => { await Promise.all([t3Personal.close(), t3A.close(), t3B.close()]); });
+
+  const primaryPort = 42_400;
+  const workPort = 42_410;
+  const urlA = `http://127.0.0.1:${t3A.port}`;
+  const urlB = `http://127.0.0.1:${t3B.port}`;
+  await addProfile({
+    home: root,
+    primaryPort,
+    primaryT3Url: `http://127.0.0.1:${t3Personal.port}`,
+    primaryToken: "tok-p",
+    id: "work",
+    name: "Work",
+    port: workPort,
+    t3Url: urlA,
+    token: "tok-a",
+  });
+  seenByA.length = 0;
+
+  // Move `work` to env-b / tok-b (simulating an edit that lands before a child spawned for env-a reads its token).
+  await editProfile(root, primaryPort, "work", { t3Url: urlB, t3Token: "tok-b" }, {
+    primaryT3Url: `http://127.0.0.1:${t3Personal.port}`,
+    primaryToken: "tok-p",
+  });
+
+  assert.equal(await readProfileStartupToken(root, primaryPort, "work", urlA, "start-a"), null);
+  assert.equal(await readProfileStartupToken(root, primaryPort, "work", urlB, "start-b"), "tok-b");
+
+  // Spawn a real gateway.mjs child carrying the stale spawn env (env-a / urlA); it must exit cleanly and send nothing to t3A.
+  const gatewayPath = fileURLToPath(new URL("./gateway.mjs", import.meta.url));
+  const workDir = path.join(root, "profiles", "work");
+  const child = spawn(process.execPath, [gatewayPath], {
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
+    windowsHide: true,
+    env: {
+      PATH: process.env.PATH,
+      SYSTEMROOT: process.env.SYSTEMROOT,
+      THREEBOT_HOME: workDir,
+      THREEBOT_PROFILE_ROOT: root,
+      THREEBOT_PROFILE_ID: "work",
+      THREEBOT_PROFILE_ROOT_PORT: String(primaryPort),
+      HOST: "127.0.0.1",
+      PORT: String(workPort),
+      T3_URL: urlA,
+      T3_TOKEN_FILE: path.join(workDir, "t3-token"),
+      THREEBOT_PROFILE_ENVIRONMENT: "start-a",
+      T3_SECRETS_DIR: path.join(workDir, "t3-secrets"),
+      STATIC_DIR: root,
+      APP_URL: `http://work.threebot.localhost:${workPort}`,
+      BOT_MCP_URL: `http://127.0.0.1:${workPort}/mcp/bot`,
+    },
+  });
+  const [code, signal] = await once(child, "exit");
+  assert.equal(code, 0, "stale child exited cleanly before opening T3 connections");
+  assert.equal(signal, null);
+  assert.deepEqual(seenByA, [], "env-a never received env-b's token from a stale-starting child");
+});
+
+test("editProfile restores the previous token if saving profiles.json fails", async (t) => {
+  const root = await fixtureRoot(t);
+  const t3Personal = await startFakeT3(root, 0, { environmentId: "rb-p", tokens: ["tok-p"] });
+  const t3A = await startFakeT3(root, 0, { environmentId: "rb-a", tokens: ["tok-a"] });
+  const t3B = await startFakeT3(root, 0, { environmentId: "rb-b", tokens: ["tok-b"] });
+  t.after(async () => { await Promise.all([t3Personal.close(), t3A.close(), t3B.close()]); });
+
+  const primaryPort = 42_500;
+  const urlA = `http://127.0.0.1:${t3A.port}`;
+  const urlB = `http://127.0.0.1:${t3B.port}`;
+  await addProfile({
+    home: root,
+    primaryPort,
+    primaryT3Url: `http://127.0.0.1:${t3Personal.port}`,
+    primaryToken: "tok-p",
+    id: "work",
+    name: "Work",
+    port: 42_510,
+    t3Url: urlA,
+    token: "tok-a",
+  });
+
+  // Block updateProfiles' temp file path with a directory so save() fails deterministically on all platforms.
+  const blocker = path.join(root, `profiles.json.${process.pid}.tmp`);
+  await mkdir(blocker);
+  t.after(() => rm(blocker, { recursive: true, force: true }));
+
+  await assert.rejects(
+    editProfile(root, primaryPort, "work", { t3Url: urlB, t3Token: "tok-b" }, {
+      primaryT3Url: `http://127.0.0.1:${t3Personal.port}`,
+      primaryToken: "tok-p",
+    }),
+  );
+  assert.equal(readProfiles(root, primaryPort)[0]?.t3Url, urlA, "profiles.json still points to the old URL");
+  assert.equal((await readFile(path.join(root, "profiles", "work", "t3-token"), "utf8")).trim(), "tok-a", "previous token was restored after save() failed");
 });

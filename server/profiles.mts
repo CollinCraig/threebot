@@ -312,6 +312,7 @@ async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitM
     const lock = profileFile(home) + ".lock";
     const lockBody = () => JSON.stringify({ pid: process.pid, createdAt: Date.now() }) + "\n";
     const deadline = Date.now() + waitMs;
+    let staleAttempts = 0;
     for (;;) {
       try {
         await writeFile(lock, lockBody(), { flag: "wx", mode: 0o600 });
@@ -319,7 +320,12 @@ async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitM
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         if (await isStaleLock(lock)) {
-          await unlink(lock).catch(() => {});
+          if (++staleAttempts > 3) throw new Error("Another profile change is being saved. Try again");
+          try {
+            await unlink(lock);
+          } catch (unlinkError) {
+            if ((unlinkError as NodeJS.ErrnoException).code !== "ENOENT") throw unlinkError;
+          }
           continue;
         }
         if (Date.now() < deadline) {
@@ -335,6 +341,34 @@ async function withProfilesLock<T>(home: string, work: () => Promise<T>, { waitM
       await unlink(lock).catch(() => {});
     }
   });
+}
+
+/**
+ * Reads a secondary profile's T3 token atomically against `profiles.json` under the store lock,
+ * verifying that the profile is still active and still points to `expectedUrl` + `expectedEnvironment`.
+ * Returns `null` if the profile was archived, removed, or edited to another T3 URL/environment while
+ * the gateway was starting, so the child never pairs a stale environment identity with a newly saved token.
+ */
+export async function readProfileStartupToken(
+  home: string,
+  primaryPort: number,
+  id: string,
+  expectedUrl: string,
+  expectedEnvironment: string,
+): Promise<string | null> {
+  return withProfilesLock(home, async () => {
+    const profile = readProfiles(home, primaryPort).find((p) => p.id === id);
+    if (!profile || profile.archived) return null;
+    if (normalizeT3Url(profile.t3Url) !== normalizeT3Url(expectedUrl) || profile.environmentId !== expectedEnvironment) {
+      return null;
+    }
+    try {
+      return (await readFile(profileTokenFile(home, id), "utf8")).trim();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+      throw error;
+    }
+  }, { waitMs: 2_000, createHome: false });
 }
 
 export async function profileConnections({
@@ -704,18 +738,32 @@ export async function editProfile(
     if (nextSecretsDir) updated.t3SecretsDir = nextSecretsDir;
     else delete updated.t3SecretsDir;
     // Last, so a rejected edit never leaves a new environment's token beside the old URL.
-    // Restore the previous token if saving profiles.json fails.
+    // Only treat ENOENT as no previous token, and surface any rollback failure if saving profiles.json fails.
     const tokenFile = profileTokenFile(home, id);
-    const previousToken = nextToken ? await readFile(tokenFile, "utf8").catch(() => null) : null;
-    if (nextToken) await writeTokenAtomically(tokenFile, nextToken);
+    let previousToken: string | null = null;
+    if (nextToken) {
+      try {
+        previousToken = await readFile(tokenFile, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      await writeTokenAtomically(tokenFile, nextToken);
+    }
     try {
       await save(profiles.map(p => p.id === id ? updated : p));
-    } catch (error) {
+    } catch (saveError) {
       if (nextToken) {
-        if (previousToken !== null) await writeTokenAtomically(tokenFile, previousToken.trim()).catch(() => {});
-        else await unlink(tokenFile).catch(() => {});
+        try {
+          if (previousToken !== null) await writeTokenAtomically(tokenFile, previousToken.trim());
+          else await unlink(tokenFile);
+        } catch (rollbackError) {
+          throw new Error(
+            `Failed to save profile changes (${(saveError as Error).message}) and could not restore the previous token (${(rollbackError as Error).message})`,
+            { cause: saveError },
+          );
+        }
       }
-      throw error;
+      throw saveError;
     }
     return updated;
   });

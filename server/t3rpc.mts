@@ -3,7 +3,7 @@
 // Uses Node's built-in WebSocket (Node >= 22) and fetch; no dependencies.
 import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import type { Dispatcher } from "undici";
+import { getGlobalDispatcher, type Dispatcher } from "undici";
 
 // RPC results and stream items are T3 Code's own JSON payloads; T3Adapter models the consumed shapes.
 type RpcValue = any;
@@ -17,11 +17,30 @@ export function loadToken(path: string): string {
 /** A connection that refused to carry credentials because it reaches the wrong T3 Code environment, or none (verified-t3-connection.mts). */
 export const ENVIRONMENT_CHECK_FAILURE = Symbol.for("threebot.t3EnvironmentCheckFailure");
 
+type EnvironmentCheckError = Error & { status: number };
+const verificationFailureListeners = new WeakMap<object, Set<(error: EnvironmentCheckError) => void>>();
+
+/** Subscribes to verified-connection refusals emitted by `dispatcher` (needed for Node WebSocket, which drops connector errors). */
+export function onVerificationFailure(dispatcher: unknown, listener: (error: EnvironmentCheckError) => void): () => void {
+  if (!dispatcher || typeof dispatcher !== "object") return () => {};
+  let set = verificationFailureListeners.get(dispatcher);
+  if (!set) { set = new Set(); verificationFailureListeners.set(dispatcher, set); }
+  set.add(listener);
+  return () => { set!.delete(listener); };
+}
+
+/** Notifies active subscribers when `dispatcher` refuses a connection on environment verification. */
+export function emitVerificationFailure(dispatcher: object, error: EnvironmentCheckError) {
+  const set = verificationFailureListeners.get(dispatcher);
+  if (!set) return;
+  for (const listener of [...set]) listener(error);
+}
+
 /** That failure, when `error` (or one of its causes, as fetch wraps it) is one; its `status` is 409 or 503. */
-export function environmentCheckFailure(error: unknown): (Error & { status: number }) | undefined {
+export function environmentCheckFailure(error: unknown): EnvironmentCheckError | undefined {
   let current = error;
   for (let depth = 0; current && typeof current === "object" && depth < 5; depth++) {
-    if ((current as Record<symbol, unknown>)[ENVIRONMENT_CHECK_FAILURE]) return current as Error & { status: number };
+    if ((current as Record<symbol, unknown>)[ENVIRONMENT_CHECK_FAILURE]) return current as EnvironmentCheckError;
     current = (current as { cause?: unknown }).cause;
   }
   return undefined;
@@ -256,6 +275,12 @@ export class T3Client {
     url.searchParams.set("wsTicket", ticket);
     url.searchParams.set("clientSurface", "web");
     url.searchParams.set(FRAME_PARTS_QUERY_PARAM, "1");
+    // Node 22/24's undici WebSocket discards connector errors on ErrorEvent, so capture verified-connection
+    // refusals directly from the active dispatcher for the duration of the open handshake.
+    let verifiedFailure: EnvironmentCheckError | undefined;
+    const unsubscribeFailure = onVerificationFailure(this.dispatcher ?? getGlobalDispatcher(), (err) => {
+      if (!verifiedFailure || err.status === 409) verifiedFailure = err;
+    });
     this.ws = this.dispatcher
       // Node's WebSocket takes undici's init object, which DOM's typings don't describe.
       ? new WebSocket(url, { dispatcher: this.dispatcher } as unknown as string[])
@@ -269,13 +294,13 @@ export class T3Client {
       // that isn't up yet (transient, nothing sent) from a real error. Preserve a verified-connection refusal (409/503).
       this.ws.addEventListener("error", (e) => {
         const underlying = (e as ErrorEvent).error;
-        const envFailure = environmentCheckFailure(underlying);
+        const envFailure = environmentCheckFailure(underlying) ?? verifiedFailure;
         if (envFailure) return reject(envFailure);
         const detail = sanitizeSocketDetail((underlying as Error | undefined)?.message || (e as ErrorEvent).message || "");
         reject(Object.assign(new Error(`T3 socket failed to open${detail ? `: ${detail}` : ""}`), { name: "T3SocketError", code: "ECONNREFUSED" }));
       }, { once: true });
       if (this.timeoutMs) timer = setTimeout(() => { reject(new T3TimeoutError("T3 socket did not open in time")); this.ws.close(); }, this.timeoutMs);
-    }).finally(() => clearTimeout(timer));
+    }).finally(() => { clearTimeout(timer); unsubscribeFailure(); });
     const ws = this.ws;
     const frames = this.frames = createFramePartJoiner(this.maxMessageChars);
     ws.addEventListener("message", (ev) => this.#onFrame(ws, frames, ev.data));

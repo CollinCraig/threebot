@@ -11,7 +11,7 @@ import net from "node:net";
 import type { Duplex } from "node:stream";
 import tls from "node:tls";
 import { Agent, buildConnector } from "undici";
-import { ENVIRONMENT_CHECK_FAILURE } from "./t3rpc.mts";
+import { ENVIRONMENT_CHECK_FAILURE, emitVerificationFailure, environmentCheckFailure } from "./t3rpc.mts";
 
 const MAX_HEAD_BYTES = 16 * 1024;
 const MAX_BODY_BYTES = 64 * 1024;
@@ -172,17 +172,27 @@ type ConnectCallback = buildConnector.Callback;
 export function createVerifiedT3Dispatcher(baseUrl: string, expected: string, { timeoutMs = VERIFY_TIMEOUT_MS }: { timeoutMs?: number } = {}) {
   const target = targetOf(baseUrl, expected);
   const base = buildConnector({ timeout: timeoutMs });
+  let agent: Agent;
+  const report = (failure: Error) => {
+    const tagged = environmentCheckFailure(failure);
+    if (tagged && agent) emitVerificationFailure(agent, tagged);
+  };
   const connect = (options: ConnectOptions, callback: ConnectCallback) => {
     if (!sameOrigin(target.url, options.protocol, options.hostname, options.port)) return base(options, callback);
     base(options, (error, socket) => {
-      if (error || !socket) return callback(unavailableError(error ?? undefined), null);
+      if (error || !socket) {
+        const failure = unavailableError(error ?? undefined);
+        report(failure);
+        return callback(failure, null);
+      }
       verifyT3Socket(socket, target, timeoutMs).then(
         () => callback(null, socket),
-        (failure: Error) => { socket.destroy(); callback(failure, null); },
+        (failure: Error) => { socket.destroy(); report(failure); callback(failure, null); },
       );
     });
   };
-  return new Agent({ connect });
+  agent = new Agent({ connect });
+  return agent;
 }
 
 /**

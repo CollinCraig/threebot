@@ -48,7 +48,7 @@ import { listMemoryNotes, readMemoryFiles, readMemoryNote } from "./memory.mts";
 import { commitProposalToMemory, createMemoryGuardRoutes, createPendingMemoryStore } from "./memory-guard.mts";
 import { memoryTidyPrompt, setMemoryTidy } from "./memory-tidy.mts";
 import { createPreviewBroker } from "./preview-broker.mts";
-import { createProfileT3Guard, isLocalProfileRequest } from "./profiles.mts";
+import { createProfileT3Guard, isLocalProfileRequest, readProfileStartupToken } from "./profiles.mts";
 import { setGlobalDispatcher } from "undici";
 import { createVerifiedT3Agent, createVerifiedT3Dispatcher } from "./verified-t3-connection.mts";
 import { createProjects } from "./projects.mts";
@@ -191,7 +191,22 @@ cfg.botMcpUrl = (process.env.BOT_MCP_URL ?? `http://127.0.0.1:${cfg.port}/mcp/bo
 const tokenPath = process.env.T3_TOKEN_FILE
   ?? (existsSync(path.join(dataRoot, "t3-token")) ? path.join(dataRoot, "t3-token") : path.join(here, ".t3-token"));
 const setupTokenFile = process.env.T3_TOKEN_FILE ?? path.join(dataRoot, "t3-token");
-let localToken = (process.env.T3_TOKEN ?? readIfExists(tokenPath) ?? "").trim();
+let localToken = secondaryProfile
+  ? (process.env.T3_TOKEN ?? "").trim()
+  : (process.env.T3_TOKEN ?? readIfExists(tokenPath) ?? "").trim();
+if (secondaryProfile && !localToken) {
+  // Validate the profile's URL and environmentId against profiles.json under the store lock and read its
+  // matching token atomically, so a concurrent URL+token edit never starts a child with mismatched credentials.
+  const startupToken = await readProfileStartupToken(
+    profileRoot,
+    profileRootPort,
+    profileId,
+    cfg.t3Url,
+    process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "",
+  );
+  if (startupToken === null) process.exit(0);
+  localToken = startupToken;
+}
 
 const appDir = path.join(cfg.botsRoot, ".botapp");
 const routeFiles = [process.env.T3_ENVIRONMENTS_FILE, pairedRoutesFile(appDir)].filter((file): file is string => Boolean(file));
