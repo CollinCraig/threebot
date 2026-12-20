@@ -1648,7 +1648,7 @@ export function syncPageVersion(html: string, version: string): string {
 
 /** Make the roadmap's static All / Upcoming / Shipped counts match its `<article data-status>` rows (shown without JS). */
 export function syncRoadmapCounts(html: string): string {
-  const statuses = Array.from(html.matchAll(/<article\b[^>]*\bdata-status="([^"]+)"/g), (match) => match[1]);
+  const statuses = Array.from(html.matchAll(/<article\b[^>]*\bdata-status=(?:"([^"]+)"|'([^']+)')/g), (match) => match[1] ?? match[2]);
   const counts: Record<string, number> = {
     all: statuses.length,
     upcoming: statuses.filter((status) => status === "upcoming").length,

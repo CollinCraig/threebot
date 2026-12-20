@@ -12,11 +12,15 @@ Threebot turns T3 Code threads into personal Bots that run on your machines and 
 
 Check the [help wanted](https://github.com/swk-tools/threebot/labels/help%20wanted) and [good first issue](https://github.com/swk-tools/threebot/labels/good%20first%20issue) lists, and read the latest issue comments and open PRs before starting so claimed work is not duplicated. Active and claimed items are listed under **Next and in progress** below.
 
+- [Collapse completed one-shot routines](https://github.com/swk-tools/threebot/issues/530) (`help wanted`): tuck already-fired one-shot routines into a collapsed **Completed** disclosure in `Details → Routines` while keeping active, paused recurring and failed routines visible.
+- [Export a Bot or Room conversation as Markdown](https://github.com/swk-tools/threebot/issues/529) (`help wanted`, `good first issue`): client-side **Export as Markdown** action in Bot chat and Room header menus that saves the loaded transcript as a clean `.md` file with 0 bytes added to the core bundle. Contributors are already coordinating in the issue comments — check there before starting.
 - [Home Screen layout on iPhone](https://github.com/swk-tools/threebot/issues/338): layout and status-bar fixes shipped in v0.1.52 and safe-area hardening landed in v0.1.56, and real-device checks are still welcome. Launch from the Home Screen, check the first screen, open and dismiss the keyboard, and return to the app to confirm whether any screen still clips. Include your Threebot and iOS versions, and leave private conversation content out.
 
 ## Next and in progress
 
-- [Projects owner filter](https://github.com/swk-tools/threebot/issues/335): the filter shipped in [#370](https://github.com/swk-tools/threebot/pull/370) (v0.1.56), so the Projects (beta) to-do panel narrows open and recently completed tasks by who owns the next action, including Unassigned. A compact read-only Bot Details summary is the remaining follow-up, assigned to @Popcornnnnnnnn.
+- [Topics: several named conversations per Bot](https://github.com/swk-tools/threebot/issues/443): greenlit community proposal by @juavazmor adding separate, named T3 threads per Bot alongside its main chat, sharing instructions, memory and tools with fresh context, rename/close/reopen and Needs you / push support.
+- [Keyboard shortcuts cheat sheet modal](https://github.com/swk-tools/threebot/issues/528): lazy-loaded cheat sheet opened from `Cmd/Ctrl+/` or the Command Palette, grouping existing shortcuts with OS-aware keycaps and 8-locale copy — in progress in [#531](https://github.com/swk-tools/threebot/pull/531).
+- [Compact read-only Bot Details overview](https://github.com/swk-tools/threebot/issues/335): the Projects (beta) owner filter shipped in [#370](https://github.com/swk-tools/threebot/pull/370) (v0.1.56), so the to-do panel narrows open and recently completed tasks by who owns the next action, including Unassigned. A compact read-only Bot Details summary of task status, skills, memory and MCP scope is the remaining follow-up, assigned to @Popcornnnnnnnn.
 - [Standalone Hermes gateway client](https://github.com/swk-tools/threebot/pull/316): a GUI for one or more existing `hermes gateway` instances with zero T3 Code, in progress on `feat/hermes-client`. [threebot.dev/hermes](https://threebot.dev/hermes/) has the steps to try it.
 
 ## Exploring
