@@ -17,7 +17,7 @@ test("exports Bot messages with sender, local timestamp and Markdown body", () =
   assert.match(markdown, /## You/);
   assert.match(markdown, /## Helper/);
   assert.match(markdown, /Hello \*\*there\*\*/);
-  assert.match(markdown, /\`\`\`ts[\s\S]*const answer = 42;/);
+  assert.ok(markdown.includes("```ts\\nconst answer = 42;"));
   assert.match(markdown, /Exported/);
 });
 
