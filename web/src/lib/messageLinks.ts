@@ -112,6 +112,8 @@ function bareAddress(text: string, at: number): [number, string] | null {
   if (at > 0 && /[\p{L}\p{N}+.\-/]/u.test(text[at - 1])) return null;
   let end = at;
   while (end < text.length && end - at <= MAX_URL && !URL_STOP.test(text[end])) end++;
+  // Cut off by the length limit: the whole address is too long, so no shorter part of it is a link.
+  if (end - at > MAX_URL) return [end, text.slice(at, end)];
   const url = trimAddress(text.slice(at, end));
   return [at + url.length, url];
 }
@@ -185,7 +187,8 @@ export function findMessageLinks(text: string): MessageLink[] {
   if (!/https?:\/\/|mailto:|\/\//i.test(text)) return [];
   const masked = maskCode(text);
   const links: MessageLink[] = [];
-  const budget: Budget = { left: SYNTAX_BUDGET };
+  // Grows with the text, so a long message of ordinary brackets keeps its links; still linear overall.
+  const budget: Budget = { left: SYNTAX_BUDGET + 4 * text.length };
   let i = 0;
   while (i < text.length) {
     const c = text[i];

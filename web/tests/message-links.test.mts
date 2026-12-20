@@ -155,7 +155,7 @@ test("a message crafted to be slow to read is read in bounded time, and its bare
     "https://a.example " + "<https://b.example/".repeat(10_000),
     "https://a.example " + "[x](https://b.example \"".repeat(10_000),
     ("https://a.com/" + ")".repeat(4000) + " ").repeat(25),
-    "(".repeat(50_000) + "https://example.com/" + ")".repeat(50_000),
+    "(".repeat(50_000) + "https://example.com/" + ")".repeat(4000),
   ];
   for (const text of cases) {
     const started = performance.now();
@@ -167,9 +167,12 @@ test("a message crafted to be slow to read is read in bounded time, and its bare
   assert.deepEqual(labelsOf("https://a.com/" + ")".repeat(4000)), [["https://a.com/", "https://a.com/"]]);
   const started = performance.now();
   assert.deepEqual(labelsOf("https://x.example/".repeat(10_000)), [], "an address longer than 4096 characters stays text");
+  assert.deepEqual(labelsOf("https://a.com/" + "a".repeat(4082) + ".bbbb"), [], "no cut-off part of a too-long address links");
+  assert.deepEqual(labelsOf("(https://example.com/" + ")".repeat(50_000)), [], "nor one cut off inside its closing brackets");
+  assert.deepEqual(labelsOf("[1, 2, 3] ".repeat(30_000) + "[ok](https://ok.example)").map(([label]) => label), ["ok"], "ordinary brackets in a long message don't use up the budget");
   assert.ok(performance.now() - started < 400);
   // Past the budget only Markdown syntax stops being read: a link early in the message still works.
-  assert.deepEqual(labelsOf("[ok](https://ok.example) " + "[x](".repeat(60_000) + " https://late.example").map(([label]) => label), ["ok", "https://late.example"]);
+  assert.deepEqual(labelsOf("[ok](https://ok.example) " + "[x](".repeat(60_000) + "x".repeat(4096) + " [late](https://late.example) https://bare.example").map(([label]) => label), ["ok", "https://late.example", "https://bare.example"]);
 });
 
 test("a user's message draws safe links as new-tab links and keeps every other character literal", async () => {
