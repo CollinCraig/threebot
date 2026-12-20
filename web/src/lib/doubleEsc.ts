@@ -5,6 +5,7 @@ export const DOUBLE_ESC_WINDOW_MS = 1000;
 
 export type EscapeLike = {
   key: string;
+  keyCode?: number;
   repeat?: boolean;
   isComposing?: boolean;
   defaultPrevented?: boolean;
@@ -12,7 +13,7 @@ export type EscapeLike = {
 
 /** An Esc that may mean Stop: not a held key, not an IME composition, and not already used. */
 export function isStopEscape(event: EscapeLike) {
-  return event.key === "Escape" && event.repeat !== true && event.isComposing !== true && event.defaultPrevented !== true;
+  return event.key === "Escape" && event.keyCode !== 229 && event.repeat !== true && event.isComposing !== true && event.defaultPrevented !== true;
 }
 
 // Anything that owns Escape itself: dialogs and modals, menus and the mention list, popovers.

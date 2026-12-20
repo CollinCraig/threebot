@@ -2949,3 +2949,96 @@ test("opening and closing Keyboard Shortcuts from a mounted SideChatsPopover pre
   assert.equal(row.isConnected, true, "mounted popover stays connected across the Keyboard Shortcuts dialog");
   assert.equal(document.activeElement, row, "focus returns to the focused popover row instead of document.body");
 });
+
+test("legacy IME Escape (keyCode 229, isComposing false) neither cancels a loading side chat nor stops a running parent", async () => {
+  const pending = deferred();
+  gates.sideChatSheet = { next: () => pending.promise };
+  let stops = 0;
+  function RunningParent() {
+    useDoubleEsc(true, () => { stops += 1; }, true);
+    return h(Chat, { bot, threadId: "main" });
+  }
+  useApp.setState({
+    threads: {
+      main: shell("main"),
+      "side-ime-229": side("side-ime-229", { title: "IME 229", latestRunCompletedAt: later }),
+    },
+    threadData: {
+      main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+      "side-ime-229": { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} },
+    },
+  });
+
+  const container = await render(h(RunningParent));
+  const pill = container.querySelector<HTMLButtonElement>(".side-chat-pill")!;
+  await act(async () => { pill.focus(); pill.click(); });
+  await settle();
+
+  const parentTa = container.querySelector<HTMLTextAreaElement>(".composer-controls textarea")!;
+  await act(async () => {
+    parentTa.focus();
+    for (let i = 0; i < 2; i += 1) {
+      const ev = new window.KeyboardEvent("keydown", { key: "Escape", isComposing: false, bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "keyCode", { value: 229 });
+      parentTa.dispatchEvent(ev);
+    }
+  });
+  await settle();
+  assert.equal(stops, 0, "legacy IME keyCode 229 Escape must never arm or invoke parent Stop");
+  assert.equal(useApp.getState().sideChat?.threadId, "side-ime-229", "pending side chat remains open");
+  pending.resolve();
+  await settle();
+});
+
+test("Export as Markdown during the 150ms tool-activity first-paint hold still exports the loaded conversation", async () => {
+  const delayed = deferred();
+  gates.toolActivity = { next: () => delayed.promise };
+  useApp.setState({
+    settings: { showToolActivity: true },
+    threads: { main: shell("main") },
+    threadData: {
+      main: {
+        loaded: true,
+        items: {
+          "u-1": { id: "u-1", type: "user_message", ordinal: 1, runId: "r-1", text: "Export me please", createdAt: at, updatedAt: at },
+          "c-1": { id: "c-1", type: "command_execution", ordinal: 2, runId: "r-1", command: "ls", status: "completed", exitCode: 0, stdout: "ok", startedAt: at, updatedAt: at },
+          "b-1": { id: "b-1", type: "assistant_message", ordinal: 3, runId: "r-1", text: "Here is the full reply", createdAt: later, updatedAt: later },
+        },
+        runs: {},
+        requests: {},
+        subagents: {},
+      },
+    },
+  });
+
+  const exportedBlobs: Blob[] = [];
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+  URL.createObjectURL = (blob: Blob) => { exportedBlobs.push(blob); return "blob:markdown-test"; };
+  URL.revokeObjectURL = () => {};
+  try {
+    const container = await render(h(Chat, { bot, threadId: "main" }));
+    // Confirm we are inside the initial 150ms first-paint hold (transcript rows are still held).
+    assert.equal(container.querySelectorAll(".chat-entry").length, 0, "transcript is inside initial paint hold");
+
+    const actionsBtn = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+    assert.ok(actionsBtn, "ChatActions trigger rendered");
+    await act(async () => { actionsBtn.click(); });
+    await settle();
+
+    const exportItem = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) => /markdown/i.test(el.textContent ?? ""));
+    assert.ok(exportItem, "Export as Markdown menu item rendered");
+    await act(async () => { exportItem.click(); });
+    await settle();
+
+    assert.equal(exportedBlobs.length, 1, "Markdown export triggered a Blob download");
+    const markdown = await exportedBlobs[0].text();
+    assert.match(markdown, /Export me please/, "exported Markdown includes the loaded user message");
+    assert.match(markdown, /Here is the full reply/, "exported Markdown includes the loaded assistant reply");
+  } finally {
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+    delayed.resolve();
+    await settle();
+  }
+});
