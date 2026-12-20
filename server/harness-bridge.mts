@@ -256,7 +256,7 @@ export async function pruneT3AntigravityBridge(options: {
   const instances = await fs.readdir(root, { withFileTypes: true }).catch(() => []);
   const realRoot = await fs.realpath(root).catch(() => null);
 
-  const pruneTargets = new Set<string>();
+  const pruneTargets = new Map<string, string>();
   const sharedTargets = new Set<string>();
   const recordShared = async (file: string) => {
     try {
@@ -314,7 +314,7 @@ export async function pruneT3AntigravityBridge(options: {
         sharedTargets.add(realFile);
         continue;
       }
-      pruneTargets.add(realFile);
+      if (!pruneTargets.has(realFile)) pruneTargets.set(realFile, file);
     }
   }
 
@@ -333,7 +333,7 @@ export async function pruneT3AntigravityBridge(options: {
   for (const target of sharedTargets) pruneTargets.delete(target);
 
   // Pass 2: prune strictly T3-owned regular profile configs.
-  for (const file of [...pruneTargets].sort()) {
+  for (const file of [...pruneTargets.values()].sort()) {
     try {
       const config = await readConfig(file);
       if (!isThreebotBridgeEntry(config.mcpServers?.threebot)) continue;
