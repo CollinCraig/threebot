@@ -9,6 +9,7 @@ import { signInNotice, type McpSignInNotice } from "./mcp";
 import { KNOWN_ITEM_TYPES, askedHere, cardState, compactionLine, isUnknownRequest, notificationLine } from "./t3Cards";
 import { stableEntries } from "./sameEntry";
 import type { ToolCallSummary } from "./toolCalls";
+import { canonicalHostPath, hostPathKey } from "./workspaceLinks";
 import type { WorkflowView } from "./t3Extensions";
 import type { MessageKey } from "../../../shared/i18n/types.mts";
 
@@ -489,8 +490,9 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         if (name.endsWith("html_render") && i.status === "completed" && pageOf(i)) {
           const page = pageOf(i)!;
           if (i.runId) pageRuns.add(i.runId);
-          const path = typeof input?.path === "string" && input.path.startsWith("/") ? input.path : undefined;
-          const previous = path ? out.findIndex((entry) => entry.kind === "page" && entry.artifactPath === path) : -1;
+          // One spelling per file, so a re-render replaces its card; Windows paths match case-insensitively.
+          const path = (typeof input?.path === "string" && canonicalHostPath(input.path)) || undefined;
+          const previous = path ? out.findIndex((entry) => entry.kind === "page" && entry.artifactPath !== undefined && hostPathKey(entry.artifactPath) === hostPathKey(path)) : -1;
           const card: Extract<Entry, { kind: "page" }> = { kind: "page", id: previous >= 0 ? out[previous].id : i.id, attachmentId: page.attachmentId, artifactPath: path, title: page.title ?? "", heights: page.heights ?? [], height: page.height ?? 480 };
           if (previous >= 0) out[previous] = card; else out.push(card);
           break;

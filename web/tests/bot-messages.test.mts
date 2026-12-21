@@ -238,6 +238,12 @@ test('file-backed page revisions share the first card identity, while inline pag
  assert.deepEqual(entries.map(e => [e.id, e.attachmentId]), [['first', 'v2'], ['inline', 'i1'], ['other', 'o1']]);
 });
 
+test('a Windows page file re-rendered with other slashes or drive case replaces its card in place', () => {
+ const page = (id, ordinal, path, attachmentId) => item({ id, ordinal, toolName: 'html_render', input: { path }, output: { htmlRender: { attachmentId, title: 'Report', height: 480 } } });
+ const entries = buildEntries([page('first', 1, 'C:\\Users\\me\\bot\\report.html', 'v1'), page('other', 2, 'C:\\Users\\me\\bot\\other.html', 'o1'), page('second', 3, 'c:/users/me/bot/Report.html', 'v2'), page('third', 4, 'C:/Users/me/bot/./report.html', 'v3'), page('drive', 5, 'D:\\Users\\me\\bot\\report.html', 'd1')], ctx).filter(e => e.kind === 'page');
+ assert.deepEqual(entries.map(e => [e.id, e.attachmentId, e.artifactPath]), [['first', 'v3', 'C:\\Users\\me\\bot\\report.html'], ['other', 'o1', 'C:\\Users\\me\\bot\\other.html'], ['drive', 'd1', 'D:\\Users\\me\\bot\\report.html']]);
+});
+
 test('a later render of the same page file still hides that run\'s Library copy', () => {
  const page = (id, ordinal, runId, attachmentId) => item({ id, ordinal, runId, toolName: 'html_render', input: { path: '/report.html' }, output: { htmlRender: { attachmentId, title: 'Report', height: 480 } } });
  const saved = (id, ordinal, runId) => item({ id, ordinal, runId, type: 'file_change', fileName: `${bot.workspaceRoot}/library/report.html` });

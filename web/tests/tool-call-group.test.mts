@@ -601,6 +601,25 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
   );
   assert.equal(escapeImg?.images, undefined);
 
+  // A Windows workspace takes either separator, any drive-letter case and `file:///C:/` URLs, with the same containment.
+  const windowsImages = (path: string, root = "C:\\Users\\me\\bot") => toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: `win-${path}`, ordinal: 5, toolName: "take_screenshot", output: { screenshotPath: path } }),
+    root,
+  )?.images;
+  for (const [path, root] of [
+    ["C:\\Users\\me\\bot\\shots\\chart.png", "C:\\Users\\me\\bot"], ["c:/users/ME/bot/shots/chart.png", "C:\\Users\\me\\bot"],
+    ["C:\\Users\\me\\bot\\shots\\chart.png", "C:/Users/me/bot/"], ["shots\\chart.png", "C:\\Users\\me\\bot"], ["shots/chart.png", "C:\\Users\\me\\bot"],
+    ["file:///C:/Users/me/bot/shots/chart.png#preview", "C:\\Users\\me\\bot"],
+  ]) assert.deepEqual(windowsImages(path, root), [{ kind: "workspace", path: "shots/chart.png", alt: "chart.png" }], `${root} ${path}`);
+  assert.deepEqual(windowsImages("C:\\Users\\me\\bot\\shots\\my#chart%20.png"), [{ kind: "workspace", path: "shots/my#chart%20.png", alt: "my#chart%20.png" }]);
+  for (const path of [
+    "C:\\Users\\me\\bot\\..\\secret.png", "..\\secret.png", "C:\\Users\\me\\bot2\\chart.png", "D:\\Users\\me\\bot\\chart.png",
+    "\\\\server\\share\\chart.png", "//server/share/chart.png", "file://server/share/chart.png", "C:chart.png", "\\Users\\me\\bot\\chart.png",
+    "C:\\Users\\me\\bot\\chart.png:stream", "C:\\Users\\me\\bot\\bad\u0000.png", "https://tracker.example/chart.png",
+  ]) assert.equal(windowsImages(path), undefined, JSON.stringify(path));
+  assert.equal(windowsImages("C:\\chart.png", "C:\\"), undefined, "a drive root is no workspace");
+  assert.equal(windowsImages("/repo/shots\\chart.png", "/repo"), undefined, "a POSIX workspace keeps refusing backslashes");
+
   // Component-level defense-in-depth: even hand-crafted external HTTPS or unsafe URLs never render as <img>.
   const openedFiles: string[] = [];
   const manualGroup = {
