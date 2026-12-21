@@ -180,3 +180,43 @@ test('a history page keeps the rows a side chat inherits from its parent', async
   globalThis.fetch = async () => Response.json([]);
   stop();
 });
+
+test('bounded snapshots retain off-window pending questions and approvals without resurrecting historical items', () => {
+  useApp.setState({ threads: { root } });
+  const stop = watchThread('root');
+  const receive = streams.get('orchestration.subscribeThread');
+  receive({
+    kind: 'snapshot',
+    snapshotSequence: 50,
+    historyCursor: 'c5',
+    hasMoreHistory: true,
+    projection: {
+      thread: root,
+      visibleTurnItems: [{ item: { id: 'recent-msg', type: 'assistant_message', status: 'completed', text: 'Working ahead' } }],
+      turnItems: [
+        { id: 'q-async', type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-async' },
+        { id: 'q-suffix', type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-suffix' },
+        { id: 'a-pending', type: 'approval_request', status: 'waiting', requestId: 'req-approval' },
+        { id: 'q-old-resolved', type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-old' },
+        { id: 'q-old-no-req', type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-missing' },
+        { id: 'q-answered', type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-answered', questionAnswer: { requestId: 'req-answered', answers: { a: 'b' } } },
+        { id: 'q-not-resumable', type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-dead' },
+        { id: 'a-old', type: 'approval_request', status: 'completed', requestId: 'req-approval-old' },
+      ],
+      runtimeRequests: [
+        { id: 'req-async', kind: 'user_input', status: 'pending', responseCapability: { type: 'message' } },
+        { id: 'canonical:req-suffix', kind: 'user_input', status: 'pending', responseCapability: { type: 'message' } },
+        { id: 'req-approval', kind: 'command', status: 'pending', responseCapability: { type: 'live' } },
+        { id: 'req-old', kind: 'user_input', status: 'resolved', responseCapability: { type: 'message' } },
+        { id: 'req-answered', kind: 'user_input', status: 'pending', responseCapability: { type: 'message' } },
+        { id: 'req-dead', kind: 'user_input', status: 'pending', responseCapability: { type: 'not_resumable' } },
+        { id: 'req-approval-old', kind: 'command', status: 'resolved', responseCapability: { type: 'live' } },
+      ],
+      runs: [],
+      subagents: [],
+    },
+  });
+  const items = useApp.getState().threadData.root.items;
+  assert.deepEqual(Object.keys(items).sort(), ['a-pending', 'q-async', 'q-suffix', 'recent-msg']);
+  stop();
+});

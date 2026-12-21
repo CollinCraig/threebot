@@ -201,3 +201,48 @@ test('a prefetch skips linked-only machines and fails quietly; an opened chat st
   assert.equal(useApp.getState().toast, 'chat stream broke', 'an opened chat still says so');
   stop();
 });
+
+test('synchronized clears stale state and flushes replayed async question events in either arrival order', () => {
+  let stop = watchThread('root');
+  streams.get('root')!.receive(snapshot([]));
+  // Simulate cached/stale state before a sequence-based reconnect replay.
+  useApp.setState((s: { threadData: Record<string, Record<string, unknown>> }) => ({
+    threadData: { ...s.threadData, root: { ...s.threadData.root, stale: true } },
+  }));
+  stop();
+
+  stop = watchThread('root');
+  // Order 1: turn-item.updated arrives before runtime-request.updated during replay.
+  streams.get('root')!.receive({
+    kind: 'event',
+    sequence: 2,
+    event: { type: 'turn-item.updated', payload: { id: 'q1', threadId: 'root', runId: 'run-1', type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-1', ordinal: 2, updatedAt: '2026-01-01T00:00:01Z' } },
+  });
+  streams.get('root')!.receive({
+    kind: 'event',
+    sequence: 3,
+    event: { type: 'runtime-request.updated', payload: { id: 'req-1', kind: 'user_input', status: 'pending', responseCapability: { type: 'message' } } },
+  });
+  // Order 2: runtime-request.updated arrives before turn-item.updated, followed by synchronized.
+  streams.get('root')!.receive({
+    kind: 'event',
+    sequence: 4,
+    event: { type: 'runtime-request.updated', payload: { id: 'req-2', kind: 'user_input', status: 'pending', responseCapability: { type: 'message' } } },
+  });
+  streams.get('root')!.receive({
+    kind: 'event',
+    sequence: 5,
+    event: { type: 'turn-item.updated', payload: { id: 'q2', threadId: 'root', runId: 'run-1', type: 'user_input_request', status: 'completed', responseMode: 'message', requestId: 'req-2', ordinal: 3, updatedAt: '2026-01-01T00:00:02Z' } },
+  });
+  streams.get('root')!.receive({ kind: 'synchronized' });
+
+  const data = useApp.getState().threadData.root;
+  assert.equal(data.loaded, true);
+  assert.equal(data.loadError, false);
+  assert.equal(data.stale, false, 'synchronized marks replayed thread live');
+  assert.equal(data.items.q1?.requestId, 'req-1');
+  assert.equal(data.items.q2?.requestId, 'req-2');
+  assert.equal(data.requests['req-1']?.status, 'pending');
+  assert.equal(data.requests['req-2']?.status, 'pending');
+  stop();
+});

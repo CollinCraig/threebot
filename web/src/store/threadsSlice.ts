@@ -325,7 +325,7 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
       if (it.hasMoreHistory === true) completeThreads.delete(threadId); else completeThreads.add(threadId);
       if (p.subagents?.length) void loadThreadFamily(threadId);
     } else if (it.kind === "synchronized") {
-      patchThread(threadId, (d) => ({ ...d, loaded: true, loadError: false }));
+      patchThread(threadId, (d) => ({ ...d, loaded: true, loadError: false, stale: false }));
     } else if (it.kind === "event") {
       if (typeof it.sequence === "number" && it.sequence > (threadSequences.get(threadId) ?? -1)) threadSequences.set(threadId, it.sequence);
       const ev = it.event;

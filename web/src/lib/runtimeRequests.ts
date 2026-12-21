@@ -49,9 +49,20 @@ export function requestStatus(item: TurnItem, request?: RuntimeRequest): Request
   if (request && request.status !== "pending") return request.status;
   // Terminal turn items must not become actionable if a request snapshot lags.
   if (item.status === "cancelled" || item.status === "expired") return item.status;
+  // Asynchronous message-mode questions complete their turn item immediately so the agent can
+  // keep working, while their RuntimeRequest stays pending until answered or dismissed.
+  const asyncMessageQuestion =
+    item.type === "user_input_request" &&
+    item.status === "completed" &&
+    item.questionAnswer == null &&
+    request?.status === "pending" &&
+    (request.responseCapability?.type === "message" || item.responseMode === "message");
+  if (asyncMessageQuestion) {
+    return request.responseCapability?.type === "not_resumable" ? "unavailable" : "pending";
+  }
   if (item.status === "completed") return "resolved";
   if (request?.responseCapability?.type === "not_resumable") return "unavailable";
-  return item.status === "waiting" || item.status === "running" ? "pending" : "unavailable";
+  return item.status === "pending" || item.status === "waiting" || item.status === "running" ? "pending" : "unavailable";
 }
 
 export function approvalDecision(item: TurnItem, request?: RuntimeRequest): ApprovalDecision | undefined {

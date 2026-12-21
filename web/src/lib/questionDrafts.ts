@@ -1,5 +1,5 @@
 import { useApp } from "../store";
-import { findRequest, type Question, type QuestionAnswers } from "./runtimeRequests";
+import { findRequest, requestStatus, type Question, type QuestionAnswers } from "./runtimeRequests";
 import type { RuntimeRequest, TurnItem } from "./types";
 
 type Identity = { threadId: string; requestId: string; itemId: string };
@@ -109,9 +109,7 @@ export function finishQuestionDraft(draft: QuestionDraft) {
 }
 
 function terminal(item: TurnItem, request: RuntimeRequest | undefined) {
-  return item.status === "completed" || item.status === "cancelled" || item.status === "expired" ||
-    request?.status === "resolved" || request?.status === "cancelled" || request?.status === "expired" ||
-    request?.responseCapability?.type === "not_resumable";
+  return (item.status === "cancelled" && request?.status === "resolved") || requestStatus(item, request) !== "pending";
 }
 
 export function questionDraft(identity: Identity, questions: Question[]) {
