@@ -73,9 +73,9 @@ import { ChildApprovals, ForceStop } from "./RunControls";
 import { UserMessageText } from "./UserMessageText";
 import { EXTERNAL_LINK_REL, safeExternalHref } from "../lib/messageLinks";
 import { initialVisibleCount, useChatScroll } from "../lib/chatScroll";
-import { requestEntryId } from "../lib/runtimeRequests";
+import { requestEntryId, requestStatus, secretStatus } from "../lib/runtimeRequests";
 import "../mobile-chat.css";
-import { shellWithCard } from "../lib/t3Cards";
+import { cardState, shellWithCard } from "../lib/t3Cards";
 import { useT, type TranslateFn } from "../i18n";
 import { HabitHint, StarterPrompts } from "./ChatNudges";
 import { onPhone, useCompletedTurns } from "../lib/valueSignals";
@@ -602,14 +602,26 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const pendingRequest = shell?.pendingRuntimeRequest?.id;
   useEffect(() => {
     if (!requestFocus || !transcriptLoaded) return;
-    const card = requestEntryId(entries, requestFocus);
+    const isLivePendingCard = (entry: Entry | undefined) => {
+      if (!entry) return false;
+      if (entry.kind === "approval" || entry.kind === "question") return requestStatus(entry.item, entry.request) === "pending";
+      if (entry.kind === "secret") return secretStatus(entry.item) === "pending";
+      if (entry.kind === "card") return cardState(entry.item, !!threadId && entry.item.threadId === threadTarget(threadId).threadId).kind === "pending";
+      return false;
+    };
+    let card = requestEntryId(entries, requestFocus);
+    // If the notified request was already answered while another request is still waiting, jump to the live one.
+    if (card && !isLivePendingCard(entries.find((entry) => entry.id === card))) {
+      const fallback = entries.find(isLivePendingCard);
+      if (fallback) card = fallback.id;
+    }
     // A saved copy, or one kept from an earlier visit, may predate the request: while the thread
     // still says it is waiting on it, the card is on its way.
     if (!card && (data.stale || pendingRequest === requestFocus)) return;
     useApp.setState({ requestFocus: null });
     if (card) setJumpTarget({ id: card, reached: t("chat.quote.requestReached") });
     else scrollToLatest("auto");
-  }, [requestFocus, transcriptLoaded, data?.stale, entries, pendingRequest, t]);
+  }, [requestFocus, transcriptLoaded, data?.stale, entries, pendingRequest, threadId, t]);
   const citeTo = useRef<((quote: string) => void) | null>(null);
   const cite = useCallback((quote: string) => citeTo.current?.(quote), []);
   const voiceObservation = useMemo(() => {

@@ -9,7 +9,7 @@ import { api, type RemoteItem, type RemoteRead } from "../lib/api";
 import { threadKey, threadTarget } from "../lib/t3";
 import { parseThreadLink } from "../lib/botMessages";
 import { linkedWaitingRequest } from "../lib/t3Cards";
-import { findRequest } from "../lib/runtimeRequests";
+import { findRequest, isUserFacingPendingRuntimeRequest, isUserFacingRequestKind } from "../lib/runtimeRequests";
 import type { Bot, RuntimeRequest } from "../lib/types";
 import { RichMarkdown } from "./RichMarkdown";
 import { SafeMarkdownLink, threadLinkLabel } from "./SafeMarkdownLink";
@@ -21,24 +21,8 @@ import { IconButton, Pill, Spinner } from "./ui";
 import { loadMachines, machineOf, openDialog, selectThread, toast, useApp } from "../store";
 
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
-const USER_FACING_REQUEST_KINDS = new Set([
-  "user_input",
-  "command",
-  "file-change",
-  "file_change",
-  "file-read",
-  "file_read",
-  "permission",
-  "mcp-elicitation",
-  "mcp_elicitation",
-  "approval",
-  "secret",
-  "auth_refresh",
-]);
 function isUserFacingPendingRequest(req: RuntimeRequest | null | undefined): boolean {
-  if (!req || req.status !== "pending") return false;
-  if (req.responseCapability?.type === "not_resumable") return false;
-  return !req.kind || USER_FACING_REQUEST_KINDS.has(req.kind);
+  return !!req && req.status === "pending" && isUserFacingPendingRuntimeRequest(req);
 }
 // T3's link can read and message a thread but not sign its files: a picture by local path shows its
 // alt text (never a request for that path to this app), a web picture opens in the viewer.
@@ -131,21 +115,33 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
       setWaiting(nextWaiting);
     };
     const applyThread = (t: Record<string, unknown>) => {
+      const questionIds = Array.isArray(t.pendingQuestionRequestIds)
+        ? t.pendingQuestionRequestIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+        : undefined;
+      if (questionIds) {
+        for (const id of questionIds) {
+          if (!requestsRef.current[id]) {
+            requestsRef.current[id] = { id, kind: "user_input", status: "pending", responseCapability: { type: "message" } };
+          }
+        }
+      }
       if ("pendingRuntimeRequest" in t) {
         const pending = t.pendingRuntimeRequest && typeof t.pendingRuntimeRequest === "object"
           ? (t.pendingRuntimeRequest as { id?: unknown; kind?: unknown })
           : null;
         if (!pending) {
-          pendingRequestRef.current = null;
-          setPendingRequestId(null);
-          requestsRef.current = {};
-          for (const [id, row] of Object.entries(requestItemsRef.current)) {
-            if (row.type === "approval_request" || row.type === "user_input_request" || (typeof row.requestId === "string" && row.requestId)) {
-              delete requestItemsRef.current[id];
+          pendingRequestRef.current = questionIds?.[0] ?? null;
+          setPendingRequestId(questionIds?.[0] ?? null);
+          if (!questionIds?.length) {
+            requestsRef.current = {};
+            for (const [id, row] of Object.entries(requestItemsRef.current)) {
+              if (row.type === "approval_request" || row.type === "user_input_request" || (typeof row.requestId === "string" && row.requestId)) {
+                delete requestItemsRef.current[id];
+              }
             }
           }
         } else {
-          const userFacingKind = typeof pending.kind !== "string" || !pending.kind || USER_FACING_REQUEST_KINDS.has(pending.kind);
+          const userFacingKind = isUserFacingRequestKind(pending.kind);
           if (typeof pending.id === "string" && userFacingKind) {
             pendingRequestRef.current = pending.id;
             setPendingRequestId(pending.id);
@@ -159,6 +155,7 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
         itemCount: Number(t.itemCount ?? prev?.itemCount ?? 0),
         activeRunId: (t.activeRunId as string | null | undefined) ?? null,
         ...(typeof t.pendingRequestCount === "number" ? { pendingRequestCount: t.pendingRequestCount } : {}),
+        ...(questionIds !== undefined ? { pendingQuestionRequestIds: questionIds } : prev?.pendingQuestionRequestIds ? { pendingQuestionRequestIds: prev.pendingQuestionRequestIds } : {}),
         updatedAt: String(t.updatedAt ?? new Date().toISOString()),
       }));
     };
@@ -226,10 +223,15 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
               if (isUserFacingPendingRequest(req)) {
                 pendingRequestRef.current = req.id;
                 setPendingRequestId(req.id);
-              } else if (pendingRequestRef.current === req.id) {
-                const nextPending = Object.values(requestsRef.current).find(isUserFacingPendingRequest)?.id ?? null;
-                pendingRequestRef.current = nextPending;
-                setPendingRequestId(nextPending);
+              } else {
+                if (pendingRequestRef.current === req.id) {
+                  const nextPending = Object.values(requestsRef.current).find(isUserFacingPendingRequest)?.id ?? null;
+                  pendingRequestRef.current = nextPending;
+                  setPendingRequestId(nextPending);
+                }
+                setThread((prev) => prev?.pendingQuestionRequestIds?.includes(req.id)
+                  ? { ...prev, pendingQuestionRequestIds: prev.pendingQuestionRequestIds.filter((id) => id !== req.id) }
+                  : prev);
               }
               recomputeWaiting();
             }
@@ -287,20 +289,23 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
     void poll();
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [environmentId, target.threadId, refresh, streaming]);
+  const pendingQuestionCount = Array.isArray(thread?.pendingQuestionRequestIds)
+    ? new Set(thread.pendingQuestionRequestIds.filter((id): id is string => typeof id === "string" && id.length > 0)).size
+    : 0;
   const pollUserPending = (() => {
     if (!thread) return false;
     if (thread.status === "waiting") return true;
-    if (Array.isArray(thread.pendingQuestionRequestIds) && thread.pendingQuestionRequestIds.length > 0) return true;
+    if (pendingQuestionCount > 0) return true;
     if (thread.pendingRuntimeRequest !== undefined) {
       const req = thread.pendingRuntimeRequest;
-      return !!req && (typeof req.kind !== "string" || !req.kind || USER_FACING_REQUEST_KINDS.has(req.kind));
+      return !!req && isUserFacingRequestKind(req.kind);
     }
     // While idle/completed no automatic tool call is executing, so pendingRequestCount reflects a user-facing prompt.
     return !ACTIVE.has(thread.status) && (thread.pendingRequestCount ?? 0) > 0;
   })();
   const showWaiting = Object.keys(waiting).length > 0 || pollUserPending || !!pendingRequestId;
   const waitingKey = showWaiting
-    ? `${Object.keys(waiting).sort().join(",")}:${pollUserPending}:${pendingRequestId ?? ""}`
+    ? `${Object.keys(waiting).sort().join(",")}:${pollUserPending}:${pendingQuestionCount}:${pendingRequestId ?? ""}`
     : "";
   useEffect(() => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }, [items.length]);
   useEffect(() => { const el = scroller.current; if (el && waitingKey) el.scrollTop = el.scrollHeight; }, [waitingKey]);
@@ -359,7 +364,9 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
           {showWaiting && (
             <div role="status" data-linked-waiting className="mt-3 flex max-w-[560px] flex-col gap-1.5 rounded-[18px] bg-card px-3.5 py-3 text-[13px]">
               {Object.entries(waiting).map(([id, title]) => <span key={id} className="[overflow-wrap:anywhere]">{title}</span>)}
-              {!Object.keys(waiting).length && <span>Waiting for an answer on {machine?.label ?? "the other machine"}.</span>}
+              {!Object.keys(waiting).length && <span>{pendingQuestionCount > 1
+                ? `${pendingQuestionCount} questions are waiting for your answer on ${machine?.label ?? "the other machine"}.`
+                : `Waiting for an answer on ${machine?.label ?? "the other machine"}.`}</span>}
               <a className="inline-flex items-center gap-1 self-start text-accent underline" target="_blank" rel="noopener noreferrer"
                 href={`/api/thread-link?environmentId=${encodeURIComponent(environmentId)}&threadId=${encodeURIComponent(target.threadId)}&handoff=t3`}>Answer in T3 Code<ExternalLink size={12} aria-hidden="true" /></a>
             </div>

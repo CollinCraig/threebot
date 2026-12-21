@@ -166,6 +166,10 @@ export type ThreadShell = {
   interactionMode?: string;
   /** `userOnly` (newer T3 Code): a secret or link card only the user can answer. */
   pendingRuntimeRequest: { id: string; kind: string; blocking: boolean; userOnly?: boolean } | null;
+  /** Optional multi-request fields on newer T3 shells. */
+  pendingRuntimeRequests?: Array<{ id: string; kind?: string; blocking?: boolean; userOnly?: boolean }>;
+  pendingQuestionRequestIds?: string[];
+  pendingRequestCount?: number;
   /** T3 Code's move of this thread to a linked machine (pending, departing, departed or failed). */
   handoff?: unknown;
   latestVisibleMessage: { id: string; role: string; text: string; updatedAt: string } | null;

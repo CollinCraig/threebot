@@ -469,6 +469,13 @@ test("a linked thread surfaces pending async questions on native peerLinks strea
     const fallbackWaiting = host.querySelector("[data-linked-waiting]");
     assert.ok(fallbackWaiting, "polling fallback surfaces pendingQuestionRequestIds while running");
     assert.match(fallbackWaiting.textContent ?? "", /Answer in T3 Code/);
+
+    pollThread = { ...pollThread, pendingQuestionRequestIds: ["req-2", "req-3", "req-4"] };
+    await act(async () => {
+      root.render(h(RemoteThread, { bot, threadId: "environment:env-1:thread-3" }));
+      await flush();
+    });
+    assert.match(host.querySelector("[data-linked-waiting]")?.textContent ?? "", /3 questions are waiting for your answer/);
   } finally {
     globalThis.EventSource = OriginalEventSource;
   }

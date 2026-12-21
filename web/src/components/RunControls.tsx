@@ -3,15 +3,16 @@ import { Square } from "lucide-react";
 import { forceStopThread, selectThread, useApp, watchThread } from "../store";
 import { optionalView } from "./optionalView";
 import { RetryableCard } from "./ChatRows";
-import { cardState } from "../lib/t3Cards";
+import { askedHere, cardState } from "../lib/t3Cards";
 import { IconButton, Pill } from "./ui";
 import { buildEntries, isActiveRun, type Entry } from "../lib/transcript";
-import { requestStatus, secretStatus } from "../lib/runtimeRequests";
+import { isUserFacingPendingRuntimeRequest, requestStatus, secretStatus } from "../lib/runtimeRequests";
+import { shellPendingRequestIds } from "../lib/workOverview";
 import { runtimeBusy, useRuntimeBusy, useRuntimeWork, useWorkCommand, type WorkCommand } from "../lib/runtimeApi";
 import { useDoubleEsc } from "../lib/doubleEsc";
 import { WorkFeedback } from "./QueuedWork";
 import { threadTarget } from "../lib/t3";
-import type { Bot, ThreadShell, TurnItem } from "../lib/types";
+import type { Bot, RuntimeRequest, ThreadShell, TurnItem } from "../lib/types";
 
 // Approval, question, secret, and T3 request cards load only when a child or pending thread has one.
 const loadCards = () => import("./Cards");
@@ -67,32 +68,164 @@ function ChildApproval({ bot, child }: { bot: Bot; child: ThreadShell }) {
   </div>;
 }
 
-export function PendingThreadCards({ bot, threadId, requestId }: { bot: Bot; threadId: string; requestId: string }) {
+export type PendingThreadEntry =
+  | Extract<Entry, { kind: "approval" }>
+  | Extract<Entry, { kind: "question" }>
+  | Extract<Entry, { kind: "secret" }>
+  | Extract<Entry, { kind: "card" }>;
+
+/** Canonical pending identifier for a rendered pending entry. */
+export function pendingEntryRequestId(entry: PendingThreadEntry): string {
+  if (entry.kind === "secret" || entry.kind === "card") return entry.item.id;
+  return entry.request?.id ?? (typeof entry.item.requestId === "string" && entry.item.requestId ? entry.item.requestId : entry.item.id);
+}
+
+/** All currently pending interactive request entries for a thread, deduplicated in chronological order. */
+export function pendingThreadEntries(
+  items: readonly TurnItem[],
+  requests: Record<string, RuntimeRequest>,
+  bot: Bot,
+  threadId: string,
+): PendingThreadEntry[] {
+  const targetThreadId = threadTarget(threadId).threadId;
+  const entries = buildEntries([...items], {
+    bot,
+    botsByThread: new Map(),
+    tasks: [],
+    requests,
+    threadId: targetThreadId,
+  });
+  const pending: PendingThreadEntry[] = [];
+  const seenKeys = new Set<string>();
+  for (const entry of entries) {
+    if (entry.kind === "secret") {
+      if ((entry.item.threadId && !askedHere(entry.item, targetThreadId)) || secretStatus(entry.item) !== "pending") continue;
+      const key = `secret:${entry.item.id}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      pending.push(entry);
+      continue;
+    }
+    if (entry.kind === "card") {
+      if (cardState(entry.item, askedHere(entry.item, targetThreadId)).kind !== "pending") continue;
+      const key = `card:${entry.item.id}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      pending.push(entry);
+      continue;
+    }
+    if (entry.kind === "approval" || entry.kind === "question") {
+      if ((entry.item.threadId && !askedHere(entry.item, targetThreadId)) || requestStatus(entry.item, entry.request) !== "pending") continue;
+      const canonicalId = entry.request?.id ?? (typeof entry.item.requestId === "string" && entry.item.requestId ? entry.item.requestId : entry.item.id);
+      const key = `${entry.kind}:${canonicalId}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      pending.push(entry);
+    }
+  }
+  return pending.sort((a, b) => (a.item.ordinal ?? 0) - (b.item.ordinal ?? 0) || a.id.localeCompare(b.id));
+}
+
+type PendingProjectionLike = { items: Record<string, TurnItem>; requests: Record<string, RuntimeRequest> };
+const pendingEntriesCache = new WeakMap<Record<string, TurnItem>, WeakMap<Record<string, RuntimeRequest>, Map<string, PendingThreadEntry[]>>>();
+
+/** Memoized pending entry extraction per `(items, requests, threadId)` so unrelated store updates don't rebuild the transcript. */
+export function pendingThreadEntriesFor(data: PendingProjectionLike | undefined, bot: Bot, threadId: string): PendingThreadEntry[] {
+  if (!data) return [];
+  let byRequests = pendingEntriesCache.get(data.items);
+  if (!byRequests) {
+    byRequests = new WeakMap();
+    pendingEntriesCache.set(data.items, byRequests);
+  }
+  let byThread = byRequests.get(data.requests);
+  if (!byThread) {
+    byThread = new Map();
+    byRequests.set(data.requests, byThread);
+  }
+  const cacheKey = `${bot.slug}:${threadId}`;
+  const cached = byThread.get(cacheKey);
+  if (cached) return cached;
+  const computed = pendingThreadEntries(Object.values(data.items), data.requests, bot, threadId);
+  byThread.set(cacheKey, computed);
+  return computed;
+}
+
+/** Reconcile all known pending user-facing IDs across shell, loaded runtime requests, and rendered entries. */
+export function reconcilePendingRequestIds(
+  shell: ThreadShell | undefined,
+  data: (PendingProjectionLike & { loaded?: boolean; stale?: boolean }) | undefined,
+  entries: readonly PendingThreadEntry[],
+): Set<string> {
+  const renderedIds = new Set<string>();
+  const renderedItemRequestIds = new Set<string>();
+  const ids = new Set<string>();
+  for (const entry of entries) {
+    const id = pendingEntryRequestId(entry);
+    renderedIds.add(id);
+    ids.add(id);
+    if (entry.kind === "approval" || entry.kind === "question") {
+      if (typeof entry.item.requestId === "string" && entry.item.requestId) renderedItemRequestIds.add(entry.item.requestId);
+    }
+  }
+  const alreadyCovered = (id: string) => renderedIds.has(id) || renderedItemRequestIds.has(id);
+  const requests = data?.loaded && !data.stale ? data.requests : undefined;
+  if (requests) {
+    for (const req of Object.values(requests)) {
+      if (isUserFacingPendingRuntimeRequest(req) && req.id && !alreadyCovered(req.id)) ids.add(req.id);
+    }
+  }
+  for (const id of shellPendingRequestIds(shell)) {
+    // If loaded projection authoritatively resolved this runtime request, do not double-count it.
+    if (requests && id in requests && !isUserFacingPendingRuntimeRequest(requests[id])) continue;
+    if (!alreadyCovered(id)) ids.add(id);
+  }
+  return ids;
+}
+
+export function PendingThreadCards({ bot, threadId, requestId }: { bot: Bot; threadId: string; requestId?: string }) {
   useEffect(() => {
     void loadCards().catch(() => {});
     void loadT3Cards().catch(() => {});
     return watchThread(threadId);
   }, [threadId]);
   const data = useApp((s) => s.threadData[threadId]);
-  const cards = useMemo(() => {
-    if (!data?.loaded || data.stale) return [];
-    return buildEntries(Object.values(data.items), { bot, botsByThread: new Map(), tasks: [], requests: data.requests, threadId: threadTarget(threadId).threadId }).flatMap((entry) => {
-      if (entry.kind === "secret" && entry.item.id === requestId && secretStatus(entry.item) === "pending") {
-        return [<RetryableCard key={entry.id}>{({ key, loading, failed }) => <SecretCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>];
+  const shell = useApp((s) => s.threads[threadId]);
+  const { cards, unmatched } = useMemo(() => {
+    if (!data?.loaded || data.stale) return { cards: [] as ReturnType<typeof RetryableCard>[], unmatched: 0 };
+    const entries = pendingThreadEntriesFor(data, bot, threadId);
+    const renderedIds = new Set<string>();
+    for (const entry of entries) {
+      renderedIds.add(pendingEntryRequestId(entry));
+      if ((entry.kind === "approval" || entry.kind === "question") && typeof entry.item.requestId === "string" && entry.item.requestId) {
+        renderedIds.add(entry.item.requestId);
       }
-      // T3's link, move and feedback cards (and newer requests): the shell names them by their item id.
-      if (entry.kind === "card" && entry.item.id === requestId && cardState(entry.item, entry.item.threadId === threadTarget(threadId).threadId).kind === "pending") {
-        return [<RetryableCard key={entry.id}>{({ key, loading, failed }) => <RequestCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>];
+    }
+    const known = reconcilePendingRequestIds(shell, data, entries);
+    if (requestId && !renderedIds.has(requestId) && !(requestId in data.requests && !isUserFacingPendingRuntimeRequest(data.requests[requestId]))) {
+      known.add(requestId);
+    }
+    let unmatchedCount = 0;
+    for (const id of known) if (!renderedIds.has(id)) unmatchedCount += 1;
+    const rendered = entries.map((entry) => {
+      if (entry.kind === "secret") {
+        return <RetryableCard key={entry.id}>{({ key, loading, failed }) => <SecretCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>;
       }
-      if ((entry.kind !== "approval" && entry.kind !== "question") || (entry.request?.id !== requestId && entry.item.requestId !== requestId) || requestStatus(entry.item, entry.request) !== "pending") return [];
-      return [
-        entry.kind === "approval"
-          ? <RetryableCard key={entry.id}>{({ key, loading, failed }) => <ApprovalCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>
-          : <RetryableCard key={entry.id}>{({ key, loading, failed }) => <QuestionCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>,
-      ];
+      if (entry.kind === "card") {
+        return <RetryableCard key={entry.id}>{({ key, loading, failed }) => <RequestCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>;
+      }
+      if (entry.kind === "approval") {
+        return <RetryableCard key={entry.id}>{({ key, loading, failed }) => <ApprovalCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>;
+      }
+      return <RetryableCard key={entry.id}>{({ key, loading, failed }) => <QuestionCard key={key} loading={loading} failed={failed} entry={entry} threadId={threadId} />}</RetryableCard>;
     });
-  }, [bot, data, requestId, threadId]);
-  if (cards.length) return <div className="min-w-0 px-2 pb-1 [overflow-wrap:anywhere]">{cards}</div>;
+    return { cards: rendered, unmatched: unmatchedCount };
+  }, [bot, data, requestId, shell, threadId]);
+  if (cards.length) {
+    return <div data-pending-cards={cards.length} className="min-w-0 px-2 pb-1 [overflow-wrap:anywhere]">
+      {cards}
+      {unmatched > 0 && <p data-pending-unmatched={unmatched} className="px-1 pt-1 pb-2 text-[13px] text-muted">Open the thread for this request.</p>}
+    </div>;
+  }
   return <p className="px-3 pb-3 text-[13px] text-muted">{data?.loaded && !data.stale ? "Open the thread for this request." : "Loading request…"}</p>;
 }
 

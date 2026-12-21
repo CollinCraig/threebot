@@ -37,6 +37,7 @@ export type ThreadProjection = {
   /** The message rows carry the routine that sent them; newer projections only. */
   messages?: ProjectionMessage[] | null;
   runs?: ProjectionRun[] | null;
+  runtimeRequests?: { id?: unknown; kind?: unknown; status?: unknown; responseCapability?: { type?: unknown } | null }[] | null;
   subagents?: { status?: unknown; completedAt?: string | null; updatedAt?: string; remoteChild?: { stoppedThere?: boolean } | null }[] | null;
   /** The machine the projection was read from ("local" or an environment id), when the reader says. Not T3's. */
   environmentId?: string | null;
@@ -58,6 +59,8 @@ export type Preview = {
   pass?: true;
   /** A T3 move or feedback card (or a newer request) still waiting on the user; T3's shell doesn't flag these. */
   pendingCard?: { id: string; type: string };
+  /** Pending user-facing runtime request IDs present in this projection. */
+  pendingRequestIds?: string[];
 };
 /** A Bot's name by its main thread on a machine ("local" or an environment id). */
 export type NameFor = (threadId: string, environmentId: string) => string | null | undefined;
@@ -144,6 +147,32 @@ export function pendingCard(items: TurnItem[], threadId: string | null): { id: s
   return null;
 }
 
+const USER_FACING_REQUEST_KINDS = new Set([
+  "user_input",
+  "command",
+  "file-change",
+  "file_change",
+  "file-read",
+  "file_read",
+  "permission",
+  "mcp-elicitation",
+  "mcp_elicitation",
+  "approval",
+  "secret",
+  "auth_refresh",
+]);
+
+function pendingProjectionRequestIds(projection: ThreadProjection | null | undefined): string[] {
+  const ids: string[] = [];
+  for (const req of projection?.runtimeRequests ?? []) {
+    if (!req || typeof req.id !== "string" || !req.id || req.status !== "pending") continue;
+    if (req.responseCapability?.type === "not_resumable") continue;
+    if (typeof req.kind === "string" && req.kind && !USER_FACING_REQUEST_KINDS.has(req.kind)) continue;
+    if (!ids.includes(req.id)) ids.push(req.id);
+  }
+  return ids;
+}
+
 /** The newest thing a person would recognize in this conversation, or null when it has none. */
 export function latestPreview(projection: ThreadProjection | null | undefined, nameFor: NameFor = () => null, threadId: string | null = null, localEnvironmentId: string | null = null, seen: { unsure?: boolean } = {}): Preview | null {
   const rows = projection?.visibleTurnItems ?? projection?.turnItems ?? [];
@@ -164,11 +193,18 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
   }).sort().at(-1);
   const remoteWork: Preview["remoteWork"] = active ? { kind: "active" } : latestFinish ? { kind: "done", at: latestFinish } : undefined;
   const card = pendingCard(items, threadId);
+  const hasRuntimeRequests = Array.isArray(projection?.runtimeRequests);
+  const pendingRequestIds = hasRuntimeRequests ? pendingProjectionRequestIds(projection) : undefined;
   // The thread's own machine, by every name a send can give it: none, "local", or its environment id.
   const machine = projection?.environmentId || "local";
   const ownMachine = new Set(["", "local", machine, ...(machine === "local" || machine === localEnvironmentId ? [localEnvironmentId ?? ""] : [])]);
   const withRoutine = (preview: Preview): Preview => ({
-    ...preview, ...(routine ? { routine } : {}), ...(routineOrigin ? { routineOrigin } : {}), ...(remoteWork ? { remoteWork } : {}), ...(card ? { pendingCard: card } : {}),
+    ...preview,
+    ...(routine ? { routine } : {}),
+    ...(routineOrigin ? { routineOrigin } : {}),
+    ...(remoteWork ? { remoteWork } : {}),
+    ...(card ? { pendingCard: card } : {}),
+    ...(pendingRequestIds !== undefined ? { pendingRequestIds } : {}),
   });
   for (const item of items) {
     const at = item.completedAt ?? item.startedAt ?? item.updatedAt ?? null;
@@ -201,6 +237,9 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
       const name = typeof input.threadId === "string" ? nameFor(input.threadId, target === localEnvironmentId ? "local" : target) : null;
       if (text) return withRoutine({ kind: "sent", role: "assistant", text: `Messaged ${name ?? "another thread"}: ${text}`, at });
     }
+  }
+  if (card || pendingRequestIds !== undefined) {
+    return withRoutine({ kind: "text", role: "assistant", text: "", at: null });
   }
   return null;
 }
