@@ -1025,6 +1025,25 @@ test("an unmounted draft is cleared when a fresh bounded snapshot resolves or dr
   }));
   await render("question", structuredClone(value));
   assert.equal(document.querySelector("input"), null, "draft cleared when off-window item was omitted and request resolved");
+
+  // Also cleared when both old item and req-1 disappear while an unrelated suffix-matching request is pending.
+  await click(button("Something else"));
+  await input(document.querySelector("input"), "Unfinished draft facing unrelated suffix");
+  await act(async () => root.render(null));
+  await act(async () => useApp.setState({
+    threadData: {
+      "thread-1": {
+        loaded: true,
+        stale: false,
+        runs: {},
+        subagents: {},
+        items: {},
+        requests: { "other-provider:request-1": request({ id: "other-provider:request-1", status: "pending", responseCapability: { type: "message" } }) },
+      },
+    },
+  }));
+  await render("question", structuredClone(value));
+  assert.equal(document.querySelector("input"), null, "unrelated suffix pending request does not keep omitted draft alive");
   assert.equal(calls.length, 0);
 });
 

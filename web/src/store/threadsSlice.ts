@@ -380,6 +380,7 @@ async function saveThread(threadId: string) {
     items: Object.values(data.items ?? {}), runs: Object.values(data.runs ?? {}),
     requests: Object.values(data.requests ?? {}), subagents: Object.values(data.subagents ?? {}),
     historyCursor: data.historyCursor ?? null, hasMoreHistory: data.hasMoreHistory === true,
+    ...(data.offWindowItemIds?.length ? { offWindowItemIds: data.offWindowItemIds } : {}),
   }, storeShared.roomThreads.has(threadId) ? ROOM_VIEW_BYTES : undefined, storeShared.roomOfThread.has(threadId) ? `room:${storeShared.roomOfThread.get(threadId)}` : undefined);
 }
 
@@ -402,12 +403,16 @@ async function hydrateThread(threadId: string, generation: number) {
   }
   if (get().threadData[threadId]?.loaded || streamGenerations.get(threadId) !== generation || storeShared.forgottenThreads.has(threadId)) return;
   if (view.thread && !get().threads[view.thread.id]) set((s) => ({ threads: { ...s.threads, [view.thread!.id]: view.thread! } }));
+  const offWindowItemIds = Array.isArray(view.offWindowItemIds)
+    ? view.offWindowItemIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
   patchThread(threadId, (data) => data.loaded ? data : {
     items: Object.fromEntries(view.items.flatMap((item) => item && typeof item.id === "string" ? [[item.id, item] as const] : [])),
     runs: Object.fromEntries(view.runs.flatMap((run) => run && typeof run.id === "string" ? [[run.id, run] as const] : [])),
     requests: Object.fromEntries(view.requests.flatMap((request) => request && typeof request.id === "string" ? [[request.id, request] as const] : [])),
     subagents: Object.fromEntries(view.subagents.flatMap((agent) => agent && typeof agent.id === "string" ? [[agent.id, agent] as const] : [])),
     loaded: true, stale: true, copyChecked: true, historyCursor: view.historyCursor, hasMoreHistory: view.hasMoreHistory,
+    ...(offWindowItemIds.length ? { offWindowItemIds } : {}),
   });
 }
 

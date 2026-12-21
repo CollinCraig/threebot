@@ -126,14 +126,20 @@ export function questionDraft(identity: Identity, questions: Question[]) {
       const data = threadData[owner.identity.threadId];
       if (!data) continue;
       const item = data.items[owner.identity.itemId];
-      const request = findRequest(data.requests, owner.identity.requestId, item ? { item } : undefined);
       if (item) {
+        const claimed = new Set(Object.values(data.items).flatMap((entry) =>
+          typeof entry.requestId === "string" && entry.requestId && data.requests[entry.requestId] ? [entry.requestId] : [],
+        ));
+        const request = findRequest(data.requests, owner.identity.requestId, { item, claimed });
         if (terminal(item, request)) finishQuestionDraft(owner);
-      } else if (
-        (request && (request.status !== "pending" || request.responseCapability?.type === "not_resumable")) ||
-        (data.loaded && !data.stale && !request)
-      ) {
-        finishQuestionDraft(owner);
+      } else {
+        const request = data.requests[owner.identity.requestId];
+        if (
+          (request && (request.status !== "pending" || request.responseCapability?.type === "not_resumable")) ||
+          (data.loaded && !data.stale && !request)
+        ) {
+          finishQuestionDraft(owner);
+        }
       }
     }
   });

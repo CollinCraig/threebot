@@ -21,6 +21,25 @@ import { IconButton, Pill, Spinner } from "./ui";
 import { loadMachines, machineOf, openDialog, selectThread, toast, useApp } from "../store";
 
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const USER_FACING_REQUEST_KINDS = new Set([
+  "user_input",
+  "command",
+  "file-change",
+  "file_change",
+  "file-read",
+  "file_read",
+  "permission",
+  "mcp-elicitation",
+  "mcp_elicitation",
+  "approval",
+  "secret",
+  "auth_refresh",
+]);
+function isUserFacingPendingRequest(req: RuntimeRequest | null | undefined): boolean {
+  if (!req || req.status !== "pending") return false;
+  if (req.responseCapability?.type === "not_resumable") return false;
+  return !req.kind || USER_FACING_REQUEST_KINDS.has(req.kind);
+}
 // T3's link can read and message a thread but not sign its files: a picture by local path shows its
 // alt text (never a request for that path to this app), a web picture opens in the viewer.
 // A link opens like one in a Bot's chat: a web or mail address in a new tab; a thread on that machine
@@ -113,10 +132,18 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
         const pending = t.pendingRuntimeRequest && typeof t.pendingRuntimeRequest === "object"
           ? (t.pendingRuntimeRequest as { id?: unknown; kind?: unknown })
           : null;
-        const pendingId = typeof pending?.id === "string" ? pending.id : null;
+        const userFacingKind = typeof pending?.kind !== "string" || !pending.kind || USER_FACING_REQUEST_KINDS.has(pending.kind);
+        const pendingId = typeof pending?.id === "string" && userFacingKind ? pending.id : null;
         pendingRequestRef.current = pendingId;
         setPendingRequestId(pendingId);
-        if (!pendingId) requestsRef.current = {};
+        if (!pendingId) {
+          requestsRef.current = {};
+          for (const [id, row] of Object.entries(requestItemsRef.current)) {
+            if (row.type === "approval_request" || row.type === "user_input_request" || (typeof row.requestId === "string" && row.requestId)) {
+              delete requestItemsRef.current[id];
+            }
+          }
+        }
       }
       setThread((prev) => ({
         threadId: String(t.id ?? target.threadId),
@@ -156,7 +183,7 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
             applyThread(snap.thread as Record<string, unknown>);
           }
           if (!pendingRequestRef.current && !(snap.thread && typeof snap.thread === "object" && "pendingRuntimeRequest" in snap.thread)) {
-            const firstPending = Object.values(requestsRef.current).find((r) => r.status === "pending")?.id ?? null;
+            const firstPending = Object.values(requestsRef.current).find(isUserFacingPendingRequest)?.id ?? null;
             pendingRequestRef.current = firstPending;
             setPendingRequestId(firstPending);
           }
@@ -189,11 +216,11 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
             const req = event.payload as RuntimeRequest;
             if (typeof req.id === "string") {
               requestsRef.current[req.id] = req;
-              if (req.status === "pending") {
+              if (isUserFacingPendingRequest(req)) {
                 pendingRequestRef.current = req.id;
                 setPendingRequestId(req.id);
               } else if (pendingRequestRef.current === req.id) {
-                const nextPending = Object.values(requestsRef.current).find((r) => r.status === "pending")?.id ?? null;
+                const nextPending = Object.values(requestsRef.current).find(isUserFacingPendingRequest)?.id ?? null;
                 pendingRequestRef.current = nextPending;
                 setPendingRequestId(nextPending);
               }
@@ -250,7 +277,12 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
     void poll();
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [environmentId, target.threadId, refresh, streaming]);
+  const showWaiting = Object.keys(waiting).length > 0 || thread?.status === "waiting" || (thread?.pendingRequestCount ?? 0) > 0 || !!pendingRequestId;
+  const waitingKey = showWaiting
+    ? `${Object.keys(waiting).sort().join(",")}:${thread?.status === "waiting"}:${(thread?.pendingRequestCount ?? 0) > 0}:${pendingRequestId ?? ""}`
+    : "";
   useEffect(() => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }, [items.length]);
+  useEffect(() => { const el = scroller.current; if (el && waitingKey) el.scrollTop = el.scrollHeight; }, [waitingKey]);
 
   const send = async () => {
     const text = draft.trim();
@@ -303,7 +335,7 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
           {items.map((item) => item.type === "user_message"
             ? <div key={item.itemId} className="mt-3 flex flex-col items-end"><div data-message-body="plain" className="bubble max-w-[85%] rounded-[18px] px-3.5 py-[7px] text-[14px] leading-[22px] whitespace-pre-wrap" style={{ background: "var(--bubble-user)", color: "var(--bubble-user-fg)" }}><UserMessageText text={item.text ?? ""} /></div></div>
             : <div key={item.itemId} className="mt-3 flex max-w-[92%] flex-col items-start"><div className="md bubble rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words"><MessageImages><RichMarkdown components={REMOTE_COMPONENTS}>{(item.text ?? "") + (item.textTruncated ? "\n\n…" : "")}</RichMarkdown></MessageImages></div></div>)}
-          {(Object.keys(waiting).length > 0 || thread?.status === "waiting" || (thread?.pendingRequestCount ?? 0) > 0 || !!pendingRequestId) && (
+          {showWaiting && (
             <div role="status" data-linked-waiting className="mt-3 flex max-w-[560px] flex-col gap-1.5 rounded-[18px] bg-card px-3.5 py-3 text-[13px]">
               {Object.entries(waiting).map(([id, title]) => <span key={id} className="[overflow-wrap:anywhere]">{title}</span>)}
               {!Object.keys(waiting).length && <span>Waiting for an answer on {machine?.label ?? "the other machine"}.</span>}

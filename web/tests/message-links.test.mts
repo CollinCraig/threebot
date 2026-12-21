@@ -407,6 +407,40 @@ test("a linked thread surfaces pending async questions on native peerLinks strea
     });
     assert.equal(host.querySelector("[data-linked-waiting]"), null);
 
+    // Automatic dynamic_tool_call runtime requests must NOT show "Answer in T3 Code".
+    await act(async () => {
+      lastSource!.emit("item", {
+        kind: "event",
+        event: {
+          type: "runtime-request.updated",
+          payload: { id: "req-tool", kind: "dynamic_tool_call", status: "pending" },
+        },
+      });
+    });
+    assert.equal(host.querySelector("[data-linked-waiting]"), null, "automatic dynamic_tool_call does not prompt user");
+
+    // Legacy stream waiting item clears cleanly when thread.updated clears pendingRuntimeRequest,
+    // and scrolling follows newly arrived waiting banners into view.
+    const scroller = host.querySelector(".scroll-thin");
+    assert.ok(scroller);
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 900 });
+    scroller.scrollTop = 400;
+    await act(async () => {
+      lastSource!.emit("item", {
+        kind: "turnItem.upserted",
+        item: { id: "q-legacy", threadId: "thread-1", type: "user_input_request", status: "waiting", requestId: "req-legacy" },
+      });
+    });
+    assert.ok(host.querySelector("[data-linked-waiting]"));
+    assert.equal(scroller.scrollTop, 900, "scroller reveals newly arrived waiting banner");
+    await act(async () => {
+      lastSource!.emit("item", {
+        kind: "thread.updated",
+        thread: { id: "thread-1", title: "Remote", status: "running", activeRunId: "run-1", pendingRuntimeRequest: null, updatedAt: new Date().toISOString() },
+      });
+    });
+    assert.equal(host.querySelector("[data-linked-waiting]"), null, "clearing pendingRuntimeRequest drops stale legacy waiting banner");
+
     // 2. Stream error falls back to polling and honors `pendingRequestCount > 0` while `status: "running"`.
     await act(async () => {
       lastSource!.fail();
