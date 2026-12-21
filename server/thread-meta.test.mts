@@ -27,7 +27,8 @@ test("the newest recognizable item wins, including attachments, questions and Bo
 
 test("#555: a send to this same thread never previews as messaging another Bot", () => {
   const self = "mcp:launch:d698d6";
-  const names = (id: string) => id === self ? "Career" : null;
+  // Career's chat runs on this gateway: elsewhere, the same id is another machine's thread.
+  const names = (id: string, environmentId: string) => id === self && environmentId === "local" ? "Career" : null;
   const send = (input: Record<string, unknown>, extra: Partial<TurnItem> = {}) =>
     message(2, "dynamic_tool", { status: "completed", toolName: "mcp__t3__t3_thread_send", input: JSON.stringify({ message: "Start the search", ...input }), ...extra });
   const earlier = message(1, "assistant_message", { text: "On it" });
@@ -35,12 +36,12 @@ test("#555: a send to this same thread never previews as messaging another Bot",
   assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self }, { threadId: self })] }, names)!.text, "On it");
   assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self })] }, names, self)!.text, "On it");
   assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "local" })] }, names, self)!.text, "On it");
-  // The same id on another machine is another thread.
-  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })] }, names, self)!.text, "Messaged Career: Start the search");
+  // The same id on another machine is another thread, never Career.
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })] }, names, self)!.text, "Messaged another thread: Start the search");
   // This machine by its environment id: the gateway's own, or the remote machine the projection came from.
   assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-gw" })] }, names, self, "env-gw")!.text, "On it");
   assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })], environmentId: "env-mac" }, names, self, "env-gw")!.text, "On it");
-  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-gw" })], environmentId: "env-mac" }, names, self, "env-gw")!.text, "Messaged Career: Start the search", "from a remote thread, the gateway is another machine");
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-gw" })], environmentId: "env-mac" }, names, self, "env-gw")!.text, "Messaged Career: Start the search", "from a remote thread, the gateway's Career is another Bot");
   // Another Bot's thread still previews as a Bot send.
   assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: "peer" }, { threadId: self })] }, (id) => id === "peer" ? "Peer" : null)!.text, "Messaged Peer: Start the search");
 });

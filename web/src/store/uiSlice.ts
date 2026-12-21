@@ -38,7 +38,7 @@ export function openExchange(otherSlug: string | null) {
     if (!other) return;
     // A Bot has no exchange with itself, nor with another record that holds its own chat (#555).
     const selected = state.selected ? state.bots[state.selected] ?? Object.values(state.historicalBots).find((bot) => bot.slug === state.selected || `archived:${bot.mainThreadId}` === state.selected) : undefined;
-    if (selected && !isExchangePeer(selected, other)) return;
+    if (selected && !isExchangePeer(selected, other, state.machines?.find((machine) => machine.local)?.environmentId)) return;
   }
   set({ exchangeBotSlug: otherSlug });
 }

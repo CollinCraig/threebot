@@ -59,7 +59,8 @@ export type Preview = {
   /** A T3 move or feedback card (or a newer request) still waiting on the user; T3's shell doesn't flag these. */
   pendingCard?: { id: string; type: string };
 };
-export type NameFor = (threadId: string) => string | null | undefined;
+/** A Bot's name by its main thread on a machine ("local" or an environment id). */
+export type NameFor = (threadId: string, environmentId: string) => string | null | undefined;
 type VoiceCall = { at: string; seconds: number };
 type ThreadState = { reactions: Record<string, string[]>; voiceCalls: VoiceCall[] };
 
@@ -186,7 +187,10 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
       const own = item.threadId ?? threadId;
       if (own && input.threadId === own && ownMachine.has(typeof input.environmentId === "string" ? input.environmentId.trim() : "")) continue;
       const text = previewText(input.message);
-      if (text) return withRoutine({ kind: "sent", role: "assistant", text: `Messaged ${nameFor(input.threadId) ?? "a Bot"}: ${text}`, at });
+      // Named only by the Bot on the machine the send went to: a bare id may be another machine's thread.
+      const target = typeof input.environmentId === "string" && !ownMachine.has(input.environmentId.trim()) ? input.environmentId.trim() : machine;
+      const name = typeof input.threadId === "string" ? nameFor(input.threadId, target === localEnvironmentId ? "local" : target) : null;
+      if (text) return withRoutine({ kind: "sent", role: "assistant", text: `Messaged ${name ?? "another thread"}: ${text}`, at });
     }
   }
   return null;

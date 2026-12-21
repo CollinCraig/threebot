@@ -282,7 +282,13 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const exchangeBotSlug = useApp((s) => s.exchangeBotSlug);
   const exchangeCandidate = useApp((s) => exchangeBotSlug ? s.bots[exchangeBotSlug] ?? s.historicalBots[exchangeBotSlug] : undefined);
   // A Bot has no exchange with itself, even under another record that keeps its main thread (#555).
-  const exchangeBot = isExchangePeer(bot, exchangeCandidate) ? exchangeCandidate : undefined;
+  const exchangeLocalId = useApp((s) => s.machines?.find((machine) => machine.local)?.environmentId ?? null);
+  const exchangeBot = isExchangePeer(bot, exchangeCandidate, exchangeLocalId) ? exchangeCandidate : undefined;
+  // Bot records can change under an open exchange (#555): one that now names this same chat closes, so
+  // read receipts and file drops, which treat any open exchange as covering the chat, see the chat again.
+  useEffect(() => {
+    if (!embedded && exchangeBotSlug && exchangeCandidate && !exchangeBot) openExchange(null);
+  }, [embedded, exchangeBotSlug, exchangeCandidate, exchangeBot]);
   // Read receipts are strict: a hidden tab, a modal or a narrow-screen drawer does not clear unread.
   // Opening, closing an overlay, returning to the tab, or a new completion retries the acknowledgement.
   // Keyed on news, not lastVisitedAt, so marking the open chat unread is not undone at once.

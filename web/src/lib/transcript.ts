@@ -768,7 +768,11 @@ function stepKey(item: TurnItem, environmentId?: string | null): MessageKey | nu
       if (/(?:^|[._-])executor(?:$|[._-])/.test(fullName)) return CONNECTED_APP;
       const n = shortTool(fullName);
       // Messaging its own chat isn't checking with another Bot (#555).
-      if (n === "t3_thread_send" && sendsToSelf(parseInput(item), item.threadId, environmentId)) return "chat.activity.tool";
+      // T3 may compact a large input to a summary without its target: then it can't be named another Bot either.
+      if (n === "t3_thread_send") {
+        const input = parseInput(item);
+        if (typeof input?.threadId !== "string" || !input.threadId || sendsToSelf(input, item.threadId, environmentId)) return "chat.activity.tool";
+      }
       return TOOL_KEYS.find(([re]) => re.test(n))?.[1] ?? "chat.activity.tool";
     }
     default:

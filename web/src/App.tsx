@@ -424,7 +424,7 @@ function useNavigationHistory(narrow: boolean) {
       }
       restoring = true;
       const s = useApp.getState();
-      const restored = restoreNavigation(route, { ...s.historicalBots, ...s.bots });
+      const restored = restoreNavigation(route, { ...s.historicalBots, ...s.bots }, s.machines?.find((machine) => machine.local)?.environmentId);
       // A Projects entry from before the board was switched off in Labs shows the chat instead. The entry
       // is rewritten in place: pushing a new one would bring Back here again, and again.
       const gone = route.view === "projects" && s.settingsConfirmed && !projectsEnabled(s);

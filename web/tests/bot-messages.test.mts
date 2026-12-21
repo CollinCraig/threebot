@@ -216,6 +216,14 @@ test('#555: a send naming this machine by its id is still to itself, and another
  const mirrored=sent({id:'mirrored',input:{threadId:'a',environmentId:'env-mac',message:'Hi'},output:{threadId:'a',messageId:'far-2'}});
  assert.equal(buildEntries([elsewhere,mirrored],local).filter(e=>e.kind==='bot-event').length,0);
  assert.equal(describeActivity({items:[{...mirrored,status:'running'}],run:run(),environmentId:'env-gw'}).key,'chat.activity.otherBot');
+ // A send to Beta that names their shared machine still counts in their exchange and streak.
+ const toBeta=sent({id:'to-beta',input:{threadId:'b',environmentId:'env-gw',message:'From Alpha: Hi Beta'},output:{threadId:'b',messageId:'gw-1'}});
+ assert.deepEqual(botExchange([toBeta],'a','b','env-gw').map(e=>e.text),['Hi Beta']);
+ assert.equal(observedPeerStreak([toBeta],'a','b','env-gw'),1);
+ assert.deepEqual(botExchange([toBeta],'a','b'),[],'without the machine id, an explicit id is another machine');
+ // T3 compacts a large input to a summary without its target: never "Checking with another Bot" then.
+ assert.equal(describeActivity({items:[item({toolName:'t3_thread_send',status:'running',input:'[input omitted: 20 KB]'})],run:run()}).key,'chat.activity.tool');
+ assert.equal(describeActivity({items:[item({toolName:'t3_thread_send',status:'running',input:{message:'x'}})],run:run()}).key,'chat.activity.tool');
 });
 test('#555: a fork names its parent chat for a message the parent sent itself',()=>{
  const inherited=item({id:'echo',type:'user_message',threadId:'a',senderThreadId:'a',messageId:'self-1',text:'From Alpha: Start the search',createdBy:'agent'});
@@ -230,6 +238,10 @@ test('#555: no exchange pairs a Bot with itself or with a record holding its own
  assert.equal(isExchangePeer(bot,{...bot,slug:'alpha-mac',activeEnvironmentId:'env-mac'}),true,'same id, another machine');
  assert.equal(isExchangePeer(bot,other),true);
  assert.equal(isExchangePeer(bot,undefined),false);
+ // This gateway named by its id on one record and "local" on the other is still one machine.
+ assert.equal(isExchangePeer(bot,{...bot,slug:'alpha-copy',environmentId:'env-gw'},'env-gw'),false);
+ assert.equal(isExchangePeer({...bot,activeEnvironmentId:'local'},{...bot,slug:'alpha-copy',activeEnvironmentId:'env-gw'},'env-gw'),false);
+ assert.equal(isExchangePeer(bot,{...bot,slug:'alpha-mac',environmentId:'env-mac'},'env-gw'),true);
  const route=navigationFor({selected:'alpha',selectedThreadId:null,exchangeBotSlug:'alpha',detailsOpen:false,dialog:null},true);
  assert.equal(restoreNavigation(readNavigation(route),bots).exchangeBotSlug,null);
  assert.equal(restoreNavigation(readNavigation(route),{...bots,'alpha-copy':{...bot,slug:'alpha-copy'}}).exchangeBotSlug,null);

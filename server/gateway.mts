@@ -500,8 +500,11 @@ const threadPreviews = createThreadPreviews({
   projection: botEnvs.previewProjection,
   localEnvironmentId,
   nameFor: async () => {
-    const names = new Map((await botWorkspace.listBots()).map((bot) => [bot.mainThreadId, bot.name]));
-    return (threadId) => names.get(threadId) ?? null;
+    // By machine and thread: a bare thread id names a Bot only on the machine it runs on (#555).
+    const local = await localEnvironmentId().catch(() => null);
+    const machine = (env: string | null | undefined) => !env || env === "local" || env === local ? "local" : env;
+    const names = new Map((await botWorkspace.listBots()).map((bot) => [`${machine(bot.activeEnvironmentId ?? bot.environmentId)}\n${bot.mainThreadId}`, bot.name]));
+    return (threadId, environmentId) => names.get(`${machine(environmentId)}\n${threadId}`) ?? null;
   },
 });
 

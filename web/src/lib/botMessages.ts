@@ -56,11 +56,17 @@ export function sendsToSelf(input: unknown, senderThreadId: string | null | unde
 }
 
 type ExchangeBot = { slug: string; mainThreadId?: string | null; environmentId?: string; activeEnvironmentId?: string };
-/** Two records of one Bot, or two that hold the same main chat on the same machine, have no exchange (#555). */
-export function isExchangePeer(bot: ExchangeBot | null | undefined, other: ExchangeBot | null | undefined): boolean {
+/**
+ * Two records of one Bot, or two that hold the same main chat on the same machine, have no exchange (#555).
+ * `localEnvironmentId` is this gateway's own id: a record may name this machine by it instead of "local".
+ */
+export function isExchangePeer(bot: ExchangeBot | null | undefined, other: ExchangeBot | null | undefined, localEnvironmentId?: string | null): boolean {
   if (!bot || !other || bot.slug === other.slug) return false;
   if (!bot.mainThreadId || bot.mainThreadId !== other.mainThreadId) return true;
-  const machine = (b: ExchangeBot) => b.activeEnvironmentId ?? b.environmentId ?? "local";
+  const machine = (b: ExchangeBot) => {
+    const env = b.activeEnvironmentId ?? b.environmentId ?? "local";
+    return env === localEnvironmentId ? "local" : env;
+  };
   return machine(bot) !== machine(other);
 }
 
@@ -94,8 +100,11 @@ export function stripSender(text: string) {
   return text.replace(/^From [^:\n]{1,80}:\s*/, "");
 }
 
-/** The exchange consists of actual Bot messages, never the summaries shown to the user. */
-export function botExchange(items: TurnItem[], left: string, right: string): BotDelivery[] {
+/**
+ * The exchange consists of actual Bot messages, never the summaries shown to the user. `senderEnvironmentId`:
+ * the canonical id of the machine both threads run on, so a send that names it still counts.
+ */
+export function botExchange(items: TurnItem[], left: string, right: string, senderEnvironmentId?: string | null): BotDelivery[] {
   // A Bot has no exchange with itself: its own thread is its chat, not a second Bot.
   if (!left || !right || left === right) return [];
   const messages = new Map<string, BotDelivery>();
@@ -107,20 +116,20 @@ export function botExchange(items: TurnItem[], left: string, right: string): Bot
     messages.set(id, { id, itemId: item.id, senderThreadId: item.senderThreadId, recipientThreadId: item.threadId, text: stripSender(item.text), at: item.startedAt ?? item.updatedAt, runId: item.runId });
   }
   for (const item of items) {
-    const delivery = botDelivery(item);
+    const delivery = botDelivery(item, senderEnvironmentId);
     if (delivery && pair(delivery.senderThreadId, delivery.recipientThreadId) && !messages.has(delivery.id)) messages.set(delivery.id, { ...delivery, text: stripSender(delivery.text) });
   }
   return [...messages.values()].sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
 }
 
 /** A conservative streak in the available history. A Bot's own summary between sends keeps it going; a human message, a card or an error breaks it. */
-export function observedPeerStreak(items: TurnItem[], left: string, right: string): number {
+export function observedPeerStreak(items: TurnItem[], left: string, right: string, senderEnvironmentId?: string | null): number {
   if (!left || !right || left === right) return 0;
   const ordered = [...items].sort((a, b) => (Date.parse(a.startedAt ?? a.updatedAt) || 0) - (Date.parse(b.startedAt ?? b.updatedAt) || 0) || a.ordinal - b.ordinal);
   const seen = new Set<string>();
   let count = 0;
   for (const item of ordered) {
-    const outgoing = botDelivery(item);
+    const outgoing = botDelivery(item, senderEnvironmentId);
     // A message a thread sent itself is neither a peer message nor a human one: it leaves the streak as it is.
     if (selfSent(item)) continue;
     const incoming = item.type === 'user_message' && typeof item.senderThreadId === 'string' && typeof item.text === 'string'
