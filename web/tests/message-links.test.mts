@@ -451,23 +451,23 @@ test("a linked thread surfaces pending async questions on native peerLinks strea
     });
     assert.equal(host.querySelector("[data-linked-waiting]"), null, "clearing pendingRuntimeRequest drops stale legacy waiting banner");
 
-    // 2. Stream error falls back to polling: ambiguous running pendingRequestCount does NOT falsely
-    // claim "Answer in T3 Code" for an automatic tool call, while an explicit user-facing
-    // pendingRuntimeRequest (or idle/completed pendingRequestCount) does surface the handoff.
+    // 2. Stream error falls back to polling: ambiguous running pendingRequestCount (empty
+    // pendingQuestionRequestIds) does NOT falsely claim "Answer in T3 Code" for an automatic tool
+    // call, while `pendingQuestionRequestIds` from T3's `t3_thread_read` does surface the handoff.
+    pollThread = { ...pollThread, pendingQuestionRequestIds: [] };
     await act(async () => {
       lastSource!.fail();
       await flush();
     });
     assert.equal(host.querySelector("[data-linked-waiting]"), null, "ambiguous running pendingRequestCount does not prompt for automatic tool work");
 
-    pollThread = { ...pollThread, pendingRuntimeRequest: { id: "req-2", kind: "user_input" } };
+    pollThread = { ...pollThread, pendingQuestionRequestIds: ["req-2"] };
     await act(async () => {
-      // Trigger a fresh poll via a thread switch and back (or unmount/remount on same thread).
       root.render(h(RemoteThread, { bot, threadId: "environment:env-1:thread-2" }));
       await flush();
     });
     const fallbackWaiting = host.querySelector("[data-linked-waiting]");
-    assert.ok(fallbackWaiting, "polling fallback surfaces explicit user-facing pendingRuntimeRequest while running");
+    assert.ok(fallbackWaiting, "polling fallback surfaces pendingQuestionRequestIds while running");
     assert.match(fallbackWaiting.textContent ?? "", /Answer in T3 Code/);
   } finally {
     globalThis.EventSource = OriginalEventSource;

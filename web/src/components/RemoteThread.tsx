@@ -290,6 +290,7 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
   const pollUserPending = (() => {
     if (!thread) return false;
     if (thread.status === "waiting") return true;
+    if (Array.isArray(thread.pendingQuestionRequestIds) && thread.pendingQuestionRequestIds.length > 0) return true;
     if (thread.pendingRuntimeRequest !== undefined) {
       const req = thread.pendingRuntimeRequest;
       return !!req && (typeof req.kind !== "string" || !req.kind || USER_FACING_REQUEST_KINDS.has(req.kind));
