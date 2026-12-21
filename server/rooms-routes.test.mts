@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import type { IncomingHttpHeaders } from "node:http";
 import { createRooms } from "./rooms.mts";
+import { roomFreshContext } from "./routes/rooms.mts";
 import { createRoomRoutes } from "./rooms-routes.mts";
 import type { RoomEngine } from "./room-turn.mts";
 
@@ -48,8 +49,9 @@ const engine = {
   recover: async () => [],
 } as unknown as RoomEngine;
 
-async function setup({ freshContext, roster = bots }: {
+async function setup({ freshContext, roster = bots.map((bot) => ({ ...bot, environmentId: "local" })), rpcForEnvironment }: {
   freshContext?: (environmentId: string) => Promise<boolean | null>;
+  rpcForEnvironment?: (environment: string) => typeof rpc;
   roster?: (typeof bots[number] & { environmentId?: string })[];
 } = {}) {
   launched.length = 0;
@@ -58,7 +60,7 @@ async function setup({ freshContext, roster = bots }: {
   const dir = await mkdtemp(path.join(tmpdir(), "room-routes-"));
   const rooms = createRooms({ file: path.join(dir, "rooms.json") });
   const routes = createRoomRoutes({
-    rooms, engine, rpc,
+    rooms, engine, rpc, rpcForEnvironment,
     bots: async () => roster,
     launch: async () => ({ runtimeMode: "auto" }),
     ...(freshContext ? { freshContext } : {}),
@@ -204,11 +206,82 @@ test("start over keeps threads and history when capability discovery fails", asy
   assert.equal(launched.length, 0);
 });
 
+test("room capability discovery recognizes legacy descriptors only on the expected machine", () => {
+  const check = (capabilities: unknown) => roomFreshContext("linked", { environmentId: "linked", capabilities });
+  assert.equal(check({ freshContext: true }), true);
+  assert.equal(check({ freshContext: false }), false);
+  assert.equal(check({}), false);
+  assert.equal(roomFreshContext("linked", { environmentId: "linked" }), false);
+  assert.equal(roomFreshContext("local", { environmentId: "machine", capabilities: { freshContext: true } }), true);
+  for (const bad of [null, "invalid", [], 1, new Date(), { freshContext: "false" }]) assert.equal(check(bad), null);
+  for (const bad of [null, {}, { environmentId: " " }, { environmentId: "other", capabilities: { freshContext: false } }]) {
+    assert.equal(roomFreshContext("linked", bad), null);
+  }
+});
+
+test("start over refuses an unknown member or a move during capability discovery", async (t) => {
+  const roster = bots.map((bot) => ({ ...bot, environmentId: "linked" }));
+  let checks = 0;
+  const { routes, rooms, done } = await setup({ roster, freshContext: async () => {
+    checks++;
+    roster[0].environmentId = "local";
+    return false;
+  } });
+  t.after(done);
+  const created = await call(routes, request({ method: "POST", body: { name: "Move", members: ["alpha", "beta"] } }), "/api/rooms");
+  const { id } = (created.res.body as any).room;
+  const before = await rooms.get(id);
+  launched.length = 0;
+  const reset = () => call(routes, request({ method: "POST" }), `/api/rooms/${id}/reset`);
+  const alpha = roster.shift()!;
+  assert.equal((await reset()).res.status, 503);
+  assert.equal(checks, 0);
+  roster.unshift(alpha);
+  assert.equal((await reset()).res.status, 503);
+  assert.equal(checks, 1);
+  assert.deepEqual(await rooms.get(id), before);
+  assert.equal(launched.length, 0);
+  assert.equal(deleted.length, 0);
+});
+
+test("a move during projection checks cancels legacy deletion even between two checked machines", async (t) => {
+  const roster = bots.map((bot) => ({ ...bot, environmentId: bot.slug === "alpha" ? "local" : "linked" }));
+  const { routes, rooms, done } = await setup({
+    roster,
+    freshContext: async (environment) => environment === "local",
+    rpcForEnvironment: () => ({
+      ...rpc,
+      async call(tag, payload) {
+        roster[1].environmentId = "local";
+        return rpc.call(tag, payload);
+      },
+    }),
+  });
+  t.after(done);
+  const created = await call(routes, request({ method: "POST", body: { name: "Moving", members: ["alpha", "beta"] } }), "/api/rooms");
+  const { id } = (created.res.body as any).room;
+  const before = await rooms.get(id);
+  launched.length = 0;
+  const reset = await call(routes, request({ method: "POST" }), `/api/rooms/${id}/reset`);
+  assert.equal(reset.res.status, 503);
+  assert.deepEqual(await rooms.get(id), before);
+  assert.equal(deleted.length, 0);
+  assert.equal(launched.length, 0);
+});
+
 test("start over checks linked machines before replacing only legacy threads", async (t) => {
   let remote: boolean | null = null;
+  const targets: string[] = [];
   const { routes, rooms, done } = await setup({
     roster: bots.map((bot) => ({ ...bot, environmentId: bot.slug === "alpha" ? "local" : "linked" })),
     freshContext: async (environment) => environment === "local" ? true : remote,
+    rpcForEnvironment: (environment) => ({
+      ...rpc,
+      async dispatch(command) {
+        if (command.type === "thread.delete") targets.push(environment);
+        return rpc.dispatch(command);
+      },
+    }),
   });
   t.after(done);
   const created = await call(routes, request({ method: "POST", body: { name: "Mixed", members: ["alpha", "beta"] } }), "/api/rooms");
@@ -222,6 +295,7 @@ test("start over checks linked machines before replacing only legacy threads", a
   remote = false;
   assert.equal((await reset()).res.status, 200);
   assert.deepEqual(deleted, [members[1].threadId]);
+  assert.deepEqual(targets, ["linked"]);
   assert.equal(launched.length, 1);
   const stored = (await rooms.get(id))!;
   assert.equal(stored.members[0].threadId, members[0].threadId);

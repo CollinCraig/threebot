@@ -10,6 +10,20 @@ import type { LaunchDefaults } from "../rooms-threads.mts";
 import type { RoomsStore } from "../rooms.mts";
 import type { SendFn } from "./router.mts";
 
+/** A missing flag is legacy only on a recognizable descriptor for this machine. */
+export function roomFreshContext(environment: string, descriptor: unknown): boolean | null {
+  if (!descriptor || typeof descriptor !== "object" || Array.isArray(descriptor)) return null;
+  const { environmentId, capabilities } = descriptor as Record<string, unknown>;
+  if (typeof environmentId !== "string" || !environmentId.trim()) return null;
+  if (environment !== "local" && environmentId !== environment) return null;
+  if (capabilities === undefined) return false;
+  if (!capabilities || typeof capabilities !== "object" || Array.isArray(capabilities)) return null;
+  const prototype = Object.getPrototypeOf(capabilities);
+  if (prototype !== Object.prototype && prototype !== null) return null;
+  const flag = (capabilities as Record<string, unknown>).freshContext;
+  return flag === undefined ? false : typeof flag === "boolean" ? flag : null;
+}
+
 export function createGatewayRooms({
   rooms,
   environmentPool,
@@ -89,14 +103,12 @@ export function createGatewayRooms({
       model: bot.model,
     })),
     launch: launchDefaults,
-    freshContext: async (environmentId) => {
-      const descriptor = await environmentPool.descriptor(environmentId, 0);
-      if (!descriptor) return null;
-      // A valid legacy descriptor can predate the flag entirely.
-      const supported = descriptor.capabilities?.freshContext;
-      if (typeof supported === "boolean") return supported;
-      return supported === undefined && descriptor.environmentId ? false : null;
-    },
+    freshContext: async (environment) => roomFreshContext(environment, await environmentPool.descriptor(environment, 0)),
+    // Reset must use the machine it checked, even if routing changes during an RPC retry.
+    rpcForEnvironment: (environment) => ({
+      call: (tag, payload) => environmentPool.call(environment, tag, payload),
+      dispatch: (command) => environmentPool.dispatch(environment, command),
+    }),
     maskText,
     send: (res: ServerResponse, status: number, body: unknown, headers?: Record<string, string>) => send(res, status, body, headers),
     readBody,

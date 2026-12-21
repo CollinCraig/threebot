@@ -42,11 +42,12 @@ export type MemberView = RoomBotView & {
 };
 export type RoomView = Omit<Room, "members" | "formerMembers"> & { members: MemberView[]; formerMembers: MemberView[] };
 
-export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine, rpc, bots, launch, freshContext = async () => true, maskText, send, readBody, requireJson, checkOrigin, log = () => {} }: {
+export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine, rpc, rpcForEnvironment = () => rpc, bots, launch, freshContext = async () => true, maskText, send, readBody, requireJson, checkOrigin, log = () => {} }: {
   rooms: RoomsStore;
   engine: RoomEngine;
   /** The same T3 client the engine uses. `dispatch` deletes a room's threads. */
   rpc: RoomRpc & { dispatch(command: object): Promise<unknown> };
+  rpcForEnvironment?: (environment: string) => RoomRpc & { dispatch(command: object): Promise<unknown> };
   /** Every Bot the user has, so a member slug has a name and a face. */
   bots: () => Promise<RoomBotView[]>;
   /** Resolves the launch defaults (`inherit`) from the app settings. */
@@ -154,14 +155,14 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
   }
 
   /** Deletes each member thread; a Stop has already run, so no run should be holding them. */
-  async function deleteThreads(room: Room): Promise<{ deleted: number; failed: { threadId: string; error: string }[] }> {
+  async function deleteThreads(room: Room, target = rpc): Promise<{ deleted: number; failed: { threadId: string; error: string }[] }> {
     const threadIds = [...new Set([...room.members, ...room.formerMembers].flatMap((member) => (member.threadId ? [member.threadId] : [])))];
     const failed: { threadId: string; error: string }[] = [];
     let deleted = 0;
     await Promise.all(threadIds.map(async (threadId) => {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
-          await rpc.dispatch({ type: "thread.delete", threadId });
+          await target.dispatch({ type: "thread.delete", threadId });
           deleted += 1;
           return;
         } catch (err) {
@@ -254,39 +255,55 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
         if (action === "reset" && method === "POST") {
           // A failed descriptor read says nothing about support. Check every machine
           // before stopping the room or replacing any threads.
-          const machine = (member: RoomMember) => roster.get(member.slug)?.environmentId ?? "local";
-          const environments = new Set(room.members.map(machine));
+          const placement = (member: RoomMember, bots: Map<string, RoomBotView>) => {
+            const environment = bots.get(member.slug)?.environmentId;
+            if (!environment?.trim()) throw new RoomsError("Could not locate a room member. Please try again.", 503);
+            return environment;
+          };
+          const checked = new Map(room.members.map((member) => [member.slug, placement(member, roster)]));
+          const machine = (member: RoomMember) => checked.get(member.slug)!;
+          const verifyPlacement = async (members: RoomMember[]) => {
+            const live = await bySlug().catch(() => null);
+            if (!live || members.length !== checked.size || members.some((member) => placement(member, live) !== machine(member))) {
+              throw new RoomsError("Room membership or placement changed. Please try again.", 503);
+            }
+          };
           const legacy = new Set<string>();
-          await Promise.all([...environments].map(async (id) => {
-            const supported = await freshContext(id).catch(() => null);
+          await Promise.all([...new Set(checked.values())].map(async (environment) => {
+            const supported = await freshContext(environment).catch(() => null);
             if (supported == null) throw new RoomsError("Could not check fresh session support. Please try again.", 503);
-            if (!supported) legacy.add(id);
+            if (!supported) legacy.add(environment);
           }));
+          await verifyPlacement(room.members);
           // A turn in flight belongs to the conversation being thrown away.
           await engine.stop(id).catch(() => {});
           // T3 settles a stop asynchronously; the next dispatch must not find a dying run.
           await new Promise((resolve) => setTimeout(resolve, 300));
           // Confirm missing threads before clearing history. A timeout cannot tell us
           // whether the member still has a thread, so leave its ID available for retry.
-          const current = (await rooms.get(id)) ?? room;
+          const current = await rooms.get(id);
+          if (!current) throw new RoomsError("no such room", 404);
+          await verifyPlacement(current.members);
           const missing: string[] = [];
           const replace: RoomMember[] = [];
           for (const member of current.members) {
             const environment = machine(member);
-            if (!environments.has(environment)) throw new RoomsError("Room membership changed. Please try again.", 503);
             if (legacy.has(environment)) {
               replace.push(member);
               missing.push(member.slug);
               continue;
             }
             if (!member.threadId) { missing.push(member.slug); continue; }
-            const projection = await rpc.call("orchestration.getThreadProjection", { threadId: member.threadId })
+            const projection = await rpcForEnvironment(environment).call("orchestration.getThreadProjection", { threadId: member.threadId })
               .catch((error) => t3CauseHas(error, ["ProjectionStoreThreadNotFoundError"]) ? { thread: null } : null) as { thread?: unknown } | null;
             if (projection?.thread === null) missing.push(member.slug);
             else if (!projection?.thread) throw new RoomsError("Could not check the room's threads. Please try again.", 503);
           }
           // A mixed room only needs replacement threads on its legacy machines.
-          if (replace.length) await deleteThreads({ ...current, members: replace, formerMembers: [] });
+          await verifyPlacement(current.members);
+          await Promise.all([...legacy].map((environment) => deleteThreads({
+            ...current, members: replace.filter((member) => machine(member) === environment), formerMembers: [],
+          }, rpcForEnvironment(environment))));
           let latest = current;
           for (const slug of missing) latest = await rooms.setMember(id, slug, { threadId: null, status: "pending", fresh: false });
           if (missing.length > 0) await launchMembers(latest, missing, roster);
@@ -303,12 +320,13 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
             let patch: Partial<RoomMember> = { fresh: true };
             if (member.threadId && bot) {
               try {
-                const resolved = await resolveMemberLaunch({ rpc, bot: bot as RoomBot, settings: latest.settings, defaults });
+                const target = rpcForEnvironment(machine(member));
+                const resolved = await resolveMemberLaunch({ rpc: target, bot: bot as RoomBot, settings: latest.settings, defaults });
                 if (resolved.runtimeMode !== member.runtimeMode) {
-                  await rpc.dispatch({ type: "thread.runtime-mode.set", threadId: member.threadId, runtimeMode: resolved.runtimeMode });
+                  await target.dispatch({ type: "thread.runtime-mode.set", threadId: member.threadId, runtimeMode: resolved.runtimeMode });
                 }
                 if (JSON.stringify(resolved.modelSelection ?? null) !== JSON.stringify(member.model ?? null) && resolved.modelSelection) {
-                  await rpc.dispatch({ type: "thread.model-selection.set", threadId: member.threadId, modelSelection: resolved.modelSelection });
+                  await target.dispatch({ type: "thread.model-selection.set", threadId: member.threadId, modelSelection: resolved.modelSelection });
                 }
                 patch = { ...patch, runtimeMode: resolved.runtimeMode, model: resolved.modelSelection };
               } catch (err) {
