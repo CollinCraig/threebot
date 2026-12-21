@@ -17,7 +17,6 @@ export function createGatewayRooms({
   listBots,
   getBot,
   launchDefaults,
-  freshContext,
   sendPush,
   maskText,
   send,
@@ -32,7 +31,6 @@ export function createGatewayRooms({
   listBots: () => Promise<Bot[]>;
   getBot: (slug: string) => Promise<Bot | null>;
   launchDefaults: () => Promise<LaunchDefaults>;
-  freshContext: () => Promise<boolean>;
   sendPush: (payload: PushPayload) => Promise<unknown>;
   maskText?: (text: string) => string;
   send: SendFn;
@@ -85,12 +83,20 @@ export function createGatewayRooms({
       avatarImage: (bot.avatarImage as string | null | undefined) ?? null,
       avatarPetdex: (bot.avatarPetdex as string | null | undefined) ?? null,
       avatarAnimation: (bot.avatarAnimation as string | null | undefined) ?? null,
+      environmentId: bot.activeEnvironmentId ?? bot.environmentId,
       projectId: bot.projectId,
       mainThreadId: bot.mainThreadId,
       model: bot.model,
     })),
     launch: launchDefaults,
-    freshContext,
+    freshContext: async (environmentId) => {
+      const descriptor = await environmentPool.descriptor(environmentId, 0);
+      if (!descriptor) return null;
+      // A valid legacy descriptor can predate the flag entirely.
+      const supported = descriptor.capabilities?.freshContext;
+      if (typeof supported === "boolean") return supported;
+      return supported === undefined && descriptor.environmentId ? false : null;
+    },
     maskText,
     send: (res: ServerResponse, status: number, body: unknown, headers?: Record<string, string>) => send(res, status, body, headers),
     readBody,

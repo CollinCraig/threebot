@@ -24,6 +24,7 @@ export type RoomBotView = BotIdentity & {
   avatarPetdex?: string | null;
   avatarAnimation?: string | null;
   /** Used to launch the member's room thread; never sent to the page. */
+  environmentId?: string;
   projectId?: string | null;
   mainThreadId?: string | null;
   model?: unknown;
@@ -54,7 +55,7 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
    * Whether T3 starts a fresh provider session on request (`freshContext`). An older T3 ignores the
    * flag, so Start over launches new threads there instead.
    */
-  freshContext?: () => Promise<boolean>;
+  freshContext?: (environmentId: string) => Promise<boolean | null>;
   /** Optional secret masker applied to room messages and summaries in outgoing HTTP responses. */
   maskText?: (text: string) => string;
   send: (res: Res, status: number, body: unknown, headers?: Record<string, string>) => void;
@@ -251,40 +252,53 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
         }
 
         if (action === "reset" && method === "POST") {
+          // A failed descriptor read says nothing about support. Check every machine
+          // before stopping the room or replacing any threads.
+          const machine = (member: RoomMember) => roster.get(member.slug)?.environmentId ?? "local";
+          const environments = new Set(room.members.map(machine));
+          const legacy = new Set<string>();
+          await Promise.all([...environments].map(async (id) => {
+            const supported = await freshContext(id).catch(() => null);
+            if (supported == null) throw new RoomsError("Could not check fresh session support. Please try again.", 503);
+            if (!supported) legacy.add(id);
+          }));
           // A turn in flight belongs to the conversation being thrown away.
           await engine.stop(id).catch(() => {});
           // T3 settles a stop asynchronously; the next dispatch must not find a dying run.
           await new Promise((resolve) => setTimeout(resolve, 300));
-          if (!(await freshContext().catch(() => false))) {
-            // This T3 cannot start a fresh session in a thread, so the room gets fresh threads. The
-            // old ones belong to the conversation being thrown away: delete them like a room delete
-            // does, or nothing would ever clean them up. Former members keep theirs.
-            const current = (await rooms.get(id)) ?? room;
-            await deleteThreads({ ...current, formerMembers: [] });
-            let relaunched = current;
-            for (const member of current.members) relaunched = await rooms.setMember(id, member.slug, { threadId: null, status: "pending" });
-            await launchMembers(relaunched, current.members.map((member) => member.slug), roster);
-            return send(res, 200, { room: await view(await rooms.clearTurns(id), roster) }, { "cache-control": "no-store" }), true;
-          }
-          // The threads stay: their ids are the room's, and a fresh session is what forgets the talk.
           // Confirm missing threads before clearing history. A timeout cannot tell us
           // whether the member still has a thread, so leave its ID available for retry.
           const current = (await rooms.get(id)) ?? room;
           const missing: string[] = [];
+          const replace: RoomMember[] = [];
           for (const member of current.members) {
+            const environment = machine(member);
+            if (!environments.has(environment)) throw new RoomsError("Room membership changed. Please try again.", 503);
+            if (legacy.has(environment)) {
+              replace.push(member);
+              missing.push(member.slug);
+              continue;
+            }
             if (!member.threadId) { missing.push(member.slug); continue; }
             const projection = await rpc.call("orchestration.getThreadProjection", { threadId: member.threadId })
               .catch((error) => t3CauseHas(error, ["ProjectionStoreThreadNotFoundError"]) ? { thread: null } : null) as { thread?: unknown } | null;
             if (projection?.thread === null) missing.push(member.slug);
             else if (!projection?.thread) throw new RoomsError("Could not check the room's threads. Please try again.", 503);
           }
-          let latest = await rooms.clearTurns(id);
-          for (const slug of missing) latest = await rooms.setMember(id, slug, { threadId: null, status: "pending" });
-          if (missing.length > 0) latest = await launchMembers(latest, missing, roster);
+          // A mixed room only needs replacement threads on its legacy machines.
+          if (replace.length) await deleteThreads({ ...current, members: replace, formerMembers: [] });
+          let latest = current;
+          for (const slug of missing) latest = await rooms.setMember(id, slug, { threadId: null, status: "pending", fresh: false });
+          if (missing.length > 0) await launchMembers(latest, missing, roster);
+          latest = await rooms.clearTurns(id);
+          if (replace.length === current.members.length) {
+            return send(res, 200, { room: await view(latest, roster) }, { "cache-control": "no-store" }), true;
+          }
           // A started-over room picks up the room's current model and each Bot's current mode, the
           // way relaunching the threads used to. Failures are logged, not fatal: the reset still runs.
           const defaults = await launch();
           for (const member of latest.members) {
+            if (legacy.has(machine(member))) continue;
             const bot = roster.get(member.slug);
             let patch: Partial<RoomMember> = { fresh: true };
             if (member.threadId && bot) {

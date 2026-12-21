@@ -48,7 +48,10 @@ const engine = {
   recover: async () => [],
 } as unknown as RoomEngine;
 
-async function setup({ freshContext }: { freshContext?: () => Promise<boolean> } = {}) {
+async function setup({ freshContext, roster = bots }: {
+  freshContext?: (environmentId: string) => Promise<boolean | null>;
+  roster?: (typeof bots[number] & { environmentId?: string })[];
+} = {}) {
   launched.length = 0;
   deleted.length = 0;
   sentToEngine.length = 0;
@@ -56,7 +59,7 @@ async function setup({ freshContext }: { freshContext?: () => Promise<boolean> }
   const rooms = createRooms({ file: path.join(dir, "rooms.json") });
   const routes = createRoomRoutes({
     rooms, engine, rpc,
-    bots: async () => bots,
+    bots: async () => roster,
     launch: async () => ({ runtimeMode: "auto" }),
     ...(freshContext ? { freshContext } : {}),
     send,
@@ -173,6 +176,58 @@ test("start over keeps the threads, forgets the messages and arms a fresh sessio
   const stored = (await rooms.get(id))!;
   assert.deepEqual(stored.members.map((member) => member.fresh), [true, true], "every member starts a new session");
   await done();
+});
+
+test("start over keeps threads and history when capability discovery fails", async (t) => {
+  let available = false;
+  const { routes, rooms, done } = await setup({ freshContext: async () => {
+    if (!available) throw new Error("descriptor timed out");
+    return true;
+  } });
+  t.after(done);
+  const created = await call(routes, request({ method: "POST", body: { name: "Unknown", members: ["alpha", "beta"] } }), "/api/rooms");
+  const { id } = (created.res.body as any).room;
+  const before = await rooms.appendTurn(id, {
+    id: "turn", at: new Date().toISOString(), text: "Keep me", status: "done", mentions: [], replyTo: null, runs: [],
+  });
+  launched.length = 0;
+  const reset = () => call(routes, request({ method: "POST" }), `/api/rooms/${id}/reset`);
+  assert.equal((await reset()).res.status, 503);
+  assert.deepEqual(deleted, []);
+  assert.equal(launched.length, 0);
+  assert.deepEqual(await rooms.get(id), before);
+
+  available = true;
+  assert.equal((await reset()).res.status, 200);
+  assert.deepEqual((await rooms.get(id))!.turns, []);
+  assert.deepEqual(deleted, []);
+  assert.equal(launched.length, 0);
+});
+
+test("start over checks linked machines before replacing only legacy threads", async (t) => {
+  let remote: boolean | null = null;
+  const { routes, rooms, done } = await setup({
+    roster: bots.map((bot) => ({ ...bot, environmentId: bot.slug === "alpha" ? "local" : "linked" })),
+    freshContext: async (environment) => environment === "local" ? true : remote,
+  });
+  t.after(done);
+  const created = await call(routes, request({ method: "POST", body: { name: "Mixed", members: ["alpha", "beta"] } }), "/api/rooms");
+  const { id, members } = (created.res.body as any).room;
+  launched.length = 0;
+  const reset = () => call(routes, request({ method: "POST" }), `/api/rooms/${id}/reset`);
+  assert.equal((await reset()).res.status, 503);
+  assert.deepEqual(deleted, []);
+  assert.equal(launched.length, 0);
+
+  remote = false;
+  assert.equal((await reset()).res.status, 200);
+  assert.deepEqual(deleted, [members[1].threadId]);
+  assert.equal(launched.length, 1);
+  const stored = (await rooms.get(id))!;
+  assert.equal(stored.members[0].threadId, members[0].threadId);
+  assert.equal(stored.members[0].fresh, true);
+  assert.equal(stored.members[1].threadId, launched[0].threadId);
+  assert.equal(stored.members[1].fresh, false);
 });
 
 test("start over on a T3 without fresh sessions launches new threads and deletes the old ones", async () => {
