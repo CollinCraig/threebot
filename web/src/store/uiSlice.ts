@@ -1,4 +1,5 @@
 import { columnWidth, MOBILE_LAYOUT_QUERY, type Column } from "../lib/layout";
+import { isExchangePeer } from "../lib/botMessages";
 import { chatOnScreen } from "../lib/notificationDots";
 import { threadClient, threadKey, threadTarget } from "../lib/t3";
 import { get, set, useApp, type Dialog, type State, type ToastLink } from "./context";
@@ -31,7 +32,14 @@ export function select(slug: string | null) {
 }
 
 export function openExchange(otherSlug: string | null) {
-  if (otherSlug && !get().bots[otherSlug] && !get().historicalBots[otherSlug]) return;
+  const state = get();
+  if (otherSlug) {
+    const other = state.bots[otherSlug] ?? state.historicalBots[otherSlug];
+    if (!other) return;
+    // A Bot has no exchange with itself, nor with another record that holds its own chat (#555).
+    const selected = state.selected ? state.bots[state.selected] ?? Object.values(state.historicalBots).find((bot) => bot.slug === state.selected || `archived:${bot.mainThreadId}` === state.selected) : undefined;
+    if (selected && !isExchangePeer(selected, other)) return;
+  }
   set({ exchangeBotSlug: otherSlug });
 }
 

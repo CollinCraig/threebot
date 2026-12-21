@@ -38,29 +38,47 @@ export type BotDelivery = {
 };
 
 /**
- * A `t3_thread_send` aimed at the thread that made the call, on the same machine: the current chat, never
- * another Bot (#555). An `environmentId` that names another machine (one other than `senderEnvironmentId`)
- * is a different thread there, even with the same id.
+ * Whether a `t3_thread_send` input stays on the sender's machine: no `environmentId`, `"local"`, or the
+ * sender's own (`senderEnvironmentId`, the machine's canonical id when the caller knows it). Any other
+ * `environmentId` names a thread on another machine, even with the same id.
  */
+export function sameMachineTarget(input: unknown, senderEnvironmentId?: string | null): boolean {
+  const target = object(input);
+  if (!target) return false;
+  const environmentId = typeof target.environmentId === "string" ? target.environmentId.trim() : "";
+  return !environmentId || environmentId === "local" || (!!senderEnvironmentId && environmentId === senderEnvironmentId);
+}
+
+/** A `t3_thread_send` aimed at the thread that made the call, on its machine: the current chat, never another Bot (#555). */
 export function sendsToSelf(input: unknown, senderThreadId: string | null | undefined, senderEnvironmentId?: string | null): boolean {
   const target = object(input);
-  if (!target || !senderThreadId || target.threadId !== senderThreadId) return false;
-  const environmentId = typeof target.environmentId === "string" ? target.environmentId.trim() : "";
-  return !environmentId || environmentId === "local" || environmentId === senderEnvironmentId;
+  return !!target && !!senderThreadId && target.threadId === senderThreadId && sameMachineTarget(target, senderEnvironmentId);
+}
+
+type ExchangeBot = { slug: string; mainThreadId?: string | null; environmentId?: string; activeEnvironmentId?: string };
+/** Two records of one Bot, or two that hold the same main chat on the same machine, have no exchange (#555). */
+export function isExchangePeer(bot: ExchangeBot | null | undefined, other: ExchangeBot | null | undefined): boolean {
+  if (!bot || !other || bot.slug === other.slug) return false;
+  if (!bot.mainThreadId || bot.mainThreadId !== other.mainThreadId) return true;
+  const machine = (b: ExchangeBot) => b.activeEnvironmentId ?? b.environmentId ?? "local";
+  return machine(bot) !== machine(other);
 }
 
 /** T3 marks the message a thread sent itself with its own id as the sender: it isn't from another Bot or thread. */
-export function selfSent(item: Pick<TurnItem, "type" | "threadId" | "senderThreadId">): boolean {
+export function selfSent(item: { type: string; threadId: string; senderThreadId?: unknown }): boolean {
   return item.type === "user_message" && typeof item.senderThreadId === "string" && !!item.senderThreadId && item.senderThreadId === item.threadId;
 }
 
-/** Only a successful runtime result proves a message was sent. A send to the sender's own thread isn't a Bot delivery. */
+/**
+ * Only a successful runtime result proves a message was sent. Bare thread ids pair only on one machine: a
+ * send to the sender's own thread (#555) or to another machine's thread isn't a delivery between them.
+ */
 export function botDelivery(item: TurnItem, senderEnvironmentId?: string | null): BotDelivery | null {
   if (item.type !== "dynamic_tool" || item.status !== "completed" || shortToolName(String(item.toolName ?? "")) !== "t3_thread_send") return null;
   const input = object(item.input);
   const output = resultObject(item.output);
   if (!input || !output || typeof input.threadId !== "string" || typeof input.message !== "string" || output.threadId !== input.threadId) return null;
-  if (sendsToSelf(input, item.threadId, senderEnvironmentId)) return null;
+  if (!sameMachineTarget(input, senderEnvironmentId) || input.threadId === item.threadId) return null;
   return {
     id: typeof output.messageId === "string" ? output.messageId : item.id,
     itemId: item.id,

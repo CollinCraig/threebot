@@ -44,7 +44,7 @@ import { threadKey, threadTarget } from "../lib/t3";
 import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
-import { parseThreadLink } from "../lib/botMessages";
+import { isExchangePeer, parseThreadLink } from "../lib/botMessages";
 import { useLocalCalendar } from "../lib/messageTime";
 import { buildEntries, describeActivity, isActiveRun, modelSwitches, stableEntries, type Entry } from "../lib/transcript";
 import { ChatActivityLine } from "./ChatActivity";
@@ -282,8 +282,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const exchangeBotSlug = useApp((s) => s.exchangeBotSlug);
   const exchangeCandidate = useApp((s) => exchangeBotSlug ? s.bots[exchangeBotSlug] ?? s.historicalBots[exchangeBotSlug] : undefined);
   // A Bot has no exchange with itself, even under another record that keeps its main thread (#555).
-  const exchangeBot = exchangeCandidate && exchangeCandidate.slug !== bot.slug
-    && (!botMainThreadKey(exchangeCandidate) || botMainThreadKey(exchangeCandidate) !== botMainThreadKey(bot)) ? exchangeCandidate : undefined;
+  const exchangeBot = isExchangePeer(bot, exchangeCandidate) ? exchangeCandidate : undefined;
   // Read receipts are strict: a hidden tab, a modal or a narrow-screen drawer does not clear unread.
   // Opening, closing an overlay, returning to the tab, or a new completion retries the acknowledgement.
   // Keyed on news, not lastVisitedAt, so marking the open chat unread is not undone at once.
@@ -303,6 +302,8 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const archived = useApp((s) => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId);
   const settings = useApp((s) => s.settings);
   const botsByThread = useBotsByThread(threadId);
+  // This gateway's own environment id: a local Bot's send that names it stays on this machine (#555).
+  const localEnvironmentId = useApp((s) => s.machines?.find((machine) => machine.local)?.environmentId ?? null);
   const vault = useApp((s) => s.vault);
   const vaultSites = useMemo(() => Object.fromEntries((vault ?? []).flatMap((i) => (i.type === "login" ? [[i.id, i.domain || i.title]] : []))), [vault]);
   const [openFile, setOpenFile] = useState<{ path: string; itemId?: string } | null>(null);
@@ -384,7 +385,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           ? pendingSlots.current.ids
           : false;
     const built = buildEntries(items, {
-      bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle,
+      bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle, localEnvironmentId,
       ...(threadId ? threadTarget(threadId) : {}),
       toolCallSummary,
       ...(pendingToolGroups ? { pendingToolGroups } : {}),
@@ -398,7 +399,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
     return { entries: next, builtEntries: next, waitingForToolActivity: false };
-  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.holdingPaint, toolActivity.loading, toolCallSummary]);
+  }, [items, bot, botsByThread, threadTitle, localEnvironmentId, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.holdingPaint, toolActivity.loading, toolCallSummary]);
   const transcriptLoaded = data?.loaded === true && !waitingForToolActivity;
   useLayoutEffect(() => {
     if (entries.length > 0) {
@@ -421,8 +422,9 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const working = Boolean(activeRun) && !shell?.pendingRuntimeRequest && data?.stale !== true;
   // What the activity line says: the live step, a request waiting on the user, or that this copy can't
   // see now. Worked out on every update; the line itself re-renders only when what it says changes.
-  const activity = useMemo(() => describeActivity({ items, run: activeRun ?? null, pendingRequest: !!shell?.pendingRuntimeRequest, stale: data?.stale === true, offline, toolDetails: showToolActivity }),
-    [items, activeRun, shell?.pendingRuntimeRequest, data?.stale, offline, showToolActivity]);
+  const activity = useMemo(() => describeActivity({ items, run: activeRun ?? null, pendingRequest: !!shell?.pendingRuntimeRequest, stale: data?.stale === true, offline, toolDetails: showToolActivity,
+    environmentId: (threadId ? threadTarget(threadId).environmentId : undefined) ?? localEnvironmentId }),
+    [items, activeRun, shell?.pendingRuntimeRequest, data?.stale, offline, showToolActivity, threadId, localEnvironmentId]);
   const status = isChild && threadId ? conversationStatus(threadId) : botStatus(bot);
   // A page that is not live says so where the Bot's status goes. "Offline" is only claimed when the
   // browser says so or a live socket went away; otherwise the rows are simply a saved copy.
@@ -825,7 +827,7 @@ function ThreadReport({ entry, bot }: { entry: Extract<Entry, { kind: "thread-re
       <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((value) => !value)} className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1 hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2">
         {entry.self ? (
           // A message this chat sent itself (#555): never framed as coming from another Bot or thread.
-          <span className="shrink-0">Sent to <span className="text-fg">this chat</span></span>
+          <span className="shrink-0">Sent to <span className="text-fg">{entry.title}</span></span>
         ) : <>
           <span className="shrink-0">Message from</span>
           {/* The sender's name gives way last: the summary shrinks first, then the machine. */}

@@ -1,4 +1,5 @@
 import type { Bot } from "./types";
+import { isExchangePeer } from "./botMessages";
 import { isShareId } from "./shareTarget";
 import type { Dialog } from "../store";
 
@@ -112,7 +113,8 @@ export function restoreNavigation(route: Navigation, bots: Record<string, Bot>) 
     projectItemId: null,
     selected,
     selectedThreadId: selected && route.view !== "list" ? route.threadId : null,
-    exchangeBotSlug: route.view === "exchange" && bots[route.otherSlug] ? route.otherSlug : null,
+    // Never an exchange with itself (#555).
+    exchangeBotSlug: route.view === "exchange" && bots[route.otherSlug] && (!selected || isExchangePeer(bots[selected], bots[route.otherSlug])) ? route.otherSlug : null,
     detailsOpen: route.view === "overlay" && route.details,
     dialog: transient ? null : dialog,
   };

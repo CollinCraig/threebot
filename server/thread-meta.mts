@@ -38,6 +38,8 @@ export type ThreadProjection = {
   messages?: ProjectionMessage[] | null;
   runs?: ProjectionRun[] | null;
   subagents?: { status?: unknown; completedAt?: string | null; updatedAt?: string; remoteChild?: { stoppedThere?: boolean } | null }[] | null;
+  /** The machine the projection was read from ("local" or an environment id), when the reader says. Not T3's. */
+  environmentId?: string | null;
 };
 type ProjectionRow = (Partial<TurnItem> & { item?: TurnItem | null }) | null | undefined;
 type ProjectionMessage = { id?: unknown; runId?: unknown; scheduledTaskId?: unknown };
@@ -142,7 +144,7 @@ export function pendingCard(items: TurnItem[], threadId: string | null): { id: s
 }
 
 /** The newest thing a person would recognize in this conversation, or null when it has none. */
-export function latestPreview(projection: ThreadProjection | null | undefined, nameFor: NameFor = () => null, threadId: string | null = null): Preview | null {
+export function latestPreview(projection: ThreadProjection | null | undefined, nameFor: NameFor = () => null, threadId: string | null = null, localEnvironmentId: string | null = null): Preview | null {
   const rows = projection?.visibleTurnItems ?? projection?.turnItems ?? [];
   const items = (rows.map((row) => row?.item ?? row).filter(Boolean) as TurnItem[]).sort((a, b) => b.ordinal - a.ordinal);
   const runs = (projection?.runs ?? []).filter((run) => typeof run?.id === "string" && run.id)
@@ -161,6 +163,9 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
   }).sort().at(-1);
   const remoteWork: Preview["remoteWork"] = active ? { kind: "active" } : latestFinish ? { kind: "done", at: latestFinish } : undefined;
   const card = pendingCard(items, threadId);
+  // The thread's own machine, by every name a send can give it: none, "local", or its environment id.
+  const machine = projection?.environmentId || "local";
+  const ownMachine = new Set(["", "local", machine, ...(machine === "local" || machine === localEnvironmentId ? [localEnvironmentId ?? ""] : [])]);
   const withRoutine = (preview: Preview): Preview => ({
     ...preview, ...(routine ? { routine } : {}), ...(routineOrigin ? { routineOrigin } : {}), ...(remoteWork ? { remoteWork } : {}), ...(card ? { pendingCard: card } : {}),
   });
@@ -176,10 +181,10 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
       if (text) return withRoutine({ kind: "question", role: "assistant", text, at });
     } else if (item.type === "dynamic_tool" && item.status === "completed" && toolName(item) === "t3_thread_send") {
       const input = parsed(item.input);
-      // A send to this same thread on this machine is no message to another Bot (#555): the message it
+      // A send to this same thread on its machine is no message to another Bot (#555): the message it
       // posted here is the preview instead.
       const own = item.threadId ?? threadId;
-      if (own && input.threadId === own && (!input.environmentId || input.environmentId === "local")) continue;
+      if (own && input.threadId === own && ownMachine.has(typeof input.environmentId === "string" ? input.environmentId.trim() : "")) continue;
       const text = previewText(input.message);
       if (text) return withRoutine({ kind: "sent", role: "assistant", text: `Messaged ${nameFor(input.threadId) ?? "a Bot"}: ${text}`, at });
     }
@@ -188,10 +193,10 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
 }
 
 /** Previews are recomputed only for threads whose `updatedAt` stamp moved. */
-export function createThreadPreviews({ projection, nameFor, concurrency = 4 }: { projection: (threadId: string) => Promise<ThreadProjection | null | undefined>; nameFor: () => Promise<NameFor>; concurrency?: number }): (stamps: unknown) => Promise<Record<string, Preview>> {
+export function createThreadPreviews({ projection, nameFor, localEnvironmentId = async () => null, concurrency = 4 }: { projection: (threadId: string) => Promise<ThreadProjection | null | undefined>; nameFor: () => Promise<NameFor>; localEnvironmentId?: () => Promise<string | null>; concurrency?: number }): (stamps: unknown) => Promise<Record<string, Preview>> {
   const cache = new Map<string, { stamp: string; preview: Preview | null }>();
   const load = async (threadId: string, stamp: string) => {
-    const preview = latestPreview(await projection(threadId), await nameFor(), threadId);
+    const preview = latestPreview(await projection(threadId), await nameFor(), threadId, await localEnvironmentId().catch(() => null));
     cache.set(threadId, { stamp, preview });
   };
   return async (stamps: unknown) => {

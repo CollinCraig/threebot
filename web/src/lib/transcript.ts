@@ -22,7 +22,7 @@ export type { ToolCallSummary };
 export type Entry =
   | { kind: "date"; id: string; at: string }
   | { kind: "user"; id: string; text: string; attachments: any[]; at: string; replyTo: ReplyQuote | null; runId: string | null; messageId?: string }
-  /** `self`: the thread sent this to itself with `t3_thread_send` (#555). It names the current chat, never another Bot or thread. */
+  /** `self`: the thread sent this to itself with `t3_thread_send` (#555): `title` is "this chat" (or "the parent chat" in a fork), never another Bot or thread. */
   | { kind: "thread-report"; id: string; at: string; title: string; summary: string; text: string; sender: ReportSender | null; self?: true }
   | { kind: "bot"; id: string; text: string; at: string; streaming: boolean; attachments: any[]; runId: string | null }
   | { kind: "voice-call"; id: string; seconds: number; at: string }
@@ -74,6 +74,8 @@ type Ctx = {
   /** The T3 thread shown (no machine prefix): a card from another thread (a fork's inherited one) is answered there. */
   threadId?: string;
   environmentId?: string;
+  /** This gateway's own T3 environment id: a send that names it from a local thread stays on this machine. */
+  localEnvironmentId?: string | null;
   /**
    * Turns a tool/command item into its grouped row. Without it the timeline leaves tool calls out:
    * the parser ships in the tool activity chunk (`loadToolActivity`), not in the core bundle.
@@ -193,6 +195,8 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   const fillsSeen = new Set<string>();
   const unknownSeen = new Set<string>();
   let peerIds = new Set<string>();
+  // The machine the shown thread runs on, by its canonical id when known.
+  const senderEnvironmentId = ctx.environmentId ?? ctx.localEnvironmentId ?? null;
 
   function addPeer(peer: Bot, id: string, messageId: string, direction: "sent" | "received", runId: string | null, at?: string) {
     // Adjacent peer rows merge even when tool calls sit between them in the projection.
@@ -277,7 +281,9 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
           const raw = i.text ?? "";
           const lead = SENDER_PREFIX.exec(raw);
           const body = lead ? raw.slice(lead[0].length) : raw;
-          out.push({ kind: "thread-report", id: i.id, at, title: "This chat", summary: reportSummary(body), text: raw, sender: null, self: true });
+          // A fork shows its parent's history: there the parent chat messaged itself, not this one.
+          const title = ctx.threadId && i.threadId !== ctx.threadId ? "the parent chat" : "this chat";
+          out.push({ kind: "thread-report", id: i.id, at, title, summary: reportSummary(body), text: raw, sender: null, self: true });
           break;
         }
         const peer = i.senderThreadId ? ctx.botsByThread.get(i.senderThreadId) ?? null : null;
@@ -492,11 +498,12 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         }
         if (name === "t3_thread_send") {
           // A send to this same chat is a plain tool call: the message it posts shows here on its own.
-          if (sendsToSelf(input, i.threadId, ctx.environmentId)) {
+          if (sendsToSelf(input, i.threadId, senderEnvironmentId)) {
             addToolCall(i);
             break;
           }
-          const delivery = botDelivery(i, ctx.environmentId);
+          // Only a send on this machine can name a Bot here: `botsByThread` holds this machine's Bots.
+          const delivery = botDelivery(i, senderEnvironmentId);
           const target = delivery && ctx.botsByThread.get(delivery.recipientThreadId);
           if (target) {
             addPeer(target, i.id, delivery.id, "sent", i.runId, delivery.at);
@@ -731,12 +738,14 @@ export type ActivityInput = {
   offline?: boolean;
   /** Show tool titles in details, as the transcript does with tool activity on. */
   toolDetails?: boolean;
+  /** The machine the thread runs on, by its canonical id when known: a send naming it is to this machine. */
+  environmentId?: string | null;
 };
 
 const isLive = (status: unknown) => LIVE_STATUSES.has(String(status));
 
 /** The label one turn item earns in the activity line, or null for items that are not work. */
-function stepKey(item: TurnItem): MessageKey | null {
+function stepKey(item: TurnItem, environmentId?: string | null): MessageKey | null {
   switch (item.type) {
     case "reasoning":
       return "chat.activity.thinking";
@@ -759,7 +768,7 @@ function stepKey(item: TurnItem): MessageKey | null {
       if (/(?:^|[._-])executor(?:$|[._-])/.test(fullName)) return CONNECTED_APP;
       const n = shortTool(fullName);
       // Messaging its own chat isn't checking with another Bot (#555).
-      if (n === "t3_thread_send" && sendsToSelf(parseInput(item), item.threadId)) return "chat.activity.tool";
+      if (n === "t3_thread_send" && sendsToSelf(parseInput(item), item.threadId, environmentId)) return "chat.activity.tool";
       return TOOL_KEYS.find(([re]) => re.test(n))?.[1] ?? "chat.activity.tool";
     }
     default:
@@ -848,7 +857,7 @@ function liveHelpers(items: readonly TurnItem[]): ActivityHelper[] {
  * waiting on the user and no helper at work. `background` from the runtime is added by
  * `withBackground`, so the transcript alone never claims background work.
  */
-export function describeActivity({ items, run, pendingRequest = false, stale = false, offline = false, toolDetails = false }: ActivityInput): ChatActivity | null {
+export function describeActivity({ items, run, pendingRequest = false, stale = false, offline = false, toolDetails = false, environmentId = null }: ActivityInput): ChatActivity | null {
   const startedAt = run ? run.startedAt ?? run.requestedAt ?? null : null;
   const base = { steps: [] as ActivityStep[], helpers: [] as ActivityHelper[], background: false, startedAt };
   // A saved copy or a lost connection says nothing about now: name that instead of claiming progress.
@@ -864,7 +873,7 @@ export function describeActivity({ items, run, pendingRequest = false, stale = f
   let live: { item: TurnItem; key: MessageKey } | undefined, newest: { item: TurnItem; key: MessageKey } | undefined;
   for (const item of items) {
     if (item.runId !== run.id) continue;
-    const key = stepKey(item);
+    const key = stepKey(item, environmentId);
     if (!key) continue;
     const entry = { item, key };
     own.push(entry);

@@ -498,6 +498,7 @@ monitors.startTimers();
 
 const threadPreviews = createThreadPreviews({
   projection: botEnvs.previewProjection,
+  localEnvironmentId,
   nameFor: async () => {
     const names = new Map((await botWorkspace.listBots()).map((bot) => [bot.mainThreadId, bot.name]));
     return (threadId) => names.get(threadId) ?? null;
