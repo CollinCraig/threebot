@@ -418,15 +418,15 @@ export async function writeInside(
     } else {
       await handle.writeFile(content);
     }
-    if (typeof options.preserveMtimeMs === "number" && Number.isFinite(options.preserveMtimeMs) && options.preserveMtimeMs > 0) {
-      const sec = (Math.floor(options.preserveMtimeMs) + 0.5) / 1000;
-      await handle.utimes(sec, sec);
-    }
     if (options.fsync) {
       await handle.sync();
     }
     await handle.close();
     handle = undefined;
+    if (typeof options.preserveMtimeMs === "number" && Number.isFinite(options.preserveMtimeMs) && options.preserveMtimeMs > 0) {
+      const sec = (Math.floor(options.preserveMtimeMs) + 0.5) / 1000;
+      await fs.utimes(tempPath, sec, sec);
+    }
 
     // Re-verify parent containment right before rename to narrow TOCTOU windows.
     const parentReal = await fs.realpath(verifiedParent);

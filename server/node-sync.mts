@@ -822,12 +822,12 @@ export async function commitAgentsMdPreservingInode(options: {
   try {
     handle = await open(tmp, openFlags, 0o600);
     await handle.writeFile(bytes);
-    if (preserveMtimeMs !== undefined && Number.isFinite(preserveMtimeMs) && preserveMtimeMs > 0) {
-      const sec = (Math.floor(preserveMtimeMs) + 0.5) / 1000;
-      await handle.utimes(sec, sec);
-    }
     await handle.close();
     handle = undefined;
+    if (preserveMtimeMs !== undefined && Number.isFinite(preserveMtimeMs) && preserveMtimeMs > 0) {
+      const sec = (Math.floor(preserveMtimeMs) + 0.5) / 1000;
+      await utimes(tmp, sec, sec);
+    }
     if (verifyTargetSafe) await verifyTargetSafe();
     if (expectedLocal === null) {
       // Atomic no-replace publish via `link()`: if a concurrent writer creates `AGENTS.md` (of any size)
@@ -993,7 +993,16 @@ async function updateInodeMtimeIf(
     const [raw, info] = await Promise.all([handle.readFile(), handle.stat()]);
     if (!(await check(raw, info.mtimeMs))) return false;
     const sec = (Math.floor(targetMtimeMs) + 0.5) / 1000;
-    await handle.utimes(sec, sec);
+    try {
+      await handle.utimes(sec, sec);
+    } catch (error) {
+      // Node 24's `--permission` model restricts fd-based `futimens` (`ERR_ACCESS_DENIED`); re-verify the live
+      // pathname still resolves to the exact same inode before falling back to path-based `utimes()`.
+      if ((error as NodeJS.ErrnoException)?.code !== "ERR_ACCESS_DENIED") throw error;
+      const latest = await lstat(file).catch(() => null);
+      if (!latest || latest.isSymbolicLink() || latest.ino !== info.ino || latest.dev !== info.dev) return false;
+      await utimes(file, sec, sec);
+    }
     return true;
   } catch {
     return false;
@@ -2310,12 +2319,12 @@ function isConcreteEnvironmentId(peerId: string | null | undefined, peerUrl: str
       try {
         handle = await open(tmp, openFlags, 0o600);
         await handle.writeFile(bytesToWrite);
-        if (Number.isFinite(effectiveMtimeMs) && effectiveMtimeMs > 0) {
-          const sec = (Math.floor(effectiveMtimeMs) + 0.5) / 1000;
-          await handle.utimes(sec, sec);
-        }
         await handle.close();
         handle = undefined;
+        if (Number.isFinite(effectiveMtimeMs) && effectiveMtimeMs > 0) {
+          const sec = (Math.floor(effectiveMtimeMs) + 0.5) / 1000;
+          await utimes(tmp, sec, sec);
+        }
         if (verifyTargetSafe) await verifyTargetSafe();
         if (beforeCommit) await beforeCommit(rel);
         await rename(tmp, targetPath);
