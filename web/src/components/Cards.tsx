@@ -17,6 +17,7 @@ import "./PageCard.css";
 import { ResourceComposer } from "./WorkspaceResource";
 import { optionalView } from "./optionalView";
 import { LazyHtmlRenderDialog } from "./LazyHtmlRenderDialog";
+import { hostPathKey } from "../lib/workspaceLinks";
 import {
   approvalReceiptFromItem,
   questionReceiptFromItem,
@@ -672,7 +673,8 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
         footer={onAsk && threadId ? (
           <ResourceComposer
             title={title}
-            draftKey={JSON.stringify([threadId, entry.artifactPath ?? entry.attachmentId])}
+            // Keyed by file, so a revision spelled with other case or slashes keeps an unsent draft.
+            draftKey={JSON.stringify([threadId, entry.artifactPath ? hostPathKey(entry.artifactPath) : entry.attachmentId])}
             onAsk={onAsk}
           />
         ) : undefined}
