@@ -195,6 +195,17 @@ test("auth: unscoped, legacy and mismatched credentials are refused; toBot can't
   assert.equal(f.deliveries.length, 1);
 });
 
+test("#555: a second Bot record holding the caller's own main conversation is still the caller", async (t) => {
+  const f = fixture(t);
+  // An adopted copy or a reused folder that kept Scout's main thread on the same machine.
+  f.bots.push({ slug: "scout-copy", name: "Scout copy", mainThreadId: "thread-scout", environmentId: "local", color: "teal", shape: "sphere" });
+  const { call } = await f.setup();
+  const refused = await call("routine_handoff_send", { ...send, toBot: "scout-copy" }, as("scout"));
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0]!.text, /main conversation is this one: a Bot can't hand off to itself/u);
+  assert.equal(f.deliveries.length, 0, "nothing was delivered to the caller's own chat");
+});
+
 test("list returns only groups the caller sent or received; reply is the recipient's alone", async (t) => {
   const f = fixture(t);
   const { call } = await f.setup();

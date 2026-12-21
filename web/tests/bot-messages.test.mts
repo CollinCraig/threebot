@@ -167,6 +167,40 @@ test('observed peer streak stops at human messages and deduplicates deliveries',
  const summarized=messages.flatMap((m,n)=>[m,item({id:`summary-${n}`,type:'assistant_message',ordinal:n,text:'Sent.',startedAt:at})]);
  assert.equal(observedPeerStreak(summarized,'a','b'),8);
 });
+test('#555: a send to its own chat is never a peer Bot delivery, exchange or streak',()=>{
+ const self=sent({input:{threadId:'a',message:'From Alpha: Start the search'},output:{threadId:'a',messageId:'self-1'}});
+ assert.equal(botDelivery(self),null);
+ assert.equal(botDelivery(sent({input:{threadId:'a',environmentId:'local',message:'x'},output:{threadId:'a'}})),null);
+ assert.equal(botDelivery(sent({input:{threadId:'a',environmentId:'env-mac',message:'x'},output:{threadId:'a'}}),'env-mac'),null,'its own machine named explicitly');
+ // The same id on another machine is another thread there.
+ assert.equal(botDelivery(sent({input:{threadId:'a',environmentId:'env-mac',message:'x'},output:{threadId:'a',messageId:'m'}})).recipientThreadId,'a');
+ const echoed=item({id:'echo',type:'user_message',threadId:'a',senderThreadId:'a',messageId:'self-1',text:'From Alpha: Start the search',createdBy:'agent'});
+ assert.deepEqual(botExchange([self,echoed],'a','a'),[]);
+ assert.equal(observedPeerStreak([self,echoed],'a','a'),0);
+ // Self-messages are neither peer messages nor human ones: they leave a real exchange's streak as it is.
+ const messages=Array.from({length:3},(_,n)=>sent({id:`send-${n}`,ordinal:n,output:{threadId:'b',messageId:`m-${n}`}}));
+ assert.equal(observedPeerStreak([...messages,{...self,ordinal:5},{...echoed,ordinal:6}],'a','b'),3);
+ assert.deepEqual(botExchange([...messages,self,echoed],'a','b').map(e=>e.id),['m-0','m-1','m-2']);
+});
+test('#555: the chat shows a message it sent itself as this chat, never as another Bot or thread',()=>{
+ const self=sent({id:'self-send',input:{threadId:'a',message:'From Alpha: Start the search'},output:{threadId:'a',messageId:'self-1'}});
+ const echoed=item({id:'echo',type:'user_message',ordinal:2,threadId:'a',senderThreadId:'a',messageId:'self-1',text:'From Alpha: Start the search',createdBy:'agent'});
+ for(const context of [ctx,{...ctx,threadTitle:()=>'Alpha main'}]){
+  const entries=buildEntries([self,echoed],context);
+  assert.equal(entries.filter(e=>e.kind==='bot-event').length,0,'no "Sent to Alpha" or "from Alpha" peer row');
+  assert.deepEqual(entries.filter(e=>e.kind==='thread-report').map(e=>[e.title,e.self,e.sender,e.summary]),[['This chat',true,null,'Start the search']]);
+  assert.equal(entries.some(e=>e.kind==='thread-report'&&e.title==='Another thread'),false);
+ }
+ // With tool activity on, the send is an ordinary tool call.
+ const withTools=buildEntries([self,echoed],{...ctx,toolCallSummary:(i)=>({id:i.id,at:i.completedAt,name:'t3_thread_send'})});
+ assert.deepEqual(withTools.filter(e=>e.kind==='tool-group').flatMap(e=>e.calls.map(c=>c.id)),['self-send']);
+ // Its live step isn't "Checking with another Bot"; a send to another Bot still is.
+ assert.equal(describeActivity({items:[{...self,status:'running'}],run:run()}).key,'chat.activity.tool');
+ assert.equal(describeActivity({items:[sent({status:'running'})],run:run()}).key,'chat.activity.otherBot');
+ // Another Bot's messages keep their peer rows.
+ const peer=item({type:'user_message',id:'incoming',ordinal:3,threadId:'a',senderThreadId:'b',messageId:'peer-1',text:'From Beta: Ready',createdBy:'agent'});
+ assert.equal(buildEntries([self,echoed,peer],ctx).find(e=>e.kind==='bot-event').bots[0].slug,'beta');
+});
 test('peer rows merge across hidden tool calls between them',()=>{
  const items=[sent(),item({id:'tool',ordinal:2,toolName:'search',input:{},output:'x'}),sent({id:'two',ordinal:3,output:{threadId:'b',messageId:'two'}})];
  assert.deepEqual(buildEntries(items,ctx).filter(e=>e.kind==='bot-event').map(e=>e.count),[2]);

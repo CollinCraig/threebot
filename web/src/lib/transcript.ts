@@ -1,7 +1,7 @@
 import { automatedMessage, type AutomatedMessage } from "./automatedMessage";
 import { REASONING_SELECT_DESCRIPTOR_IDS } from "./modelTraits";
 import type { Bot, ModelSelection, Run, RuntimeRequest, ScheduledTask, TurnItem } from "./types";
-import { botDelivery, shortToolName } from "./botMessages";
+import { botDelivery, selfSent, sendsToSelf, shortToolName } from "./botMessages";
 import { findRequest, questionAnswerMessageId, requestStatus } from "./runtimeRequests";
 import { parseReply, type ReplyQuote } from "./reply";
 import { startsDay } from "./messageTime";
@@ -22,7 +22,8 @@ export type { ToolCallSummary };
 export type Entry =
   | { kind: "date"; id: string; at: string }
   | { kind: "user"; id: string; text: string; attachments: any[]; at: string; replyTo: ReplyQuote | null; runId: string | null; messageId?: string }
-  | { kind: "thread-report"; id: string; at: string; title: string; summary: string; text: string; sender: ReportSender | null }
+  /** `self`: the thread sent this to itself with `t3_thread_send` (#555). It names the current chat, never another Bot or thread. */
+  | { kind: "thread-report"; id: string; at: string; title: string; summary: string; text: string; sender: ReportSender | null; self?: true }
   | { kind: "bot"; id: string; text: string; at: string; streaming: boolean; attachments: any[]; runId: string | null }
   | { kind: "voice-call"; id: string; seconds: number; at: string }
   | { kind: "event"; id: string; at?: string; icon?: "routine" | "memory" | "rename" | "send" | "task" | "stop" | "file" | "vault"; text: string; strong?: string; bot?: Bot | null }
@@ -271,6 +272,14 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
           out.push({ kind: "automated", id: i.id, at, fromBot: [...ctx.botsByThread.values()].find((bot) => bot.name === automated.from) ?? null, message: automated });
           break;
         }
+        if (selfSent(i)) {
+          // The chat sent this to itself (#555): say so, instead of naming this Bot or "Another thread" as its sender.
+          const raw = i.text ?? "";
+          const lead = SENDER_PREFIX.exec(raw);
+          const body = lead ? raw.slice(lead[0].length) : raw;
+          out.push({ kind: "thread-report", id: i.id, at, title: "This chat", summary: reportSummary(body), text: raw, sender: null, self: true });
+          break;
+        }
         const peer = i.senderThreadId ? ctx.botsByThread.get(i.senderThreadId) ?? null : null;
         const linked = linkedSender(i);
         const fromAgent = i.createdBy === "agent" || i.senderThreadId || linked;
@@ -482,7 +491,12 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
           break;
         }
         if (name === "t3_thread_send") {
-          const delivery = botDelivery(i);
+          // A send to this same chat is a plain tool call: the message it posts shows here on its own.
+          if (sendsToSelf(input, i.threadId, ctx.environmentId)) {
+            addToolCall(i);
+            break;
+          }
+          const delivery = botDelivery(i, ctx.environmentId);
           const target = delivery && ctx.botsByThread.get(delivery.recipientThreadId);
           if (target) {
             addPeer(target, i.id, delivery.id, "sent", i.runId, delivery.at);
@@ -744,6 +758,8 @@ function stepKey(item: TurnItem): MessageKey | null {
       const fullName = toolName(item);
       if (/(?:^|[._-])executor(?:$|[._-])/.test(fullName)) return CONNECTED_APP;
       const n = shortTool(fullName);
+      // Messaging its own chat isn't checking with another Bot (#555).
+      if (n === "t3_thread_send" && sendsToSelf(parseInput(item), item.threadId)) return "chat.activity.tool";
       return TOOL_KEYS.find(([re]) => re.test(n))?.[1] ?? "chat.activity.tool";
     }
     default:

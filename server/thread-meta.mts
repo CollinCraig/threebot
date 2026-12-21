@@ -176,6 +176,10 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
       if (text) return withRoutine({ kind: "question", role: "assistant", text, at });
     } else if (item.type === "dynamic_tool" && item.status === "completed" && toolName(item) === "t3_thread_send") {
       const input = parsed(item.input);
+      // A send to this same thread on this machine is no message to another Bot (#555): the message it
+      // posted here is the preview instead.
+      const own = item.threadId ?? threadId;
+      if (own && input.threadId === own && (!input.environmentId || input.environmentId === "local")) continue;
       const text = previewText(input.message);
       if (text) return withRoutine({ kind: "sent", role: "assistant", text: `Messaged ${nameFor(input.threadId) ?? "a Bot"}: ${text}`, at });
     }

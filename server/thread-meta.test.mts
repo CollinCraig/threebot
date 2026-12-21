@@ -25,6 +25,22 @@ test("the newest recognizable item wins, including attachments, questions and Bo
   assert.equal(latestPreview({ visibleTurnItems: [{ item: message(1, "assistant_message", { text: "wrapped" }) }] })!.text, "wrapped");
 });
 
+test("#555: a send to this same thread never previews as messaging another Bot", () => {
+  const self = "mcp:launch:d698d6";
+  const names = (id: string) => id === self ? "Career" : null;
+  const send = (input: Record<string, unknown>, extra: Partial<TurnItem> = {}) =>
+    message(2, "dynamic_tool", { status: "completed", toolName: "mcp__t3__t3_thread_send", input: JSON.stringify({ message: "Start the search", ...input }), ...extra });
+  const earlier = message(1, "assistant_message", { text: "On it" });
+  // By the item's own thread, or the thread the preview is for.
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self }, { threadId: self })] }, names)!.text, "On it");
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self })] }, names, self)!.text, "On it");
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "local" })] }, names, self)!.text, "On it");
+  // The same id on another machine is another thread.
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })] }, names, self)!.text, "Messaged Career: Start the search");
+  // Another Bot's thread still previews as a Bot send.
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: "peer" }, { threadId: self })] }, (id) => id === "peer" ? "Peer" : null)!.text, "Messaged Peer: Start the search");
+});
+
 test("only the newest run's scheduledTaskId is routine evidence; an older routine message is not", () => {
   const projection = {
     turnItems: [message(3, "assistant_message", { text: "Manual reply" })],

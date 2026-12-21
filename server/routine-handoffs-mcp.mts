@@ -270,6 +270,10 @@ export function createRoutineHandoffTools({
           const environmentId = machineOf(recipient);
           const senderMachine = machineOf(me);
           const threadId = recipient.mainThreadId;
+          // Another Bot record can still hold this conversation (an adopted copy, a reused folder): never hand off to yourself (#555).
+          if (environmentId === senderMachine && (threadId === me.mainThreadId || threadId === args.threadId)) {
+            return toolError("That Bot's main conversation is this one: a Bot can't hand off to itself. Name another Bot in toBot.");
+          }
           // One ledger per gateway: a Bot on another machine would answer into a different one.
           if (!(await hostedHere(me))) return toolError(`Routine handoffs aren't available here: you run on another machine than this Threebot gateway. ${SAME_GATEWAY}`);
           if (!(await hostedHere(recipient))) return toolError(`${recipient.name} runs on another machine, so a routine handoff can't track its answer. ${SAME_GATEWAY}`);
