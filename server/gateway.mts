@@ -552,10 +552,12 @@ const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices
 });
 
 const iosStatusBarStyle = async () => normalizeIosStatusBarStyle((await settingsStore.settingsOrDefaults()).iosStatusBarStyle);
+// The build of the version this one replaced, kept by the updater, for pages still on its shell.
+const previousStaticDir = process.env.PREVIOUS_STATIC_DIR ?? path.join(dataRoot, "runtime", "previous", "web", "dist");
 const serveStatic = createStaticServer(cfg.staticDir, {
   indexHtml: async (html) => iosStatusBarHtml(html, await iosStatusBarStyle()),
   serviceWorker: async (source) => iosStatusBarWorker(source, await iosStatusBarStyle()),
-});
+}, previousStaticDir);
 const checkOrigin = (req: http.IncomingMessage) => sameOriginRequest(req, auth.originPolicy);
 const launchDefaults = async () => {
   const settings = await settingsStore.settingsOrDefaults();
