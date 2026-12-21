@@ -223,6 +223,8 @@ export class T3Client {
 
   /** The most characters (text) or bytes (binary) one message may have before the socket is dropped. */
   declare maxMessageChars: number;
+  /** Sockets this client intentionally closed or dropped, so teardown errors from an aborted close handshake aren't logged. */
+  #closingSockets = new WeakSet<WebSocket>();
 
   constructor({ baseUrl, token, clientLabel = "bot", beforeRequest, dispatcher, timeoutMs, maxMessageChars = MAX_JOINED_FRAME_CHARS }: { baseUrl: string; token: string; clientLabel?: string; beforeRequest?: () => Promise<unknown>; dispatcher?: T3Dispatcher; timeoutMs?: number; maxMessageChars?: number }) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
@@ -328,8 +330,13 @@ export class T3Client {
     ws.addEventListener("message", (ev) => this.#onFrame(ws, frames, ev.data));
     const openedAt = Date.now();
     const lived = () => ((Date.now() - openedAt) / 1000).toFixed(1);
-    // Node reports a failure after the open as an error event just before a 1006 close: log what it says.
-    ws.addEventListener("error", (e) => console.warn(`[t3rpc] socket error after ${lived()} s: ${describeSocketError(e)}`));
+    // Node reports a failure after the open as an error event just before a 1006 close: log what it says,
+    // unless this client already started closing or dropping the socket (Node 24's undici WebSocket emits a
+    // bare TypeError from #onSocketClose when the peer drops TCP before finishing our close handshake).
+    ws.addEventListener("error", (e) => {
+      if (this.#closingSockets.has(ws)) return;
+      console.warn(`[t3rpc] socket error after ${lived()} s: ${describeSocketError(e)}`);
+    });
     ws.addEventListener("close", (ev) => {
       clearInterval(this.pingTimer);
       frames.reset();
@@ -345,7 +352,10 @@ export class T3Client {
 
   close() {
     clearInterval(this.pingTimer);
-    try { this.#send({ _tag: "Eof" }); } catch {}
+    if (this.ws) this.#closingSockets.add(this.ws);
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      try { this.#send({ _tag: "Eof" }); } catch {}
+    }
     this.ws?.close();
   }
 
@@ -370,6 +380,7 @@ export class T3Client {
   }
 
   #drop(ws: WebSocket, frames: ReturnType<typeof createFramePartJoiner>, reason: string) {
+    this.#closingSockets.add(ws);
     const detail = sanitizeSocketDetail(reason);
     console.warn(`[t3rpc] ${detail}; closing the socket`);
     frames.reset();
