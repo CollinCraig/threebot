@@ -5,7 +5,7 @@
 //   existing project, whose project stays as the user named it.
 import { randomUUID } from "node:crypto";
 import { isT3Timeout, T3Client } from "./t3rpc.mts";
-import { createThrottledLog, isTransientT3Error, t3CauseHas } from "./t3-transient.mts";
+import { createThrottledLog, isTransientT3Error, t3CauseHas, THREAD_GONE_AFTER_MS } from "./t3-transient.mts";
 import { syncBotProject } from "./bot-avatar.mts";
 import { hasProviderReport, parseModelSelection, resolveTargetModel, targetModelError, type ModelSelection } from "./target-model.mts";
 import type { T3ProviderSummary } from "./t3-setup.mts";
@@ -102,7 +102,7 @@ const threadNotFound = (error: unknown) => t3CauseHas(error, ["ProjectionStoreTh
  * How long T3 must keep saying a reserved thread is not there before its launch is given up. A launch
  * still running in T3 (say, after a dropped socket) shows its thread within seconds; a deleted one never does.
  */
-export const MAIN_GONE_AFTER_MS = 60_000;
+export const MAIN_GONE_AFTER_MS = THREAD_GONE_AFTER_MS;
 
 /**
  * How long the provisioner waits for any one T3 call. Generous, so a slow but healthy launch is not cut off;

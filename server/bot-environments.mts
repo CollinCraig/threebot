@@ -106,7 +106,7 @@ export function createBotEnvironments({ pool, listBots, rooms, localEnvironmentI
       if (owner) return owner.activeEnvironmentId ?? owner.environmentId ?? null;
       const allRooms = await rooms.list().catch(() => []);
       for (const room of allRooms) {
-        const member = [...room.members, ...(room.formerMembers ?? [])].find((m) => m.threadId === threadId);
+        const member = [...room.members, ...(room.formerMembers ?? [])].find((m) => m.threadId === threadId || m.pendingLaunch?.threadId === threadId);
         if (member) {
           const bot = bots.find((b) => b.slug === member.slug);
           if (bot) return bot.activeEnvironmentId ?? bot.environmentId ?? null;

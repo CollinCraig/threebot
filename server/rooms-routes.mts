@@ -165,6 +165,14 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
         }
       }
     }));
+    // Legacy Start over discards the old session, including launches still awaiting a reply.
+    // A fresh-session reset does not delete threads and can safely replay its reservation.
+    for (const member of room.members) {
+      if (!member.pendingLaunch && !member.refusedLaunchId) continue;
+      await rooms.setMember(room.id, member.slug, (latest) =>
+        latest.pendingLaunch?.commandId === member.pendingLaunch?.commandId
+          ? { pendingLaunch: undefined, refusedLaunchId: undefined } : null);
+    }
     return { deleted, failed };
   }
 

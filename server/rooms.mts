@@ -65,7 +65,9 @@ export type RoomMember = {
   /** The Bot's display name when the member was added; the roster wins while it exists. */
   name?: string;
   /** Reserved before launch so a lost reply can be retried, even after a restart. */
-  pendingLaunch?: { projectId: string; threadId: string; commandId: string; title: string; runtimeMode: string; modelSelection: unknown };
+  pendingLaunch?: { goneSince?: number; projectId: string; threadId: string; commandId: string; title: string; runtimeMode: string; modelSelection: unknown };
+  /** A competing success can still confirm this command after a refusal released its reservation. */
+  refusedLaunchId?: string;
   /** Null until its room thread is launched. */
   threadId: string | null;
   status: RoomMemberStatus;
