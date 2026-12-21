@@ -9,7 +9,7 @@ import { createThrottledLog, isTransientT3Error, t3CauseHas, THREAD_GONE_AFTER_M
 import { syncBotProject } from "./bot-avatar.mts";
 import { hasProviderReport, parseModelSelection, resolveTargetModel, targetModelError, type ModelSelection } from "./target-model.mts";
 import type { T3ProviderSummary } from "./t3-setup.mts";
-import type { Bot, BotPatch } from "./main-bot.mts";
+import type { Bot, BotExpectedPlacement, BotPatch, BotSaveOptions } from "./main-bot.mts";
 
 /** A project as T3's /api/projects lists it; only the fields used here. */
 type T3Project = { id: string; workspaceRoot?: string; defaultModelSelection?: unknown; [key: string]: unknown };
@@ -69,10 +69,18 @@ function resolveBotModel({
 
 export type SeedDeps = {
   writeInstructions?: (bot: Bot, text: string) => Promise<unknown>;
-  saveBot: (slug: string, patch: BotPatch) => Promise<unknown>;
+  saveBot: (slug: string, patch: BotPatch, options?: BotSaveOptions) => Promise<unknown>;
   log?: (message: string) => void;
   error?: (message: string) => void;
 };
+
+function expectedPlacementOf(bot: Bot, projectId?: string | null): BotExpectedPlacement {
+  return {
+    environmentId: typeof bot.activeEnvironmentId === "string" && bot.activeEnvironmentId ? bot.activeEnvironmentId : "local",
+    epoch: typeof bot.placementEpoch === "number" ? bot.placementEpoch : 0,
+    ...(projectId !== undefined ? { projectId } : {}),
+  };
+}
 
 /**
  * A main-thread launch reserved in bot.json before it is sent, so a retry reuses its IDs.
@@ -142,16 +150,16 @@ async function checkMainThread(c: T3Client, bot: Bot, operation: MainOperation, 
     if (!threadNotFound(error)) return;
     const now = clock();
     if (!Number.isFinite(operation.goneSince)) {
-      await saveBot(bot.slug, { provisioningMain: { ...operation, goneSince: now } });
+      await saveBot(bot.slug, { provisioningMain: { ...operation, goneSince: now } }, { expectedPlacement: expectedPlacementOf(bot, bot.projectId) });
     } else if (now - operation.goneSince! >= MAIN_GONE_AFTER_MS) {
-      await saveBot(bot.slug, { provisioningMain: null });
+      await saveBot(bot.slug, { provisioningMain: null }, { expectedPlacement: expectedPlacementOf(bot, bot.projectId) });
       console.error(`[provisioner] ${bot.slug}: its main thread ${operation.threadId} is gone from T3 (deleted, or never launched); launching a new one`);
     }
     return;
   }
   if (operation.goneSince !== undefined) {
     const { goneSince: _, ...live } = operation;
-    await saveBot(bot.slug, { provisioningMain: live });
+    await saveBot(bot.slug, { provisioningMain: live }, { expectedPlacement: expectedPlacementOf(bot, bot.projectId) });
   }
 }
 
@@ -205,7 +213,8 @@ export async function launchMain(
   const reserved = mainOperation(bot.provisioningMain);
   const pending = reserved?.projectId === bot.projectId ? reserved : null;
   const operation = pending ?? { projectId: bot.projectId!, threadId: randomUUID(), commandId: randomUUID() };
-  if (!pending) await saveBot(bot.slug, { provisioningMain: operation });
+  const expected = expectedPlacementOf(bot, bot.projectId);
+  if (!pending) await saveBot(bot.slug, { provisioningMain: operation }, { expectedPlacement: expected });
   const { threadId, commandId } = operation;
   let launchResult: unknown;
   try {
@@ -221,7 +230,7 @@ export async function launchMain(
     });
   } catch (error) {
     // Nothing was launched under these IDs; the next tick reserves new ones.
-    if (refused(error)) await saveBot(bot.slug, { provisioningMain: null });
+    if (refused(error)) await saveBot(bot.slug, { provisioningMain: null }, { expectedPlacement: expected });
     // A timeout keeps the IDs, so the next tick replays the launch T3 may have run; asking about the thread
     // on a socket that just stopped answering would only wait out another timeout.
     else if (!isT3Timeout(error)) await checkMainThread(c, bot, operation, saveBot, clock).catch((checkError) => { if (isT3Timeout(checkError)) throw checkError; });
@@ -240,7 +249,7 @@ export async function launchMain(
     }
     await syncAdoptedThread(launchedBot, worktreePath);
   }
-  await saveBot(bot.slug, { mainThreadId: threadId, provisioningMain: null, model: null, ...(brief ? { provisioningBrief: brief } : {}) });
+  await saveBot(bot.slug, { mainThreadId: threadId, provisioningMain: null, model: null, ...(brief ? { provisioningBrief: brief } : {}) }, { expectedPlacement: expected });
   console.log(`[provisioner] started main thread for ${bot.slug}`);
   if (brief) await deliverBrief(c, launchedBot, saveBot);
 }
@@ -253,8 +262,9 @@ export async function deliverBrief(
 ) {
   const text = briefText(bot);
   if (!text || !isString(bot.mainThreadId)) return;
+  const expected = expectedPlacementOf(bot, bot.projectId);
   const operation = briefFor(bot, bot.mainThreadId, text);
-  if (operation !== bot.provisioningBrief) await saveBot(bot.slug, { provisioningBrief: operation });
+  if (operation !== bot.provisioningBrief) await saveBot(bot.slug, { provisioningBrief: operation }, { expectedPlacement: expected });
   if (bot.adopted && syncAdoptedThread) {
     const worktreePath = await resolveThreadWorktree(c, bot.mainThreadId);
     if (worktreePath === undefined) {
@@ -276,10 +286,10 @@ export async function deliverBrief(
     });
   } catch (error) {
     // Still owed: the next tick sends it under a new ID.
-    if (refused(error)) await saveBot(bot.slug, { provisioningBrief: { ...operation, commandId: randomUUID() } });
+    if (refused(error)) await saveBot(bot.slug, { provisioningBrief: { ...operation, commandId: randomUUID() } }, { expectedPlacement: expected });
     throw error;
   }
-  await saveBot(bot.slug, { brief: null, pendingBrief: null, provisioningBrief: null });
+  await saveBot(bot.slug, { brief: null, pendingBrief: null, provisioningBrief: null }, { expectedPlacement: expected });
 }
 
 /**
@@ -295,19 +305,19 @@ export async function seedInstructions(bot: Bot, { writeInstructions, saveBot, l
   } catch (cause) {
     error(`[provisioner] ${bot.slug}: could not write its instructions: ${(cause as Error).message ?? cause}`);
     if ((cause as { status?: number }).status === 400) {
-      await saveBot(bot.slug, { instructions: null }).catch((clearError) => error(`[provisioner] ${bot.slug}: could not drop its invalid instruction seed: ${(clearError as Error).message ?? clearError}`));
+      await saveBot(bot.slug, { instructions: null }, { expectedPlacement: expectedPlacementOf(bot) }).catch((clearError) => error(`[provisioner] ${bot.slug}: could not drop its invalid instruction seed: ${(clearError as Error).message ?? clearError}`));
       error(`[provisioner] ${bot.slug}: dropped an invalid instruction seed`);
       return "dropped";
     }
     return "retry";
   }
-  await saveBot(bot.slug, { instructions: null }).catch((cause) => error(`[provisioner] ${bot.slug}: could not clear its instruction seed: ${(cause as Error).message ?? cause}`));
+  await saveBot(bot.slug, { instructions: null }, { expectedPlacement: expectedPlacementOf(bot) }).catch((cause) => error(`[provisioner] ${bot.slug}: could not clear its instruction seed: ${(cause as Error).message ?? cause}`));
   log(`[provisioner] wrote instructions for ${bot.slug}`);
   return "written";
 }
 
 export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings, writeInstructions, syncAdoptedThread, beforeRequest, localEnvironmentId, intervalMs = 5000, callTimeoutMs = T3_CALL_TIMEOUT_MS, maxBackoffMs = 30_000, log = (line: string) => console.error(line), now = () => Date.now(), createClient }: {
-  t3Url: string; token: string; beforeRequest?: () => Promise<unknown>; listBots: () => Promise<Bot[]>; saveBot: (slug: string, patch: BotPatch) => Promise<unknown>;
+  t3Url: string; token: string; beforeRequest?: () => Promise<unknown>; listBots: () => Promise<Bot[]>; saveBot: (slug: string, patch: BotPatch, options?: BotSaveOptions) => Promise<unknown>;
   getSettings: () => Promise<ProvisionerSettings>; intervalMs?: number; callTimeoutMs?: number;
   /** While T3 is unreachable, ticks are skipped for up to this long (doubling from `intervalMs`). */
   maxBackoffMs?: number;
@@ -453,7 +463,7 @@ export function startProvisioner({ t3Url, token, listBots, saveBot, getSettings,
       });
       console.log(`[provisioner] created project for ${bot.slug}`);
     }
-    await saveBot(bot.slug, { projectId });
+    await saveBot(bot.slug, { projectId }, { expectedPlacement: expectedPlacementOf(bot) });
     if (!bot.adopted) await syncBotProject(c, bot, { ...existing, id: projectId });
     if (!bot.mainThreadId || (bot.projectId && !byId.has(bot.projectId))) {
       await launchMain(c, { ...bot, projectId }, settings, await resolveModel(), saveBot, now, syncAdoptedThread);
