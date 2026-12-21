@@ -996,7 +996,36 @@ test("requestStatus classifies async message-mode questions as pending while pre
   assert.equal(requestStatus(asyncItem({ status: "cancelled" }), request({ status: "pending", responseCapability: { type: "message" } })), "cancelled");
   assert.equal(requestStatus(asyncItem({ status: "expired" }), request({ status: "pending", responseCapability: { type: "message" } })), "expired");
   assert.equal(requestStatus(asyncItem(), request({ status: "pending", responseCapability: { type: "not_resumable" } })), "unavailable");
+  assert.equal(requestStatus(asyncItem(), request({ id: "other-provider:request-1", status: "pending", responseCapability: { type: "message" } })), "resolved", "completed async question requires exact requestId match");
   assert.equal(requestStatus(item("approval_request", { status: "completed" }), request({ kind: "command", status: "pending", responseCapability: { type: "message" } })), "resolved");
+});
+
+test("an unmounted draft is cleared when a fresh bounded snapshot resolves or drops its off-window question item", async () => {
+  const value = fixtures.question();
+  value.item.status = "completed";
+  value.item.responseMode = "message";
+  value.request = request({ status: "pending", responseCapability: { type: "message" } });
+  await render("question", value);
+  await click(button("Something else"));
+  await input(document.querySelector("input"), "Unfinished off-window draft");
+  await act(async () => root.render(null));
+
+  // Snapshot carries the resolved request while omitting the off-window question item.
+  await act(async () => useApp.setState({
+    threadData: {
+      "thread-1": {
+        loaded: true,
+        stale: false,
+        runs: {},
+        subagents: {},
+        items: {},
+        requests: { "request-1": request({ status: "resolved", responseCapability: { type: "message" } }) },
+      },
+    },
+  }));
+  await render("question", structuredClone(value));
+  assert.equal(document.querySelector("input"), null, "draft cleared when off-window item was omitted and request resolved");
+  assert.equal(calls.length, 0);
 });
 
 test("async message-mode question stays open, pinned last, and keeps its draft while the agent continues working", async () => {

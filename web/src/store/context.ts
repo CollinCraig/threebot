@@ -26,6 +26,8 @@ export type ThreadData = {
   /** Bounded snapshots hold only recent rows; older ones load page by page from this cursor. */
   historyCursor?: string | null;
   hasMoreHistory?: boolean;
+  /** Off-window items (interrupts, pending questions/approvals) retained outside `visibleTurnItems`; excluded from the loaded-history run floor. */
+  offWindowItemIds?: string[];
 };
 
 export type MainBotIntent = { kind: "replace" } | { kind: "hide"; slug: string } | { kind: "delete"; slug: string };

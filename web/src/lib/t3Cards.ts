@@ -427,7 +427,10 @@ export function linkedWaitingRequest(
     type === "user_input_request" &&
     item.status === "completed" &&
     item.questionAnswer == null &&
-    request?.status === "pending" &&
+    typeof item.requestId === "string" &&
+    item.requestId.length > 0 &&
+    request?.id === item.requestId &&
+    request.status === "pending" &&
     (request.responseCapability?.type === "message" || item.responseMode === "message") &&
     request.responseCapability?.type !== "not_resumable";
   const pending = type === "secret_request" ? item.secretStatus === "pending" && lifecycle

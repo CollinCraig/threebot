@@ -299,3 +299,123 @@ test("a linked thread draws its user messages with links and mentions, and its r
   ]);
   assert.match(reply.textContent, /local/u);
 });
+
+test("a linked thread surfaces pending async questions on native peerLinks stream frames and on polling fallback", async () => {
+  const OriginalEventSource = globalThis.EventSource;
+  let lastSource: { emit: (type: string, data?: unknown) => void; fail: () => void; closed: boolean } | null = null;
+  class FakeEventSource {
+    listeners = new Map<string, Array<(ev: unknown) => void>>();
+    onerror: (() => void) | null = null;
+    closed = false;
+    constructor(_url: string) {
+      lastSource = {
+        emit: (type: string, data?: unknown) => {
+          for (const listener of this.listeners.get(type) ?? []) {
+            listener(data === undefined ? {} : { data: JSON.stringify(data) });
+          }
+        },
+        fail: () => { this.onerror?.(); },
+        get closed() { return false; },
+      };
+    }
+    addEventListener(type: string, listener: (ev: unknown) => void) {
+      this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+    }
+    close() { this.closed = true; }
+  }
+  globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+  try {
+    useApp.setState({
+      machines: [{
+        environmentId: "env-1",
+        label: "Remote Mac",
+        local: false,
+        status: "online",
+        lastSeenAt: null,
+        t3Version: null,
+        threebotVersion: null,
+        laptop: false,
+        route: "linked",
+        paired: false,
+        lastError: null,
+        canStreamLinked: true,
+      }],
+    });
+    mock.method(api, "remoteThread", async () => ({
+      machine: { environmentId: "env-1" },
+      read: {
+        thread: {
+          threadId: "thread-1",
+          title: "Remote",
+          status: "running",
+          itemCount: 1,
+          activeRunId: "run-1",
+          pendingRequestCount: 1,
+          updatedAt: new Date().toISOString(),
+        },
+        items: [{ itemId: "a1", type: "assistant_message", position: 1, status: "running", text: "Still working" }],
+        nextPosition: null,
+        hasMore: false,
+      },
+    }));
+    await render(h(RemoteThread, { bot, threadId: "environment:env-1:thread-1" }));
+    assert.ok(lastSource, "opens native linked thread EventSource");
+
+    // 1. Native peerLinks.subscribeThread snapshot (`projection`) + live `event` frames (`turn-item.updated` & `runtime-request.updated`).
+    await act(async () => {
+      lastSource!.emit("hello");
+      lastSource!.emit("item", {
+        kind: "snapshot",
+        projection: {
+          thread: { id: "thread-1", title: "Remote", status: "running", activeRunId: "run-1", pendingRuntimeRequest: null, updatedAt: new Date().toISOString() },
+          visibleTurnItems: [{ item: { id: "a1", type: "assistant_message", ordinal: 1, status: "running", text: "Working on task" } }],
+          runtimeRequests: [],
+        },
+      });
+    });
+    assert.equal(host.querySelector("[data-linked-waiting]"), null);
+    await act(async () => {
+      lastSource!.emit("item", {
+        kind: "event",
+        event: {
+          type: "turn-item.updated",
+          payload: { id: "q1", threadId: "thread-1", type: "user_input_request", status: "completed", responseMode: "message", requestId: "req-1", ordinal: 2 },
+        },
+      });
+      lastSource!.emit("item", {
+        kind: "event",
+        event: {
+          type: "runtime-request.updated",
+          payload: { id: "req-1", kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+        },
+      });
+    });
+    const waiting = host.querySelector("[data-linked-waiting]");
+    assert.ok(waiting, "native event frames surface pending async question");
+    assert.match(waiting.textContent ?? "", /A question is waiting for your answer/);
+    assert.match(waiting.textContent ?? "", /Answer in T3 Code/);
+
+    // Resolving via runtime-request.updated clears the prompt cleanly.
+    await act(async () => {
+      lastSource!.emit("item", {
+        kind: "event",
+        event: {
+          type: "runtime-request.updated",
+          payload: { id: "req-1", kind: "user_input", status: "resolved", responseCapability: { type: "message" } },
+        },
+      });
+    });
+    assert.equal(host.querySelector("[data-linked-waiting]"), null);
+
+    // 2. Stream error falls back to polling and honors `pendingRequestCount > 0` while `status: "running"`.
+    await act(async () => {
+      lastSource!.fail();
+      await flush();
+    });
+    const fallbackWaiting = host.querySelector("[data-linked-waiting]");
+    assert.ok(fallbackWaiting, "polling fallback surfaces pendingRequestCount even while running");
+    assert.match(fallbackWaiting.textContent ?? "", /Answer in T3 Code/);
+  } finally {
+    globalThis.EventSource = OriginalEventSource;
+  }
+});

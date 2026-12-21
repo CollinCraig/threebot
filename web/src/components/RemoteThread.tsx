@@ -48,9 +48,11 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
   const [thread, setThread] = useState<RemoteRead["thread"]>(null);
   const [items, setItems] = useState<RemoteItem[]>([]);
   // Requests waiting there: answered in T3 Code on that machine, since the link can't answer them.
-  const [waiting, setWaiting] = useState<Record<string, { title: string; requestId?: string }>>({});
+  const [waiting, setWaiting] = useState<Record<string, string>>({});
   const [pendingRequestId, setPendingRequestId] = useState<string | null>(null);
   const pendingRequestRef = useRef<string | null>(null);
+  const requestsRef = useRef<Record<string, RuntimeRequest>>({});
+  const requestItemsRef = useRef<Record<string, Record<string, unknown>>>({});
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [draft, setDraft] = useState("");
@@ -61,7 +63,19 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
   const scroller = useRef<HTMLDivElement>(null);
   const [refresh, setRefresh] = useState(0);
 
-  useEffect(() => { position.current = null; setItems([]); setWaiting({}); setPendingRequestId(null); pendingRequestRef.current = null; setThread(null); setLoaded(false); setError(null); setStreaming(false); }, [threadId]);
+  useEffect(() => {
+    position.current = null;
+    setItems([]);
+    setWaiting({});
+    setPendingRequestId(null);
+    pendingRequestRef.current = null;
+    requestsRef.current = {};
+    requestItemsRef.current = {};
+    setThread(null);
+    setLoaded(false);
+    setError(null);
+    setStreaming(false);
+  }, [threadId]);
 
   // Prefer T3's native live linked thread stream (`linkThreadStream`) when available; fall back to polling on error.
   useEffect(() => {
@@ -69,74 +83,126 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
     let closed = false;
     const es = new EventSource(`/api/machines/${encodeURIComponent(environmentId)}/threads/${encodeURIComponent(target.threadId)}/stream`);
     es.addEventListener("hello", () => { if (!closed) { setStreaming(true); setError(null); } });
+    const recomputeWaiting = () => {
+      const requests: Record<string, RuntimeRequest> = { ...requestsRef.current };
+      const pendingId = pendingRequestRef.current;
+      if (pendingId && !requests[pendingId]) {
+        requests[pendingId] = { id: pendingId, kind: "user_input", status: "pending" };
+      }
+      const rows = Object.values(requestItemsRef.current);
+      const claimed = new Set(rows.flatMap((row) =>
+        typeof row.requestId === "string" && row.requestId && requests[row.requestId] ? [row.requestId] : [],
+      ));
+      const nextWaiting: Record<string, string> = {};
+      for (const row of rows) {
+        const matched = findRequest(requests, row.requestId, {
+          item: {
+            id: String(row.id ?? ""),
+            type: String(row.type ?? ""),
+            runId: typeof row.runId === "string" ? row.runId : null,
+          },
+          claimed,
+        });
+        const request = linkedWaitingRequest(row, target.threadId, matched);
+        if (request) nextWaiting[request.id] = request.title;
+      }
+      setWaiting(nextWaiting);
+    };
+    const applyThread = (t: Record<string, unknown>) => {
+      if ("pendingRuntimeRequest" in t) {
+        const pending = t.pendingRuntimeRequest && typeof t.pendingRuntimeRequest === "object"
+          ? (t.pendingRuntimeRequest as { id?: unknown; kind?: unknown })
+          : null;
+        const pendingId = typeof pending?.id === "string" ? pending.id : null;
+        pendingRequestRef.current = pendingId;
+        setPendingRequestId(pendingId);
+        if (!pendingId) requestsRef.current = {};
+      }
+      setThread((prev) => ({
+        threadId: String(t.id ?? target.threadId),
+        title: String(t.title ?? prev?.title ?? "Thread"),
+        status: String(t.status ?? prev?.status ?? "idle"),
+        itemCount: Number(t.itemCount ?? prev?.itemCount ?? 0),
+        activeRunId: (t.activeRunId as string | null | undefined) ?? null,
+        ...(typeof t.pendingRequestCount === "number" ? { pendingRequestCount: t.pendingRequestCount } : {}),
+        updatedAt: String(t.updatedAt ?? new Date().toISOString()),
+      }));
+    };
+    const applyItem = (i: Record<string, unknown>) => {
+      if (typeof i.id === "string" && typeof i.type === "string" && i.type.endsWith("_request")) {
+        requestItemsRef.current[i.id] = i;
+        recomputeWaiting();
+      }
+      if (i.type === "user_message" || i.type === "assistant_message") {
+        setItems((current) => {
+          const byId = new Map(current.map((item) => [item.itemId, item]));
+          byId.set(String(i.id), { itemId: String(i.id), type: i.type as RemoteItem["type"], position: Number(i.position ?? i.ordinal ?? byId.size), status: String(i.status ?? "running"), text: String(i.text ?? "") });
+          return [...byId.values()].sort((a, b) => a.position - b.position);
+        });
+      }
+    };
     es.addEventListener("item", (ev) => {
       if (closed) return;
       try {
         const msg = JSON.parse((ev as MessageEvent).data);
-        if (msg?.kind === "snapshot" && msg.snapshot) {
-          let pendingId: string | null = null;
-          if (msg.snapshot.thread) {
-            const t = msg.snapshot.thread;
-            pendingId = typeof t.pendingRuntimeRequest?.id === "string" ? t.pendingRuntimeRequest.id : null;
-            pendingRequestRef.current = pendingId;
-            setPendingRequestId(pendingId);
-            setThread({ threadId: String(t.id ?? target.threadId), title: String(t.title ?? "Thread"), status: String(t.status ?? "idle"), itemCount: Number(t.itemCount ?? 0), activeRunId: t.activeRunId ?? null, updatedAt: String(t.updatedAt ?? new Date().toISOString()) });
-          }
-          const rows = (msg.snapshot.visibleTurnItems ?? msg.snapshot.turnItems ?? []) as Array<Record<string, unknown>>;
-          const raw = rows.map((row) => (row?.item && typeof row.item === "object" ? { ...(row.item as Record<string, unknown>), position: row.position } : row));
-          const requests: Record<string, RuntimeRequest> = Object.fromEntries(
-            (Array.isArray(msg.snapshot.runtimeRequests) ? msg.snapshot.runtimeRequests : [])
+        const snap = msg?.kind === "snapshot" ? (msg.projection ?? msg.snapshot) : null;
+        if (snap && typeof snap === "object") {
+          requestsRef.current = Object.fromEntries(
+            (Array.isArray(snap.runtimeRequests) ? snap.runtimeRequests : [])
               .filter((r: unknown): r is RuntimeRequest => !!r && typeof r === "object" && typeof (r as RuntimeRequest).id === "string")
               .map((r: RuntimeRequest) => [r.id, r]),
           );
-          if (pendingId && !requests[pendingId]) {
-            requests[pendingId] = { id: pendingId, kind: typeof msg.snapshot.thread?.pendingRuntimeRequest?.kind === "string" ? msg.snapshot.thread.pendingRuntimeRequest.kind : "user_input", status: "pending" };
+          if (snap.thread && typeof snap.thread === "object") {
+            applyThread(snap.thread as Record<string, unknown>);
           }
-          const waitingRows = Array.isArray(msg.snapshot.turnItems) && Array.isArray(msg.snapshot.visibleTurnItems)
-            ? [...raw, ...(msg.snapshot.turnItems as Array<Record<string, unknown>>)]
+          if (!pendingRequestRef.current && !(snap.thread && typeof snap.thread === "object" && "pendingRuntimeRequest" in snap.thread)) {
+            const firstPending = Object.values(requestsRef.current).find((r) => r.status === "pending")?.id ?? null;
+            pendingRequestRef.current = firstPending;
+            setPendingRequestId(firstPending);
+          }
+          const rows = (snap.visibleTurnItems ?? snap.turnItems ?? []) as Array<Record<string, unknown>>;
+          const raw = rows.map((row) => (row?.item && typeof row.item === "object" ? { ...(row.item as Record<string, unknown>), position: row.position ?? (row.item as Record<string, unknown>).ordinal } : row));
+          const allRows = Array.isArray(snap.turnItems) && Array.isArray(snap.visibleTurnItems)
+            ? [...raw, ...(snap.turnItems as Array<Record<string, unknown>>)]
             : raw;
-          setWaiting(Object.fromEntries(waitingRows.flatMap((row) => {
-            const request = linkedWaitingRequest(row, target.threadId, findRequest(requests, row.requestId));
-            return request ? [[request.id, { title: request.title, ...(typeof row.requestId === "string" && row.requestId ? { requestId: row.requestId } : {}) }]] : [];
-          })));
+          requestItemsRef.current = Object.fromEntries(
+            allRows
+              .filter((row) => typeof row?.id === "string" && typeof row?.type === "string" && (row.type as string).endsWith("_request"))
+              .map((row) => [row.id as string, row]),
+          );
+          recomputeWaiting();
           const next: RemoteItem[] = raw
             .filter((i) => i?.type === "user_message" || i?.type === "assistant_message")
-            .map((i, idx) => ({ itemId: String(i.id ?? idx), type: i.type as RemoteItem["type"], position: Number(i.position ?? idx), status: String(i.status ?? "completed"), text: String(i.text ?? "") }));
+            .map((i, idx) => ({ itemId: String(i.id ?? idx), type: i.type as RemoteItem["type"], position: Number(i.position ?? i.ordinal ?? idx), status: String(i.status ?? "completed"), text: String(i.text ?? "") }));
           if (next.length) setItems(next);
           setLoaded(true);
         } else if (msg?.kind === "turnItem.upserted" && msg.item) {
-          const i = msg.item;
-          if (typeof i.id === "string" && typeof i.type === "string" && i.type.endsWith("_request")) {
-            const pendingId = pendingRequestRef.current;
-            const matchedPending = pendingId && typeof i.requestId === "string" && i.requestId && (i.requestId === pendingId || i.requestId.endsWith(pendingId) || pendingId.endsWith(i.requestId))
-              ? { id: pendingId, status: "pending" }
-              : undefined;
-            const request = linkedWaitingRequest(i, target.threadId, matchedPending);
-            setWaiting((current) => {
-              const next = { ...current };
-              if (request) next[request.id] = { title: request.title, ...(typeof i.requestId === "string" && i.requestId ? { requestId: i.requestId } : {}) };
-              else delete next[i.id];
-              return next;
-            });
-          }
-          if (i.type === "user_message" || i.type === "assistant_message") {
-            setItems((current) => {
-              const byId = new Map(current.map((item) => [item.itemId, item]));
-              byId.set(String(i.id), { itemId: String(i.id), type: i.type, position: Number(i.position ?? byId.size), status: String(i.status ?? "running"), text: String(i.text ?? "") });
-              return [...byId.values()].sort((a, b) => a.position - b.position);
-            });
-          }
+          applyItem(msg.item as Record<string, unknown>);
         } else if (msg?.kind === "thread.updated" && msg.thread) {
-          const t = msg.thread;
-          if ("pendingRuntimeRequest" in t) {
-            const pendingId = typeof t.pendingRuntimeRequest?.id === "string" ? t.pendingRuntimeRequest.id : null;
-            pendingRequestRef.current = pendingId;
-            setPendingRequestId(pendingId);
-            if (!pendingId) {
-              setWaiting((current) => Object.fromEntries(Object.entries(current).filter(([, entry]) => !entry.requestId)));
+          applyThread(msg.thread as Record<string, unknown>);
+          recomputeWaiting();
+        } else if (msg?.kind === "event" && msg.event && typeof msg.event === "object") {
+          const event = msg.event as { type?: unknown; payload?: unknown };
+          if (event.type === "turn-item.updated" && event.payload && typeof event.payload === "object") {
+            applyItem(event.payload as Record<string, unknown>);
+          } else if (event.type === "runtime-request.updated" && event.payload && typeof event.payload === "object") {
+            const req = event.payload as RuntimeRequest;
+            if (typeof req.id === "string") {
+              requestsRef.current[req.id] = req;
+              if (req.status === "pending") {
+                pendingRequestRef.current = req.id;
+                setPendingRequestId(req.id);
+              } else if (pendingRequestRef.current === req.id) {
+                const nextPending = Object.values(requestsRef.current).find((r) => r.status === "pending")?.id ?? null;
+                pendingRequestRef.current = nextPending;
+                setPendingRequestId(nextPending);
+              }
+              recomputeWaiting();
             }
+          } else if (event.type === "thread.updated" && event.payload && typeof event.payload === "object") {
+            applyThread(event.payload as Record<string, unknown>);
+            recomputeWaiting();
           }
-          setThread((prev) => ({ threadId: String(t.id ?? target.threadId), title: String(t.title ?? prev?.title ?? "Thread"), status: String(t.status ?? "idle"), itemCount: Number(t.itemCount ?? prev?.itemCount ?? 0), activeRunId: t.activeRunId ?? null, updatedAt: String(t.updatedAt ?? new Date().toISOString()) }));
         }
       } catch { /* ignore malformed stream events */ }
     });
@@ -145,6 +211,8 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
       es.close();
       setStreaming(false);
       // Polling reads messages only: a request answered meanwhile must not stay on screen.
+      requestsRef.current = {};
+      requestItemsRef.current = {};
       setWaiting({});
       setPendingRequestId(null);
       pendingRequestRef.current = null;
@@ -235,9 +303,9 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
           {items.map((item) => item.type === "user_message"
             ? <div key={item.itemId} className="mt-3 flex flex-col items-end"><div data-message-body="plain" className="bubble max-w-[85%] rounded-[18px] px-3.5 py-[7px] text-[14px] leading-[22px] whitespace-pre-wrap" style={{ background: "var(--bubble-user)", color: "var(--bubble-user-fg)" }}><UserMessageText text={item.text ?? ""} /></div></div>
             : <div key={item.itemId} className="mt-3 flex max-w-[92%] flex-col items-start"><div className="md bubble rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words"><MessageImages><RichMarkdown components={REMOTE_COMPONENTS}>{(item.text ?? "") + (item.textTruncated ? "\n\n…" : "")}</RichMarkdown></MessageImages></div></div>)}
-          {(Object.keys(waiting).length > 0 || thread?.status === "waiting" || !!pendingRequestId) && (
+          {(Object.keys(waiting).length > 0 || thread?.status === "waiting" || (thread?.pendingRequestCount ?? 0) > 0 || !!pendingRequestId) && (
             <div role="status" data-linked-waiting className="mt-3 flex max-w-[560px] flex-col gap-1.5 rounded-[18px] bg-card px-3.5 py-3 text-[13px]">
-              {Object.entries(waiting).map(([id, entry]) => <span key={id} className="[overflow-wrap:anywhere]">{entry.title}</span>)}
+              {Object.entries(waiting).map(([id, title]) => <span key={id} className="[overflow-wrap:anywhere]">{title}</span>)}
               {!Object.keys(waiting).length && <span>Waiting for an answer on {machine?.label ?? "the other machine"}.</span>}
               <a className="inline-flex items-center gap-1 self-start text-accent underline" target="_blank" rel="noopener noreferrer"
                 href={`/api/thread-link?environmentId=${encodeURIComponent(environmentId)}&threadId=${encodeURIComponent(target.threadId)}&handoff=t3`}>Answer in T3 Code<ExternalLink size={12} aria-hidden="true" /></a>

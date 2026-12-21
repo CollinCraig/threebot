@@ -25,7 +25,7 @@ import { get, set, storeShared, useApp, type Attachment, type ThreadData } from 
 import { botMainThreadKey, botReferenceKey, schedulePreviews } from "./botsSlice";
 import { linkedOnly } from "./authSlice";
 import { toast } from "./uiSlice";
-import { emptyThread, formatOutgoingMessageText, mainThreadIds, normalizeThreadMeta, projectionItems, scopedShell } from "./threadHelpers";
+import { emptyThread, formatOutgoingMessageText, mainThreadIds, normalizeThreadMeta, projectionItemsWithRetained, scopedShell } from "./threadHelpers";
 import { closeAnsweredNotifications, closeThreadNotices, completionNotification, notifyIfNeeded, requestNotificationPermission, watchedView } from "./threadNotifications";
 import {
   acceptHandoffRequest, answerFeedbackRequest, answerLinkRequest, answerQuestion, answerSecret,
@@ -309,8 +309,9 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
       const p = it.projection;
       if (p.thread) p.thread = scopedShell(p.thread, target.environmentId);
       if (p.thread) set((s) => ({ threads: { ...s.threads, [p.thread.id]: { ...s.threads[p.thread.id], ...p.thread } } }));
+      const { items, offWindowItemIds } = projectionItemsWithRetained(p);
       patchThread(threadId, () => ({
-        items: projectionItems(p),
+        items,
         runs: Object.fromEntries((p.runs ?? []).map((r: Run) => [r.id, r])),
         requests: Object.fromEntries((p.runtimeRequests ?? []).map((r: RuntimeRequest) => [r.id, r])),
         subagents: Object.fromEntries((p.subagents ?? []).map((agent: Subagent) => [agent.id, agent])),
@@ -319,6 +320,7 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
         stale: false,
         historyCursor: it.hasMoreHistory ? it.historyCursor ?? null : null,
         hasMoreHistory: it.hasMoreHistory === true && typeof it.historyCursor === "string",
+        ...(offWindowItemIds.length ? { offWindowItemIds } : {}),
       }));
       if (typeof it.snapshotSequence === "number") threadSequences.set(threadId, it.snapshotSequence);
       snapshotGenerations.set(threadId, (snapshotGenerations.get(threadId) ?? 0) + 1);
@@ -425,7 +427,16 @@ export async function loadOlderMessages(threadId: string): Promise<boolean> {
       return item && typeof item.id === "string" ? [[item.id, item]] : [];
     }));
     if (page.hasMoreHistory !== true) completeThreads.add(threadId);
-    patchThread(threadId, (d) => ({ ...d, items: { ...older, ...d.items }, historyCursor: page.nextCursor ?? null, hasMoreHistory: page.hasMoreHistory === true && typeof page.nextCursor === "string" }));
+    patchThread(threadId, (d) => {
+      const remainingOffWindow = d.offWindowItemIds?.filter((id) => !(id in older));
+      return {
+        ...d,
+        items: { ...older, ...d.items },
+        historyCursor: page.nextCursor ?? null,
+        hasMoreHistory: page.hasMoreHistory === true && typeof page.nextCursor === "string",
+        ...(remainingOffWindow?.length ? { offWindowItemIds: remainingOffWindow } : { offWindowItemIds: undefined }),
+      };
+    });
     return Object.keys(older).length > 0;
   } catch (error) {
     toast(error instanceof Error ? error.message : "Couldn't load earlier messages");

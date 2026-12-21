@@ -220,7 +220,7 @@ const ArtifactPlan = memo(function ArtifactPlan({ threadId, plan, inTranscript }
   // A plan from a run older than the loaded rows belongs to history not shown yet.
   const beforeLoaded = useApp(s => {
     const data = s.threadData[threadId];
-    const floor = data ? loadedRunFloor(Object.values(data.items), data.runs, data.hasMoreHistory === true) : null;
+    const floor = data ? loadedRunFloor(Object.values(data.items), data.runs, data.hasMoreHistory === true, data.offWindowItemIds) : null;
     return floor !== null && (runOrdinal(plan.runId, data?.runs) ?? Infinity) < floor;
   });
   return inTranscript || beforeLoaded ? null : (
@@ -325,8 +325,8 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const items = useMemo(() => {
     // Turns a revert rolled back stay in T3's history but are no longer part of the conversation.
     const loaded = Object.values(data?.items ?? {});
-    return withoutRolledBack(supplementSubagents(loaded, Object.values(data?.subagents ?? {}), threadId ?? "", loadedRunFloor(loaded, data?.runs ?? {}, data?.hasMoreHistory === true)), data?.runs);
-  }, [data?.items, data?.subagents, data?.runs, data?.hasMoreHistory, threadId]);
+    return withoutRolledBack(supplementSubagents(loaded, Object.values(data?.subagents ?? {}), threadId ?? "", loadedRunFloor(loaded, data?.runs ?? {}, data?.hasMoreHistory === true, data?.offWindowItemIds), data?.offWindowItemIds), data?.runs);
+  }, [data?.items, data?.subagents, data?.runs, data?.hasMoreHistory, data?.offWindowItemIds, threadId]);
   const providers = useApp((s) => s.providers);
   const sideChat = useApp((s) => s.sideChat);
   const openSideChatId = !embedded && threadId && sideChat?.parentThreadId === threadId ? sideChat.threadId : null;

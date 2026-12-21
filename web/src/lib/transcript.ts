@@ -181,6 +181,9 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
     const id = questionAnswerMessageId(item);
     return id ? [id] : [];
   }));
+  const claimedRequests = new Set(items.flatMap((item) =>
+    typeof item.requestId === "string" && item.requestId && ctx.requests[item.requestId] ? [item.requestId] : [],
+  ));
   const out: Entry[] = [];
   // Runs that showed a page inline, even when a later render of the same file replaced its card.
   const pageRuns = new Set<string>();
@@ -305,10 +308,10 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         break;
       }
       case "approval_request":
-        out.push({ kind: "approval", id: i.id, item: withCommandText(i, commandInputs), request: findRequest(ctx.requests, i.requestId) });
+        out.push({ kind: "approval", id: i.id, item: withCommandText(i, commandInputs), request: findRequest(ctx.requests, i.requestId, { item: i, claimed: claimedRequests }) });
         break;
       case "user_input_request":
-        out.push({ kind: "question", id: i.id, item: i, request: findRequest(ctx.requests, i.requestId) });
+        out.push({ kind: "question", id: i.id, item: i, request: findRequest(ctx.requests, i.requestId, { item: i, claimed: claimedRequests }) });
         break;
       case "secret_request":
         out.push({ kind: "secret", id: i.id, item: i });

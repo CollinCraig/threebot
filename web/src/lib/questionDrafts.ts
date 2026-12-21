@@ -124,10 +124,17 @@ export function questionDraft(identity: Identity, questions: Question[]) {
   stopWatching ??= useApp.subscribe(({ threadData }) => {
     for (const owner of drafts.values()) {
       const data = threadData[owner.identity.threadId];
-      const item = data?.items[owner.identity.itemId];
-      if (!item) continue;
-      const request = findRequest(data.requests, owner.identity.requestId);
-      if (terminal(item, request)) finishQuestionDraft(owner);
+      if (!data) continue;
+      const item = data.items[owner.identity.itemId];
+      const request = findRequest(data.requests, owner.identity.requestId, item ? { item } : undefined);
+      if (item) {
+        if (terminal(item, request)) finishQuestionDraft(owner);
+      } else if (
+        (request && (request.status !== "pending" || request.responseCapability?.type === "not_resumable")) ||
+        (data.loaded && !data.stale && !request)
+      ) {
+        finishQuestionDraft(owner);
+      }
     }
   });
   return draft;
