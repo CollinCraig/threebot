@@ -105,6 +105,17 @@ test("#555: previews keep the gateway's last confirmed id through a failed probe
   probe = "env-gw";
   assert.equal((await previews({ [self]: "1" }))[self].text, "On it", "recomputed at the same stamp once the gateway named itself");
   assert.equal(reads, 2);
+  // A send to a peer that names this gateway by id, before it has named itself: retried until the name is known.
+  const peerThread = "mcp:launch:peer";
+  let peerProbe: string | null = null;
+  const peerPreviews = createThreadPreviews({
+    nameFor: async () => (id, environmentId) => id === peerThread && environmentId === "local" ? "Scout" : null,
+    localEnvironmentId: async () => peerProbe,
+    projection: async () => ({ turnItems: [message(1, "dynamic_tool", { threadId: self, status: "completed", toolName: "t3_thread_send", input: JSON.stringify({ threadId: peerThread, environmentId: "env-gw", message: "Hi" }) })] }),
+  });
+  assert.equal((await peerPreviews({ [self]: "1" }))[self].text, "Messaged another thread: Hi");
+  peerProbe = "env-gw";
+  assert.equal((await peerPreviews({ [self]: "1" }))[self].text, "Messaged Scout: Hi", "the same stamp resolves to the peer once the gateway named itself");
   // A later failed probe keeps the id it confirmed.
   probe = "fail";
   assert.equal((await previews({ [self]: "2" }))[self].text, "On it");

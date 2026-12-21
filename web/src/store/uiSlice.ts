@@ -36,8 +36,12 @@ let invalidating = false;
 export const invalidatingExchange = () => invalidating;
 /** Closes an exchange that names no other Bot (#555), say after Bot records changed or this machine named itself. */
 export function dropInvalidExchange() {
+  asExchangeInvalidation(() => set({ exchangeBotSlug: null }));
+}
+/** Runs an update that closes an exchange because it names no other Bot, as dropInvalidExchange does. */
+export function asExchangeInvalidation(update: () => void) {
   invalidating = true;
-  try { set({ exchangeBotSlug: null }); } finally { invalidating = false; }
+  try { update(); } finally { invalidating = false; }
 }
 
 export function openExchange(otherSlug: string | null) {

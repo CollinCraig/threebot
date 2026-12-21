@@ -196,6 +196,8 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
       const text = previewText(input.message);
       // Named only by the Bot on the machine the send went to: a bare id may be another machine's thread.
       const target = typeof input.environmentId === "string" && !ownMachine.has(input.environmentId.trim()) ? input.environmentId.trim() : machine;
+      // A machine named by id may be this gateway, which hasn't named itself yet: the name can change, so retry.
+      if (target !== machine && machine === "local" && !localEnvironmentId) seen.unsure = true;
       const name = typeof input.threadId === "string" ? nameFor(input.threadId, target === localEnvironmentId ? "local" : target) : null;
       if (text) return withRoutine({ kind: "sent", role: "assistant", text: `Messaged ${name ?? "another thread"}: ${text}`, at });
     }

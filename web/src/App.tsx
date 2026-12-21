@@ -429,7 +429,10 @@ function useNavigationHistory(narrow: boolean) {
       // is rewritten in place: pushing a new one would bring Back here again, and again.
       const gone = route.view === "projects" && s.settingsConfirmed && !projectsEnabled(s);
       useApp.setState(gone ? { ...restored, page: null, projectItemId: null } : restored);
-      if (gone) replaceNavigation(navigationFor(useApp.getState(), narrowRef.current));
+      // So is an exchange entry that names no other Bot any more (#555), say on Forward after it was dropped:
+      // left as it is, its ?exchange= would stay in the address and the next Back would seem to do nothing.
+      const rejected = route.view === "exchange" && !restored.exchangeBotSlug;
+      if (gone || rejected) replaceNavigation(navigationFor(useApp.getState(), narrowRef.current));
       restoring = false;
     };
     window.addEventListener("popstate", onPop);

@@ -17,7 +17,7 @@ import { parseAppRoute } from "../../../shared/deep-link.mts";
 import { hydrateRooms, loadRoom, loadRooms, selectRoom, showRoom } from "./roomsSlice";
 import { rememberNodes } from "../lib/nodeFailover";
 import { flushCache, flushPendingOutbox, loadArchivedThreads, resubscribeThreads, subscribeShell, syncRemoteShells } from "./threadsSlice";
-import { openBotMap, openWork } from "./uiSlice";
+import { asExchangeInvalidation, openBotMap, openWork } from "./uiSlice";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import { loadToolActivity } from "../lib/toolActivity";
 
@@ -173,18 +173,21 @@ function openRoute(bots: Bot[], historical: Bot[], { share = true, search = loca
     const thread = remote ?? route.thread;
     const selectedThreadId = thread && thread !== main ? thread : null;
     const focusThread = selectedThreadId ?? main;
+    // Never an exchange with itself (#555): `?bot=career&exchange=career` opens the plain chat, and one this
+    // refreshed roster no longer allows closes as an invalid exchange, its history entry replaced by the chat.
+    const linkedExchange = query.get("exchange");
+    const exchangeBotSlug = isExchangePeer(routeBot, bots.find((b) => b.slug === linkedExchange), localEnvironment()) ? linkedExchange : null;
     // The Bot's own chat is its plain view, as selectThread keeps it: presence then names the Bot, not a thread.
-    set({
+    (linkedExchange && !exchangeBotSlug ? asExchangeInvalidation : (update: () => void) => update())(() => set({
       selected: bots.includes(routeBot) ? routeBot.slug : `archived:${routeBot.mainThreadId}`,
       selectedThreadId,
-      // Never an exchange with itself (#555): `?bot=career&exchange=career` opens the plain chat.
-      exchangeBotSlug: isExchangePeer(routeBot, bots.find((b) => b.slug === query.get("exchange")), localEnvironment()) ? query.get("exchange") : null,
+      exchangeBotSlug,
       // Only a link that names a request sets one: the address the app has since rewritten (boot reads
       // it again once the gateway answers) no longer carries it, and must not drop a focus still pending.
       // A notification without one, clicked in an open app, drops a focus still waiting elsewhere.
       ...(route.request && focusThread ? { requestFocus: { thread: focusThread, request: route.request } } : warm ? { requestFocus: null } : {}),
       ...(warm ? { page: null, projectItemId: null, ...closing } : {}),
-    });
+    }));
     opened = true;
   }
   if (route.room && (warm || !routeRoomOpened)) {
