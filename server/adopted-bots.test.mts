@@ -339,7 +339,7 @@ test('an adopted Bot is told where its folder, memory, library and the other Bot
   const plain = renderAgentsMd({ bot: { name: 'Plain', slug: 'plain' }, settings: {}, botsRoot: '/bots' });
   assert.match(plain, /Your folder is this project \(\/bots\/plain\)/);
   assert.match(plain, /Your memory is `memory\/MEMORY\.md`/);
-  assert.match(plain, /The other Bots live next to you: each folder in `\/bots`/);
+  assert.match(plain, /Other Bots: each folder in `\/bots`/);
 });
 
 test('mergeJsonFile removes managed keys and restores user originals without clobbering user-owned entries', async (t) => {

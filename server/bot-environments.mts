@@ -119,7 +119,11 @@ export function createBotEnvironments({ pool, listBots, rooms, localEnvironmentI
   // Main and room threads have an explicit placement. Side conversations only appear in the T3 shell.
   // Concurrent shell and projection reads coalesce per machine/client inside `pool`.
   async function previewProjection(threadId: string): Promise<ThreadProjection | null> {
-    const projection = (env: string) => pool.observeThreadProjection<ThreadProjection | null>(env, threadId);
+    // Says which machine it came from, so a preview can tell this thread's own machine from another (#555).
+    const projection = async (env: string) => {
+      const read = await pool.observeThreadProjection<ThreadProjection | null>(env, threadId);
+      return read ? { ...read, environmentId: env } : read;
+    };
     const known = await environmentForRoomPayload({ threadId });
     if (known) return projection(known);
     if (!remoteOnly) {

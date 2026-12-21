@@ -39,12 +39,12 @@ import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Menu, Spinner, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
-import { assetUrl, botMainThreadKey, botReferenceKey, cancelSideChatOpen, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
-import { threadKey, threadTarget } from "../lib/t3";
+import { assetUrl, botMainThreadKey, botReferenceKey, cancelSideChatOpen, canStartFresh, dropInvalidExchange, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { localEnvironment, threadKey, threadTarget } from "../lib/t3";
 import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
-import { parseThreadLink } from "../lib/botMessages";
+import { isExchangePeer, parseThreadLink } from "../lib/botMessages";
 import { useLocalCalendar } from "../lib/messageTime";
 import { buildEntries, describeActivity, isActiveRun, modelSwitches, stableEntries, type Entry } from "../lib/transcript";
 import { ChatActivityLine } from "./ChatActivity";
@@ -126,7 +126,7 @@ const ConversationWork = memo(function ConversationWork({ threadId, readOnly, of
   const proposedPlans = state.plans.filter((plan) => plan.kind === "proposed_plan").slice(-3);
   const activeTodo = activeFooterTodoPlan(state, threadItems, threadRuns);
   return <>
-    <QueuedWork state={state} />
+    <QueuedWork state={state} threadId={threadId} />
     {proposedPlans.map(plan => <ArtifactPlan key={plan.id} threadId={threadId} plan={plan} inTranscript={transcriptPlanIds.has(plan.id)} />)}
     {activeTodo && <ArtifactPlan key={activeTodo.id} threadId={threadId} plan={activeTodo} inTranscript={transcriptPlanIds.has(activeTodo.id)} />}
     <GoalCard threadId={threadId} state={state} readOnly={readOnly} />
@@ -280,7 +280,16 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const detailsOpen = useApp((s) => s.detailsOpen);
   const dialog = useApp((s) => s.dialog);
   const exchangeBotSlug = useApp((s) => s.exchangeBotSlug);
-  const exchangeBot = useApp((s) => exchangeBotSlug ? s.bots[exchangeBotSlug] ?? s.historicalBots[exchangeBotSlug] : undefined);
+  const exchangeCandidate = useApp((s) => exchangeBotSlug ? s.bots[exchangeBotSlug] ?? s.historicalBots[exchangeBotSlug] : undefined);
+  // A Bot has no exchange with itself, even under another record that keeps its main thread (#555).
+  // This machine's confirmed id, re-read on every store update (it is set just before the machines list).
+  const localEnvironmentId = useApp(() => localEnvironment());
+  const exchangeBot = isExchangePeer(bot, exchangeCandidate, localEnvironmentId) ? exchangeCandidate : undefined;
+  // Bot records can change under an open exchange (#555): one that now names this same chat closes, so
+  // read receipts and file drops, which treat any open exchange as covering the chat, see the chat again.
+  useEffect(() => {
+    if (!embedded && exchangeBotSlug && exchangeCandidate && !exchangeBot) dropInvalidExchange();
+  }, [embedded, exchangeBotSlug, exchangeCandidate, exchangeBot]);
   // Read receipts are strict: a hidden tab, a modal or a narrow-screen drawer does not clear unread.
   // Opening, closing an overlay, returning to the tab, or a new completion retries the acknowledgement.
   // Keyed on news, not lastVisitedAt, so marking the open chat unread is not undone at once.
@@ -381,7 +390,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           ? pendingSlots.current.ids
           : false;
     const built = buildEntries(items, {
-      bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle,
+      bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle, localEnvironmentId,
       ...(threadId ? threadTarget(threadId) : {}),
       toolCallSummary,
       ...(pendingToolGroups ? { pendingToolGroups } : {}),
@@ -395,7 +404,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
     return { entries: next, builtEntries: next, waitingForToolActivity: false };
-  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.holdingPaint, toolActivity.loading, toolCallSummary]);
+  }, [items, bot, botsByThread, threadTitle, localEnvironmentId, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.holdingPaint, toolActivity.loading, toolCallSummary]);
   const transcriptLoaded = data?.loaded === true && !waitingForToolActivity;
   useLayoutEffect(() => {
     if (entries.length > 0) {
@@ -418,8 +427,9 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const working = Boolean(activeRun) && !shell?.pendingRuntimeRequest && data?.stale !== true;
   // What the activity line says: the live step, a request waiting on the user, or that this copy can't
   // see now. Worked out on every update; the line itself re-renders only when what it says changes.
-  const activity = useMemo(() => describeActivity({ items, run: activeRun ?? null, pendingRequest: !!shell?.pendingRuntimeRequest, stale: data?.stale === true, offline, toolDetails: showToolActivity }),
-    [items, activeRun, shell?.pendingRuntimeRequest, data?.stale, offline, showToolActivity]);
+  const activity = useMemo(() => describeActivity({ items, run: activeRun ?? null, pendingRequest: !!shell?.pendingRuntimeRequest, stale: data?.stale === true, offline, toolDetails: showToolActivity,
+    environmentId: (threadId ? threadTarget(threadId).environmentId : undefined) ?? localEnvironmentId }),
+    [items, activeRun, shell?.pendingRuntimeRequest, data?.stale, offline, showToolActivity, threadId, localEnvironmentId]);
   const status = isChild && threadId ? conversationStatus(threadId) : botStatus(bot);
   // A page that is not live says so where the Bot's status goes. "Offline" is only claimed when the
   // browser says so or a live socket went away; otherwise the rows are simply a saved copy.
@@ -820,9 +830,14 @@ function ThreadReport({ entry, bot }: { entry: Extract<Entry, { kind: "thread-re
   return (
     <div className="thread-report fade-up flex flex-col items-center px-2 py-3 text-[12.5px] text-muted">
       <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((value) => !value)} className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1 hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2">
-        <span className="shrink-0">Message from</span>
-        {/* The sender's name gives way last: the summary shrinks first, then the machine. */}
-        <span className="min-w-[4ch] shrink-[0.1] truncate text-fg" title={entry.title}>{entry.title}</span>
+        {entry.self ? (
+          // A message this chat sent itself (#555): never framed as coming from another Bot or thread.
+          <span className="shrink-0">Sent to <span className="text-fg">{entry.title}</span></span>
+        ) : <>
+          <span className="shrink-0">Message from</span>
+          {/* The sender's name gives way last: the summary shrinks first, then the machine. */}
+          <span className="min-w-[4ch] shrink-[0.1] truncate text-fg" title={entry.title}>{entry.title}</span>
+        </>}
         {remote && <MachineBadge environmentId={remote} className="min-w-0 shrink-[0.5]" />}
         {entry.summary && <span className="min-w-0 flex-1 basis-0 truncate text-left" title={entry.summary}>· {entry.summary}</span>}
         <ChevronDown size={13} aria-hidden="true" className={clsx("shrink-0 transition-transform", open && "rotate-180")} />

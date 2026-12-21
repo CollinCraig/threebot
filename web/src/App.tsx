@@ -10,8 +10,8 @@ import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Pill, Spinner } from "./components/ui";
-import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
-import { t3 } from "./lib/t3";
+import { boot, botMainThreadKey, botStatus, invalidatingExchange, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
+import { localEnvironment, t3 } from "./lib/t3";
 import { appendPrompt } from "./lib/chatDrafts";
 import { firstRunDone, rememberFirstRunDone } from "./lib/firstRun";
 import { appBadgeCount, syncAppBadge } from "./lib/notification";
@@ -19,7 +19,7 @@ import { threadDot } from "./lib/notificationDots";
 import { api } from "./lib/api";
 import { comparePinnedBots, isPinnedBot } from "./lib/botRoles";
 import { MOBILE_LAYOUT_QUERY } from "./lib/layout";
-import { navigationFor, pushNavigation, readNavigation, replaceNavigation, restoreNavigation } from "./lib/navigation";
+import { navigationFor, pushNavigation, readNavigation, replaceNavigation, restoreNavigation, viewBelow } from "./lib/navigation";
 import { useEdgeNavigation } from "./components/useEdgeNavigation";
 import { runBackGuard } from "./lib/backGuard";
 import "./home-avatar.css";
@@ -424,12 +424,15 @@ function useNavigationHistory(narrow: boolean) {
       }
       restoring = true;
       const s = useApp.getState();
-      const restored = restoreNavigation(route, { ...s.historicalBots, ...s.bots });
+      const restored = restoreNavigation(route, { ...s.historicalBots, ...s.bots }, localEnvironment());
       // A Projects entry from before the board was switched off in Labs shows the chat instead. The entry
       // is rewritten in place: pushing a new one would bring Back here again, and again.
       const gone = route.view === "projects" && s.settingsConfirmed && !projectsEnabled(s);
       useApp.setState(gone ? { ...restored, page: null, projectItemId: null } : restored);
-      if (gone) replaceNavigation(navigationFor(useApp.getState(), narrowRef.current));
+      // So is an exchange entry that names no other Bot any more (#555), say on Forward after it was dropped:
+      // left as it is, its ?exchange= would stay in the address and the next Back would seem to do nothing.
+      const rejected = route.view === "exchange" && !restored.exchangeBotSlug;
+      if (gone || rejected) replaceNavigation(navigationFor(useApp.getState(), narrowRef.current));
       restoring = false;
     };
     window.addEventListener("popstate", onPop);
@@ -451,7 +454,14 @@ function useNavigationHistory(narrow: boolean) {
         return;
       }
       if (s.exchangeBotSlug !== prev.exchangeBotSlug) {
-        if (!s.exchangeBotSlug && history.state?.view === "exchange") history.back();
+        // Closing goes back to what the exchange opened over. An exchange opened straight from a link has nothing
+        // of this app under it, so the chat takes its place; so does one that turned out to name no other Bot
+        // (#555), unless it was opened over its chat: going back there leaves no second copy of it.
+        if (!s.exchangeBotSlug && history.state?.view === "exchange") {
+          const under = viewBelow(history.state);
+          if (invalidatingExchange() ? under === "chat" : under) history.back();
+          else replaceNavigation(navigationFor(s, narrow));
+        }
         else pushNavigation(navigationFor(s, narrow));
         return;
       }

@@ -3182,3 +3182,38 @@ test("retrying the failover ModelPicker while Keyboard Shortcuts opens defers fo
   await settle();
   assert.equal(document.activeElement, trigger, "focus hands off to ModelPicker trigger once Keyboard Shortcuts closes");
 });
+
+test("#555: an exchange never opens with the Bot itself or another record holding its chat", () => {
+  const before = useApp.getState();
+  try {
+    const copy = { ...bot, slug: "roka-copy", name: "Roka copy" };
+    const peer = { ...bot, slug: "ada", name: "Ada", mainThreadId: "ada-main" };
+    const remoteCopy = { ...bot, slug: "roka-mac", name: "Roka on Mac", environmentId: "env-mac" };
+    useApp.setState({ bots: { roka: bot, "roka-copy": copy, ada: peer, "roka-mac": remoteCopy }, historicalBots: {}, selected: "roka", exchangeBotSlug: null });
+    openExchange("roka");
+    assert.equal(useApp.getState().exchangeBotSlug, null, "not with itself");
+    openExchange("roka-copy");
+    assert.equal(useApp.getState().exchangeBotSlug, null, "not with a record that holds its own chat");
+    openExchange("roka-mac");
+    assert.equal(useApp.getState().exchangeBotSlug, "roka-mac", "the same thread id on another machine is another chat");
+    openExchange("ada");
+    assert.equal(useApp.getState().exchangeBotSlug, "ada");
+  } finally {
+    useApp.setState({ bots: before.bots, historicalBots: before.historicalBots, selected: before.selected, exchangeBotSlug: before.exchangeBotSlug });
+  }
+});
+
+test("#555: an open exchange whose other Bot record comes to hold this chat closes, so the chat isn't covered", async () => {
+  const peer = { ...bot, slug: "ada", name: "Ada", mainThreadId: "ada-main" };
+  useApp.setState({
+    bots: { roka: bot, ada: peer }, historicalBots: {}, selected: "roka", exchangeBotSlug: "ada",
+    threads: { main: shell("main") }, threadData: { main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} } },
+  });
+  await render(h(Chat, { bot, threadId: "main" }));
+  await settle();
+  assert.equal(useApp.getState().exchangeBotSlug, "ada", "a real peer stays open");
+  // Bot metadata refreshes: Ada's record now names Roka's own chat.
+  await act(async () => { useApp.setState({ bots: { roka: bot, ada: { ...peer, mainThreadId: "main" } } }); });
+  await settle();
+  assert.equal(useApp.getState().exchangeBotSlug, null);
+});
