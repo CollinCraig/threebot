@@ -758,12 +758,16 @@ const usageDashboardRoutes = createUsageDashboardRoutes({
   // metadata and is the source of limits on versions without that RPC.
   readProviderUsageLimits: async () => remoteOnly || !localToken ? null : t3Ext.usageLimits(),
   // Config plus T3's own hub account limits (read from the opt-in config stream, never polled here)
-  // and OpenCode Go's allowance (its own server, cached, never allowed to fail the dashboard).
+  // and OpenCode Go's allowance (its own server, cached and bounded, never allowed to fail the dashboard).
   readProviderConfig: async () => {
     if (remoteOnly || !localToken) return null;
     const client = await withTimeout(t3rpc(), 5_000, "T3 timed out");
-    const config = await readConfigWithHubLimits(client, { onSourceFailed: noteHubSourceFailure });
-    return mergeOpencodeLimits(config, await readOpencodeLimits());
+    // In parallel and bounded: the OpenCode read must never eat the route's timeout for the config.
+    const [config, opencodeRow] = await Promise.all([
+      readConfigWithHubLimits(client, { onSourceFailed: noteHubSourceFailure }),
+      readOpencodeLimits().catch(() => null),
+    ]);
+    return mergeOpencodeLimits(config, opencodeRow);
   },
   readUsageSummary: async (params) => {
     if (remoteOnly || !localToken) return null;

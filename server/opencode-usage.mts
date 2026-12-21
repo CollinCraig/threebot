@@ -94,15 +94,19 @@ export function mergeOpencodeLimits(
 
 /**
  * A cached reader for the OpenCode Go row. Never throws: without the CLI, a running OpenCode
- * server or a Console sign-in it resolves to null and the dashboard stays as it was.
+ * server or a Console sign-in it resolves to null and the dashboard stays as it was. Concurrent
+ * reads share one CLI run, and a slow run is waited on for at most `timeoutMs` (the caller's
+ * answer stays intact) while it finishes in the background and fills the cache.
  */
 export function createOpencodeLimitsReader({
   runner,
   cacheMs = OPENCODE_LIMITS_CACHE_MS,
+  timeoutMs = 2_000,
   now = Date.now,
 }: {
   runner?: LimitsRunner;
   cacheMs?: number;
+  timeoutMs?: number;
   now?: () => number;
 } = {}): () => Promise<Record<string, unknown> | null> {
   const run: LimitsRunner = runner ?? (async () => {
@@ -113,9 +117,8 @@ export function createOpencodeLimitsReader({
     return stdout;
   });
   let cached: { at: number; row: Record<string, unknown> | null } | null = null;
-  return async () => {
-    const at = now();
-    if (cached && at - cached.at < cacheMs) return cached.row;
+  let pending: Promise<Record<string, unknown> | null> | null = null;
+  const read = async (): Promise<Record<string, unknown> | null> => {
     let row: Record<string, unknown> | null = null;
     try {
       const output = await run();
@@ -125,7 +128,21 @@ export function createOpencodeLimitsReader({
       // No CLI, no server, not signed in, or unreadable output: nothing to show.
       row = null;
     }
-    cached = { at, row };
+    cached = { at: now(), row };
     return row;
+  };
+  return async () => {
+    const at = now();
+    if (cached && at - cached.at < cacheMs) return cached.row;
+    // One run at a time: a second read joins the one in flight instead of spawning another CLI.
+    pending ??= read().finally(() => { pending = null; });
+    if (timeoutMs <= 0) return pending;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bounded = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); timer.unref?.(); });
+    try {
+      return await Promise.race([pending, bounded]);
+    } finally {
+      clearTimeout(timer);
+    }
   };
 }

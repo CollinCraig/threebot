@@ -78,3 +78,35 @@ test("the reader caches its answer, including a failure, and never throws", asyn
   at = 500;
   assert.equal(await ok(), first, "within the window the cached row is reused");
 });
+
+test("concurrent reads share one CLI run", async () => {
+  let runs = 0;
+  let finish: (value: string) => void = () => {};
+  const slow = createOpencodeLimitsReader({ runner: () => { runs += 1; return new Promise<string>((resolve) => { finish = resolve; }); }, timeoutMs: 0 });
+  const [a, b] = [slow(), slow()];
+  assert.equal(runs, 1, "the second read joins the one in flight");
+  finish(JSON.stringify(payload));
+  assert.equal((await a)?.displayName, "OpenCode Go");
+  assert.equal(await b, await a);
+  assert.equal(runs, 1);
+});
+
+test("a slow read is waited on only up to the bound, then fills the cache when it finishes", async () => {
+  let at = 0;
+  let runs = 0;
+  let finish: (value: string) => void = () => {};
+  const reader = createOpencodeLimitsReader({
+    runner: () => { runs += 1; return new Promise<string>((resolve) => { finish = resolve; }); },
+    timeoutMs: 20,
+    cacheMs: 60_000,
+    now: () => at,
+  });
+  assert.equal(await reader(), null, "the caller gets its answer back on time");
+  at = 1_000;
+  const joined = reader();
+  finish(JSON.stringify(payload));
+  assert.equal((await joined)?.displayName, "OpenCode Go", "the same run's result is still shared");
+  at = 2_000;
+  assert.equal((await reader())?.displayName, "OpenCode Go", "and it populated the cache");
+  assert.equal(runs, 1);
+});
