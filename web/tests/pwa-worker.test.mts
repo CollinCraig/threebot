@@ -200,7 +200,7 @@ function worker(build, caches = cacheStorage()) {
         const tag = options.tag ?? "";
         const kept = tray.filter((notice) => notice.tag !== tag || !tag);
         tray.splice(0, tray.length, ...kept);
-        const notice = { tag, title, body: options.body, close() { const index = tray.indexOf(notice); if (index >= 0) tray.splice(index, 1); } };
+        const notice = { tag, title, body: options.body, data: options.data, close() { const index = tray.indexOf(notice); if (index >= 0) tray.splice(index, 1); } };
         tray.push(notice);
       },
       async getNotifications({ tag }: { tag?: string } = {}) {
@@ -654,6 +654,28 @@ test("a push shows the Bot's icon, badge and timestamp", async () => {
   assert.equal(options.timestamp, 1_700_000_000_000);
   assert.equal((options.data as { url?: string }).url, "/?bot=alpha&thread=thread-1");
   assert.equal("renotify" in options, false, "a replacement stays quiet");
+
+  const renotified = await runtime.push({
+    title: "Alpha",
+    body: "Waiting for you",
+    tag: "waiting:alpha:thread-1",
+    url: "/?bot=alpha&thread=thread-1&request=req-2",
+    renotify: true,
+    kind: "waiting",
+  });
+  assert.ok(renotified);
+  assert.equal((renotified.options as NotificationOptions & { renotify?: boolean }).renotify, true, "a newly arrived waiting request sets renotify");
+});
+
+test("a delayed resolved push does not close or overwrite a newer waiting notice with the same tag", async () => {
+  const runtime = worker(app);
+  // Even if the newer wait's display timestamp is earlier than the old resolution's wall clock, monotonic sentAt orders them.
+  await runtime.push({ title: "Alpha", body: "Waiting for you", tag: "waiting:alpha:thread-1", url: "/?bot=alpha&thread=thread-1&request=req-2", timestamp: 1_000, sentAt: 3_000, kind: "waiting", renotify: true });
+  await runtime.push({ title: "Alpha", body: "Answered", tag: "waiting:alpha:thread-1", url: "/?bot=alpha&thread=thread-1", timestamp: 2_500, sentAt: 2_000, kind: "resolved", show: true });
+  assert.deepEqual(runtime.tray.map((notice) => [notice.tag, notice.body]), [["waiting:alpha:thread-1", "Waiting for you"]]);
+  // A resolution at or after the waiting notice's sentAt still closes it cleanly.
+  await runtime.push({ title: "Alpha", body: "Answered", tag: "waiting:alpha:thread-1", url: "/?bot=alpha&thread=thread-1", timestamp: 4_000, sentAt: 4_000, kind: "resolved" });
+  assert.deepEqual(runtime.tray.map((notice) => [notice.tag, notice.body]), [["waiting:alpha:thread-1", "Answered"]]);
 });
 
 test("a resolved push closes that conversation's notice and shows nothing", async () => {

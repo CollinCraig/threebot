@@ -21,6 +21,8 @@ export type ThreadData = {
   loadError?: boolean;
   /** Painted from this device's own copy; T3's snapshot has not landed yet, so it says nothing about now. */
   stale?: boolean;
+  /** The transcript stream that populated this projection has closed or been released; cached pending requests are no longer live. */
+  streamClosed?: boolean;
   /** The copy was looked for and found empty: what is missing is on the server, not on its way. */
   copyChecked?: boolean;
   /** Bounded snapshots hold only recent rows; older ones load page by page from this cursor. */

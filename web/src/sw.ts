@@ -338,13 +338,16 @@ self.addEventListener("push", (event) => {
   // is a classic script with no imports, so the option guards are repeated from lib/notification.ts.
   let payload: {
     title?: unknown; body?: unknown; tag?: unknown; url?: unknown;
-    icon?: unknown; badge?: unknown; timestamp?: unknown; kind?: unknown; show?: unknown;
+    icon?: unknown; badge?: unknown; timestamp?: unknown; sentAt?: unknown; kind?: unknown; show?: unknown;
+    renotify?: unknown;
     iconData?: unknown; badgeData?: unknown;
   } = {};
   try { payload = event.data?.json() ?? {}; } catch { /* A push without JSON still gets a generic notification. */ }
   const tag = typeof payload.tag === "string" && payload.tag ? payload.tag : "threebot";
   const title = typeof payload.title === "string" && payload.title ? payload.title : "Threebot";
-  const data = { url: typeof payload.url === "string" ? payload.url : "./" };
+  const timestamp = typeof payload.timestamp === "number" && Number.isFinite(payload.timestamp) ? payload.timestamp : undefined;
+  const sentAt = typeof payload.sentAt === "number" && Number.isFinite(payload.sentAt) ? payload.sentAt : timestamp;
+  const data = { url: typeof payload.url === "string" ? payload.url : "./", ...(sentAt !== undefined ? { sentAt } : {}) };
   // The Bot's own images (a push from an older gateway has none: the app's icon, as before).
   const images = async () => {
     const [icon, badge] = await Promise.all([imageData(payload.icon, payload.iconData), imageData(payload.badge, payload.badgeData)]);
@@ -358,7 +361,21 @@ self.addEventListener("push", (event) => {
     // After this notice's own turn, resolutions also go one at a time, so two at once can't both
     // find an empty tray and each leave an "Answered".
     event.waitUntil(inTurn(tag, () => inTurn("\u0000resolutions", async () => {
-      for (const notification of await self.registration.getNotifications({ tag })) notification.close();
+      let newerPresent = false;
+      for (const notification of await self.registration.getNotifications({ tag })) {
+        const shownAt = typeof notification.data?.sentAt === "number" && Number.isFinite(notification.data.sentAt)
+          ? notification.data.sentAt
+          : typeof notification.data?.timestamp === "number" && Number.isFinite(notification.data.timestamp)
+            ? notification.data.timestamp
+            : undefined;
+        // A delayed resolution must never close or overwrite a newer waiting notice with the same tag.
+        if (sentAt !== undefined && shownAt !== undefined && shownAt > sentAt) {
+          newerPresent = true;
+          continue;
+        }
+        notification.close();
+      }
+      if (newerPresent) return;
       if (payload.show !== true) {
         if ((await self.registration.getNotifications()).length) return;
         const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
@@ -368,13 +385,14 @@ self.addEventListener("push", (event) => {
     })));
     return;
   }
-  // The worker's DOM lib predates `timestamp`; the browser supports it.
-  const options: NotificationOptions & { timestamp?: number } = {
+  // The worker's DOM lib predates `timestamp` and `renotify`; the browser supports them.
+  const options: NotificationOptions & { timestamp?: number; renotify?: boolean } = {
     body: typeof payload.body === "string" ? payload.body : "Finished",
     tag,
     data,
   };
-  if (typeof payload.timestamp === "number" && Number.isFinite(payload.timestamp)) options.timestamp = payload.timestamp;
+  if (timestamp !== undefined) options.timestamp = timestamp;
+  if (payload.renotify === true) options.renotify = true;
   event.waitUntil(inTurn(tag, async () => self.registration.showNotification(title, { ...options, ...await images() })));
 });
 

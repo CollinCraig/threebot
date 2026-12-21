@@ -18,6 +18,34 @@ export type Question = {
 };
 export type RequestStatus = RuntimeRequest["status"] | "unavailable";
 
+export const USER_FACING_REQUEST_KINDS: ReadonlySet<string> = new Set([
+  "user_input",
+  "command",
+  "file-change",
+  "file_change",
+  "file-read",
+  "file_read",
+  "permission",
+  "mcp-elicitation",
+  "mcp_elicitation",
+  "approval",
+  "secret",
+  "auth_refresh",
+]);
+
+export function isUserFacingRequestKind(kind: unknown): boolean {
+  return typeof kind !== "string" || !kind || USER_FACING_REQUEST_KINDS.has(kind);
+}
+
+export function isUserFacingPendingRuntimeRequest(
+  request: { id?: unknown; kind?: unknown; status?: unknown; responseCapability?: { type?: unknown } | null } | null | undefined,
+): boolean {
+  if (!request) return false;
+  if (request.status !== undefined && request.status !== "pending") return false;
+  if (request.responseCapability?.type === "not_resumable") return false;
+  return isUserFacingRequestKind(request.kind);
+}
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : undefined;
 }

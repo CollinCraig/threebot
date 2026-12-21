@@ -26,7 +26,11 @@ import { botMainThreadKey, botReferenceKey, schedulePreviews } from "./botsSlice
 import { linkedOnly } from "./authSlice";
 import { toast } from "./uiSlice";
 import { emptyThread, formatOutgoingMessageText, mainThreadIds, normalizeThreadMeta, projectionItemsWithRetained, scopedShell } from "./threadHelpers";
-import { closeAnsweredNotifications, closeThreadNotices, completionNotification, notifyIfNeeded, requestNotificationPermission, watchedView } from "./threadNotifications";
+import {
+  clearThreadPendingRequests, closeAnsweredNotifications, closeThreadNotices, completionNotification,
+  notifyIfNeeded, notifyRuntimeRequestUpdated, reconcileThreadStreamClosed, requestNotificationPermission,
+  seedShellPendingRequests, seedThreadPendingRequests, setLiveNotificationThreads, watchedView,
+} from "./threadNotifications";
 import {
   acceptHandoffRequest, answerFeedbackRequest, answerLinkRequest, answerQuestion, answerSecret,
   assetUrl, declineHandoffRequest, dismissQuestion, listFiles, readFile, respondRequest,
@@ -182,11 +186,13 @@ export function subscribeShell() {
         set((s) => ({ projects: { ...s.projects, ...Object.fromEntries(snap.projects.map((p: ProjectShell) => [p.id, p])) } }));
         return;
       }
+      const listed = listedThreads(snap.threads as ThreadShell[]);
       set((s) => ({
         projects: { ...s.projects, ...Object.fromEntries(snap.projects.map((p: ProjectShell) => [p.id, p])) },
         // This machine's snapshot says nothing about another machine's threads: a live remote shell stream's stay.
-        threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id]) => remoteShellLive(threadTarget(id).environmentId) || storeShared.familyThreadIds.has(id) || mainThreadIds(s).has(id))), ...s.archivedThreads, ...Object.fromEntries(listedThreads(snap.threads as ThreadShell[]).map((t) => [t.id, t])) },
+        threads: { ...Object.fromEntries(Object.entries(s.threads).filter(([id]) => remoteShellLive(threadTarget(id).environmentId) || storeShared.familyThreadIds.has(id) || mainThreadIds(s).has(id))), ...s.archivedThreads, ...Object.fromEntries(listed.map((t) => [t.id, t])) },
       }));
+      seedShellPendingRequests(listed);
       schedulePreviews();
       closeAnsweredNotifications();
     } else if (it.kind === "project.updated") {
@@ -200,6 +206,7 @@ export function subscribeShell() {
     } else if (it.kind === "thread.updated") {
       if (isWorkflowStep(it.thread)) return;
       if (it.location === "archive") {
+        clearThreadPendingRequests(it.thread.id);
         closeThreadNotices(it.thread.id);
         queueMicrotask(closeAnsweredNotifications);
         set((s) => ({ archivedThreads: { ...s.archivedThreads, [it.thread.id]: it.thread }, threads: { ...s.threads, [it.thread.id]: it.thread } }));
@@ -211,6 +218,7 @@ export function subscribeShell() {
       notifyIfNeeded(prev, it.thread);
     } else if (it.kind === "thread.removed") {
       forgetThreadCopy([it.threadId]);
+      clearThreadPendingRequests(it.threadId);
       closeThreadNotices(it.threadId);
       queueMicrotask(closeAnsweredNotifications);
       set((s) => {
@@ -318,6 +326,7 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
         loaded: true,
         loadError: false,
         stale: false,
+        streamClosed: false,
         historyCursor: it.hasMoreHistory ? it.historyCursor ?? null : null,
         hasMoreHistory: it.hasMoreHistory === true && typeof it.historyCursor === "string",
         ...(offWindowItemIds.length ? { offWindowItemIds } : {}),
@@ -325,15 +334,19 @@ function openThreadStream(threadId: string, bounded = true): StreamHandle {
       if (typeof it.snapshotSequence === "number") threadSequences.set(threadId, it.snapshotSequence);
       snapshotGenerations.set(threadId, (snapshotGenerations.get(threadId) ?? 0) + 1);
       if (it.hasMoreHistory === true) completeThreads.delete(threadId); else completeThreads.add(threadId);
+      seedThreadPendingRequests(threadId, p.runtimeRequests);
       if (p.subagents?.length) void loadThreadFamily(threadId);
     } else if (it.kind === "synchronized") {
-      patchThread(threadId, (d) => ({ ...d, loaded: true, loadError: false, stale: false }));
+      patchThread(threadId, (d) => ({ ...d, loaded: true, loadError: false, stale: false, streamClosed: false }));
     } else if (it.kind === "event") {
       if (typeof it.sequence === "number" && it.sequence > (threadSequences.get(threadId) ?? -1)) threadSequences.set(threadId, it.sequence);
       const ev = it.event;
       if (ev.type === "turn-item.updated") queueItem(threadId, ev.payload);
       else if (ev.type === "run.created" || ev.type === "run.updated") patchThread(threadId, (d) => ({ ...d, runs: { ...d.runs, [ev.payload.id]: ev.payload } }));
-      else if (ev.type === "runtime-request.updated") patchThread(threadId, (d) => ({ ...d, requests: { ...d.requests, [ev.payload.id]: ev.payload } }));
+      else if (ev.type === "runtime-request.updated") {
+        patchThread(threadId, (d) => ({ ...d, requests: { ...d.requests, [ev.payload.id]: ev.payload } }));
+        notifyRuntimeRequestUpdated(threadId, ev.payload);
+      }
       else if (ev.type === "subagent.updated") {
         patchThread(threadId, (d) => {
           const next = { ...d.subagents?.[ev.payload.id], ...ev.payload };
@@ -470,9 +483,22 @@ export function watchThread(threadId: string, bounded = true) {
   }
   return () => {
     // A failed prefetch's subscription is dropped and may be replaced: never release another one.
-    if (threadSubs.get(threadId) === mine && mine.refs <= 1) flushThreadItems();
+    const releasingLast = threadSubs.get(threadId) === mine && mine.refs <= 1;
+    if (releasingLast) {
+      flushThreadItems();
+      if (get().threadData[threadId]?.loaded) patchThread(threadId, (d) => (d.streamClosed ? d : { ...d, streamClosed: true }));
+    }
     lease.release();
+    if (releasingLast) reconcileThreadStreamClosed(threadId);
   };
+}
+
+/** Whether a thread's stored projection is still backed by an open live stream (not disconnected or closed). */
+export function isThreadProjectionFresh(threadId: string) {
+  if (get().threadData[threadId]?.streamClosed) return false;
+  const sub = threadSubs.get(threadId);
+  if (!sub) return true;
+  return typeof sub.handle.live === "function" ? sub.handle.live() : true;
 }
 
 // Hovering or touching a Bot opens its conversation stream early, so the click finds it painted.
@@ -480,6 +506,11 @@ export function watchThread(threadId: string, bounded = true) {
 export const PREFETCH_HOLD_MS = 15_000;
 // A thread's loaded items say what waits only while its stream is open; after that, the gateway's preview does.
 setLiveThreads((key) => threadSubs.has(key));
+setLiveNotificationThreads((key) => {
+  const sub = threadSubs.get(key);
+  if (!sub) return false;
+  return typeof sub.handle.live === "function" ? sub.handle.live() : true;
+});
 
 /** Warm a Bot's main conversation before it is opened. Returns whether a prefetch started. */
 export function prefetchBotThread(bot: Pick<Bot, "mainThreadId" | "environmentId" | "activeEnvironmentId">): boolean {
@@ -496,15 +527,29 @@ export function prefetchBotThread(bot: Pick<Bot, "mainThreadId" | "environmentId
 
 function subscribedThread(threadId: string, bounded: boolean) {
   const handle = openThreadStream(threadId, bounded);
-  void handle.done.catch((error: unknown) => {
-    const sub = threadSubs.get(threadId);
-    if (sub?.handle !== handle) return;
-    // Only a prefetch held it: forget it quietly, so opening the chat subscribes afresh.
-    if (sub.data.quiet) { threadSubs.drop(threadId); return; }
-    // Still `loaded`: the chat shows what it has instead of a spinner that never ends.
-    patchThread(threadId, (data) => ({ ...data, loaded: true, loadError: true }));
-    toast(error instanceof Error ? error.message : "Couldn't read this conversation");
-  });
+  void handle.done.then(
+    () => {
+      if (threadSubs.get(threadId)?.handle === handle) {
+        if (get().threadData[threadId]?.loaded) patchThread(threadId, (d) => (d.streamClosed ? d : { ...d, streamClosed: true }));
+        reconcileThreadStreamClosed(threadId);
+      }
+    },
+    (error: unknown) => {
+      const sub = threadSubs.get(threadId);
+      if (sub?.handle !== handle) return;
+      // Only a prefetch held it: forget it quietly, so opening the chat subscribes afresh.
+      if (sub.data.quiet) {
+        if (get().threadData[threadId]?.loaded) patchThread(threadId, (d) => (d.streamClosed ? d : { ...d, streamClosed: true }));
+        threadSubs.drop(threadId);
+        reconcileThreadStreamClosed(threadId);
+        return;
+      }
+      // Still `loaded`: the chat shows what it has instead of a spinner that never ends.
+      patchThread(threadId, (data) => ({ ...data, loaded: true, loadError: true, streamClosed: true }));
+      reconcileThreadStreamClosed(threadId);
+      toast(error instanceof Error ? error.message : "Couldn't read this conversation");
+    },
+  );
   return handle;
 }
 
