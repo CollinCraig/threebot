@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { Avatar } from "./components/Avatar";
 import { Chat } from "./components/Chat";
 import { ComputerDock } from "./components/ComputerDock";
@@ -22,6 +22,7 @@ import { MOBILE_LAYOUT_QUERY } from "./lib/layout";
 import { navigationFor, pushNavigation, readNavigation, replaceNavigation, restoreNavigation, viewBelow } from "./lib/navigation";
 import { useEdgeNavigation } from "./components/useEdgeNavigation";
 import { runBackGuard } from "./lib/backGuard";
+import { isStaleChunkError, reloadForUpdate } from "./lib/staleShell";
 import "./home-avatar.css";
 import { DEFAULT_PALETTE } from "./lib/themes";
 import { resolveThemePreferences, watchThemePreferences } from "./lib/themeEngine";
@@ -32,30 +33,36 @@ import { optionalView } from "./components/optionalView";
 import { completedReplies, hasOwnRoutine, recordValueSignals } from "./lib/valueSignals";
 import type { ReleaseSummary } from "./components/ReleaseNotes";
 
+/** A lazy view that survives a shell left behind by an update: one reload instead of the error screen. */
+const lazyView = <T extends ComponentType<any>>(load: () => Promise<{ default: T }>) => lazy(() => load().catch((error: unknown) => {
+  if (isStaleChunkError(error) && reloadForUpdate()) return new Promise<{ default: T }>(() => {});
+  throw error;
+}));
+
 const KeyboardShortcutsDialog = optionalView(() => import("./components/KeyboardShortcutsDialog").then(module => module.KeyboardShortcutsDialog));
 const WhatsNewDialog = optionalView(() => import("./components/WhatsNewDialog").then(module => module.WhatsNewDialog));
-const RemoteThread = lazy(() => import("./components/RemoteThread").then((module) => ({ default: module.RemoteThread })));
-const BotMap = lazy(() => import("./components/BotMap").then((module) => ({ default: module.BotMap })));
-const ComputerOverlay = lazy(() => import("./components/ComputerOverlay").then((module) => ({ default: module.ComputerOverlay })));
-const ShareDialog = lazy(() => import("./components/ShareDialog").then((module) => ({ default: module.ShareDialog })));
-const ExecutorAppSheet = lazy(() => import("./components/ExecutorAppSheet").then((module) => ({ default: module.ExecutorAppSheet })));
-const DeleteBotDialog = lazy(() => import("./components/NewBotDialog").then((module) => ({ default: module.DeleteBotDialog })));
-const NewBotDialog = lazy(() => import("./components/NewBotDialog").then((module) => ({ default: module.NewBotDialog })));
-const RenameBotDialog = lazy(() => import("./components/NewBotDialog").then((module) => ({ default: module.RenameBotDialog })));
-const AdoptProjectDialog = lazy(() => import("./components/AdoptProjectDialog").then((module) => ({ default: module.AdoptProjectDialog })));
-const SearchDialog = lazy(() => import("./components/SearchDialog").then((module) => ({ default: module.SearchDialog })));
-const MobileDialog = lazy(() => import("./components/MobileDialog").then((module) => ({ default: module.MobileDialog })));
-const SettingsDialog = lazy(() => import("./components/SettingsDialog").then((module) => ({ default: module.SettingsDialog })));
-const ProjectsPage = lazy(() => import("./components/Projects").then((module) => ({ default: module.ProjectsPage })));
-const RoomDialog = lazy(() => import("./components/RoomDialog").then((module) => ({ default: module.RoomDialog })));
-const RoomView = lazy(() => import("./components/RoomView").then((module) => ({ default: module.RoomView })));
-const WorkPage = lazy(() => import("./components/Work").then((module) => ({ default: module.WorkPage })));
-const SetupExperience = lazy(() => import("./components/SetupGuide").then((module) => ({ default: module.SetupExperience })));
-const ProviderSetupDialog = lazy(() => import("./components/SetupGuide").then((module) => ({ default: module.ProviderSetupDialog })));
-const FirstRunWizard = lazy(() => import("./components/FirstRunWizard").then((module) => ({ default: module.FirstRunWizard })));
-const ImportWorkspaceDialog = lazy(() => import("./components/ImportWorkspaceDialog").then((module) => ({ default: module.ImportWorkspaceDialog })));
-const TemplateStoreDialog = lazy(() => import("./components/TemplateStore").then((module) => ({ default: module.TemplateStoreDialog })));
-const MainBotDialog = lazy(() => import("./components/MainBotDialog").then((module) => ({ default: module.MainBotDialog })));
+const RemoteThread = lazyView(() => import("./components/RemoteThread").then((module) => ({ default: module.RemoteThread })));
+const BotMap = lazyView(() => import("./components/BotMap").then((module) => ({ default: module.BotMap })));
+const ComputerOverlay = lazyView(() => import("./components/ComputerOverlay").then((module) => ({ default: module.ComputerOverlay })));
+const ShareDialog = lazyView(() => import("./components/ShareDialog").then((module) => ({ default: module.ShareDialog })));
+const ExecutorAppSheet = lazyView(() => import("./components/ExecutorAppSheet").then((module) => ({ default: module.ExecutorAppSheet })));
+const DeleteBotDialog = lazyView(() => import("./components/NewBotDialog").then((module) => ({ default: module.DeleteBotDialog })));
+const NewBotDialog = lazyView(() => import("./components/NewBotDialog").then((module) => ({ default: module.NewBotDialog })));
+const RenameBotDialog = lazyView(() => import("./components/NewBotDialog").then((module) => ({ default: module.RenameBotDialog })));
+const AdoptProjectDialog = lazyView(() => import("./components/AdoptProjectDialog").then((module) => ({ default: module.AdoptProjectDialog })));
+const SearchDialog = lazyView(() => import("./components/SearchDialog").then((module) => ({ default: module.SearchDialog })));
+const MobileDialog = lazyView(() => import("./components/MobileDialog").then((module) => ({ default: module.MobileDialog })));
+const SettingsDialog = lazyView(() => import("./components/SettingsDialog").then((module) => ({ default: module.SettingsDialog })));
+const ProjectsPage = lazyView(() => import("./components/Projects").then((module) => ({ default: module.ProjectsPage })));
+const RoomDialog = lazyView(() => import("./components/RoomDialog").then((module) => ({ default: module.RoomDialog })));
+const RoomView = lazyView(() => import("./components/RoomView").then((module) => ({ default: module.RoomView })));
+const WorkPage = lazyView(() => import("./components/Work").then((module) => ({ default: module.WorkPage })));
+const SetupExperience = lazyView(() => import("./components/SetupGuide").then((module) => ({ default: module.SetupExperience })));
+const ProviderSetupDialog = lazyView(() => import("./components/SetupGuide").then((module) => ({ default: module.ProviderSetupDialog })));
+const FirstRunWizard = lazyView(() => import("./components/FirstRunWizard").then((module) => ({ default: module.FirstRunWizard })));
+const ImportWorkspaceDialog = lazyView(() => import("./components/ImportWorkspaceDialog").then((module) => ({ default: module.ImportWorkspaceDialog })));
+const TemplateStoreDialog = lazyView(() => import("./components/TemplateStore").then((module) => ({ default: module.TemplateStoreDialog })));
+const MainBotDialog = lazyView(() => import("./components/MainBotDialog").then((module) => ({ default: module.MainBotDialog })));
 
 // Open at startup (the desktop default): fetch the column alongside the chat, not after it.
 if (useApp.getState().detailsOpen) preloadDetails();
@@ -218,14 +225,19 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
+  componentDidCatch(error: Error) {
+    // A view whose chunk belongs to an older build: reload once to pick up the new shell.
+    if (isStaleChunkError(error)) reloadForUpdate();
+  }
   render() {
     if (!this.state.error) return this.props.children;
+    const stale = isStaleChunkError(this.state.error);
     return (
       <div className="grid flex-1 place-items-center bg-chat p-8 text-center">
         <div>
-          <div className="text-[15px] font-medium">Something went wrong</div>
-          <div className="mt-2 max-w-[420px] font-mono text-[12px] text-muted">{this.state.error.message}</div>
-          <Pill className="mt-4" onClick={() => this.setState({ error: null })}>Try again</Pill>
+          <div className="text-[15px] font-medium">{stale ? "Threebot was updated" : "Something went wrong"}</div>
+          <div className="mt-2 max-w-[420px] font-mono text-[12px] text-muted">{stale ? "This page belongs to an older version. Reload to continue." : this.state.error.message}</div>
+          <Pill className="mt-4" onClick={() => stale ? window.location.reload() : this.setState({ error: null })}>{stale ? "Reload" : "Try again"}</Pill>
         </div>
       </div>
     );

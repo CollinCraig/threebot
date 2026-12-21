@@ -11,6 +11,7 @@ import { trackAppViewport } from "./lib/appViewport";
 import { installHtmlRenderLinkGuard } from "./lib/htmlRenderLinkGuard";
 import { installNativeAndroidShare } from "./lib/nativeShare";
 import { ensurePushSubscription, startPushPresence } from "./lib/push";
+import { checkShellVersion } from "./lib/staleShell";
 import { openAppLink, openDialog, useApp, watchedView } from "./store";
 
 applyCorners();
@@ -40,10 +41,14 @@ if ("serviceWorker" in navigator && window.isSecureContext && !import.meta.env.D
     if (controller && next && controller !== next) window.setTimeout(() => window.location.reload(), 1500);
     controller = next;
   });
-  // Android resumes installed apps without a new page load, so check on every return.
+  // Android resumes installed apps without a new page load, so check on every return: the worker
+  // for a new build, and the gateway's version against the one this page loaded with.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") void navigator.serviceWorker.getRegistration().then((registration) => registration?.update()).catch(() => {});
+    if (document.visibilityState !== "visible") return;
+    void navigator.serviceWorker.getRegistration().then((registration) => registration?.update()).catch(() => {});
+    void checkShellVersion();
   });
+  void checkShellVersion();
   window.addEventListener("load", () => {
     void navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`, { scope: import.meta.env.BASE_URL, updateViaCache: "none" })
       .then(() => ensurePushSubscription())
