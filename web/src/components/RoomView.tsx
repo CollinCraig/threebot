@@ -21,7 +21,8 @@ import { ComposerFileDrop } from "./ComposerFileDrop";
 import { usePendingAttachments } from "../lib/pendingAttachments";
 import { metadata } from "../lib/attachmentMetadata";
 import { UserMessageText } from "./UserMessageText";
-import { ensureRoom, loadRoom, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
+import { ensureRoom, loadRoom, machineOf, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
+import { botScopedKey } from "../lib/botThreads";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
 import { composerFocusBehavior, replaceText, transcriptDismissBehavior } from "../lib/chatBehavior";
 import { botTextColor } from "../lib/character";
@@ -85,10 +86,9 @@ type TimelineRow =
 export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => void }) {
   const t = useT();
   useLocalCalendar();
-  const room = useApp((s) => (s.roomView?.id === roomId ? s.roomView : null));
+  const rawRoom = useApp((s) => (s.roomView?.id === roomId ? s.roomView : null));
   const offline = useApp((s) => s.offline);
-  // A live room index can still show replies painted from a member's saved copy: that is a copy too.
-  const stale = useApp((s) => s.selectedRoom === roomId && (s.roomStale || [...(s.roomView?.members ?? []), ...(s.roomView?.formerMembers ?? [])].some((member) => !!member.threadId && s.threadData[member.threadId]?.stale === true)));
+  const roomStale = useApp((s) => s.selectedRoom === roomId && s.roomStale);
   // Storage already answered that there is no copy: the page does not wait for the network to say so.
   const missing = useApp((s) => s.selectedRoom === roomId && s.roomMissing);
   // The gateway said the room is gone; its copy is not a way back in.
@@ -97,6 +97,19 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
   const threadData = useApp((s) => s.threadData);
   const threads = useApp((s) => s.threads);
   const bots = useApp((s) => s.bots);
+  const historicalBots = useApp((s) => s.historicalBots);
+  const machines = useApp((s) => s.machines);
+  // Keep wire IDs in the room and its saved copy. All room consumers use the same
+  // store keys, including after a Bot moves or machine discovery identifies this host.
+  const room = useMemo(() => {
+    if (!rawRoom) return null;
+    const scope = (member: MemberView) => {
+      if (!member.threadId) return member;
+      const bot = bots[member.slug] ?? Object.values(historicalBots).find((candidate) => candidate.slug === member.slug);
+      return bot ? { ...member, threadId: botScopedKey(bot, member.threadId) } : member;
+    };
+    return { ...rawRoom, members: rawRoom.members.map(scope), formerMembers: (rawRoom.formerMembers ?? []).map(scope) };
+  }, [rawRoom, bots, historicalBots, machines]);
   const dismissKeyboard = useMemo(() => transcriptDismissBehavior(), [roomId]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -115,9 +128,15 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
 
   /** Current members plus the ones that left: their threads still hold the room's history. */
   const historyMembers = useMemo(() => (room ? [...room.members, ...(room.formerMembers ?? [])] : []), [room]);
+  // A live room index can still show replies painted from a member's saved copy.
+  const stale = roomStale || historyMembers.some((member) => !!member.threadId && threadData[member.threadId]?.stale === true);
 
   // The same subscription Chat uses: watchThread feeds threadData for every member thread.
-  const threadKey = historyMembers.flatMap((member) => (member.threadId ? [member.threadId] : [])).join("|");
+  const threadKey = historyMembers.flatMap(({ threadId }) => {
+    if (!threadId) return [];
+    const route = machineOf(threadId, machines)?.route;
+    return route === "linked" || route === "none" ? [] : [threadId];
+  }).join("|");
   useEffect(() => {
     const unsubs = (threadKey ? threadKey.split("|") : []).map((threadId) => watchThread(threadId, false));
     return () => { for (const unsubscribe of unsubs) unsubscribe(); };
