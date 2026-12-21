@@ -264,6 +264,20 @@ test("isStandaloneAppWindow detects PWA display modes, iOS standalone, and Windo
   assert.equal(isStandaloneAppWindow(), true, "explicit desktop flag detected");
 });
 
+test("the Mac app's desktop flag turns on shortcuts in auto mode and Cmd+, opens Settings", () => {
+  assert.equal(globalShortcutsActive("auto"), false, "regular tab before the flag");
+  // The same property shape macos/Sources/ThreebotMacCore/DesktopShell.swift defines at document start.
+  Object.defineProperty(window, "__threebotDesktop", { value: true, configurable: true });
+  assert.equal(isStandaloneAppWindow(), true);
+  assert.equal(globalShortcutsActive("auto"), true);
+  assert.equal(Reflect.set(window, "__threebotDesktop", false), false, "the flag is read-only");
+  assert.equal(isStandaloneAppWindow(), true, "page code cannot clear the flag by assignment");
+  const { event, handled } = dispatchShortcut(",");
+  assert.equal(handled, true);
+  assert.equal(event.defaultPrevented, true, "the page answers Cmd+, so the native menu does not also fire");
+  assert.equal(useApp.getState().dialog, "settings");
+});
+
 test("preference persistence defaults to auto and resolves policy across auto, always, and off", () => {
   assert.equal(DEFAULT_KEYBOARD_SHORTCUTS_MODE, "auto");
   assert.equal(readKeyboardShortcutsMode(), "auto");

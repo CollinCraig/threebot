@@ -163,6 +163,8 @@ extension AppDelegate {
         gateway = target
         gatewayReady = true
         signingIn = false
+        // The desktop flag names the gateway's origin, so it follows a server switch before the load.
+        installUserScripts()
         UserDefaults.standard.set(server?.url.absoluteString ?? "local", forKey: "serverChoice")
         window.contentView = webView
         busy = false
@@ -274,6 +276,7 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(stopHosting): return host.running && !busy
         case #selector(stopSharing): return host.sharing && !busy
         case #selector(pairPhone), #selector(chooseServer): return !busy
+        case #selector(openSettings): return gatewayReady && !busy
         case #selector(showLog): return FileManager.default.fileExists(atPath: host.log.path)
         default: break
         }
