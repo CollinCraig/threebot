@@ -626,6 +626,7 @@ test("intentional close does not log a socket error when the peer drops TCP befo
   t.mock.method(console, "warn", (...args: unknown[]) => { warnings.push(args.join(" ")); });
   const client = new T3Client({ baseUrl, token: "secret", timeoutMs: 5_000 });
   await client.connect();
+  t.after(() => client.close());
   const closed = once(client.ws, "close");
   client.close();
   // Also dispatch a synthetic bare TypeError error event on the closing socket so this asserts on Node 22 too.

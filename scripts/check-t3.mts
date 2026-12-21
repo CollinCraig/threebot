@@ -31,14 +31,8 @@ function compatReadyProvider(providers: readonly T3ProviderSummary[]): T3Provide
     && provider.models.some((model) => typeof model?.slug === "string" && model.slug.length > 0);
   const catalog = providers.find((provider) => provider?.enabled === true && hasModels(provider))
     ?? providers.find(hasModels);
-  if (catalog) return { ...catalog, enabled: true, status: "ready" };
-  const named = providers.find((provider) => typeof provider?.instanceId === "string" && provider.instanceId.length > 0);
-  return {
-    instanceId: typeof named?.instanceId === "string" ? named.instanceId : "claudeAgent",
-    enabled: true,
-    status: "ready",
-    models: [{ slug: named ? "default" : "claude-opus-5-5", isDefault: true }],
-  };
+  assert.ok(catalog, "Expected T3 server.getConfig to list at least one provider with models");
+  return { ...catalog, enabled: true, status: "ready" };
 }
 
 async function check(client: T3Client, environmentId: string, root: string, version: string | undefined) {
