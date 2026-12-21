@@ -341,18 +341,19 @@ test("a linked thread surfaces pending async questions on native peerLinks strea
         canStreamLinked: true,
       }],
     });
+    let pollThread: Record<string, unknown> = {
+      threadId: "thread-1",
+      title: "Remote",
+      status: "running",
+      itemCount: 1,
+      activeRunId: "run-1",
+      pendingRequestCount: 1,
+      updatedAt: new Date().toISOString(),
+    };
     mock.method(api, "remoteThread", async () => ({
       machine: { environmentId: "env-1" },
       read: {
-        thread: {
-          threadId: "thread-1",
-          title: "Remote",
-          status: "running",
-          itemCount: 1,
-          activeRunId: "run-1",
-          pendingRequestCount: 1,
-          updatedAt: new Date().toISOString(),
-        },
+        thread: pollThread,
         items: [{ itemId: "a1", type: "assistant_message", position: 1, status: "running", text: "Still working" }],
         nextPosition: null,
         hasMore: false,
@@ -394,6 +395,15 @@ test("a linked thread surfaces pending async questions on native peerLinks strea
     assert.ok(waiting, "native event frames surface pending async question");
     assert.match(waiting.textContent ?? "", /A question is waiting for your answer/);
     assert.match(waiting.textContent ?? "", /Answer in T3 Code/);
+
+    // A thread.updated naming an automatic dynamic_tool_call must NOT wipe the visible pending question.
+    await act(async () => {
+      lastSource!.emit("item", {
+        kind: "thread.updated",
+        thread: { id: "thread-1", title: "Remote", status: "running", activeRunId: "run-1", pendingRuntimeRequest: { id: "req-tool", kind: "dynamic_tool_call" }, updatedAt: new Date().toISOString() },
+      });
+    });
+    assert.ok(host.querySelector("[data-linked-waiting]"), "automatic dynamic_tool_call thread update preserves pending question");
 
     // Resolving via runtime-request.updated clears the prompt cleanly.
     await act(async () => {
@@ -441,13 +451,23 @@ test("a linked thread surfaces pending async questions on native peerLinks strea
     });
     assert.equal(host.querySelector("[data-linked-waiting]"), null, "clearing pendingRuntimeRequest drops stale legacy waiting banner");
 
-    // 2. Stream error falls back to polling and honors `pendingRequestCount > 0` while `status: "running"`.
+    // 2. Stream error falls back to polling: ambiguous running pendingRequestCount does NOT falsely
+    // claim "Answer in T3 Code" for an automatic tool call, while an explicit user-facing
+    // pendingRuntimeRequest (or idle/completed pendingRequestCount) does surface the handoff.
     await act(async () => {
       lastSource!.fail();
       await flush();
     });
+    assert.equal(host.querySelector("[data-linked-waiting]"), null, "ambiguous running pendingRequestCount does not prompt for automatic tool work");
+
+    pollThread = { ...pollThread, pendingRuntimeRequest: { id: "req-2", kind: "user_input" } };
+    await act(async () => {
+      // Trigger a fresh poll via a thread switch and back (or unmount/remount on same thread).
+      root.render(h(RemoteThread, { bot, threadId: "environment:env-1:thread-2" }));
+      await flush();
+    });
     const fallbackWaiting = host.querySelector("[data-linked-waiting]");
-    assert.ok(fallbackWaiting, "polling fallback surfaces pendingRequestCount even while running");
+    assert.ok(fallbackWaiting, "polling fallback surfaces explicit user-facing pendingRuntimeRequest while running");
     assert.match(fallbackWaiting.textContent ?? "", /Answer in T3 Code/);
   } finally {
     globalThis.EventSource = OriginalEventSource;

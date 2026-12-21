@@ -78,6 +78,7 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
   const [sending, setSending] = useState(false);
   const [pairing, setPairing] = useState(false);
   const [streaming, setStreaming] = useState(false);
+  const [streamRetry, setStreamRetry] = useState(0);
   const position = useRef<number | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [refresh, setRefresh] = useState(0);
@@ -94,12 +95,14 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
     setLoaded(false);
     setError(null);
     setStreaming(false);
+    setStreamRetry(0);
   }, [threadId]);
 
   // Prefer T3's native live linked thread stream (`linkThreadStream`) when available; fall back to polling on error.
   useEffect(() => {
     if (!machine?.canStreamLinked || typeof EventSource === "undefined") return;
     let closed = false;
+    let retryTimer: number | undefined;
     const es = new EventSource(`/api/machines/${encodeURIComponent(environmentId)}/threads/${encodeURIComponent(target.threadId)}/stream`);
     es.addEventListener("hello", () => { if (!closed) { setStreaming(true); setError(null); } });
     const recomputeWaiting = () => {
@@ -132,16 +135,20 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
         const pending = t.pendingRuntimeRequest && typeof t.pendingRuntimeRequest === "object"
           ? (t.pendingRuntimeRequest as { id?: unknown; kind?: unknown })
           : null;
-        const userFacingKind = typeof pending?.kind !== "string" || !pending.kind || USER_FACING_REQUEST_KINDS.has(pending.kind);
-        const pendingId = typeof pending?.id === "string" && userFacingKind ? pending.id : null;
-        pendingRequestRef.current = pendingId;
-        setPendingRequestId(pendingId);
-        if (!pendingId) {
+        if (!pending) {
+          pendingRequestRef.current = null;
+          setPendingRequestId(null);
           requestsRef.current = {};
           for (const [id, row] of Object.entries(requestItemsRef.current)) {
             if (row.type === "approval_request" || row.type === "user_input_request" || (typeof row.requestId === "string" && row.requestId)) {
               delete requestItemsRef.current[id];
             }
+          }
+        } else {
+          const userFacingKind = typeof pending.kind !== "string" || !pending.kind || USER_FACING_REQUEST_KINDS.has(pending.kind);
+          if (typeof pending.id === "string" && userFacingKind) {
+            pendingRequestRef.current = pending.id;
+            setPendingRequestId(pending.id);
           }
         }
       }
@@ -243,9 +250,12 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
       setWaiting({});
       setPendingRequestId(null);
       pendingRequestRef.current = null;
+      // Retry the live stream so transient drops recover full request streaming instead of staying on polling.
+      window.clearTimeout(retryTimer);
+      retryTimer = window.setTimeout(() => { if (!closed) setStreamRetry((n) => n + 1); }, 3_000);
     };
-    return () => { closed = true; es.close(); setStreaming(false); };
-  }, [environmentId, target.threadId, machine?.canStreamLinked]);
+    return () => { closed = true; window.clearTimeout(retryTimer); es.close(); setStreaming(false); };
+  }, [environmentId, target.threadId, machine?.canStreamLinked, streamRetry]);
 
   useEffect(() => {
     if (streaming) return;
@@ -277,9 +287,19 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
     void poll();
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [environmentId, target.threadId, refresh, streaming]);
-  const showWaiting = Object.keys(waiting).length > 0 || thread?.status === "waiting" || (thread?.pendingRequestCount ?? 0) > 0 || !!pendingRequestId;
+  const pollUserPending = (() => {
+    if (!thread) return false;
+    if (thread.status === "waiting") return true;
+    if (thread.pendingRuntimeRequest !== undefined) {
+      const req = thread.pendingRuntimeRequest;
+      return !!req && (typeof req.kind !== "string" || !req.kind || USER_FACING_REQUEST_KINDS.has(req.kind));
+    }
+    // While idle/completed no automatic tool call is executing, so pendingRequestCount reflects a user-facing prompt.
+    return !ACTIVE.has(thread.status) && (thread.pendingRequestCount ?? 0) > 0;
+  })();
+  const showWaiting = Object.keys(waiting).length > 0 || pollUserPending || !!pendingRequestId;
   const waitingKey = showWaiting
-    ? `${Object.keys(waiting).sort().join(",")}:${thread?.status === "waiting"}:${(thread?.pendingRequestCount ?? 0) > 0}:${pendingRequestId ?? ""}`
+    ? `${Object.keys(waiting).sort().join(",")}:${pollUserPending}:${pendingRequestId ?? ""}`
     : "";
   useEffect(() => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }, [items.length]);
   useEffect(() => { const el = scroller.current; if (el && waitingKey) el.scrollTop = el.scrollHeight; }, [waitingKey]);
