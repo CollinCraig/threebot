@@ -40,6 +40,7 @@ import { agentLabel, safeFileName, validateSkillFiles } from "./importers.mts";
 import { INSTRUCTION_LIMITS, sanitizeInstructions, saveInstructions } from "./instructions.mts";
 import { pairedRoutesFile, readRoutes } from "./machines.mts";
 import { readConfigWithHubLimits, HUB_SOURCE_FAILED_NOTE } from "./hub-usage.mts";
+import { createOpencodeLimitsReader, mergeOpencodeLimits } from "./opencode-usage.mts";
 import { createMcpIcons } from "./mcp-icons.mts";
 import { createMcpServers } from "./mcp-servers.mts";
 import { aliasLocalEnvironment } from "./t3-project-settings.mts";
@@ -746,6 +747,8 @@ const noteHubSourceFailure = () => {
   hubSourceNoteAt = Date.now();
   console.log(HUB_SOURCE_FAILED_NOTE);
 };
+// OpenCode Go's allowance comes from the local OpenCode server, cached; null when it can't answer.
+const readOpencodeLimits = createOpencodeLimitsReader();
 const usageDashboardRoutes = createUsageDashboardRoutes({
   readUsageRows: (opts) => monitors.usagePass.rows(opts),
   refreshUsage: () => monitors.usagePass.refresh(),
@@ -754,11 +757,13 @@ const usageDashboardRoutes = createUsageDashboardRoutes({
   // New T3 versions expose live windows separately. Config also carries provider
   // metadata and is the source of limits on versions without that RPC.
   readProviderUsageLimits: async () => remoteOnly || !localToken ? null : t3Ext.usageLimits(),
-  // Config plus T3's own hub account limits (read from the opt-in config stream, never polled here).
+  // Config plus T3's own hub account limits (read from the opt-in config stream, never polled here)
+  // and OpenCode Go's allowance (its own server, cached, never allowed to fail the dashboard).
   readProviderConfig: async () => {
     if (remoteOnly || !localToken) return null;
     const client = await withTimeout(t3rpc(), 5_000, "T3 timed out");
-    return readConfigWithHubLimits(client, { onSourceFailed: noteHubSourceFailure });
+    const config = await readConfigWithHubLimits(client, { onSourceFailed: noteHubSourceFailure });
+    return mergeOpencodeLimits(config, await readOpencodeLimits());
   },
   readUsageSummary: async (params) => {
     if (remoteOnly || !localToken) return null;

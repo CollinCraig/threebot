@@ -1,0 +1,131 @@
+// OpenCode Go's allowance (5-hour, weekly and monthly) lives in the local OpenCode server, not in
+// T3: `GET /api/experimental/usage/limits` returns it once the OpenCode Console workspace is signed
+// in on this machine. Read it through the opencode CLI so no credential is touched here, and fold
+// it into the provider rows the Usage dashboard already parses (like hub accounts).
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+/** The CLI request the reader makes; the server answers `{ location, data }`. */
+export const OPENCODE_LIMITS_ARGS = ["api", "GET", "/api/experimental/usage/limits"] as const;
+/** A dashboard read is cached this long: the meter moves slowly and the CLI costs a process. */
+export const OPENCODE_LIMITS_CACHE_MS = 60_000;
+
+/** Run a command and resolve its stdout. Injected in tests; the default runs the opencode CLI. */
+export type LimitsRunner = () => Promise<string>;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const clampPercent = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? Math.round(Math.min(100, Math.max(0, value)) * 100) / 100 : null;
+
+const isoFromMs = (value: unknown): string | null =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? new Date(value).toISOString() : null;
+
+const httpsUrl = (value: unknown): string | null => {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try { return new URL(value.trim()).protocol === "https:" ? value.trim() : null; } catch { return null; }
+};
+
+/** The three allowance meters as dashboard windows; empty when nothing is signed in or reported. */
+export function opencodeUsageRow(payload: unknown, checkedAt: string = new Date().toISOString()): Record<string, unknown> | null {
+  const root = isRecord(payload) && isRecord(payload.data) ? payload.data : payload;
+  if (!isRecord(root) || !isRecord(root.go)) return null;
+  const go = root.go;
+  const windows: Record<string, unknown>[] = [];
+  for (const [id, label, kind] of [
+    ["rolling", "5-hour", "session"],
+    ["weekly", "Weekly", "weekly"],
+    ["monthly", "Monthly", "monthly"],
+  ] as const) {
+    const meter = go[id];
+    if (!isRecord(meter)) continue;
+    const usedPercent = clampPercent(meter.percent);
+    if (usedPercent === null) continue;
+    windows.push({ id, label, kind, usedPercent, resetsAt: isoFromMs(meter.resetsAt) });
+  }
+  if (!windows.length) return null;
+  const workspace = isRecord(root.workspace) ? root.workspace : null;
+  const externalUrl = httpsUrl(workspace?.usageURL);
+  return {
+    // The same instance id as T3's OpenCode provider, so the dashboard merges them into one card.
+    instanceId: "opencode",
+    driver: "opencode",
+    displayName: "OpenCode Go",
+    // T3 has no reset button for this allowance; the Console page is the way to spend or check it.
+    resetCreditReadOnly: true,
+    usageLimits: {
+      checkedAt,
+      windows,
+      ...(externalUrl ? { externalUsage: { url: externalUrl } } : {}),
+    },
+  };
+}
+
+/**
+ * Add the OpenCode Go row to T3's provider config. An existing OpenCode provider (by instance id or
+ * driver) takes the limits unless it already reports windows of its own; otherwise the row is added.
+ */
+export function mergeOpencodeLimits(
+  config: Record<string, unknown> | null,
+  row: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (!config || !row) return config;
+  const providers = Array.isArray(config.providers) ? [...config.providers] : [];
+  const isOpencode = (entry: unknown) => isRecord(entry) &&
+    (entry.instanceId === "opencode" || entry.driver === "opencode");
+  const index = providers.findIndex(isOpencode);
+  if (index < 0) return { ...config, providers: [...providers, row] };
+  const existing = providers[index];
+  if (!isRecord(existing)) return config;
+  const limits = isRecord(existing.usageLimits) ? existing.usageLimits : null;
+  // T3's own windows win: this row only fills the gap it leaves.
+  if (limits && Array.isArray(limits.windows) && limits.windows.length > 0) return config;
+  providers[index] = {
+    ...existing,
+    displayName: typeof existing.displayName === "string" && existing.displayName.trim() ? existing.displayName : row.displayName,
+    usageLimits: row.usageLimits,
+    ...(existing.resetCreditReadOnly === undefined ? { resetCreditReadOnly: true } : {}),
+  };
+  return { ...config, providers };
+}
+
+/**
+ * A cached reader for the OpenCode Go row. Never throws: without the CLI, a running OpenCode
+ * server or a Console sign-in it resolves to null and the dashboard stays as it was.
+ */
+export function createOpencodeLimitsReader({
+  runner,
+  cacheMs = OPENCODE_LIMITS_CACHE_MS,
+  now = Date.now,
+}: {
+  runner?: LimitsRunner;
+  cacheMs?: number;
+  now?: () => number;
+} = {}): () => Promise<Record<string, unknown> | null> {
+  const run: LimitsRunner = runner ?? (async () => {
+    // Only ask a service that is already running: `opencode api` would otherwise start one.
+    const { stdout: status } = await execFileAsync("opencode", ["service", "status"], { timeout: 5_000, maxBuffer: 1 << 16, windowsHide: true });
+    if (!/^https?:\/\//m.test(status)) return "";
+    const { stdout } = await execFileAsync("opencode", [...OPENCODE_LIMITS_ARGS], { timeout: 15_000, maxBuffer: 1 << 20, windowsHide: true });
+    return stdout;
+  });
+  let cached: { at: number; row: Record<string, unknown> | null } | null = null;
+  return async () => {
+    const at = now();
+    if (cached && at - cached.at < cacheMs) return cached.row;
+    let row: Record<string, unknown> | null = null;
+    try {
+      const output = await run();
+      const start = output.indexOf("{");
+      row = opencodeUsageRow(start < 0 ? null : JSON.parse(output.slice(start)));
+    } catch {
+      // No CLI, no server, not signed in, or unreadable output: nothing to show.
+      row = null;
+    }
+    cached = { at, row };
+    return row;
+  };
+}
