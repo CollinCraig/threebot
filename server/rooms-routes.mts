@@ -134,21 +134,17 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
     const defaults = await launch();
     // Launches are independent; the store serializes the member writes, so a room with eight
     // members opens in one launch time instead of eight.
-    const results = await Promise.all(slugs.map(async (slug) => {
+    await Promise.all(slugs.map(async (slug) => {
       const bot = known.get(slug);
-      if (!bot) return null;
+      if (!bot) return;
       try {
-        const launched = await launchRoomThread({ rpc, room, slug, bot: bot as RoomBot, settings: room.settings, defaults });
-        return { slug, patch: { threadId: launched.threadId, status: "ready" as const, model: launched.modelSelection, runtimeMode: launched.runtimeMode } };
+        await launchRoomThread({ rooms, rpc, room, slug, bot: bot as RoomBot, settings: room.settings, defaults });
       } catch (err) {
         log(`[rooms] could not launch ${slug}: ${(err as Error).message}`);
-        return { slug, patch: { status: "pending" as const } };
       }
     }));
-    let latest = room;
-    for (const result of results) {
-      if (result) latest = await rooms.setMember(room.id, result.slug, result.patch);
-    }
+    const latest = await rooms.get(room.id);
+    if (!latest) throw new RoomsError("no such room", 404);
     return latest;
   }
 

@@ -1,7 +1,8 @@
 // Creating a room's member threads. Each member gets its own ordinary T3 thread in its own
 // project, titled `#<room>`, so the Bot's one-to-one conversation is not in the room's context.
 import { randomUUID } from "node:crypto";
-import type { Room, RoomSettings } from "./rooms.mts";
+import { t3CauseHas } from "./t3-transient.mts";
+import type { Room, RoomSettings, RoomMember, RoomsStore } from "./rooms.mts";
 
 /** The slice of the T3 client the threads need; a test passes a fake. */
 export type RoomRpc = { call(tag: string, payload: object): Promise<unknown> };
@@ -42,34 +43,49 @@ export async function resolveMemberLaunch({ rpc, bot, settings, defaults }: {
   return { runtimeMode, modelSelection };
 }
 
-/**
- * Launches the member's room thread. A new thread is launched on retry only when the member has
- * none: the id is stored as soon as T3 accepts it, so a lost reply cannot create a second thread.
- */
-export async function launchRoomThread({ rpc, room, slug, bot, settings, defaults }: {
+/** Reserve the same command for route and turn retries. Only publish a confirmed thread. */
+export async function launchRoomThread({ rooms, rpc, room, slug, bot, settings, defaults }: {
+  rooms: RoomsStore;
   rpc: RoomRpc;
   room: Room;
   slug: string;
   bot: RoomBot;
   settings: RoomSettings;
   defaults: LaunchDefaults;
-}): Promise<{ threadId: string; runtimeMode: string; modelSelection: unknown }> {
+}): Promise<RoomMember> {
   const member = room.members.find((candidate) => candidate.slug === slug);
-  if (member?.threadId) {
-    return { threadId: member.threadId, runtimeMode: member.runtimeMode, modelSelection: member.model };
-  }
-  if (!bot.projectId) throw new Error(`${bot.name} has no T3 project yet`);
-  const { runtimeMode, modelSelection } = await resolveMemberLaunch({ rpc, bot, settings, defaults });
-  const threadId = randomUUID();
-  await rpc.call("orchestration.launchThread", {
-    commandId: randomUUID(),
-    threadId,
-    projectId: bot.projectId,
-    title: `#${room.name}`,
-    modelSelection,
-    runtimeMode,
-    interactionMode: "default",
-    workspaceStrategy: { type: "root" },
+  if (member?.threadId) return member;
+  const projectId = bot.projectId;
+  if (!projectId) throw new Error(`${bot.name} has no T3 project yet`);
+  const saved = member?.pendingLaunch;
+  const options = saved?.projectId === projectId ? saved : await resolveMemberLaunch({ rpc, bot, settings, defaults });
+  const reserved = await rooms.setMember(room.id, slug, (current) => {
+    if (current.threadId || current.pendingLaunch?.projectId === projectId) return null;
+    return { pendingLaunch: {
+      projectId, threadId: randomUUID(), commandId: randomUUID(), title: `#${room.name}`,
+      runtimeMode: options.runtimeMode, modelSelection: options.modelSelection,
+    } };
   });
-  return { threadId, runtimeMode, modelSelection };
+  const current = reserved.members.find((candidate) => candidate.slug === slug)!;
+  if (current.threadId) return current;
+  const launch = current.pendingLaunch!;
+  try {
+    await rpc.call("orchestration.launchThread", {
+      ...launch,
+      interactionMode: "default",
+      workspaceStrategy: { type: "root" },
+    });
+  } catch (error) {
+    // As in the main-thread provisioner, only a definitive refusal releases the IDs.
+    if (t3CauseHas(error, ["OrchestratorCommandPreviouslyRejectedError", "OrchestratorCommandIdConflictError"])) {
+      await rooms.setMember(room.id, slug, (latest) =>
+        latest.pendingLaunch?.commandId === launch.commandId ? { pendingLaunch: undefined } : null);
+    }
+    throw error;
+  }
+  const updated = await rooms.setMember(room.id, slug, (latest) =>
+    latest.pendingLaunch?.commandId === launch.commandId
+      ? { threadId: launch.threadId, status: "ready", model: launch.modelSelection, runtimeMode: launch.runtimeMode, pendingLaunch: undefined }
+      : null);
+  return updated.members.find((candidate) => candidate.slug === slug)!;
 }

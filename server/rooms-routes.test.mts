@@ -339,3 +339,29 @@ test("start over preserves the room on an inconclusive read and repairs a confir
   assert.equal(repaired.members[1].threadId, launched[0].threadId);
   assert.deepEqual(repaired.turns, []);
 });
+
+test("retrying a room launch after a lost reply reuses both IDs", async (t) => {
+  const { routes, rooms, done } = await setup();
+  const original = rpc.call;
+  t.after(async () => { rpc.call = original; await done(); });
+  const attempts: { commandId: string; threadId: string }[] = [];
+  rpc.call = async (tag, payload) => {
+    if (tag === "orchestration.launchThread" && payload.projectId === "project-alpha") {
+      attempts.push(payload);
+      if (attempts.length === 1) throw new Error("reply timed out after launch");
+    }
+    return original(tag, payload);
+  };
+  const created = await call(routes, request({ method: "POST", body: { name: "Retry", members: ["alpha", "beta"] } }), "/api/rooms");
+  const { id, members } = (created.res.body as any).room;
+  assert.equal(members[0].status, "pending");
+  assert.equal(members[0].threadId, null);
+  assert.equal("pendingLaunch" in members[0], false);
+  const retried = await call(routes, request({ method: "PATCH", body: {} }), `/api/rooms/${id}`);
+  assert.equal(retried.res.status, 200);
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[1], attempts[0]);
+  const stored = (await rooms.get(id))!.members[0];
+  assert.equal(stored.threadId, attempts[0].threadId);
+  assert.equal(stored.status, "ready");
+});
