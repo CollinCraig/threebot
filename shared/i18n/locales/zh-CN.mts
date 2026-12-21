@@ -1894,6 +1894,7 @@ export const catalog: MessageCatalog = {
   "settings.updates.updating": "正在更新到 {version}。Threebot 将重启，此页面会自动刷新。",
   "settings.updates.restartNote": "更新需要重启 Threebot，你的 Bot 正在进行的工作不会丢失。",
   "settings.updates.checkError": "当前版本 {version}。检查更新失败：{error}",
+  "settings.updates.checkUnavailable": "检查更新失败。",
   "settings.updates.lastChecked": "上次检查：{when}",
   "settings.updates.autoTitle": "自动更新",
   "settings.updates.autoDesc": "在没有 Bot 正在工作或等待你处理时自动安装新版本并重启 Threebot。",

@@ -1894,6 +1894,7 @@ export const en = {
   "settings.updates.updating": "Updating to {version}. Threebot restarts and this page reloads.",
   "settings.updates.restartNote": "Threebot restarts to update. Your Bots keep their work.",
   "settings.updates.checkError": "Version {version}. Couldn't check for updates: {error}",
+  "settings.updates.checkUnavailable": "Couldn't check for updates.",
   "settings.updates.lastChecked": "Last checked {when}",
   "settings.updates.autoTitle": "Automatic updates",
   "settings.updates.autoDesc": "Installs new releases when no Bot is working or waiting on you, and restarts Threebot.",

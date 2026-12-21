@@ -1894,6 +1894,7 @@ export const catalog: MessageCatalog = {
   "settings.updates.updating": "{version} 버전으로 업데이트 중이에요. Threebot이 재시작되고 이 페이지가 새로고침돼요.",
   "settings.updates.restartNote": "업데이트를 위해 Threebot이 재시작돼요. Bot의 작업은 그대로 유지돼요.",
   "settings.updates.checkError": "버전 {version}. 업데이트를 확인하지 못했어요: {error}",
+  "settings.updates.checkUnavailable": "업데이트를 확인하지 못했어요.",
   "settings.updates.lastChecked": "마지막 확인: {when}",
   "settings.updates.autoTitle": "자동 업데이트",
   "settings.updates.autoDesc": "작업 중이거나 응답을 기다리는 Bot이 없을 때 새 릴리스를 설치하고 Threebot을 재시작해요.",
