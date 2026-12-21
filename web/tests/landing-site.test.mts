@@ -244,7 +244,7 @@ test('the roadmap and the landing page follow release-notes/ and lead with what 
 
   // What is next: assert each Upcoming card individually with exact URL boundaries so wrong links cannot pass.
   const upcomingCards = [...roadmap.matchAll(/<article class="rm-row[^"]*" data-status="upcoming">[\s\S]*?<\/article>/g)].map((m) => m[0]);
-  assert.equal(upcomingCards.length, 7, 'roadmap has 7 Upcoming cards');
+  assert.equal(upcomingCards.length, 4, 'roadmap has 4 Upcoming cards');
   const cardByHeading = (title: string) => {
     const found = upcomingCards.find((card) => card.includes(`<h3>${title}</h3>`));
     assert.ok(found, `roadmap Upcoming has card "${title}"`);
@@ -254,12 +254,6 @@ test('the roadmap and the landing page follow release-notes/ and lead with what 
   has(cardByHeading('Sandboxed desktop per Bot'), /href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/37"[\s\S]*?one shared VM or one per Bot/, 'roadmap #37');
   has(cardByHeading('Standalone Hermes gateway client'), /href="https:\/\/github\.com\/swk-tools\/threebot\/pull\/316"/, 'roadmap #316');
   has(cardByHeading('Compact read-only Bot Details overview'), /href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/335"/, 'roadmap #335');
-  const shortcutsCard = cardByHeading('Keyboard shortcuts cheat sheet modal');
-  has(shortcutsCard, /href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/528"[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/pull\/531"[\s\S]*?In progress/, 'roadmap #528 in progress in #531');
-  lacks(shortcutsCard, /help wanted|Open for a contributor|Claim it/i, 'roadmap #528 is already in progress in PR #531');
-  const exportCard = cardByHeading('Export a Bot or Room conversation as Markdown');
-  has(exportCard, /href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/529"[\s\S]*?help wanted[\s\S]*?loaded messages[\s\S]*?coordinating/, 'roadmap #529 scope and coordination');
-  has(cardByHeading('Collapse completed one-shot routines'), /href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/530"[\s\S]*?help wanted/, 'roadmap #530 help wanted');
 
   const comingSoonStart = landing.indexOf('Coming Soon&trade;');
   const recentStart = landing.indexOf('Recently shipped');
@@ -270,13 +264,16 @@ test('the roadmap and the landing page follow release-notes/ and lead with what 
   has(comingSoonCards[0], /Topics: several named conversations per Bot[\s\S]*?@juavazmor[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/443"/, 'landing #443');
   has(comingSoonCards[1], /Sandboxed desktop per Bot[\s\S]*?one shared VM or one per Bot[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/37"/, 'landing #37');
   has(comingSoonCards[2], /Standalone Hermes gateway client[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/pull\/316"/, 'landing #316');
-  has(comingSoonCards[3], /href="https:\/\/github\.com\/swk-tools\/threebot\/labels\/help%20wanted"[^>]*>help wanted<\/a>[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/530"[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/529"[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/528"[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/pull\/531"/, 'landing contributor picks');
+  has(comingSoonCards[3], /Compact read-only Bot Details overview[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/issues\/335"[\s\S]*?href="https:\/\/github\.com\/swk-tools\/threebot\/labels\/help%20wanted"[^>]*>help wanted<\/a>/, 'landing #335');
 
   const upcomingRoadmap = upcomingCards.join('\n');
   for (const [label, html] of [['roadmap Upcoming', upcomingRoadmap], ['landing Coming Soon', upcomingLanding]] as const) {
     lacks(html, /Redesign the model &amp; effort selector|issues\/365(?=["'#\s/]|$)/, `${label}: #365 shipped in v0.1.56`);
     lacks(html, /Filter project tasks by owner/, `${label}: Projects owner filter shipped in v0.1.56`);
     lacks(html, /1Password as an optional Vault source/, `${label}: 1Password shipped in v0.1.62`);
+    lacks(html, /Keyboard shortcuts cheat sheet modal|issues\/528(?=["'#\s/]|$)|pull\/531(?=["'#\s/]|$)/, `${label}: #528 shipped in v0.1.63`);
+    lacks(html, /Export a Bot or Room conversation as Markdown|issues\/529(?=["'#\s/]|$)/, `${label}: #529 shipped in v0.1.63`);
+    lacks(html, /Collapse completed one-shot routines|issues\/530(?=["'#\s/]|$)/, `${label}: #530 shipped in v0.1.63`);
   }
   lacks(landing, /Multi-machine phase 2|remote project Bots/, 'remote project Bots shipped long ago');
 
@@ -296,7 +293,7 @@ test('the roadmap and the landing page follow release-notes/ and lead with what 
     const note = readFileSync(`${repo}release-notes/v${ver}.md`, 'utf8').replace(/\r\n?/g, '\n').replace(/\btoward\s+#\d+\b/gi, '');
     for (const [, id] of note.matchAll(/#(\d+)\b/g)) shippedNumbers.add(id);
   }
-  for (const known of ['365', '348', '370', '373', '381', '506', '515']) {
+  for (const known of ['365', '348', '370', '373', '381', '506', '515', '528', '529', '530']) {
     assert.ok(shippedNumbers.has(known), `shipped-item extractor covers #${known}`);
   }
   for (const [label, html] of [['roadmap/index.html', upcomingRoadmap], ['index.html', upcomingLanding]] as const) {
@@ -312,7 +309,7 @@ test('the roadmap and the landing page follow release-notes/ and lead with what 
   for (const [, kind, id] of activeUpcomingMd.matchAll(/github\.com\/swk-tools\/threebot\/(issues|pull)\/(\d+)/g)) {
     assert.ok(!shippedNumbers.has(id), `ROADMAP.md still lists shipped ${kind}/${id} above Recently shipped`);
   }
-  for (const ref of ['issues/443', 'issues/335', 'pull/316', 'issues/37', 'issues/528', 'pull/531', 'issues/529', 'issues/530']) {
+  for (const ref of ['issues/443', 'issues/335', 'pull/316', 'issues/37']) {
     has(upcomingMd, new RegExp(`https://github\\.com/swk-tools/threebot/${ref}\\)`), `ROADMAP.md links ${ref}`);
   }
 });
