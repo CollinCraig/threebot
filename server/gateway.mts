@@ -350,44 +350,73 @@ const recordAudit = (entry: AuditInput) => {
 const sandbox = sandboxConfig();
 const projectsFile = path.join(appDir, "projects.json");
 
+let lastKnownLocalEnvId: string | null = null;
 const { nodeSync, syncAfter } = createGatewayNodeSync({
   botsRoot: cfg.botsRoot, appDir, vaultFile: cfg.vaultFile, vaultKeyFile: cfg.vaultKeyFile, sessionSecretFile: auth.secretPath,
+  localEnvironmentId: remoteOnly ? undefined : async () => {
+    const id = await localEnvironmentId().catch(() => null);
+    if (id && id !== "local") lastKnownLocalEnvId = id;
+    return id ?? lastKnownLocalEnvId;
+  },
+  configuredRoutes,
   onJoined: async () => { await auth.reloadSessionSecret(); await vault.reload(); void secretMasker?.refresh().catch(() => {}); },
   beforeManifest: () => Promise.all([rooms.flushSnapshot(), projects.flushSnapshot()]),
   applyFile: async (rel, write) => {
     if (rel === ".botapp/projects.json") return projects.reload(write);
     if (rel === ".botapp/rooms.json") { const applied = await rooms.reload(write); if (applied) events.emit("rooms"); return applied; }
+    if (rel === ".botapp/main-bot.json" || rel.endsWith("/.bot/bot.json")) {
+      return botWorkspace.mainBots.applyExternal(write);
+    }
     // A canonical or shared skill file lands under the lock a projection takes, so a sync on this machine never
-    // reads it half written. The lock is released before projecting: `syncBotSkills` takes that very same one.
+    // reads it half written. Projection runs in `onApplied` once node-sync's file lock is released and the whole
+    // sync batch (including `main-bot.json` and `bot.json`) has settled, so mid-sync `reconcile()` never races.
     const isSharedSkill = rel.startsWith(".botapp/skills/");
     const skillSlug = rel.includes("/.bot/skills/") ? rel.split("/")[0] : null;
-    const skillBot = skillSlug ? await botWorkspace.getBot(skillSlug).catch(() => null) : null;
     const applied = isSharedSkill
       ? await withFileLock(sharedSkillsLock(appDir), write)
       : skillSlug
-        ? await withFileLock(skillsLock(skillBot?.workspaceRoot ?? path.join(cfg.botsRoot, skillSlug)), write)
+        ? await withFileLock(skillsLock(path.join(cfg.botsRoot, skillSlug)), write)
         : await write();
     if (!applied) return false;
     if (rel === "vault.enc") { await vault.reload().catch(() => {}); void secretMasker?.refresh().catch(() => {}); }
-    if (rel.endsWith("bot.json") || rel.endsWith("AGENTS.md") || rel.includes("/memory/")) events.emit("bots", { action: "synced" });
-    // A canonical skill that arrived from a peer is projected on this machine too: the manifest never travels,
-    // so each node writes its own copies. Both a pulled file and `PUT /api/cluster/file` land here.
-    if (skillBot) await projectBotSkills(skillBot).catch((error) => console.error(`skills: projecting ${skillBot.slug}'s synced skills failed`, error));
     return true;
   },
-  // A shared-library file or Bot metadata that arrived from a peer re-projects only the affected Bots. This runs
-  // after node-sync has released its file lock, so `syncBotSkills` (shared lock → skills lock) cannot deadlock it.
+  // Runs after node-sync has released its file lock and (for syncWithPeer) after the full pull batch has landed.
+  // Uses `rosterBots()` (read-only load without mutating `reconcile()`) so individual `PUT /api/cluster/file`
+  // deliveries of `bot.json` + `main-bot.json` cannot prematurely unhide a demoted main bot between requests.
   onApplied: async (paths) => {
+    const botMetaChanged = paths.some((rel) => rel === ".botapp/main-bot.json" || rel.endsWith("/.bot/bot.json"));
+    if (botMetaChanged) botWorkspace.mainBots.invalidate();
+    const shouldEmitBots = botMetaChanged || paths.some((rel) =>
+      rel.endsWith("/AGENTS.md")
+      || rel.includes("/memory/")
+      || rel.includes("/.bot/avatar-images/"),
+    );
+    if (shouldEmitBots) events.emit("bots", { action: "synced" });
     const sharedSlugs = new Set(paths.flatMap((rel) => rel.startsWith(".botapp/skills/") ? [rel.slice(".botapp/skills/".length).split("/")[0]] : []));
-    const botSlugs = new Set(paths.flatMap((rel) => rel.endsWith("/.bot/bot.json") ? [rel.split("/")[0]] : []));
+    const botSlugs = new Set(paths.flatMap((rel) => (rel.endsWith("/.bot/bot.json") || rel.includes("/.bot/skills/")) ? [rel.split("/")[0]] : []));
+    const agentsSlugs = new Set(paths.flatMap((rel) => (rel.endsWith("/AGENTS.md") || rel.endsWith("/.bot/bot.json")) ? [rel.split("/")[0]] : []));
+    if (sharedSlugs.size === 0 && botSlugs.size === 0 && agentsSlugs.size === 0) return;
+    const bots = await botWorkspace.rosterBots().catch(() => []);
+    if (agentsSlugs.size > 0) {
+      const settings = await settingsStore.settingsOrDefaults().catch(() => null);
+      if (settings) {
+        for (const bot of bots) {
+          if (!agentsSlugs.has(bot.slug)) continue;
+          await botWorkspace.writeAgentsMd(bot, settings).catch((error) => console.error(`agents: refreshing ${bot.slug}'s synced AGENTS.md failed`, error));
+        }
+      }
+    }
     if (sharedSlugs.size === 0 && botSlugs.size === 0) return;
-    for (const bot of await botWorkspace.listBots().catch(() => [])) {
+    for (const bot of bots) {
       const usesChangedShared = sharedSlugs.size > 0 && sanitizeSharedSkills(bot.sharedSkills).some((slug) => sharedSlugs.has(slug));
       if (!usesChangedShared && !botSlugs.has(bot.slug)) continue;
-      await projectBotSkills(bot).catch((error) => console.error(`skills: projecting ${bot.slug}'s shared skills failed`, error));
+      await projectBotSkills(bot).catch((error) => console.error(`skills: projecting ${bot.slug}'s synced skills failed`, error));
     }
   },
 });
+// Eagerly persist local T3 environmentId into cluster.json at startup so subsequent T3 outages still know `selfId`.
+if (!remoteOnly) void nodeSync.selfEnvironmentId().catch(() => {});
 
 const vaultStore = createVault({ file: cfg.vaultFile, keyFile: cfg.vaultKeyFile });
 const wrapVaultWrite = <Args extends unknown[], Result>(fn: (...args: Args) => Promise<Result>) =>

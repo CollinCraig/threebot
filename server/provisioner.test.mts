@@ -821,3 +821,45 @@ test("launchMain treats a valid thread projection omitting worktreePath as runni
   assert.deepEqual(synced, [null]);
   assert.ok(current.mainThreadId);
 });
+
+test("launchMain refuses to overwrite a Bot's mainThreadId when failover bumps placementEpoch mid-flight (#558)", async (t) => {
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createMainBotRegistry } = await import("./main-bot.mts");
+
+  const botsRoot = await mkdtemp(join(tmpdir(), "threebot-prov-race-"));
+  t.after(() => rm(botsRoot, { recursive: true, force: true }));
+  await mkdir(join(botsRoot, "ops", ".bot"), { recursive: true });
+  await writeFile(join(botsRoot, "ops", ".bot", "bot.json"), JSON.stringify({
+    name: "Ops", primary: true, projectId: "proj-local", createdAt: "2026-01-01T00:00:00Z",
+  }));
+  const registry = createMainBotRegistry({ botsRoot });
+  const snapshot = (await registry.get("ops"))!;
+
+  // While T3 is launching the local thread, an incoming failover moves `ops` to `env-m5` at epoch 1!
+  const client = {
+    call: async (tag: string) => {
+      if (tag === "orchestration.launchThread") {
+        await registry.save("ops", {
+          activeEnvironmentId: "env-m5",
+          projectId: "proj-m5",
+          mainThreadId: "thread-m5",
+          placementEpoch: 1,
+        });
+      }
+      return {};
+    },
+    dispatch: async () => {},
+  } as any;
+
+  await assert.rejects(
+    launchMain(client, snapshot, {}, TEST_MODEL, (slug, patch, opts) => registry.save(slug, patch, opts)),
+    { status: 409 },
+  );
+  const after = (await registry.get("ops"))!;
+  assert.equal(after.activeEnvironmentId, "env-m5");
+  assert.equal(after.projectId, "proj-m5");
+  assert.equal(after.mainThreadId, "thread-m5");
+  assert.equal(after.placementEpoch, 1);
+});

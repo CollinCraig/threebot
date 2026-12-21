@@ -54,12 +54,13 @@ import {
   stripBotPolicyFields,
   type BotPolicyStore,
 } from "./bot-policy.mts";
-import { locateManaged, mergeManaged, renderAgentsMd, splitManaged, type TemplateSettings } from "./bot-template.mts";
+import { locateManaged, mergeManaged, ownerText, renderAgentsMd, splitManaged, type TemplateSettings } from "./bot-template.mts";
 import { tokenForBot, tokenMatches } from "./bot-token.mts";
 import type { AuditInput, ThreebotDb } from "./db.mts";
 import type { EnvironmentPool } from "./environment-pool.mts";
 import { executorMcpDefinition, type ExecutorConfiguration, type ExecutorProfile } from "./executor-config.mts";
 import { withFileLock } from "./file-lock.mts";
+import { commitAgentsMdPreservingInode, hasDisplacedAgentsMd, recoverDisplacedAgentsMd } from "./node-sync.mts";
 import type { FileSnapshots } from "./file-snapshots.mts";
 import { assertInside, isPathInside, writeInside } from "./fs-safe.mts";
 import { readJson, SLUG_RE, slugify } from "./gateway-http.mts";
@@ -74,7 +75,7 @@ import {
   saveInstructions,
   type InstructionsTarget,
 } from "./instructions.mts";
-import { createMainBotRegistry, type Bot, type BotPatch } from "./main-bot.mts";
+import { createMainBotRegistry, type Bot, type BotPatch, type BotSaveOptions } from "./main-bot.mts";
 import type { Machine } from "./machines.mts";
 import type { McpTokenBroker } from "./mcp-token-broker.mts";
 import {
@@ -293,9 +294,13 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     return (projects ?? []).filter((project: T3ProjectRow) => project.id && project.workspaceRoot && !project.deletedAt);
   }
 
+  const localOnlyWriteAt = new Map<string, number>();
+  const markLocalOnlyWrite = (rel: string) => { localOnlyWriteAt.set(rel, Date.now()); };
+
   const mainBots = createMainBotRegistry({
     botsRoot,
     sanitizePersisted: stripBotPolicyFields,
+    onBeforeLocalBindingWrite: (slug) => { markLocalOnlyWrite(`${slug}/.bot/bot.json`); },
     archivedProjects: async () => {
       if (archivedProjectsCache && Date.now() < archivedProjectsCache.expiresAt) return archivedProjectsCache.ids;
       try {
@@ -307,8 +312,12 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
         return new Set<string>();
       }
     },
-    onBotChanged: async (bot) => {
-      scheduleSync();
+    onBotChanged: async (bot, options) => {
+      if (options?.localBindingOnly) {
+        markLocalOnlyWrite(`${bot.slug}/.bot/bot.json`);
+      } else {
+        scheduleSync();
+      }
       try {
         await writeAgentsMd(await withBotPolicy(bot), await getSettings());
       } catch (error) {
@@ -335,7 +344,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     return Promise.all(bots.map(withBotPolicy));
   };
 
-  const saveBot = async (slug: string, patch: BotPatch): Promise<Bot> => {
+  const saveBot = async (slug: string, patch: BotPatch, options?: BotSaveOptions): Promise<Bot> => {
     const bot = await getBot(slug);
     if (!bot) throw Object.assign(new Error("Bot not found"), { status: 404 });
     const { metadataPatch, policyPatch, hasPolicyChanges } = splitBotPatch(patch);
@@ -343,7 +352,7 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       await policyStore.set(slug, policyPatch);
     }
     const normalized = objectAvatarPatch(colorPatch(metadataPatch));
-    const saved = await mainBots.save(slug, await avatarAnimationPatch(bot, await avatarPetdexPatch(bot, await avatarImagePatch(bot, normalized))));
+    const saved = await mainBots.save(slug, await avatarAnimationPatch(bot, await avatarPetdexPatch(bot, await avatarImagePatch(bot, normalized))), options);
     const effective = await withBotPolicy(saved);
     events.emit("bots", { action: "updated", slug });
     return effective;
@@ -750,16 +759,63 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     const block = renderAgentsMd({ bot, settings, botsRoot, executor, memory, instructions });
     if (adoption) return writeAdoptedInstructions(adoption, bot, block, options?.activeWorktree);
     const file = path.join(dir, "AGENTS.md");
-    const existing = await readTextIfExists(file);
+    if (!existsSync(file)) {
+      await recoverDisplacedAgentsMd(dir).catch(() => {});
+      // Never synthesize a blank `AGENTS.md` over an absent slot while an unrecovered displaced file
+      // still awaits recovery (e.g. transient filesystem EIO on `link()`).
+      if (!existsSync(file) && await hasDisplacedAgentsMd(dir)) return;
+    }
+    let prevBuf: Buffer | null = null;
+    let prevStat: Awaited<ReturnType<typeof fs.stat>> | null = null;
+    try {
+      const fh = await fs.open(file, "r");
+      try {
+        [prevBuf, prevStat] = await Promise.all([fh.readFile(), fh.stat()]);
+      } finally {
+        await fh.close();
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const existing = prevBuf ? prevBuf.toString("utf8") : "";
     // The owner's standing instructions go above the block (and move there from below it in older files).
-    await writeProjectInstructions(dir, "AGENTS.md", bot.slug, mergeManaged(existing, block, { ownerFirst: true }));
+    const rendered = budgetProjectInstructions(mergeManaged(existing, block, { ownerFirst: true }));
+    if (prevStat && existing === rendered) {
+      const claude = path.join(dir, "CLAUDE.md");
+      if (!existsSync(claude)) await fs.symlink("AGENTS.md", claude).catch(() => {});
+      return;
+    }
+    const existingOwner = prevStat ? (ownerText(existing) ?? existing.replace(/\r?\n$/u, "")).trim() : "";
+    const renderedOwner = (ownerText(rendered) ?? "").trim();
+    const freshEmptyManaged = !prevStat && renderedOwner === "";
+    const managedOnly = Boolean(prevStat && existingOwner === renderedOwner);
+    if (managedOnly || freshEmptyManaged) markLocalOnlyWrite(`${bot.slug}/AGENTS.md`);
+    // Regenerating the machine-local managed block without changing owner text must not bump sync mtime.
+    // A freshly synthesized empty managed block (no owner text yet) uses mtimeMs = 1 so it never outranks
+    // real standing instructions arriving from a peer via PUT or after a transient 404.
+    // Route managed-block updates through the same inode-preserving commit path as node sync so an editor
+    // holding an open `r+` descriptor across a post-sync or startup refresh never writes to an unlinked inode.
+    const preserveMtimeMs = managedOnly && prevStat ? prevStat.mtimeMs : freshEmptyManaged ? 1 : undefined;
+    await assertInside(dir, "AGENTS.md");
+    await commitAgentsMdPreservingInode({
+      targetPath: file,
+      bytes: Buffer.from(rendered, "utf8"),
+      expectedLocal: prevBuf && prevStat
+        ? { sha256: createHash("sha256").update(prevBuf).digest("hex"), mtimeMs: prevStat.mtimeMs }
+        : null,
+      preserveMtimeMs,
+      verifyTargetSafe: async () => {
+        await assertInside(dir, "AGENTS.md");
+      },
+    });
+    warnProjectInstructions(bot.slug, "AGENTS.md", Buffer.byteLength(rendered, "utf8"));
     const claude = path.join(dir, "CLAUDE.md");
     if (!existsSync(claude)) await fs.symlink("AGENTS.md", claude).catch(() => {});
   }
 
-  async function writeProjectInstructions(dir: string, name: CodexInstructionFile, slug: string, content: string) {
+  async function writeProjectInstructions(dir: string, name: CodexInstructionFile, slug: string, content: string, preserveMtimeMs?: number) {
     const rendered = budgetProjectInstructions(content);
-    await writeInside(dir, name, rendered);
+    await writeInside(dir, name, rendered, preserveMtimeMs !== undefined ? { preserveMtimeMs } : undefined);
     warnProjectInstructions(slug, name, Buffer.byteLength(rendered, "utf8"));
   }
 
@@ -1217,7 +1273,11 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
                 ? { resolved: true, path: threadsById.get(bot.mainThreadId) ?? null }
                 : { resolved: false };
             // Standing instructions change the room left for memory, even if memory itself didn't change.
-            const agents = await readTextIfExists(path.join(bot.workspaceRoot, bot.adopted ? CODEX_FILE : "AGENTS.md"));
+            const agentsPath = path.join(bot.workspaceRoot, bot.adopted ? CODEX_FILE : "AGENTS.md");
+            if (!bot.adopted && !existsSync(agentsPath)) {
+              await withFileLock(agentsPath, () => recoverDisplacedAgentsMd(bot.workspaceRoot)).catch(() => {});
+            }
+            const agents = await readTextIfExists(agentsPath);
             const parts = splitManaged(agents);
             const custom = parts ? `${parts.prefix}${parts.custom}` : agents;
             const buildSignature = async () => memorySignature(snapshot) + (bot.adopted
@@ -1263,12 +1323,13 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     if (process.platform !== "win32") {
       try {
         const rootWatcher = watch(botsRoot, { recursive: true }, (_event, filename) => {
+          const normalized = filename ? String(filename).replace(/\\/g, "/") : "";
           // The roster cache checks file stamps on every read anyway; this just drops it sooner.
-          if (!filename || /(?:^|[/\\])(?:bot\.json|adopted\.json)$/.test(String(filename))) mainBots.invalidate();
-          if (filename && (filename === ".botapp/shared-memory.md" || (!filename.startsWith(".botapp/") && isAllowedSyncPath(filename)))) {
-            scheduleSync();
+          if (!normalized || /(?:^|\/)(?:bot\.json|adopted\.json|main-bot\.json)$/.test(normalized)) mainBots.invalidate();
+          if (normalized && (normalized === ".botapp/shared-memory.md" || normalized === ".botapp/main-bot.json" || (!normalized.startsWith(".botapp/") && isAllowedSyncPath(normalized)))) {
+            if (Date.now() - (localOnlyWriteAt.get(normalized) ?? 0) >= 1_500) scheduleSync();
           }
-          if (!filename || /(?:memory|AGENTS\.override\.md|AGENTS\.md|INSTRUCTIONS\.md|shared-memory\.md)/i.test(String(filename))) {
+          if (!normalized || /(?:memory|AGENTS\.override\.md|AGENTS\.md|INSTRUCTIONS\.md|shared-memory\.md)/i.test(normalized)) {
             schedule();
           }
         });
@@ -1775,7 +1836,11 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
     listBots,
     rosterBots,
     saveBot,
-    selectMainBot: async (slug: string) => Promise.all((await mainBots.select(slug)).map(withBotPolicy)),
+    selectMainBot: async (slug: string) => {
+      const bots = await mainBots.select(slug);
+      scheduleSync();
+      return Promise.all(bots.map(withBotPolicy));
+    },
     removeBot,
     botDir,
     freeSlug,
