@@ -31,6 +31,15 @@ export function select(slug: string | null) {
   }
 }
 
+let invalidating = false;
+/** True while an exchange closes because it turned out not to be one: its history entry is replaced, not left by going back. */
+export const invalidatingExchange = () => invalidating;
+/** Closes an exchange that names no other Bot (#555), say after Bot records changed or this machine named itself. */
+export function dropInvalidExchange() {
+  invalidating = true;
+  try { set({ exchangeBotSlug: null }); } finally { invalidating = false; }
+}
+
 export function openExchange(otherSlug: string | null) {
   const state = get();
   if (otherSlug) {

@@ -10,7 +10,7 @@ import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Pill, Spinner } from "./components/ui";
-import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
+import { boot, botMainThreadKey, botStatus, invalidatingExchange, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
 import { localEnvironment, t3 } from "./lib/t3";
 import { appendPrompt } from "./lib/chatDrafts";
 import { firstRunDone, rememberFirstRunDone } from "./lib/firstRun";
@@ -452,9 +452,10 @@ function useNavigationHistory(narrow: boolean) {
       }
       if (s.exchangeBotSlug !== prev.exchangeBotSlug) {
         // An exchange opened straight from a link has nothing of this app under it: going back would leave the
-        // app, so the plain chat takes its place.
+        // app. One that turned out to name no other Bot (#555) was never a place to go back from. Either way
+        // the plain chat takes its place.
         if (!s.exchangeBotSlug && history.state?.view === "exchange") {
-          if (viewBelow(history.state)) history.back();
+          if (viewBelow(history.state) && !invalidatingExchange()) history.back();
           else replaceNavigation(navigationFor(s, narrow));
         }
         else pushNavigation(navigationFor(s, narrow));

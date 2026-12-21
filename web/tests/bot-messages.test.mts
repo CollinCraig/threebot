@@ -227,6 +227,9 @@ test('#555: a send naming this machine by its id is still to itself, and another
  const next=sent({id:'pair-8',ordinal:8,startedAt:'2026-10-30T01:00:08Z',output:{threadId:'b',messageId:'p-8'}});
  assert.equal(observedPeerStreak([...pairRun,remote,next],'a','b','env-gw'),1);
  assert.equal(observedPeerStreak([...pairRun,next],'a','b','env-gw'),8);
+ // Only a proven remote send ends it: a result naming another thread proves nothing.
+ const unproven={...remote,id:'unproven',output:{threadId:'elsewhere',messageId:'x'}};
+ assert.equal(observedPeerStreak([...pairRun,unproven,next],'a','b','env-gw'),8);
  assert.deepEqual(botExchange([...pairRun,remote,next],'a','b','env-gw').map(e=>e.id).includes('far'),false);
  // T3 compacts a large input to a summary without its target: never "Checking with another Bot" then.
  assert.equal(describeActivity({items:[item({toolName:'t3_thread_send',status:'running',input:'[input omitted: 20 KB]'})],run:run()}).key,'chat.activity.tool');

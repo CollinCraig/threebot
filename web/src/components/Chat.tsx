@@ -39,7 +39,7 @@ import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Menu, Spinner, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
-import { assetUrl, botMainThreadKey, botReferenceKey, cancelSideChatOpen, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { assetUrl, botMainThreadKey, botReferenceKey, cancelSideChatOpen, canStartFresh, dropInvalidExchange, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
 import { localEnvironment, threadKey, threadTarget } from "../lib/t3";
 import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
@@ -288,7 +288,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   // Bot records can change under an open exchange (#555): one that now names this same chat closes, so
   // read receipts and file drops, which treat any open exchange as covering the chat, see the chat again.
   useEffect(() => {
-    if (!embedded && exchangeBotSlug && exchangeCandidate && !exchangeBot) openExchange(null);
+    if (!embedded && exchangeBotSlug && exchangeCandidate && !exchangeBot) dropInvalidExchange();
   }, [embedded, exchangeBotSlug, exchangeCandidate, exchangeBot]);
   // Read receipts are strict: a hidden tab, a modal or a narrow-screen drawer does not clear unread.
   // Opening, closing an overlay, returning to the tab, or a new completion retries the acknowledgement.

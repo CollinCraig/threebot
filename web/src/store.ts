@@ -148,6 +148,8 @@ export {
 export {
   select,
   openExchange,
+  dropInvalidExchange,
+  invalidatingExchange,
   openRoutineHandoff,
   setDetailsOpen,
   setSidebarCompact,

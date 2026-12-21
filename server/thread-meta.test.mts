@@ -80,6 +80,33 @@ test("any conversation's preview says whether it holds work delegated to another
   assert.deepEqual(latestPreview({ ...manual, subagents: [{ status: "failed", completedAt: at, remoteChild: {} }] })!.remoteWork, { kind: "done", at });
 });
 
+test("#555: previews keep the gateway's last confirmed id through a failed probe, and retry until it has one", async () => {
+  const self = "mcp:launch:d698d6";
+  let probe: string | null = null;
+  let reads = 0;
+  const previews = createThreadPreviews({
+    nameFor: async () => (id, environmentId) => id === self && environmentId === "local" ? "Career" : null,
+    localEnvironmentId: async () => { if (probe === "fail") throw new Error("down"); return probe; },
+    projection: async () => {
+      reads++;
+      return { turnItems: [
+        message(1, "assistant_message", { text: "On it" }),
+        message(2, "dynamic_tool", { threadId: self, status: "completed", toolName: "t3_thread_send", input: JSON.stringify({ threadId: self, environmentId: "env-gw", message: "Again" }) }),
+      ] };
+    },
+  });
+  // The gateway hasn't named itself yet: the send may be to itself, so the preview is recomputed next time.
+  assert.equal((await previews({ [self]: "1" }))[self].text, "Messaged another thread: Again");
+  probe = "env-gw";
+  assert.equal((await previews({ [self]: "1" }))[self].text, "On it", "recomputed at the same stamp once the gateway named itself");
+  assert.equal(reads, 2);
+  // A later failed probe keeps the id it confirmed.
+  probe = "fail";
+  assert.equal((await previews({ [self]: "2" }))[self].text, "On it");
+  assert.equal((await previews({ [self]: "2" }))[self].text, "On it");
+  assert.equal(reads, 3, "a settled preview isn't recomputed");
+});
+
 test("previews reload only moved threads and never pass an older stamp off as a fresh notification body", async () => {
   const calls: string[] = [];
   let failing = false;

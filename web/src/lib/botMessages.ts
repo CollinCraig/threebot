@@ -126,7 +126,8 @@ export function botExchange(items: TurnItem[], left: string, right: string, send
 function sentElsewhere(item: TurnItem, senderEnvironmentId?: string | null): boolean {
   if (item.type !== "dynamic_tool" || item.status !== "completed" || shortToolName(String(item.toolName ?? "")) !== "t3_thread_send") return false;
   const input = object(item.input);
-  return !!input && typeof input.threadId === "string" && !!resultObject(item.output) && !sameMachineTarget(input, senderEnvironmentId);
+  // Proven as botDelivery proves one: the runtime's result names the thread that was asked for.
+  return !!input && typeof input.threadId === "string" && resultObject(item.output)?.threadId === input.threadId && !sameMachineTarget(input, senderEnvironmentId);
 }
 
 /** A conservative streak in the available history. A Bot's own summary between sends keeps it going; a human message, a card or an error breaks it. */

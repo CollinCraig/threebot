@@ -198,16 +198,21 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
 
 /** Previews are recomputed only for threads whose `updatedAt` stamp moved. */
 export function createThreadPreviews({ projection, nameFor, localEnvironmentId = async () => null, concurrency = 4 }: { projection: (threadId: string) => Promise<ThreadProjection | null | undefined>; nameFor: () => Promise<NameFor>; localEnvironmentId?: () => Promise<string | null>; concurrency?: number }): (stamps: unknown) => Promise<Record<string, Preview>> {
-  const cache = new Map<string, { stamp: string; preview: Preview | null }>();
+  const cache = new Map<string, { stamp: string; preview: Preview | null; retry?: true }>();
+  // This gateway's environment id never changes: a failed probe keeps the last one it confirmed (#555).
+  let confirmedLocal: string | null = null;
   const load = async (threadId: string, stamp: string) => {
-    const preview = latestPreview(await projection(threadId), await nameFor(), threadId, await localEnvironmentId().catch(() => null));
-    cache.set(threadId, { stamp, preview });
+    confirmedLocal = (await localEnvironmentId().catch(() => null)) ?? confirmedLocal;
+    const preview = latestPreview(await projection(threadId), await nameFor(), threadId, confirmedLocal);
+    // Until the gateway has named itself, a send that names a machine may be to this one: recompute it next time.
+    const unsure = !confirmedLocal && preview?.kind === "sent";
+    cache.set(threadId, { stamp, preview, ...(unsure ? { retry: true as const } : {}) });
   };
   return async (stamps: unknown) => {
     if (!stamps || typeof stamps !== "object" || Array.isArray(stamps)) throw Object.assign(new Error("stamps must be an object"), { status: 400 });
     const entries = Object.entries(stamps);
     if (entries.length > MAX_STAMPS || entries.some(([id, stamp]) => !THREAD_ID.test(id) || typeof stamp !== "string")) throw Object.assign(new Error("invalid stamps"), { status: 400 });
-    const stale = entries.filter(([id, stamp]) => cache.get(id)?.stamp !== stamp);
+    const stale = entries.filter(([id, stamp]) => cache.get(id)?.stamp !== stamp || cache.get(id)?.retry);
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(concurrency, stale.length) }, async () => {
       while (next < stale.length) {
