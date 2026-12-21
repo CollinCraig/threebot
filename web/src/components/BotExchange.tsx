@@ -5,7 +5,7 @@ import { DateSep, MessageTime } from "./Cards";
 import { botTextColor } from "../lib/character";
 import { BotBubble } from "./Chat";
 import { HandoffState } from "./HandoffState";
-import { threadTarget } from "../lib/t3";
+import { localEnvironment, threadTarget } from "../lib/t3";
 import { IconButton, Spinner } from "./ui";
 import { hasPendingCancel } from "./optionalView";
 import { botMainThreadKey, openExchange, retryThread, sendMessage, useApp, watchThread } from "../store";
@@ -49,7 +49,7 @@ export function BotExchange({ bot, other }: { bot: Bot; other: Bot }) {
     window.addEventListener("keydown", onKey);
     return () => { for (const cleanup of cleanups) cleanup(); window.removeEventListener("keydown", onKey); if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({ preventScroll: true }); };
   }, [leftKey, rightKey]);
-  const localEnvironmentId = useApp((s) => s.machines?.find((machine) => machine.local)?.environmentId ?? null);
+  const localEnvironmentId = useApp(() => localEnvironment());
   const [entries, streak] = useMemo(() => {
     // Bare senderThreadId values are local to the machine that emitted them.
     if (!leftKey || !rightKey || threadTarget(leftKey).environmentId !== threadTarget(rightKey).environmentId) return [[], 0] as const;

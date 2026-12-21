@@ -11,7 +11,7 @@ import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Pill, Spinner } from "./components/ui";
 import { boot, botMainThreadKey, botStatus, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
-import { t3 } from "./lib/t3";
+import { localEnvironment, t3 } from "./lib/t3";
 import { appendPrompt } from "./lib/chatDrafts";
 import { firstRunDone, rememberFirstRunDone } from "./lib/firstRun";
 import { appBadgeCount, syncAppBadge } from "./lib/notification";
@@ -19,7 +19,7 @@ import { threadDot } from "./lib/notificationDots";
 import { api } from "./lib/api";
 import { comparePinnedBots, isPinnedBot } from "./lib/botRoles";
 import { MOBILE_LAYOUT_QUERY } from "./lib/layout";
-import { navigationFor, pushNavigation, readNavigation, replaceNavigation, restoreNavigation } from "./lib/navigation";
+import { navigationFor, pushNavigation, readNavigation, replaceNavigation, restoreNavigation, viewBelow } from "./lib/navigation";
 import { useEdgeNavigation } from "./components/useEdgeNavigation";
 import { runBackGuard } from "./lib/backGuard";
 import "./home-avatar.css";
@@ -424,7 +424,7 @@ function useNavigationHistory(narrow: boolean) {
       }
       restoring = true;
       const s = useApp.getState();
-      const restored = restoreNavigation(route, { ...s.historicalBots, ...s.bots }, s.machines?.find((machine) => machine.local)?.environmentId);
+      const restored = restoreNavigation(route, { ...s.historicalBots, ...s.bots }, localEnvironment());
       // A Projects entry from before the board was switched off in Labs shows the chat instead. The entry
       // is rewritten in place: pushing a new one would bring Back here again, and again.
       const gone = route.view === "projects" && s.settingsConfirmed && !projectsEnabled(s);
@@ -451,7 +451,12 @@ function useNavigationHistory(narrow: boolean) {
         return;
       }
       if (s.exchangeBotSlug !== prev.exchangeBotSlug) {
-        if (!s.exchangeBotSlug && history.state?.view === "exchange") history.back();
+        // An exchange opened straight from a link has nothing of this app under it: going back would leave the
+        // app, so the plain chat takes its place.
+        if (!s.exchangeBotSlug && history.state?.view === "exchange") {
+          if (viewBelow(history.state)) history.back();
+          else replaceNavigation(navigationFor(s, narrow));
+        }
         else pushNavigation(navigationFor(s, narrow));
         return;
       }

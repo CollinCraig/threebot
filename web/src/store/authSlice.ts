@@ -2,7 +2,7 @@ import { api } from "../lib/api";
 import { isExchangePeer } from "../lib/botMessages";
 import { clearOutbox } from "../lib/outbox";
 import { resetAssetCopies } from "../lib/assetCopies";
-import { allT3Clients, setLocalEnvironment, t3, threadKey, threadTarget } from "../lib/t3";
+import { allT3Clients, localEnvironment, setLocalEnvironment, t3, threadKey, threadTarget } from "../lib/t3";
 import { clearCache, FORGET_CHANNEL, readBoot, stopCacheWrites, type CachedBoot } from "../lib/threadCache";
 import { isShareId, shareIdFromSearch, withoutShareParam } from "../lib/shareTarget";
 import type { Bot, Machine, Provider, Settings } from "../lib/types";
@@ -178,7 +178,7 @@ function openRoute(bots: Bot[], historical: Bot[], { share = true, search = loca
       selected: bots.includes(routeBot) ? routeBot.slug : `archived:${routeBot.mainThreadId}`,
       selectedThreadId,
       // Never an exchange with itself (#555): `?bot=career&exchange=career` opens the plain chat.
-      exchangeBotSlug: isExchangePeer(routeBot, bots.find((b) => b.slug === query.get("exchange")), get().machines?.find((machine) => machine.local)?.environmentId) ? query.get("exchange") : null,
+      exchangeBotSlug: isExchangePeer(routeBot, bots.find((b) => b.slug === query.get("exchange")), localEnvironment()) ? query.get("exchange") : null,
       // Only a link that names a request sets one: the address the app has since rewritten (boot reads
       // it again once the gateway answers) no longer carries it, and must not drop a focus still pending.
       // A notification without one, clicked in an open app, drops a focus still waiting elsewhere.

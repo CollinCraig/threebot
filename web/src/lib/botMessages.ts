@@ -122,6 +122,13 @@ export function botExchange(items: TurnItem[], left: string, right: string, send
   return [...messages.values()].sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
 }
 
+/** A completed `t3_thread_send` to another machine: not a delivery here, but not to the sender itself either. */
+function sentElsewhere(item: TurnItem, senderEnvironmentId?: string | null): boolean {
+  if (item.type !== "dynamic_tool" || item.status !== "completed" || shortToolName(String(item.toolName ?? "")) !== "t3_thread_send") return false;
+  const input = object(item.input);
+  return !!input && typeof input.threadId === "string" && !!resultObject(item.output) && !sameMachineTarget(input, senderEnvironmentId);
+}
+
 /** A conservative streak in the available history. A Bot's own summary between sends keeps it going; a human message, a card or an error breaks it. */
 export function observedPeerStreak(items: TurnItem[], left: string, right: string, senderEnvironmentId?: string | null): number {
   if (!left || !right || left === right) return 0;
@@ -135,7 +142,9 @@ export function observedPeerStreak(items: TurnItem[], left: string, right: strin
     const incoming = item.type === 'user_message' && typeof item.senderThreadId === 'string' && typeof item.text === 'string'
       ? { id: item.messageId || item.id, senderThreadId: item.senderThreadId, recipientThreadId: item.threadId } : null;
     const message = outgoing ?? incoming;
-    if (message) {
+    // A send to another machine's thread is a message to someone else: it ends the pair's run like any other.
+    if (!message && sentElsewhere(item, senderEnvironmentId)) count = 0;
+    else if (message) {
       if (seen.has(message.id)) continue;
       seen.add(message.id);
       const pair = (message.senderThreadId === left && message.recipientThreadId === right) || (message.senderThreadId === right && message.recipientThreadId === left);

@@ -329,3 +329,22 @@ test("bundled mobile cascade keeps sheets, file viewer, and search aligned with 
     style.remove();
   }
 });
+
+test("#555: an exchange opened straight from a link closes to its chat in place, never back out of the app", async () => {
+  viewport(1440, 900, "fine");
+  const peer = { ...bot, slug: "peer", name: "Peer", mainThreadId: "peer-main" };
+  useApp.setState({ bots: { example: bot, peer }, exchangeBotSlug: "peer" });
+  const back = history.back;
+  let backs = 0;
+  history.back = () => { backs++; };
+  try {
+    await act(async () => root.render(h(Shell)));
+    // The linked exchange closes (here its overlay can't load, as it can't without a connection; or by Close).
+    await act(async () => useApp.setState({ exchangeBotSlug: null }));
+    assert.equal(backs, 0, "nothing of this app is under the linked exchange");
+    assert.notEqual(history.state?.view, "exchange");
+    assert.doesNotMatch(location.search, /exchange=/u);
+  } finally {
+    history.back = back;
+  }
+});

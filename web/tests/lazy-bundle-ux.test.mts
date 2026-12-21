@@ -3202,3 +3202,18 @@ test("#555: an exchange never opens with the Bot itself or another record holdin
     useApp.setState({ bots: before.bots, historicalBots: before.historicalBots, selected: before.selected, exchangeBotSlug: before.exchangeBotSlug });
   }
 });
+
+test("#555: an open exchange whose other Bot record comes to hold this chat closes, so the chat isn't covered", async () => {
+  const peer = { ...bot, slug: "ada", name: "Ada", mainThreadId: "ada-main" };
+  useApp.setState({
+    bots: { roka: bot, ada: peer }, historicalBots: {}, selected: "roka", exchangeBotSlug: "ada",
+    threads: { main: shell("main") }, threadData: { main: { loaded: true, items: {}, runs: {}, requests: {}, subagents: {} } },
+  });
+  await render(h(Chat, { bot, threadId: "main" }));
+  await settle();
+  assert.equal(useApp.getState().exchangeBotSlug, "ada", "a real peer stays open");
+  // Bot metadata refreshes: Ada's record now names Roka's own chat.
+  await act(async () => { useApp.setState({ bots: { roka: bot, ada: { ...peer, mainThreadId: "main" } } }); });
+  await settle();
+  assert.equal(useApp.getState().exchangeBotSlug, null);
+});

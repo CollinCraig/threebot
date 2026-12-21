@@ -40,7 +40,7 @@ import { IconButton, Menu, Spinner, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
 import { assetUrl, botMainThreadKey, botReferenceKey, cancelSideChatOpen, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
-import { threadKey, threadTarget } from "../lib/t3";
+import { localEnvironment, threadKey, threadTarget } from "../lib/t3";
 import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
@@ -282,8 +282,9 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const exchangeBotSlug = useApp((s) => s.exchangeBotSlug);
   const exchangeCandidate = useApp((s) => exchangeBotSlug ? s.bots[exchangeBotSlug] ?? s.historicalBots[exchangeBotSlug] : undefined);
   // A Bot has no exchange with itself, even under another record that keeps its main thread (#555).
-  const exchangeLocalId = useApp((s) => s.machines?.find((machine) => machine.local)?.environmentId ?? null);
-  const exchangeBot = isExchangePeer(bot, exchangeCandidate, exchangeLocalId) ? exchangeCandidate : undefined;
+  // This machine's confirmed id, re-read on every store update (it is set just before the machines list).
+  const localEnvironmentId = useApp(() => localEnvironment());
+  const exchangeBot = isExchangePeer(bot, exchangeCandidate, localEnvironmentId) ? exchangeCandidate : undefined;
   // Bot records can change under an open exchange (#555): one that now names this same chat closes, so
   // read receipts and file drops, which treat any open exchange as covering the chat, see the chat again.
   useEffect(() => {
@@ -308,8 +309,6 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const archived = useApp((s) => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId);
   const settings = useApp((s) => s.settings);
   const botsByThread = useBotsByThread(threadId);
-  // This gateway's own environment id: a local Bot's send that names it stays on this machine (#555).
-  const localEnvironmentId = useApp((s) => s.machines?.find((machine) => machine.local)?.environmentId ?? null);
   const vault = useApp((s) => s.vault);
   const vaultSites = useMemo(() => Object.fromEntries((vault ?? []).flatMap((i) => (i.type === "login" ? [[i.id, i.domain || i.title]] : []))), [vault]);
   const [openFile, setOpenFile] = useState<{ path: string; itemId?: string } | null>(null);

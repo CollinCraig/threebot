@@ -39,13 +39,15 @@ export type ToastLink = { href: string; label: string; open?: () => void };
 export type BotStatus = "idle" | "working" | "waiting" | "failed" | "unread" | "new" | "done";
 export type Attachment = { type: "image" | "file"; id: string; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; environmentId?: string };
 
-export const PREVIEWS_KEY = "bot.previews";
+// v2 (#555): earlier copies may hold "Messaged <this Bot>" for a send to its own chat, which no refresh replaces.
+export const PREVIEWS_KEY = "bot.previews.v2";
 /** A request to this gateway that has not answered in this long is not going to. */
 export const GATEWAY_PATIENCE_MS = 8_000;
 export const deadline = (ms: number) => (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(ms) : undefined);
 
 function loadPreviews(): Record<string, ThreadPreview> {
   try {
+    localStorage.removeItem("bot.previews");
     const value: unknown = JSON.parse(localStorage.getItem(PREVIEWS_KEY) ?? "{}");
     return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, ThreadPreview> : {};
   } catch {

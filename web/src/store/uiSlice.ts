@@ -1,7 +1,7 @@
 import { columnWidth, MOBILE_LAYOUT_QUERY, type Column } from "../lib/layout";
 import { isExchangePeer } from "../lib/botMessages";
 import { chatOnScreen } from "../lib/notificationDots";
-import { threadClient, threadKey, threadTarget } from "../lib/t3";
+import { localEnvironment, threadClient, threadKey, threadTarget } from "../lib/t3";
 import { get, set, useApp, type Dialog, type State, type ToastLink } from "./context";
 import { stopRoomPoll } from "./roomsSlice";
 import { flushThreadItems } from "./threadsSlice";
@@ -38,7 +38,7 @@ export function openExchange(otherSlug: string | null) {
     if (!other) return;
     // A Bot has no exchange with itself, nor with another record that holds its own chat (#555).
     const selected = state.selected ? state.bots[state.selected] ?? Object.values(state.historicalBots).find((bot) => bot.slug === state.selected || `archived:${bot.mainThreadId}` === state.selected) : undefined;
-    if (selected && !isExchangePeer(selected, other, state.machines?.find((machine) => machine.local)?.environmentId)) return;
+    if (selected && !isExchangePeer(selected, other, localEnvironment())) return;
   }
   set({ exchangeBotSlug: otherSlug });
 }
