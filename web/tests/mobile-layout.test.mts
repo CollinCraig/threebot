@@ -349,7 +349,7 @@ test("#555: an exchange opened straight from a link closes to its chat in place,
   }
 });
 
-test("#555: on a phone, an exchange that turns out to be with the Bot itself is replaced by its chat, not left by going back", async () => {
+test("#555: on a phone, an exchange that turns out to be with the Bot itself returns to its chat, never to the Bot list or a second copy", async () => {
   viewport(390, 844, "coarse");
   const peer = { ...bot, slug: "peer", name: "Peer", mainThreadId: "peer-main" };
   useApp.setState({ bots: { example: bot, peer }, exchangeBotSlug: null });
@@ -358,13 +358,20 @@ test("#555: on a phone, an exchange that turns out to be with the Bot itself is 
   let backs = 0;
   history.back = () => { backs++; };
   try {
+    // Opened over the chat: going back returns to that chat entry, so there is no duplicate to swipe past.
     await act(async () => {
-      // The exchange opens over the chat; then this machine names itself and the two records turn out to be one chat.
       useApp.setState({ exchangeBotSlug: "peer" });
       assert.equal(history.state?.view, "exchange");
       dropInvalidExchange();
     });
-    assert.equal(backs, 0, "not back past the chat");
+    assert.equal(backs, 1);
+    // Opened over the Bot list (a cold link): the chat takes its place, never a step back to the list.
+    await act(async () => {
+      useApp.setState({ exchangeBotSlug: "peer" });
+      history.replaceState({ ...history.state, under: "list" }, "");
+      dropInvalidExchange();
+    });
+    assert.equal(backs, 1, "not back to the Bot list");
     assert.equal(history.state?.view, "chat");
     assert.doesNotMatch(location.search, /exchange=/u);
   } finally {

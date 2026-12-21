@@ -37,7 +37,11 @@ test("#555: a send to this same thread never previews as messaging another Bot",
   assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self })] }, names, self)!.text, "On it");
   assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "local" })] }, names, self)!.text, "On it");
   // The same id on another machine is another thread, never Career.
-  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })] }, names, self)!.text, "Messaged another thread: Start the search");
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })] }, names, self, "env-gw")!.text, "Messaged another thread: Start the search");
+  // Until the gateway knows its own id, that same send may be to itself: never called "another thread".
+  const seen: { unsure?: boolean } = {};
+  assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })] }, names, self, null, seen)!.text, "On it");
+  assert.equal(seen.unsure, true);
   // This machine by its environment id: the gateway's own, or the remote machine the projection came from.
   assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-gw" })] }, names, self, "env-gw")!.text, "On it");
   assert.equal(latestPreview({ turnItems: [earlier, send({ threadId: self, environmentId: "env-mac" })], environmentId: "env-mac" }, names, self, "env-gw")!.text, "On it");
@@ -95,8 +99,9 @@ test("#555: previews keep the gateway's last confirmed id through a failed probe
       ] };
     },
   });
-  // The gateway hasn't named itself yet: the send may be to itself, so the preview is recomputed next time.
-  assert.equal((await previews({ [self]: "1" }))[self].text, "Messaged another thread: Again");
+  // The gateway hasn't named itself yet: the send may be to itself, so it is never called "another thread";
+  // the item before it stands in, and the preview is recomputed next time.
+  assert.equal((await previews({ [self]: "1" }))[self].text, "On it");
   probe = "env-gw";
   assert.equal((await previews({ [self]: "1" }))[self].text, "On it", "recomputed at the same stamp once the gateway named itself");
   assert.equal(reads, 2);

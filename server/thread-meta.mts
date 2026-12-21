@@ -145,7 +145,7 @@ export function pendingCard(items: TurnItem[], threadId: string | null): { id: s
 }
 
 /** The newest thing a person would recognize in this conversation, or null when it has none. */
-export function latestPreview(projection: ThreadProjection | null | undefined, nameFor: NameFor = () => null, threadId: string | null = null, localEnvironmentId: string | null = null): Preview | null {
+export function latestPreview(projection: ThreadProjection | null | undefined, nameFor: NameFor = () => null, threadId: string | null = null, localEnvironmentId: string | null = null, seen: { unsure?: boolean } = {}): Preview | null {
   const rows = projection?.visibleTurnItems ?? projection?.turnItems ?? [];
   const items = (rows.map((row) => row?.item ?? row).filter(Boolean) as TurnItem[]).sort((a, b) => b.ordinal - a.ordinal);
   const runs = (projection?.runs ?? []).filter((run) => typeof run?.id === "string" && run.id)
@@ -185,7 +185,14 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
       // A send to this same thread on its machine is no message to another Bot (#555): the message it
       // posted here is the preview instead.
       const own = item.threadId ?? threadId;
-      if (own && input.threadId === own && ownMachine.has(typeof input.environmentId === "string" ? input.environmentId.trim() : "")) continue;
+      const named = typeof input.environmentId === "string" ? input.environmentId.trim() : "";
+      if (own && input.threadId === own && ownMachine.has(named)) continue;
+      // Before this gateway has named itself, a send to this same thread id that names a machine may be to
+      // itself: never guess "another thread" (a push could carry it). The next item stands in until it knows.
+      if (own && input.threadId === own && machine === "local" && !localEnvironmentId) {
+        seen.unsure = true;
+        continue;
+      }
       const text = previewText(input.message);
       // Named only by the Bot on the machine the send went to: a bare id may be another machine's thread.
       const target = typeof input.environmentId === "string" && !ownMachine.has(input.environmentId.trim()) ? input.environmentId.trim() : machine;
@@ -203,10 +210,10 @@ export function createThreadPreviews({ projection, nameFor, localEnvironmentId =
   let confirmedLocal: string | null = null;
   const load = async (threadId: string, stamp: string) => {
     confirmedLocal = (await localEnvironmentId().catch(() => null)) ?? confirmedLocal;
-    const preview = latestPreview(await projection(threadId), await nameFor(), threadId, confirmedLocal);
+    const seen: { unsure?: boolean } = {};
+    const preview = latestPreview(await projection(threadId), await nameFor(), threadId, confirmedLocal, seen);
     // Until the gateway has named itself, a send that names a machine may be to this one: recompute it next time.
-    const unsure = !confirmedLocal && preview?.kind === "sent";
-    cache.set(threadId, { stamp, preview, ...(unsure ? { retry: true as const } : {}) });
+    cache.set(threadId, { stamp, preview, ...(seen.unsure ? { retry: true as const } : {}) });
   };
   return async (stamps: unknown) => {
     if (!stamps || typeof stamps !== "object" || Array.isArray(stamps)) throw Object.assign(new Error("stamps must be an object"), { status: 400 });

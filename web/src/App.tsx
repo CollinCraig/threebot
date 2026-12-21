@@ -451,11 +451,12 @@ function useNavigationHistory(narrow: boolean) {
         return;
       }
       if (s.exchangeBotSlug !== prev.exchangeBotSlug) {
-        // An exchange opened straight from a link has nothing of this app under it: going back would leave the
-        // app. One that turned out to name no other Bot (#555) was never a place to go back from. Either way
-        // the plain chat takes its place.
+        // Closing goes back to what the exchange opened over. An exchange opened straight from a link has nothing
+        // of this app under it, so the chat takes its place; so does one that turned out to name no other Bot
+        // (#555), unless it was opened over its chat: going back there leaves no second copy of it.
         if (!s.exchangeBotSlug && history.state?.view === "exchange") {
-          if (viewBelow(history.state) && !invalidatingExchange()) history.back();
+          const under = viewBelow(history.state);
+          if (invalidatingExchange() ? under === "chat" : under) history.back();
           else replaceNavigation(navigationFor(s, narrow));
         }
         else pushNavigation(navigationFor(s, narrow));
