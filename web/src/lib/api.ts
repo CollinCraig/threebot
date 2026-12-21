@@ -92,7 +92,7 @@ export type TelemetryStatus = { enabled: boolean; choice: boolean | null; asked:
 /** One message of a thread on another machine, as T3's t3_thread_read returns it. */
 export type RemoteItem = { position: number; itemId: string; type: string; createdBy?: string; text?: string | null; textTruncated?: boolean; updatedAt?: string; status?: string };
 export type RemoteRead = {
-  thread: { threadId: string; title: string; status: string; itemCount: number; activeRunId: string | null; pendingRequestCount?: number; updatedAt: string } | null;
+  thread: { threadId: string; title: string; status: string; itemCount: number; activeRunId: string | null; pendingRequestCount?: number; pendingQuestionRequestIds?: string[]; pendingRuntimeRequest?: { id?: string; kind?: string } | null; updatedAt: string } | null;
   items: RemoteItem[]; nextPosition: number | null; hasMore: boolean;
 };
 
