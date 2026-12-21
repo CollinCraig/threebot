@@ -1894,6 +1894,7 @@ export const catalog: MessageCatalog = {
   "settings.updates.updating": "Aktualisiert auf {version}. Threebot startet neu und diese Seite lädt neu.",
   "settings.updates.restartNote": "Threebot startet für das Update neu. Deine Bots behalten ihre Arbeit.",
   "settings.updates.checkError": "Version {version}. Updates konnten nicht geprüft werden: {error}",
+  "settings.updates.checkUnavailable": "Updates konnten nicht geprüft werden.",
   "settings.updates.lastChecked": "Zuletzt geprüft {when}",
   "settings.updates.autoTitle": "Automatische Updates",
   "settings.updates.autoDesc": "Installiert neue Versionen, sobald kein Bot arbeitet oder auf dich wartet, und startet Threebot neu.",

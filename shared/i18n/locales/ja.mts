@@ -1894,6 +1894,7 @@ export const catalog: MessageCatalog = {
   "settings.updates.updating": "{version} にアップデート中です。Threebot が再起動し、このページが再読み込みされます。",
   "settings.updates.restartNote": "アップデートのため Threebot が再起動します。Bot の作業は保持されます。",
   "settings.updates.checkError": "バージョン {version}。アップデートを確認できませんでした: {error}",
+  "settings.updates.checkUnavailable": "アップデートを確認できませんでした。",
   "settings.updates.lastChecked": "最終確認: {when}",
   "settings.updates.autoTitle": "自動アップデート",
   "settings.updates.autoDesc": "作業中や確認待ちの Bot がないときに新バージョンをインストールし、Threebot を再起動します。",

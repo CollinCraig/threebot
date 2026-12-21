@@ -1894,6 +1894,7 @@ export const catalog: MessageCatalog = {
   "settings.updates.updating": "Mise à jour vers {version}. Threebot redémarre et cette page se recharge.",
   "settings.updates.restartNote": "Threebot redémarre pour se mettre à jour. Vos Bots conservent leur travail.",
   "settings.updates.checkError": "Version {version}. Impossible de vérifier les mises à jour\u00A0: {error}",
+  "settings.updates.checkUnavailable": "Impossible de vérifier les mises à jour.",
   "settings.updates.lastChecked": "Dernière vérification {when}",
   "settings.updates.autoTitle": "Mises à jour automatiques",
   "settings.updates.autoDesc": "Installe les nouvelles versions quand aucun Bot ne travaille ou ne vous attend, puis redémarre Threebot.",
