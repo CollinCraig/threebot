@@ -5711,7 +5711,7 @@ test("edge cases: hidden colliding bot instructions, missed main-bot.json fetch,
     //      moving the destination aside before `link()` preserves whatever inode was actually displaced, detects
     //      the mismatch, restores it atomically, cleans up `.sync.tmp`, and returns `false`!
     const j74b = await makeNode("node-r52-displaced-inode-agents-");
-    t.after(() => rm(j74b.root, { recursive: true, force: true, maxRetries: 5 }));
+    t.after(() => rm(j74b.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
     await mkdir(path.join(j74b.root, "threebot", ".bot"), { recursive: true });
     await mkdir(path.join(j74b.root, "gamma", ".bot"), { recursive: true });
     await mkdir(path.join(j74b.root, "epsilon", ".bot"), { recursive: true });
@@ -5948,10 +5948,6 @@ test("edge cases: hidden colliding bot instructions, missed main-bot.json fetch,
       process.env.USERPROFILE = j74b.root;
       process.env.T3_STATE_DIR = path.join(j74b.root, "t3-state");
       process.env.THREEBOT_ALLOW_GLOBAL_CONFIG = "0";
-      t.after(() => {
-        restoreEnv74b();
-        lambdaDb.close();
-      });
       const lambdaWorkspace = createBotWorkspace({
         here: j74b.root,
         dataRoot: j74b.root,
@@ -5983,6 +5979,7 @@ test("edge cases: hidden colliding bot instructions, missed main-bot.json fetch,
         await lambdaWorkspace.refreshAllAgentsMd();
       } finally {
         restoreEnv74b();
+        lambdaDb.close();
       }
       assert.match(await readFile(lambdaAgents, "utf8"), /Recovered before startup refresh 74b/, "startup refreshAllAgentsMd recovers displaced AGENTS.md before writing");
       assert.deepEqual((await readdir(path.join(j74b.root, "lambda"))).filter((name) => name.includes(".sync.tmp")), []);
@@ -6313,10 +6310,6 @@ test("edge cases: hidden colliding bot instructions, missed main-bot.json fetch,
     const xifFakeHome = path.join(j74b.root, ".fake-home-xif");
     await mkdir(xifFakeHome, { recursive: true });
     const xifDb = createDatabase(path.join(j74b.appDir, "xif-test.db"));
-    t.after(() => {
-      restoreXifEnv();
-      xifDb.close();
-    });
     const xifWorkspace = createBotWorkspace({
       here: j74b.root, dataRoot: j74b.root, botsRoot: j74b.root, appDir: j74b.appDir,
       port: 3780, botMcpUrl: "http://127.0.0.1:3780/mcp", botMcpToken: "tok",
@@ -6354,6 +6347,7 @@ test("edge cases: hidden colliding bot instructions, missed main-bot.json fetch,
     } finally {
       restoreXifEnv();
       if (xifHeldFd) await xifHeldFd.close();
+      xifDb.close();
     }
     const xifHistContents = await Promise.all(
       (await readdir(path.join(j74b.root, "xi-f", ".bot", "agents-history"))).map((f) => readFile(path.join(j74b.root, "xi-f", ".bot", "agents-history", f), "utf8")),
@@ -6387,7 +6381,7 @@ test("edge cases: hidden colliding bot instructions, missed main-bot.json fetch,
     // Round 61 #3 / Round 62: First post-upgrade sync with an existing v0.1.62 pairing (no saved `syncedAgentsHashes` yet)
     // must NOT let a newer managed-block rewrite with empty owner text on v0.1.62 erase local standing instructions:
     const p61 = await makeNode("node-r61-legacy-clear-");
-    t.after(() => rm(p61.root, { recursive: true, force: true }));
+    t.after(() => rm(p61.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
     await mkdir(path.join(p61.root, "ops", ".bot"), { recursive: true });
     await writeFile(path.join(p61.root, "ops", ".bot", "bot.json"), JSON.stringify({
       name: "Ops", label: "Ops Bot", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
