@@ -3,6 +3,7 @@ import { botScopedKey } from "./botThreads";
 import { tagTask } from "./remoteTasks";
 import { useApp } from "../store";
 import type { Bot, ModelSelection, ScheduledTask } from "./types";
+import { modelSelectionsEqual } from "./botModel";
 import { chatModelFrom, nonempty, record, reportedRoutineRunStatus, string, threadMode, type ThreadMode } from "./routineBasics";
 export { chatModelFrom, isRoutineRunning, reportedRoutineRunStatus, routineHistory, threadMode, type RoutineHistoryRow, type ScheduledRunStatusFields, type ThreadMode } from "./routineBasics";
 import type { GateTestResult } from "../../../shared/routine-advanced.mts";
@@ -117,11 +118,6 @@ export function routineDestination(task: Pick<ScheduledTask, "threadId" | "threa
   if (task.threadId === null) return "own-pending";
   return task.threadId === bot.mainThreadId ? "chat" : "own";
 }
-function sameModel(left: ModelSelection, right: ModelSelection | null | undefined) {
-  if (!right || left.instanceId !== right.instanceId || left.model !== right.model) return false;
-  const normalize = (options: ModelSelection["options"]) => (options ?? []).map((o) => `${o.id}:${String(o.value)}`).sort().join("|");
-  return normalize(left.options) === normalize(right.options);
-}
 /**
  * A save that changes one thing and keeps everything else T3 stored, including who created the routine.
  * The schedule is copied as it is unless the patch replaces it, so a routine T3 accepted before this
@@ -222,7 +218,7 @@ export async function setRoutineModel(task: ScheduledTask, bot: Bot, selection: 
   const destination = routineDestination(existing, bot);
   if (destination === "chat") {
     const chatModel = chatModelSelection(bot);
-    if (sameModel(selection, chatModel)) return null;
+    if (modelSelectionsEqual(selection, chatModel)) return null;
     if (!bot.projectId) throw new Error("This Bot needs a T3 project before a routine can have its own conversation.");
     // Keep what the routine could do yesterday: a bound run uses the chat's modes, not the task's snapshot.
     const chat = bot.mainThreadId ? useApp.getState().threads[botScopedKey(bot, bot.mainThreadId)] : undefined;
@@ -244,6 +240,13 @@ export async function setRoutineModel(task: ScheduledTask, bot: Bot, selection: 
     await client.dispatch({ type: "thread.model-selection.set", threadId: existing.threadId, modelSelection: selection });
   }
   return saveThrough(routineSaveInput(existing, { modelSelection: selection }), task.environmentId);
+}
+/**
+ * Saves the model a bound routine already runs on as its stored selection. T3 runs it on its conversation's
+ * model, so the stored one falls behind when that conversation switches. The conversation is left alone.
+ */
+export async function saveRoutineModel(task: ScheduledTask, selection: ModelSelection): Promise<RoutineTask> {
+  return saveThrough(routineSaveInput(parseRoutineTask(task), { modelSelection: selection }), task.environmentId);
 }
 /** Moves a routine back into the Bot's chat; its old conversation stays in T3. */
 export async function moveRoutineToChat(task: ScheduledTask, bot: Bot): Promise<RoutineTask> {

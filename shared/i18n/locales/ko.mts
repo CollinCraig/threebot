@@ -1033,6 +1033,8 @@ export const catalog: MessageCatalog = {
   "bots.routines.statusStopped": "중지됨",
   "bots.routines.statusUnavailable": "결과 확인 불가",
   "bots.routines.runStateUnavailable": "실행 상태 확인 불가",
+  "bots.routines.savedModel": "저장된 모델: {saved}.",
+  "bots.routines.savedModelUpdate": "저장된 모델: {saved}. 업데이트하려면 {shown} 모델을 다시 선택하세요.",
   "bots.routines.failureStreak": "{count, plural, other {실패 #회 감지됨}}",
   "bots.routines.scheduleEvery": "반복 주기",
   "bots.routines.scheduleDailyWeekly": "매일 및 매주",

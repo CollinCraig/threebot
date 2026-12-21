@@ -1033,6 +1033,8 @@ export const catalog: MessageCatalog = {
   "bots.routines.statusStopped": "已停止",
   "bots.routines.statusUnavailable": "结果不可用",
   "bots.routines.runStateUnavailable": "运行状态不可用",
+  "bots.routines.savedModel": "已保存的模型：{saved}。",
+  "bots.routines.savedModelUpdate": "已保存的模型：{saved}。再次选择 {shown} 即可更新。",
   "bots.routines.failureStreak": "{count, plural, other {已记录 # 次失败}}",
   "bots.routines.scheduleEvery": "每隔",
   "bots.routines.scheduleDailyWeekly": "每日与每周",

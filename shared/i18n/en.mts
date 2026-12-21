@@ -1033,6 +1033,8 @@ export const en = {
   "bots.routines.statusStopped": "Stopped",
   "bots.routines.statusUnavailable": "Result unavailable",
   "bots.routines.runStateUnavailable": "Run state unavailable",
+  "bots.routines.savedModel": "Saved model: {saved}.",
+  "bots.routines.savedModelUpdate": "Saved model: {saved}. Pick {shown} again to update it.",
   "bots.routines.failureStreak": "{count, plural, one {# observed failure} other {# observed failures}}",
   "bots.routines.scheduleEvery": "Every",
   "bots.routines.scheduleDailyWeekly": "Daily & weekly",

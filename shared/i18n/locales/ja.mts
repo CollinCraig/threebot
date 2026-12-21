@@ -1033,6 +1033,8 @@ export const catalog: MessageCatalog = {
   "bots.routines.statusStopped": "停止済み",
   "bots.routines.statusUnavailable": "結果を取得できません",
   "bots.routines.runStateUnavailable": "実行状態を取得できません",
+  "bots.routines.savedModel": "保存済みのモデル: {saved}。",
+  "bots.routines.savedModelUpdate": "保存済みのモデル: {saved}。更新するには {shown} をもう一度選んでください。",
   "bots.routines.failureStreak": "{count, plural, other {# 回連続で失敗}}",
   "bots.routines.scheduleEvery": "間隔",
   "bots.routines.scheduleDailyWeekly": "毎日・毎週",
