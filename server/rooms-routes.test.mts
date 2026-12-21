@@ -339,3 +339,96 @@ test("start over preserves the room on an inconclusive read and repairs a confir
   assert.equal(repaired.members[1].threadId, launched[0].threadId);
   assert.deepEqual(repaired.turns, []);
 });
+
+test("retrying a room launch after a lost reply reuses both IDs", async (t) => {
+  const { routes, rooms, done } = await setup();
+  const original = rpc.call;
+  t.after(async () => { rpc.call = original; await done(); });
+  const attempts: { commandId: string; threadId: string }[] = [];
+  rpc.call = async (tag, payload) => {
+    if (tag === "orchestration.launchThread" && payload.projectId === "project-alpha") {
+      attempts.push(payload);
+      if (attempts.length === 1) throw new Error("reply timed out after launch");
+    }
+    return original(tag, payload);
+  };
+  const created = await call(routes, request({ method: "POST", body: { name: "Retry", members: ["alpha", "beta"] } }), "/api/rooms");
+  const { id, members } = (created.res.body as any).room;
+  assert.equal(members[0].status, "pending");
+  assert.equal(members[0].threadId, null);
+  assert.equal("pendingLaunch" in members[0], false);
+  const retried = await call(routes, request({ method: "PATCH", body: {} }), `/api/rooms/${id}`);
+  assert.equal(retried.res.status, 200);
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[1], attempts[0]);
+  const stored = (await rooms.get(id))!.members[0];
+  assert.equal(stored.threadId, attempts[0].threadId);
+  assert.equal(stored.status, "ready");
+});
+
+test("a delayed launch after Start over applies current permissions and model before publication", async (t) => {
+  const { routes, rooms, done } = await setup();
+  const original = rpc.call, dispatch = rpc.dispatch;
+  t.after(async () => { rpc.call = original; rpc.dispatch = dispatch; await done(); });
+  const attempts: any[] = [], updates: any[] = [];
+  let mode = "full-access";
+  let allowUpdate = false;
+  rpc.call = async (tag, payload) => {
+    if (tag === "orchestration.launchThread" && payload.projectId === "project-alpha") {
+      attempts.push(payload);
+      if (attempts.length <= 2) throw new Error("timed out");
+    }
+    if (payload.threadId === "main-alpha") return { thread: { runtimeMode: mode, modelSelection: "old" } };
+    return original(tag, payload);
+  };
+  rpc.dispatch = async (command) => {
+    if (command.threadId === attempts[0].threadId) {
+      if (!allowUpdate) throw new Error("mode change failed");
+      updates.push(command);
+    }
+    return { ok: true };
+  };
+  const created = await call(routes, request({ method: "POST", body: { name: "Pending", members: ["alpha", "beta"] } }), "/api/rooms");
+  const { id } = (created.res.body as any).room;
+  mode = "auto";
+  const model = { instanceId: "pi", model: "new" };
+  await rooms.update(id, { settings: { model } });
+  const reset = await call(routes, request({ method: "POST" }), `/api/rooms/${id}/reset`);
+  assert.equal(reset.res.status, 200);
+  const retry = () => call(routes, request({ method: "PATCH", body: {} }), `/api/rooms/${id}`);
+  await retry();
+  assert.equal((await rooms.get(id))!.members[0].threadId, null, "a stale mode cannot be used");
+  allowUpdate = true;
+  await retry();
+  for (const attempt of attempts) assert.deepEqual(attempt, attempts[0]);
+  const { threadId } = attempts[0];
+  assert.deepEqual(updates, [
+    { type: "thread.runtime-mode.set", threadId, runtimeMode: "auto" },
+    { type: "thread.model-selection.set", threadId, modelSelection: model },
+  ]);
+  const alpha = (await rooms.get(id))!.members[0];
+  assert.equal(alpha.threadId, threadId);
+  assert.equal(alpha.runtimeMode, "auto");
+  assert.deepEqual(alpha.model, model);
+  assert.equal(alpha.fresh, true);
+});
+
+test("legacy replacement retires an unconfirmed launch", async (t) => {
+  const { routes, rooms, done } = await setup({ freshContext: async () => false });
+  const original = rpc.call;
+  t.after(async () => { rpc.call = original; await done(); });
+  const attempts: any[] = [];
+  rpc.call = async (tag, payload) => {
+    if (tag === "orchestration.launchThread" && payload.projectId === "project-alpha") {
+      attempts.push(payload);
+      if (attempts.length === 1) throw new Error("timed out");
+    }
+    return original(tag, payload);
+  };
+  const created = await call(routes, request({ method: "POST", body: { name: "Legacy", members: ["alpha", "beta"] } }), "/api/rooms");
+  const { id } = (created.res.body as any).room;
+  const reset = await call(routes, request({ method: "POST" }), `/api/rooms/${id}/reset`);
+  assert.equal(reset.res.status, 200);
+  assert.notEqual(attempts[0].commandId, attempts[1].commandId);
+  assert.equal((await rooms.get(id))!.members[0].threadId, attempts[1].threadId);
+});
