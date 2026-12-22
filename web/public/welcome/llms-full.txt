@@ -3095,6 +3095,7 @@ browser (web/)  ──HTTP + WS──>  gateway (server/)  ──WS + HTTP, bear
 |---|---|
 | Bot | T3 project at `$THREEBOT_HOME/bots/<slug>`. Name = project title. |
 | Bot's conversation | One main T3 thread per project (`mainThreadId` in `bot.json`). |
+| Topics | The other conversations in a Bot's own project: its top-level T3 threads a person writes in, settled ones listed as closed (unless Labs settles every quiet thread). Nothing is stored: `web/src/lib/topics.ts` decides from the thread shell, the rooms' thread ids and, for a thread bound to a routine or named like one, whether the gateway's preview says a routine started it. Routine runs, room threads, subagents, delegated tasks, side chats, worktrees and Bots made from a project are left out. The main thread stays the Main chat, and routines, Bot messages and drafts still land there. A topic is a thread of its own that T3 Code also lists; a side chat is a hidden fork that starts with the context of the conversation it left. Both work in the Bot's folder, with its memory |
 | Avatar, label, section, pinned, hidden, primary, notifications | `bots/<slug>/.bot/bot.json` |
 | Avatar pictures and animations | `bots/<slug>/.bot/avatar-images/<sha256>.png` and `.webp`, served at `/api/bots/<slug>/avatar/<sha>.<ext>` |
 | Sections order, theme, accent, timezone, Auto-review, rules, Labs switches | `bots/.botapp/settings.json` |

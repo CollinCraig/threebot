@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { MachineBadge } from "./MachineBadge";
 import { threadKey } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
-import { botReferenceKey, selectThread, useApp } from "../store";
+import { botReferenceKey, selectThread, topicsOf, useApp } from "../store";
 import { effectiveSubagentRecord, effectiveSubagentStatus, sameTaskBot, subagentDisplayStatus, subagentStatusKey, subagentTarget, threadIdentity, threadLink, variantShape, type ThreadTarget } from "../lib/threadFamily";
 import type { Bot, TurnItem } from "../lib/types";
 import { useWorkCommand } from "../lib/runtimeApi";
@@ -26,11 +26,12 @@ export const SubagentRow = memo(function SubagentRow({ bot, parentThreadId, item
   const childTitle = useApp(s => target?.kind === "local" ? s.threads[target.threadId]?.title : undefined);
   const status = useApp(s => effectiveSubagentStatus(agent, target?.kind === "local" ? shellWithCard(s, target.threadId) : undefined));
   const threads = useApp.getState().threads;
+  const topicKeys = topicsOf(bot).keys;
   const archived = useApp(s => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId);
   const action = useWorkCommand(`${agent.id}:${agent.status}:${agent.updatedAt}`);
-  const parent = threadIdentity(bot, parentThreadId, threads);
+  const parent = threadIdentity(bot, parentThreadId, threads, topicKeys);
   const identity = target?.kind === "local" && threads[target.threadId]
-    ? threadIdentity(bot, target.threadId, threads)
+    ? threadIdentity(bot, target.threadId, threads, topicKeys)
     : { shape: variantShape(parent.shape, target ? target.kind === "remote" ? `${target.environmentId}:${target.threadId}` : target.threadId : item.subagentId || item.id), color: parent.color };
   const subagentId = typeof item.subagentId === "string" ? item.subagentId : update?.id;
   const stopTarget = typeof agent.runId === "string" && subagentId ? { runId: agent.runId, subagentId } : null;

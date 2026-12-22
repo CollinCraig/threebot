@@ -198,3 +198,19 @@ test('an older room request that fails does not swap the live room for the saved
   assert.equal(useApp.getState().roomStale, false, 'the live room stays live');
   assert.equal(useApp.getState().roomError, null);
 });
+
+test('opening a kept room gives its summary the threads of current and former members', async () => {
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  const former = { ...member, slug: 'beta', name: 'Beta', threadId: 'thread-beta', removed: true };
+  const { formerMembers: _dropped, ...older } = { ...room, id: 'r4' };
+  await writeRoom({ ...room, id: 'r3', formerMembers: [former] } as never);
+  await writeRoom(older as never);
+  useApp.setState({ selectedRoom: null, roomView: null, roomGone: false, rooms: { r3: { ...summary, id: 'r3' }, r4: { ...summary, id: 'r4' } } as never });
+  selectRoom('r3');
+  for (let i = 0; i < 3; i++) await settle();
+  assert.deepEqual(useApp.getState().rooms.r3.threadIds, ['thread-alpha', 'thread-beta'], 'a removed member keeps its thread in the room');
+  useApp.setState({ selectedRoom: null, roomView: null, roomGone: false });
+  selectRoom('r4');
+  for (let i = 0; i < 3; i++) await settle();
+  assert.deepEqual(useApp.getState().rooms.r4.threadIds, ['thread-alpha'], 'a copy kept by an older build, without former members, still works');
+});
