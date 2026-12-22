@@ -1,7 +1,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
 import { defaultUrlTransform, type ExtraProps, type UrlTransform } from "react-markdown";
-import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Copy, Download, Globe, Monitor, Ellipsis, Share2, Sparkles } from "lucide-react";
+import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Copy, Download, Globe, Monitor, Ellipsis, Hash, Share2, Sparkles } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
@@ -39,7 +39,7 @@ import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Menu, Spinner, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
-import { assetUrl, botMainThreadKey, botReferenceKey, cancelSideChatOpen, canStartFresh, dropInvalidExchange, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, backToThread, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { assetUrl, botMainThreadKey, botReferenceKey, cancelSideChatOpen, canStartFresh, dropInvalidExchange, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, backToThread, selectThread, sendMessage, setDetailsOpen, toast, topicsOf, useApp, useProjectsOn, watchThread } from "../store";
 import { localEnvironment, threadKey, threadTarget } from "../lib/t3";
 import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
@@ -53,6 +53,9 @@ import { ownConversationRoutines, readRoutineReports, reportKey, routineThreadKe
 import { isRoutineRunning, reportedRoutineRunStatus, threadMode } from "../lib/routineBasics";
 import { getTriggerDisplayModelName } from "../lib/modelTraits";
 import { SideChatPill, SideChatsButton } from "./SideChat";
+import { TopicsButton, TopicsPopover, useTopics } from "./Topics";
+import type { Topic } from "../lib/topics";
+import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
 import { ContextMeter, type ContextUsage } from "./ContextMeter";
 import { detectEmptyTurnFromTranscript } from "../lib/turnRecovery";
 import type { VerifiedOutputFile } from "./TurnRecovery";
@@ -136,14 +139,20 @@ const ConversationWork = memo(function ConversationWork({ threadId, readOnly, of
 });
 
 /** Keep machine access and sharing reachable from a single conversation menu. */
-function ChatActions({ bot, threadId, archived, offline, entries }: { bot: Bot; threadId: string | null; archived: boolean; offline: boolean; entries: Entry[] }) {
+function ChatActions({ bot, threadId, topics, archived, offline, entries }: { bot: Bot; threadId: string | null; topics: Topic[]; archived: boolean; offline: boolean; entries: Entry[] }) {
   const t = useT();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [topicsOpen, setTopicsOpen] = useState(false);
   const guestShareSupported = useT3Feature("guestShare");
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [guestOpen, setGuestOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const items: MenuItem[] = [
+    // Where the header has no room for the Topics button.
+    ...(menuPos && topics.length && matchMedia(MOBILE_LAYOUT_QUERY).matches
+      ? [{ label: t("chat.topics.buttonLabel", { count: topics.length }), icon: <Hash size={14} />, onSelect: () => setTopicsOpen(true) }]
+      : []),
     { label: t("chat.openComputer"), icon: <Monitor size={14} />, onSelect: () => openDialog({ kind: "computer", slug: bot.slug }) },
     "divider",
     ...(guestShareSupported && threadId && !archived && !offline
@@ -180,6 +189,7 @@ function ChatActions({ bot, threadId, archived, offline, entries }: { bot: Bot; 
   return (
     <>
       <IconButton
+        ref={trigger}
         className="chat-actions"
         title={t("chat.actionsMenu")}
         aria-label={t("chat.actionsMenu")}
@@ -187,12 +197,14 @@ function ChatActions({ bot, threadId, archived, offline, entries }: { bot: Bot; 
         aria-expanded={menuPos !== null}
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
+          setTopicsOpen(false);
           setMenuPos({ x: r.right - 196, y: r.bottom + 6 });
         }}
       >
         <Ellipsis size={18} />
       </IconButton>
       {menuPos && <Menu x={menuPos.x} y={menuPos.y} items={items} onClose={() => setMenuPos(null)} />}
+      {topicsOpen && <TopicsPopover bot={bot} topics={topics} threadId={threadId} anchor={trigger.current} onClose={() => setTopicsOpen(false)} />}
       {guestOpen && threadId && <GuestShareDialog threadId={threadId} onClose={() => setGuestOpen(false)} onFail={() => { toast(t("chat.needsConnection")); setGuestOpen(false); }} />}
       {exportOpen && <BotExportDialog bot={bot} onClose={() => setExportOpen(false)} onFail={() => { toast(t("chat.needsConnection")); setExportOpen(false); }} />}
       {templateOpen && <ShareTemplateModal sourceBot={bot} onClose={() => setTemplateOpen(false)} onFail={() => { toast(t("chat.needsConnection")); setTemplateOpen(false); }} />}
@@ -237,8 +249,11 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const offline = useApp((s) => s.offline);
   const shell = useApp((s) => shellWithCard(s, threadId));
   const threads = useApp((s) => s.threads);
-  const identity = threadId ? threadIdentity(bot, threadId, threads) : bot;
+  const { keys: topicKeys } = useApp((s) => topicsOf(bot, s));
+  const identity = threadId ? threadIdentity(bot, threadId, threads, topicKeys) : bot;
   const isChild = !!threadId && threadId !== bot.mainThreadId && threadId !== botMainThreadKey(bot);
+  const topics = useTopics(bot);
+  const isTopic = !!threadId && topicKeys.has(threadId);
   const tasks = useApp((s) => s.tasks);
   const bots = useApp((s) => s.bots);
   const routineRecords = useApp((s) => s.routineAlerts);
@@ -433,9 +448,12 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const status = isChild && threadId ? conversationStatus(threadId) : botStatus(bot);
   // A page that is not live says so where the Bot's status goes. "Offline" is only claimed when the
   // browser says so or a live socket went away; otherwise the rows are simply a saved copy.
-  const statusText = offline
+  const liveText = offline
     ? (data?.stale ? t("chat.status.offlineSavedCopy") : t("common.offline"))
     : data?.stale ? t("chat.status.savedCopy") : statusLine(status, t);
+  // A topic is titled by its subject, and the line under it says whose it is. Beside topics, the main
+  // conversation says it is the main chat: on a phone nothing else in the header tells there are more.
+  const statusText = isTopic ? [bot.name, liveText].filter(Boolean).join(" · ") : liveText || (topics.length && !isChild ? t("bots.details.mainThread") : "");
   const contextUsage = useMemo(() => extractContextUsage(shell, runs, items, providers), [shell, runs, items, providers]);
   const emptyTurn = useMemo(
     () => (!working && !archived && !offline && data?.loaded && !data?.stale ? detectEmptyTurnFromTranscript(runs, items) : null),
@@ -644,7 +662,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       {!embedded && <header className="chat-header pointer-events-none absolute inset-x-0 top-0 z-10 flex h-[52px] items-center gap-2 bg-gradient-to-b from-[var(--bg-chat)] from-50% to-transparent px-3">
         <div className="chat-header-start flex min-w-max flex-1 items-center">
           {(onBack || isChild) && (
-            <IconButton onClick={isChild ? () => backToThread(bot, shell?.lineage.parentThreadId ?? null) : onBack} className="chat-back pointer-events-auto shrink-0" aria-label={isChild ? t("chat.backToParentThread") : t("common.back")}>
+            <IconButton onClick={isChild ? () => backToThread(bot, isTopic ? null : shell?.lineage.parentThreadId ?? null) : onBack} className="chat-back pointer-events-auto shrink-0" aria-label={isChild && !isTopic ? t("chat.backToParentThread") : t("common.back")}>
               <ChevronLeft size={24} />
             </IconButton>
           )}
@@ -667,8 +685,9 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
             )}
             <ComputerReturnButton bot={bot} />
             <DevServerPill bot={bot} />
+            <TopicsButton bot={bot} topics={topics} threadId={threadId} compact={detailsOpen} />
             {threadId && !archived && <SideChatsButton bot={bot} threadId={threadId} compact={detailsOpen} />}
-            <ChatActions key={threadId ?? bot.slug} bot={bot} threadId={threadId} archived={archived} offline={offline} entries={builtEntries} />
+            <ChatActions key={threadId ?? bot.slug} bot={bot} threadId={threadId} topics={topics} archived={archived} offline={offline} entries={builtEntries} />
           </div>
         </div>
       </header>}
@@ -1201,7 +1220,7 @@ function MessageLink({ href, children }: { href?: string; children?: React.React
     const thread = threads[reference.threadId];
     const owner = thread && Object.values(bots).find((b) => b.projectId === thread.projectId);
     if (thread && owner) {
-      const identity = threadIdentity(owner, thread.id, threads);
+      const identity = threadIdentity(owner, thread.id, threads, topicsOf(owner).keys);
       return <button className={`bot-mention inline-flex items-center gap-1 rounded-md align-baseline font-medium hover:bg-hover hover:underline ${MENTION_FOCUS}`} style={{ color: botTextColor(owner.color) }} onClick={() => selectThread(owner, thread.id)}><Avatar shape={identity.shape} color={identity.color} picture={identity.avatarImage} petdex={identity.avatarPetdex} animation={identity.avatarAnimation} size={14} />{identity.name}</button>;
     }
     // A thread on another machine opens in the app, beside the Bot that posted the link.

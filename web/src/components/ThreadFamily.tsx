@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent as ReactFocusEvent } from "react";
 import { isSideChat } from "../lib/sideChats";
-import { botThreadStatus, loadThreadFamily, useApp } from "../store";
+import { botThreadStatus, loadThreadFamily, topicsOf, useApp } from "../store";
 import { effectiveSubagentRecord, effectiveSubagentStatus, HISTORY_LIMIT, localAncestors, orderSubagentEntries, subagentTarget, subagentTaskKey, supplementSubagents, threadIdentity, type SubagentOrderEntry } from "../lib/threadFamily";
 import type { Bot, ThreadShell, TurnItem } from "../lib/types";
 import { shellWithCard } from "../lib/t3Cards";
@@ -18,6 +18,7 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
   const threads = useApp((s) => s.threads);
   const data = useApp((s) => s.threadData);
   const previews = useApp((s) => s.previews);
+  const { keys: topicKeys } = useApp((s) => topicsOf(bot, s));
   useEffect(() => { loadThreadFamily(threadId); }, [threadId]);
   const [expandedThreadId, setExpandedThreadId] = useState<string | null>(null);
   const [focused, setFocused] = useState<{ threadId: string; key: string } | null>(null);
@@ -64,7 +65,9 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
   const parents = localAncestors(threadId, threads);
   const parentIds = new Set(parents.map((t) => t.id));
   const current = threads[threadId];
-  const fallbackThread = bot.mainThreadId && threadId !== bot.mainThreadId && !parentIds.has(bot.mainThreadId) ? threads[bot.mainThreadId] : undefined;
+  // A topic stands beside the main conversation, and the Topics list already says so.
+  const topic = topicKeys.has(threadId);
+  const fallbackThread = !topic && bot.mainThreadId && threadId !== bot.mainThreadId && !parentIds.has(bot.mainThreadId) ? threads[bot.mainThreadId] : undefined;
   const rows = parents.map((t) => ({ thread: t, relation: "Parent" }));
   if (fallbackThread) rows.unshift({ thread: fallbackThread, relation: "Bot" });
   if (current) rows.push({ thread: current, relation: "Current" });
@@ -162,7 +165,7 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
 
   const renderEntry = (entry: LineageEntry) => {
     if (entry.kind === "item") return <SubagentRow bot={bot} parentThreadId={threadId} item={entry.item} />;
-    const identity = threadIdentity(bot, entry.thread.id, threads);
+    const identity = threadIdentity(bot, entry.thread.id, threads, topicKeys);
     return <ThreadRow bot={bot} target={{ kind: "local", threadId: entry.thread.id }} {...identity} title={entry.thread.title || t("threadFamily.subagent")} status={entry.status} />;
   };
   const toggleHistory = () => {
@@ -178,7 +181,7 @@ export function ThreadFamily({ bot, threadId }: { bot: Bot; threadId: string }) 
     <h3 id={headingId} className="mb-2 px-1 text-[12.5px] text-muted">{t("threadFamily.title")}</h3>
     <div className="rounded-2xl bg-card p-1">
       {rows.map(({ thread, relation }) => {
-        const identity = threadIdentity(bot, thread.id, threads);
+        const identity = threadIdentity(bot, thread.id, threads, topicKeys);
         const rowTitle = thread.id === bot.mainThreadId ? bot.name : thread.title || t("threadFamily.subagent");
         return <div key={thread.id} className={relation !== "Current" ? "border-b border-line" : ""}>
           <ThreadRow bot={bot} target={{ kind: "local", threadId: thread.id }} {...identity} title={rowTitle} status={botThreadStatus(bot, thread.id)} current={thread.id === threadId} />

@@ -80,6 +80,8 @@ export type State = {
   archiveError: string | null;
   olderSettledCursor: { settledAt: string; threadId?: string } | null;
   archivedThreads: Record<string, ThreadShell>;
+  /** Whether a routine started the thread (loadRoutineOrigins); null when the gateway couldn't say. */
+  routineOrigins: Record<string, boolean | null>;
   auth: "unknown" | "loading" | "access" | "password" | "error" | "ready";
   connection: "connecting" | "open" | "closed";
   /** This page opened from what the device kept, or lost a socket it had: what is on screen is the last copy. */
@@ -183,6 +185,7 @@ export const useApp = create<State>(() => ({
   pendingSideChatForks: {},
   archiveError: null,
   olderSettledCursor: null,
+  routineOrigins: {},
   archivedThreads: {},
   auth: "unknown",
   connection: "closed",
