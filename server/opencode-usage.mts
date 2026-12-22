@@ -3,6 +3,8 @@
 // in on this machine. Read it through the opencode CLI so no credential is touched here, and fold
 // it into the provider rows the Usage dashboard already parses (like hub accounts).
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -11,6 +13,52 @@ const execFileAsync = promisify(execFile);
 export const OPENCODE_LIMITS_ARGS = ["api", "GET", "/api/experimental/usage/limits"] as const;
 /** A dashboard read is cached this long: the meter moves slowly and the CLI costs a process. */
 export const OPENCODE_LIMITS_CACHE_MS = 60_000;
+
+/** The `opencode` CLI on PATH: `opencode.exe` or an npm shim on Windows, `opencode` everywhere else. */
+export function findOpencode(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | null {
+  const names = platform === "win32" ? ["opencode.exe", "opencode.cmd", "opencode.bat", "opencode"] : ["opencode"];
+  for (const entry of (env.PATH ?? env.Path ?? "").split(path.delimiter)) {
+    const dir = entry.trim().replace(/^"|"$/g, "");
+    if (!dir) continue;
+    for (const name of names) {
+      const file = path.join(dir, name);
+      try {
+        if (statSync(file).isFile()) return file;
+      } catch {
+        // Not in this folder; keep looking.
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * How to start the `opencode` CLI. Windows starts .cmd/.bat shims (what `npm install -g` leaves)
+ * only through cmd.exe; the arguments stay a quoted array, never a shell string.
+ */
+export function opencodeCommand(
+  args: string[],
+  { env = process.env, platform = process.platform }: { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
+): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
+  const bin = findOpencode(env, platform) ?? "opencode";
+  if (platform === "win32" && /\.(?:cmd|bat)$/i.test(bin)) {
+    const quote = (value: string) => `"${value.replace(/"/g, '""')}"`;
+    // cmd.exe strips the outer pair it sees when the line starts with a quote, so the line carries one.
+    return {
+      command: env.ComSpec || env.COMSPEC || "cmd.exe",
+      args: ["/d", "/s", "/c", `"${[bin, ...args].map(quote).join(" ")}"`],
+      windowsVerbatimArguments: true,
+    };
+  }
+  return { command: bin, args };
+}
+
+/** Run the CLI through the resolved command, so a Windows .cmd shim is reachable. */
+function execOpencode(args: string[], options: { timeout: number; maxBuffer: number }) {
+  const { command, args: argv, windowsVerbatimArguments } = opencodeCommand(args);
+  return execFileAsync(command, argv, { ...options, windowsHide: true, windowsVerbatimArguments });
+}
+
 
 /** Run a command and resolve its stdout. Injected in tests; the default runs the opencode CLI. */
 export type LimitsRunner = () => Promise<string>;
@@ -111,9 +159,9 @@ export function createOpencodeLimitsReader({
 } = {}): () => Promise<Record<string, unknown> | null> {
   const run: LimitsRunner = runner ?? (async () => {
     // Only ask a service that is already running: `opencode api` would otherwise start one.
-    const { stdout: status } = await execFileAsync("opencode", ["service", "status"], { timeout: 5_000, maxBuffer: 1 << 16, windowsHide: true });
-    if (!/^https?:\/\//m.test(status)) return "";
-    const { stdout } = await execFileAsync("opencode", [...OPENCODE_LIMITS_ARGS], { timeout: 15_000, maxBuffer: 1 << 20, windowsHide: true });
+    const status = await execOpencode(["service", "status"], { timeout: 5_000, maxBuffer: 1 << 16 });
+    if (!/^https?:\/\//m.test(status.stdout)) return "";
+    const { stdout } = await execOpencode([...OPENCODE_LIMITS_ARGS], { timeout: 15_000, maxBuffer: 1 << 20 });
     return stdout;
   });
   let cached: { at: number; row: Record<string, unknown> | null } | null = null;
@@ -138,7 +186,9 @@ export function createOpencodeLimitsReader({
     pending ??= read().finally(() => { pending = null; });
     if (timeoutMs <= 0) return pending;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const bounded = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); timer.unref?.(); });
+    // The timer stays ref'd on purpose: with an unref'd one, Node 22 drains the loop and cancels
+    // a pending test before the bound fires. The finally clears it, so it never outlives the race.
+    const bounded = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); });
     try {
       return await Promise.race([pending, bounded]);
     } finally {

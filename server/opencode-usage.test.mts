@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
-import { createOpencodeLimitsReader, mergeOpencodeLimits, opencodeUsageRow } from "./opencode-usage.mts";
+import { createOpencodeLimitsReader, findOpencode, mergeOpencodeLimits, opencodeCommand, opencodeUsageRow } from "./opencode-usage.mts";
 
 const payload = {
   location: { directory: "/home/example" },
@@ -109,4 +112,24 @@ test("a slow read is waited on only up to the bound, then fills the cache when i
   at = 2_000;
   assert.equal((await reader())?.displayName, "OpenCode Go", "and it populated the cache");
   assert.equal(runs, 1);
+});
+
+test("on Windows an npm .cmd shim is started through cmd.exe, and an .exe directly", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "opencode-path-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(path.join(dir, "opencode.cmd"), "@echo off\r\n", "utf8");
+  const env = { PATH: dir, ComSpec: "C:\\Windows\\System32\\cmd.exe" };
+  const shim = path.join(dir, "opencode.cmd");
+  assert.equal(findOpencode(env, "win32"), shim);
+  assert.equal(findOpencode(env, "linux"), null, "a .cmd is not the CLI elsewhere");
+
+  const wrapped = opencodeCommand(["api", "GET", "/api/experimental/usage/limits"], { env, platform: "win32" });
+  assert.equal(wrapped.command, env.ComSpec);
+  assert.equal(wrapped.windowsVerbatimArguments, true);
+  assert.deepEqual(wrapped.args.slice(0, 3), ["/d", "/s", "/c"]);
+  assert.equal(wrapped.args[3], `""${shim}" "api" "GET" "/api/experimental/usage/limits""`, "the line is wrapped so cmd.exe keeps its quotes");
+
+  await writeFile(path.join(dir, "opencode.exe"), "", "utf8");
+  assert.deepEqual(opencodeCommand(["service", "status"], { env, platform: "win32" }), { command: path.join(dir, "opencode.exe"), args: ["service", "status"] });
+  assert.deepEqual(opencodeCommand(["service", "status"], { env, platform: "linux" }), { command: "opencode", args: ["service", "status"] });
 });
