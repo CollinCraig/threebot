@@ -7,6 +7,8 @@ import { checkpointReverted, runtimeWork, type Checkpoint } from "./runtimeApi";
 import { t3, uuid } from "./t3";
 import type { Run } from "./types";
 
+export { withoutRolledBack } from "./rolledBack";
+
 /** The run states T3's rollback marks `rolled_back` (CheckpointRollbackService). */
 const UNDONE_RUN_STATES = new Set(["completed", "interrupted", "failed", "cancelled"]);
 
@@ -64,13 +66,6 @@ export function revertTarget(
     turn,
   );
   return { checkpoint, turns, latestTurn };
-}
-
-/** Rolled-back turns stay in T3's history but are no longer part of the conversation. */
-export function withoutRolledBack<T extends { runId: string | null }>(items: T[], runs: Record<string, Run> | undefined): T[] {
-  if (!runs) return items;
-  const hidden = new Set(Object.values(runs).flatMap((run) => (run.status === "rolled_back" ? [run.id] : [])));
-  return hidden.size ? items.filter((item) => !item.runId || !hidden.has(item.runId)) : items;
 }
 
 export class RevertError extends Error {

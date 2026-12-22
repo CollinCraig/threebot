@@ -630,7 +630,16 @@ function offline() {
   return get().offline || (typeof navigator !== "undefined" && navigator.onLine === false);
 }
 
-export async function sendMessage(slug: string, text: string, attachments: Attachment[] = [], threadId: string | null | undefined = undefined, messageId = uuid(), fresh = false, replace?: (id: string) => void) {
+export async function sendMessage(
+  slug: string,
+  text: string,
+  attachments: Attachment[] = [],
+  threadId: string | null | undefined = undefined,
+  messageId = uuid(),
+  fresh = false,
+  replace?: (id: string) => void,
+  beforeDispatch?: () => void,
+) {
   if (threadId === undefined) {
     const bot = get().bots[slug];
     threadId = bot && botMainThreadKey(bot);
@@ -644,6 +653,7 @@ export async function sendMessage(slug: string, text: string, attachments: Attac
     return;
   }
   const backup = await backupBeforeSend(threadId);
+  beforeDispatch?.();
   await dispatchMessage(backup ? { ...entry, modelSelection: backup } : entry, replace);
 }
 

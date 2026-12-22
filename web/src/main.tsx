@@ -11,9 +11,12 @@ import { trackAppViewport } from "./lib/appViewport";
 import { installHtmlRenderLinkGuard } from "./lib/htmlRenderLinkGuard";
 import { installNativeMenuEvents } from "./lib/nativeMenu";
 import { installNativeAndroidShare } from "./lib/nativeShare";
+import { installNativeQuickCompose } from "./lib/nativeQuickCompose";
 import { ensurePushSubscription, startPushPresence } from "./lib/push";
 import { checkShellVersion } from "./lib/staleShell";
-import { openAppLink, openDialog, openSettingsPane, useApp, watchedView } from "./store";
+import { botColor } from "./lib/character";
+import { outboxSnapshot } from "./lib/outbox";
+import { botMainThreadKey, botStatus, linkedOnly, openAppLink, openDialog, openSettingsPane, sendMessage, useApp, watchThread, watchedView } from "./store";
 
 applyCorners();
 trackAppViewport();
@@ -29,6 +32,31 @@ keepFullscreen();
 // The native Mac menu opens Settings (Cmd+,) and its Remote access pane.
 installNativeMenuEvents({ openSettings: () => openDialog("settings"), openSettingsPane });
 installNativeAndroidShare({ store: useApp, open: openDialog });
+// The Mac app's menu bar quick compose sends through the page's own composer path, under the
+// app's message id so a retry after a lost answer cannot deliver twice.
+// While its popover is open it also reads the chosen Bot's recent chat and every Bot's status,
+// keeping that one conversation streaming only until the popover closes.
+installNativeQuickCompose({
+  store: useApp,
+  send: (slug, text, messageId, replace, beforeDispatch) => sendMessage(slug, text, [], undefined, messageId, false, replace, beforeDispatch),
+  open: openAppLink,
+  threadKey: (state, slug) => {
+    const bot = state.bots[slug];
+    const key = bot ? botMainThreadKey(bot) : null;
+    return key && !linkedOnly(key) ? key : null;
+  },
+  watch: (key) => watchThread(key),
+  conversation: (state, slug) => {
+    const bot = state.bots[slug];
+    const key = bot ? botMainThreadKey(bot) : null;
+    const data = key ? state.threadData[key] : undefined;
+    // The runs go along so reverted turns leave the popover as they leave the chat.
+    return data ? { items: Object.values(data.items), runs: data.runs, loaded: data.loaded, loadError: data.loadError, hasMore: data.hasMoreHistory } : null;
+  },
+  presence: (state) => Object.values(state.bots).map((bot) => ({ slug: bot.slug, status: botStatus(bot, state), color: botColor(bot.color) })),
+  online: (state) => !state.offline && state.connection !== "closed",
+  queued: (messageId) => outboxSnapshot().some((entry) => entry.id === messageId),
+});
 
 if ("serviceWorker" in navigator && window.isSecureContext && !import.meta.env.DEV) {
   let controller = navigator.serviceWorker.controller;

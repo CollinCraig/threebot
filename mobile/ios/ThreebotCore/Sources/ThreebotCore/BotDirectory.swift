@@ -9,19 +9,36 @@ public struct BotSummary: Identifiable, Hashable, Sendable, Decodable {
     public let hidden: Bool
     public let pinned: Bool
     public let primary: Bool
+    /// The avatar's shape and color as the gateway stores them; nil when it names none.
+    public let shape: String?
+    public let color: String?
+    /// Where the gateway keeps the uploaded picture shown instead of a drawn shape. Every upload gets
+    /// a new address.
+    public let picture: String?
+    /// The Bot's main T3 conversation, nil until it has one, and the machine it runs on: nil or
+    /// "local" for the gateway's own, else a linked one's id.
+    public let mainThreadId: String?
+    public let environmentId: String?
 
     public var id: String { slug }
 
-    public init(slug: String, name: String, label: String = "", hidden: Bool = false, pinned: Bool = false, primary: Bool = false) {
+    public init(slug: String, name: String, label: String = "", hidden: Bool = false, pinned: Bool = false, primary: Bool = false,
+                shape: String? = nil, color: String? = nil, picture: String? = nil,
+                mainThreadId: String? = nil, environmentId: String? = nil) {
         self.slug = slug
         self.name = name
         self.label = label
         self.hidden = hidden
         self.pinned = pinned
         self.primary = primary
+        self.shape = shape
+        self.color = color
+        self.picture = picture
+        self.mainThreadId = mainThreadId
+        self.environmentId = environmentId
     }
 
-    private enum CodingKeys: String, CodingKey { case slug, name, label, hidden, pinned, primary }
+    private enum CodingKeys: String, CodingKey { case slug, name, label, hidden, pinned, primary, shape, color, avatarImage, avatarPetdex, mainThreadId, environmentId, activeEnvironmentId }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -32,6 +49,15 @@ public struct BotSummary: Identifiable, Hashable, Sendable, Decodable {
         hidden = ((try? container.decodeIfPresent(Bool.self, forKey: .hidden)) ?? nil) ?? false
         pinned = ((try? container.decodeIfPresent(Bool.self, forKey: .pinned)) ?? nil) ?? false
         primary = ((try? container.decodeIfPresent(Bool.self, forKey: .primary)) ?? nil) ?? false
+        func text(_ key: CodingKeys) -> String? {
+            ((try? container.decodeIfPresent(String.self, forKey: key)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        shape = text(.shape)
+        color = text(.color)
+        picture = text(.avatarImage) ?? text(.avatarPetdex)
+        mainThreadId = text(.mainThreadId)
+        // A Bot moved to another machine for now runs there.
+        environmentId = text(.activeEnvironmentId) ?? text(.environmentId)
     }
 
     /// The first letter of the name, for a placeholder avatar.

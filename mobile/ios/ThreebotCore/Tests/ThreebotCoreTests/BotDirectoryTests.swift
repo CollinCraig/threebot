@@ -25,7 +25,7 @@ final class BotDirectoryTests: XCTestCase {
     func testDecodesTheGatewayShapeAndSkipsBadEntries() throws {
         let bots = try BotDirectory.decode(Data(gatewayResponse.utf8))
         XCTAssertEqual(bots.map(\.slug), ["scout", "atlas", "home", "ghost", "quiet"])
-        XCTAssertEqual(bots[0], BotSummary(slug: "scout", name: "Scout", label: "Research"))
+        XCTAssertEqual(bots[0], BotSummary(slug: "scout", name: "Scout", label: "Research", shape: "ball", color: "teal", mainThreadId: "t1", environmentId: "local"))
         XCTAssertTrue(bots[3].hidden)
         // A blank name shows the slug, as nothing else would identify the Bot.
         XCTAssertEqual(bots[4].name, "quiet")
@@ -40,6 +40,30 @@ final class BotDirectoryTests: XCTestCase {
     func testWrongTypesInOptionalFieldsDoNotDropTheBot() throws {
         let bots = try BotDirectory.decode(Data(#"{"bots":[{"slug":"odd","name":7,"hidden":"yes","label":null}]}"#.utf8))
         XCTAssertEqual(bots, [BotSummary(slug: "odd", name: "odd")])
+    }
+
+    func testReadsTheAvatarFields() throws {
+        let bots = try BotDirectory.decode(Data(#"""
+        {"bots":[{"slug":"a","shape":"sparkle","color":"#3fa7d6","avatarImage":null},
+                 {"slug":"b","shape":"ball","color":"teal","avatarImage":"/api/bots/b/avatar/x.png"},
+                 {"slug":"c","shape":7,"color":"","avatarImage":"","avatarPetdex":"/api/bots/c/avatar/y.webp"}]}
+        """#.utf8))
+        XCTAssertEqual(bots, [
+            BotSummary(slug: "a", name: "a", shape: "sparkle", color: "#3fa7d6"),
+            BotSummary(slug: "b", name: "b", shape: "ball", color: "teal", picture: "/api/bots/b/avatar/x.png"),
+            BotSummary(slug: "c", name: "c", picture: "/api/bots/c/avatar/y.webp"),
+        ])
+    }
+
+    func testReadsWhereTheMainConversationIs() throws {
+        let bots = try BotDirectory.decode(Data(#"""
+        {"bots":[{"slug":"a","mainThreadId":"t-a"},
+                 {"slug":"b","mainThreadId":"t-b","environmentId":"home","activeEnvironmentId":"laptop"},
+                 {"slug":"c","mainThreadId":null,"environmentId":"local"},
+                 {"slug":"d","mainThreadId":"","environmentId":7}]}
+        """#.utf8))
+        XCTAssertEqual(bots.map(\.mainThreadId), ["t-a", "t-b", nil, nil])
+        XCTAssertEqual(bots.map(\.environmentId), [nil, "laptop", "local", nil], "where it runs now")
     }
 
     func testRejectsBodiesThatAreNotABotList() {
