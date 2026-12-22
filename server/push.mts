@@ -164,11 +164,6 @@ export function usableSubject(value: unknown): string | null {
   return /^mailto:/iu.test(text) ? text : new URL(text).origin;
 }
 
-/**
- * RFC 8030 Topic: while a device is offline, its push service keeps only the latest message with
- * this topic, so it wakes up with one notice instead of a burst. The notification tag is the same
- * identifier; a value that does not fit the 32-character base64url limit is hashed.
- */
 // Push services take about 4 KB of payload; encryption adds about 100 bytes. The small embedded
 // images go first when a message would not fit (the full-size URLs remain).
 const MAX_PAYLOAD = 3_500;
@@ -185,8 +180,21 @@ export function fitPayload(payload: PushPayload): PushPayload {
   return fits(fitted) ? fitted : { ...fitted, title: clipText(fitted.title, 24), body: clipText(fitted.body, 24) };
 }
 
+const hashedTag = (tag: string) => createHash("sha256").update(tag).digest("base64url").slice(0, 32);
+
+/** The tag in the short form APNs collapses on and the native app matches: itself when it fits, else its hash. */
 export function pushTopic(tag: string): string {
-  return /^[A-Za-z0-9_-]{1,32}$/.test(tag) ? tag : createHash("sha256").update(tag).digest("base64url").slice(0, 32);
+  return /^[A-Za-z0-9_-]{1,32}$/.test(tag) ? tag : hashedTag(tag);
+}
+
+/**
+ * RFC 8030 Topic: while a device is offline, its push service keeps only the latest message with
+ * this topic, so it wakes up with one notice instead of a burst. Always the tag's hash: Apple takes
+ * only a topic that decodes as base64url and answers 400 BadWebPushTopic to the rest, such as any
+ * text of 4n + 1 characters, so a Bot with a five or nine letter slug never notified Safari.
+ */
+export function webPushTopic(tag: string): string {
+  return hashedTag(tag);
 }
 
 /**
@@ -209,7 +217,7 @@ const APNS_TTL_S = 3_600;
 
 /**
  * The APNs request for a push. A notice is an alert that replaces the earlier one with the same
- * tag (apns-collapse-id, the Web Push topic). "resolved" has nothing to show: iOS can't take back a
+ * tag (apns-collapse-id). "resolved" has nothing to show: iOS can't take back a
  * delivered notice from an alert push, and an empty alert would show a blank banner. So it goes as a
  * background push that wakes the app, which then removes the notice with that tag. iOS may delay or
  * drop background pushes (and never delivers them after a force quit), so a stale notice can stay
@@ -587,7 +595,7 @@ export function createPushStore({
       }
       try {
         // The same topic as the "waiting" push it answers: a device that was offline gets only this one.
-        await sender(subscription as unknown as PushSubscription, JSON.stringify(payload.kind === "resolved" && mustShow(subscription.endpoint) ? { ...payload, show: true } : payload), { TTL: 3_600, urgency: payload.kind === "resolved" ? "normal" : "high", vapidDetails, topic: pushTopic(payload.tag) });
+        await sender(subscription as unknown as PushSubscription, JSON.stringify(payload.kind === "resolved" && mustShow(subscription.endpoint) ? { ...payload, show: true } : payload), { TTL: 3_600, urgency: payload.kind === "resolved" ? "normal" : "high", vapidDetails, topic: webPushTopic(payload.tag) });
         sent += 1;
       } catch (failure) {
         const status = failure instanceof WebPushError ? failure.statusCode : 0;
