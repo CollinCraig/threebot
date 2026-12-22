@@ -233,12 +233,66 @@ test("Back from a sub-agent leaves its Bot's chat able to go back further", asyn
     await settle(() => { history.back(); });
     assert.deepEqual(at(), ["ops", null], "Back again leaves the Bot, not into the sub-agent");
 
-    // Opened from somewhere else, the sub-agent has no parent beneath it: the parent takes its place.
+    // Opened over no chat, as from a notification, the parent takes the sub-agent's place.
+    history.pushState(null, "", "/");
     await settle(() => selectThread(bot, "child"));
     await settle(() => backToThread(bot, "thread-main"));
     assert.deepEqual(at(), ["lab", null]);
     await settle(() => { history.back(); });
+    assert.notDeepEqual(at(), ["lab", "child"], "the sub-agent's entry is gone");
+    await settle(() => { history.back(); });
     assert.deepEqual(at(), ["ops", null]);
+  } finally {
+    await settle(() => root.unmount());
+    host.remove();
+  }
+});
+
+test("Back from a thread another Bot's project owns returns to the chat that linked to it", async () => {
+  // A Bot can start a thread in a project a hidden Bot lives in; the link opens it as that Bot's.
+  const thread = { id: "launched", title: "Launched", status: "idle", projectId: "site", lineage: { parentThreadId: null } };
+  const child = { id: "child", title: "Sub-agent", status: "idle", lineage: { parentThreadId: "thread-main" } };
+  const site = { ...bot, slug: "site", name: "Site Bot", primary: false, hidden: true, mainThreadId: "thread-site", projectId: "site" };
+  history.pushState(null, "", "/");
+  useApp.setState({
+    bots: { lab: bot, site }, historicalBots: {}, selected: "lab", selectedThreadId: null, threads: { launched: thread, child }, threadData: {}, projects: {},
+    page: null, projectItemId: null, exchangeBotSlug: null, dialog: null, detailsOpen: false,
+    settings: settings(false), settingsConfirmed: true,
+  });
+  const at = () => [useApp.getState().selected, useApp.getState().selectedThreadId];
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const back = () => settle(() => {
+    const button = host.querySelector<HTMLButtonElement>(".chat-back");
+    assert.ok(button, "the thread shows its Back button");
+    button.click();
+  });
+  try {
+    await settle(() => root.render(h(Shell)));
+    await settle(() => selectThread(site, "launched"));
+    assert.deepEqual(at(), ["site", "launched"]);
+    await back();
+    assert.deepEqual(at(), ["lab", null], "Back returns to the Bot it was opened from, not the hidden one");
+
+    // The same from inside one of the Bot's own sub-agents.
+    await settle(() => selectThread(bot, "child"));
+    await settle(() => selectThread(site, "launched"));
+    await back();
+    assert.deepEqual(at(), ["lab", "child"]);
+    await back();
+    assert.deepEqual(at(), ["lab", null]);
+
+    // A sub-agent opened from another Bot's chat goes back there too.
+    await settle(() => select("site"));
+    await settle(() => selectThread(bot, "child"));
+    await back();
+    assert.deepEqual(at(), ["site", null]);
+
+    // With no chat beneath it, the owner's chat takes its place.
+    history.replaceState(null, "", "/");
+    await settle(() => selectThread(site, "launched"));
+    await back();
+    assert.deepEqual(at(), ["site", null]);
   } finally {
     await settle(() => root.unmount());
     host.remove();

@@ -644,7 +644,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       {!embedded && <header className="chat-header pointer-events-none absolute inset-x-0 top-0 z-10 flex h-[52px] items-center gap-2 bg-gradient-to-b from-[var(--bg-chat)] from-50% to-transparent px-3">
         <div className="chat-header-start flex min-w-max flex-1 items-center">
           {(onBack || isChild) && (
-            <IconButton onClick={isChild ? () => backToThread(bot, shell?.lineage.parentThreadId ?? bot.mainThreadId ?? threadId) : onBack} className="chat-back pointer-events-auto shrink-0" aria-label={isChild ? t("chat.backToParentThread") : t("common.back")}>
+            <IconButton onClick={isChild ? () => backToThread(bot, shell?.lineage.parentThreadId ?? null) : onBack} className="chat-back pointer-events-auto shrink-0" aria-label={isChild ? t("chat.backToParentThread") : t("common.back")}>
               <ChevronLeft size={24} />
             </IconButton>
           )}

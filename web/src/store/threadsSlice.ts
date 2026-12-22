@@ -598,16 +598,20 @@ let leaving = false;
 /** True while a thread's own Back opens its parent: the thread's history entry is replaced. */
 export const leavingThread = () => leaving;
 /**
- * Back from a thread to its parent. Goes back when the parent is what the thread was opened over, and
- * otherwise takes the thread's place. Opening the parent on top would make its own Back return here.
+ * A thread's own Back. Goes back when the thread was opened over its parent, over another Bot's chat (a
+ * link can open a thread in a project another Bot owns), or, for a thread with no parent, over any chat.
+ * Otherwise the parent, or the Bot's main chat, takes the thread's place: opened on top, its own Back
+ * would return here.
  */
-export function backToThread(bot: Bot, parentId: string) {
+export function backToThread(bot: Bot, parentId: string | null) {
   const mainKey = botMainThreadKey(bot);
   const threadId = parentId === bot.mainThreadId || parentId === mainKey ? null : parentId;
   const below = chatBelow(history.state);
-  if (below && below.slug === botReferenceKey(bot) && below.threadId === threadId) return history.back();
+  if (below && (!parentId || below.slug !== botReferenceKey(bot) || below.threadId === threadId)) return history.back();
+  const target = parentId ?? mainKey ?? bot.mainThreadId;
+  if (!target) return;
   leaving = true;
-  try { selectThread(bot, parentId); } finally { leaving = false; }
+  try { selectThread(bot, target); } finally { leaving = false; }
 }
 
 function chatIsOnScreen(bot: Bot, threadId: string): boolean {

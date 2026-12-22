@@ -331,7 +331,7 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
     }
   };
   const working = !!thread && ACTIVE.has(thread.status);
-  const back = () => onBack ? onBack() : backToThread(bot, bot.mainThreadId ?? threadId);
+  const back = () => onBack ? onBack() : backToThread(bot, null);
   const linkScope = useMemo(() => ({ bot, environmentId }), [bot, environmentId]);
 
   return (
