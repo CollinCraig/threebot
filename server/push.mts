@@ -145,6 +145,38 @@ function apnsRecord(value: unknown): ApnsDeviceRecord | null {
 const apnsKey = (token: string) => `apns:${token}`;
 
 /**
+ * Why a push was not delivered: the push service's status and, when its answer names one, its
+ * reason, such as Apple's `{"reason":"BadJwtToken"}`. Goes to the log and to the Settings test.
+ */
+export function pushFailureReason(failure: unknown): string {
+  if (!(failure instanceof WebPushError)) return failure instanceof Error ? failure.message : String(failure);
+  const reason = serviceReason(failure.body);
+  return reason ? `HTTP ${failure.statusCode} (${reason})` : `HTTP ${failure.statusCode}`;
+}
+
+/**
+ * The `reason` or `message` of a JSON answer, or a plain-text answer. Another site's words on their
+ * way to the log and the app: no markup, links, long token-like runs or control characters (a push
+ * service must not be able to echo a subscription URL there, RFC 8030 section 8.5), and one short line.
+ */
+function serviceReason(body: unknown): string {
+  if (typeof body !== "string" || body.length > 4096) return "";
+  let text: unknown = body;
+  try {
+    const parsed = JSON.parse(body) as { reason?: unknown; message?: unknown } | null;
+    text = parsed?.reason ?? parsed?.message;
+  } catch { /* not JSON: the body itself */ }
+  if (typeof text !== "string" || text.includes("<")) return "";
+  return text
+    .replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/https?:\/\/\S+/giu, "[link]")
+    .replace(/[A-Za-z0-9._~+/=-]{32,}/gu, "[hidden]")
+    .replace(/\s{2,}/gu, " ")
+    .trim()
+    .slice(0, 120);
+}
+
+/**
  * A contact a push service will accept: a mailto: or https: address on a real domain. Apple answers
  * 403 BadJwtToken to localhost, .local and bare host names, so those are not usable.
  */
@@ -604,8 +636,9 @@ export function createPushStore({
         if (status === 404 || status === 410) {
           gone.add(subscription);
         } else {
-          error ??= status ? `HTTP ${status}` : (failure as Error).message;
-          console.error("push: send failed", status || (failure as Error).message);
+          const reason = pushFailureReason(failure);
+          error ??= reason;
+          console.error("push: send failed", reason);
         }
       }
     }
