@@ -403,6 +403,9 @@ test("removing the lead promotes another member and keeps the former member's th
   assert.equal((removed.res.body as any).room.settings.lead, "beta", "the lead is promoted instead of failing the patch");
   assert.deepEqual((removed.res.body as any).room.formerMembers.map((member: any) => [member.slug, member.removed]), [["alpha", true]]);
   assert.equal((removed.res.body as any).room.formerMembers[0].threadId, alphaThread);
+  const summaryThreads = ((await call(routes, request(), "/api/rooms")).res.body as any).rooms[0].threadIds;
+  const memberThreads = (removed.res.body as any).room.members.map((member: any) => member.threadId);
+  assert.deepEqual([...summaryThreads].sort(), [alphaThread, ...memberThreads].sort(), "the summary lists current and former members' threads");
 
   const restored = await call(routes, request({ method: "PATCH", body: { members: ["alpha", "beta", "gamma"] } }), `/api/rooms/${id}`);
   assert.equal(restored.res.status, 200);
@@ -486,6 +489,8 @@ test("retrying a room launch after a lost reply reuses both IDs", async (t) => {
   assert.equal(members[0].status, "pending");
   assert.equal(members[0].threadId, null);
   assert.equal("pendingLaunch" in members[0], false);
+  const reserved = ((await call(routes, request(), "/api/rooms")).res.body as any).rooms[0].threadIds;
+  assert.deepEqual([...reserved].sort(), [attempts[0].threadId, members[1].threadId].sort(), "the summary also lists the thread reserved for the lost launch");
   const retried = await call(routes, request({ method: "PATCH", body: {} }), `/api/rooms/${id}`);
   assert.equal(retried.res.status, 200);
   assert.equal(attempts.length, 2);
