@@ -36,6 +36,7 @@ Stay consistent across every screen in your locale:
 | **Threebot Request Seal** | Cryptographic proof that a request card came from the user's own gateway. | Keep `Threebot` verbatim; translate "Request Seal" clearly. |
 | **Auto-review** | Permission mode where provider approval checks guard actions. | Translate clearly (`Revisión automática` in `es`, `Revisão automática` in `pt-BR`, `Vérification auto` in `fr`, `Auto-Prüfung` in `de`, `自動レビュー` in `ja`, `自动审核` in `zh-CN`, `자동 검토` in `ko`). |
 | **Side chat** | Quick parallel fork off a conversation. | Short & natural (`Chat aparte` in `es`, `Chat paralelo` in `pt-BR`, `Discussion annexe` in `fr`, `Nebenchat` in `de`, `サイドチャット` in `ja`, `旁聊` in `zh-CN`, `사이드 채팅` in `ko`). |
+| **Topic** | One of a Bot's named conversations beside its **Main chat**. | Short noun, as chat apps use it (`Tema` in `es`, `Tópico` in `pt-BR`, `Sujet` in `fr`, `Thema` in `de`, `トピック` in `ja`, `话题` in `zh-CN`, `주제` in `ko`). |
 | **Start fresh** | Begin a new session while retaining Bot memory and files. | Warm & clear (`Empezar de cero` in `es`, `Começar do zero` in `pt-BR`, `Repartir à zéro` in `fr`, `Neu starten` in `de`, `新しく始める` in `ja`, `重新开始` in `zh-CN`, `새로 시작` in `ko`). |
 
 ### Recommended Product Term Consistency Table

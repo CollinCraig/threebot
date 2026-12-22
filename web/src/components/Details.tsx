@@ -6,7 +6,7 @@ import { Avatar } from "./Avatar";
 import { botRole } from "../lib/botRoles";
 import { subagentStatusKey, threadIdentity } from "../lib/threadFamily";
 import { IconButton, Menu, Pill, Spinner } from "./ui";
-import { botMainThreadKey, botStatus, botThreadStatus, openDialog, refreshRoutineAlerts, selectThread, setDetailsOpen, updateBot, useApp } from "../store";
+import { botMainThreadKey, botStatus, botThreadStatus, openDialog, refreshRoutineAlerts, selectThread, setDetailsOpen, topicsOf, updateBot, useApp } from "../store";
 import { refreshRoutineRuns } from "../store/routineRuns";
 import type { Bot } from "../lib/types";
 import { appendPrompt } from "../lib/chatDrafts";
@@ -46,7 +46,9 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
   const width = useApp((s) => s.detailsWidth);
   const archived = useApp((s) => s.bots[bot.slug]?.mainThreadId !== bot.mainThreadId);
   const mainKey = botMainThreadKey(bot);
-  const identity = threadId ? threadIdentity(bot, threadId, threads) : bot;
+  const { keys: topicKeys } = useApp((s) => topicsOf(bot, s));
+  const identity = threadId ? threadIdentity(bot, threadId, threads, topicKeys) : bot;
+  const topic = !!threadId && topicKeys.has(threadId);
   // Beta → "Settle Bot threads in T3 Code" settles every quiet Bot, so on the main thread settled just means idle.
   const mainSettledByBeta = useApp((s) => s.settings?.beta?.settleBotThreads === true) && threadId === mainKey;
   const [showRoutines, setShowRoutines] = useState(false);
@@ -248,7 +250,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
             )}
             {role && <span className="mt-1 rounded-full bg-pill-soft px-2 py-0.5 text-[11px] text-muted">{role}</span>}
             {threadId && threads[threadId] && <p className="mt-1 text-[12px] text-muted">{t(subagentStatusKey(botThreadStatus(bot, threadId)))}{!mainSettledByBeta && threads[threadId]?.settledOverride === "settled" ? ` · ${t("threadFamily.settled")}` : ""}</p>}
-            {editing === "label" ? (
+            {topic ? <p className="mt-0.5 text-[13px] text-muted">{bot.name}</p> : editing === "label" ? (
               <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} placeholder={t("bots.details.addLabel")} className="mt-1 w-full bg-transparent text-center text-[13px] text-muted outline-none" />
             ) : (
               <button disabled={archived} onClick={() => { setEditing("label"); setDraft(bot.label ?? ""); }} className="mt-0.5 rounded-lg px-2 text-[13px] text-muted enabled:hover:bg-hover">

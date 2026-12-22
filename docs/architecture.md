@@ -27,6 +27,7 @@ browser (web/)  ──HTTP + WS──>  gateway (server/)  ──WS + HTTP, bear
 |---|---|
 | Bot | T3 project at `$THREEBOT_HOME/bots/<slug>`. Name = project title. |
 | Bot's conversation | One main T3 thread per project (`mainThreadId` in `bot.json`). |
+| Topics | The other conversations in a Bot's own project: its top-level T3 threads a person writes in, settled ones listed as closed (unless Labs settles every quiet thread). Nothing is stored: `web/src/lib/topics.ts` decides from the thread shell, the rooms' thread ids and, for a thread bound to a routine or named like one, whether the gateway's preview says a routine started it. Routine runs, room threads, subagents, delegated tasks, side chats, worktrees and Bots made from a project are left out. The main thread stays the Main chat, and routines, Bot messages and drafts still land there. A topic is a thread of its own that T3 Code also lists; a side chat is a hidden fork that starts with the context of the conversation it left. Both work in the Bot's folder, with its memory |
 | Avatar, label, section, pinned, hidden, primary, notifications | `bots/<slug>/.bot/bot.json` |
 | Avatar pictures and animations | `bots/<slug>/.bot/avatar-images/<sha256>.png` and `.webp`, served at `/api/bots/<slug>/avatar/<sha>.<ext>` |
 | Sections order, theme, accent, timezone, Auto-review, rules, Labs switches | `bots/.botapp/settings.json` |
@@ -355,8 +356,9 @@ independent. One client per device is a user choice; the notification rules abov
 that client.
 
 Pushes are signed with `VAPID_SUBJECT` when set, else `APP_URL`, else the address the browser
-subscribed from. Apple refuses a localhost contact, so one is never used when a real address is
-known. The app asks for permission when the user sends a message or turns on **Settings ›
+subscribed from when that is a real HTTPS address, else `https://threebot.dev`: Apple refuses a
+localhost contact, so one is never used. The app asks for permission when the user sends a message
+or turns on **Settings ›
 Notifications** (Details links to that pane); the pane shows permission, subscription, the device
 count, a test notification and the exact failure reason, and the test reaches only the device that
 asks. Each Bot keeps its own Notifications switch in Details.
@@ -364,7 +366,8 @@ asks. Each Bot keeps its own Notifications switch in Details.
 The native iPhone app gets the same pushes through APNs (`server/apns.mts`) when `APNS_KEY_FILE`,
 `APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_BUNDLE_ID` are set. Its device tokens live in `push.json`
 beside the Web Push subscriptions, under the same device cap, masking and presence rules, and
-`pushStore.send()` fans out to both. The tag, or its hash when it is too long, becomes `apns-collapse-id`,
+`pushStore.send()` fans out to both. The tag, or its hash when it is long or holds more than letters, digits, `-` and `_`, becomes
+`apns-collapse-id`,
 and a "resolved" push goes as a silent background push the app uses to remove the notice. Both stay
 within Apple's 4 KB and carry the `originHash` the app registered with. Apple's `410 Unregistered` and
 `400 BadDeviceToken` remove a token. See `mobile/ios/README.md`.

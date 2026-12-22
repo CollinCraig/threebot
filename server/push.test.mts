@@ -4,7 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { generateVAPIDKeys, WebPushError } from "web-push";
-import { createPushNotifier, createPushStore, pushTopic, usableSubject, webPushTopic, type PushPreview } from "./push.mts";
+import { createPushNotifier, createPushStore, pushFailureReason, pushTopic, usableSubject, webPushTopic, type PushPreview } from "./push.mts";
 import { isSilentRoutinePass } from "../shared/routine-pass.mts";
 import type { ReviewedAction } from "../shared/reviewed-actions.mts";
 import { latestPreview } from "./thread-meta.mts";
@@ -44,6 +44,42 @@ test("push subscriptions dedupe, unsubscribe and remove a gone endpoint", async 
   assert.equal(removed.removed, 1);
   assert.equal((await gone.unsubscribe(subscription.endpoint)).subscriptions, 0);
   assert.equal(await gone.devices(), 0);
+});
+
+test("a refused push reports the push service's status and its reason", async () => {
+  const file = path.join(await mkdtemp(path.join(tmpdir(), "threebot-push-")), "push.json");
+  const refused = (body: string) => new WebPushError("Received unexpected response code", 403, {}, body, subscription.endpoint);
+  const logged: string[] = [];
+  const realError = console.error;
+  console.error = (...args) => { logged.push(args.map(String).join(" ")); };
+  try {
+    const store = createPushStore({ file, generateKeys: () => keys, sender: async () => { throw refused('{"reason":"BadJwtToken"}'); } });
+    await store.subscribe(subscription);
+    const result = await store.send({ title: "Threebot", body: "Test notification", tag: "test:notification", url: "/" }, { endpoint: subscription.endpoint });
+    assert.deepEqual({ sent: result.sent, error: result.error }, { sent: 0, error: "HTTP 403 (BadJwtToken)" });
+    assert.deepEqual(logged, ["push: send failed HTTP 403 (BadJwtToken)"]);
+    assert.equal(await store.devices(), 1, "a refusal is not a gone device: the subscription stays");
+  } finally {
+    console.error = realError;
+  }
+  assert.equal(pushFailureReason(refused('{"code":401,"errno":109,"message":"Request did not validate"}')), "HTTP 403 (Request did not validate)");
+  assert.equal(pushFailureReason(refused("invalid JWT provided\n")), "HTTP 403 (invalid JWT provided)");
+  // Another site's answer: markup, an empty body and JSON without a reason add nothing to the status.
+  for (const body of ["<html><title>Forbidden</title></html>", "", "{}", "null", '{"reason":"<b>no</b>"}', '{"reason":42}']) {
+    assert.equal(pushFailureReason(refused(body)), "HTTP 403", body);
+  }
+  assert.equal(pushFailureReason(refused(JSON.stringify({ reason: "x ".repeat(200) }))).length, "HTTP 403 ()".length + 120);
+  assert.equal(pushFailureReason(refused("x".repeat(5000))), "HTTP 403", "an oversized answer is not read");
+  // Nothing that could forge a log line or leak a subscription: control characters, links and token-like runs go.
+  assert.equal(pushFailureReason(refused(JSON.stringify({ reason: "line\none\u0085two\u2028three\u2029four\u202Efive" }))), "HTTP 403 (line one two three four five)");
+  assert.equal(pushFailureReason(refused(`No such subscription: ${subscription.endpoint}?token=abc`)), "HTTP 403 (No such subscription: [link])");
+  assert.equal(pushFailureReason(refused(JSON.stringify({ message: `bad token ${"A1b2".repeat(10)}` }))), "HTTP 403 (bad token [hidden])");
+  assert.equal(pushFailureReason(new Error("connect ETIMEDOUT")), "connect ETIMEDOUT");
+
+  // A gone subscription is removed, not reported: the body of its answer changes nothing.
+  const gone = createPushStore({ file, generateKeys: () => keys, sender: async () => { throw new WebPushError("gone", 410, {}, '{"reason":"Unregistered"}', subscription.endpoint); } });
+  const removed = await gone.send({ title: "Threebot", body: "Test notification", tag: "test:notification", url: "/" }, { endpoint: subscription.endpoint });
+  assert.deepEqual(removed, { sent: 0, removed: 1, watching: 0 });
 });
 
 test("each push carries an RFC 8030 topic every push service takes: a hash of its tag", async () => {
@@ -280,8 +316,9 @@ test("pushes are signed with a contact Apple accepts", async () => {
     file: path.join(await mkdtemp(path.join(tmpdir(), "threebot-push-")), "push.json"),
     generateKeys: () => keys,
     sender: async (_target, _payload, sendOptions) => { subjects.push(sendOptions?.vapidDetails?.subject); },
-    subject: undefined,
-    appUrl: undefined,
+    // Empty, not undefined: undefined would take VAPID_SUBJECT and APP_URL from whoever runs the tests.
+    subject: "",
+    appUrl: "",
     ...options,
   });
 
@@ -291,7 +328,9 @@ test("pushes are signed with a contact Apple accepts", async () => {
   await learned.send(payload("alpha"));
   await learned.subscribe(subscription, "https://bot.example.com");
   await learned.send(payload("alpha"));
-  assert.deepEqual(subjects.splice(0), ["mailto:threebot@localhost", "https://bot.example.com"]);
+  // A local address is no contact, so the last resort signs: one Apple takes, unlike the localhost one it answers 403 BadJwtToken to.
+  assert.ok(usableSubject(subjects[0]));
+  assert.deepEqual(subjects.splice(0), ["https://threebot.dev", "https://bot.example.com"]);
 
   const withAppUrl = await make({ appUrl: "https://app.example.com/" });
   await withAppUrl.subscribe(subscription, "https://bot.example.com");
