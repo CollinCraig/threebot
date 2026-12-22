@@ -6,11 +6,10 @@
 //   {"items":[...], "updatedAt": iso, "sources":{...}}
 // Writes are atomic (temp file + fsync + rename) and serialized.
 //
-// Never log or return passwords from here except through get(id, {reveal:true}) and explicit CSV exports.
+// Never log or return passwords from here except through get(id, {reveal:true}) and exportCsv().
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { advanceAppleState, appleConflict, applePreview, checkedAppleItems, readApplePasswordState, type AppleState } from "./vault-apple.mts";
 
 const FORMAT = "bot-vault";
 const VERSION = 1;
@@ -32,8 +31,6 @@ export interface VaultItem {
   id: string;
   type: VaultItemType;
   source?: VaultItemSource;
-  /** A source pull replaced this local login's password without changing its matching rules. */
-  pulledCredential?: boolean;
   createdAt?: string;
   updatedAt?: string;
   title?: string;
@@ -71,7 +68,7 @@ export interface OnePasswordSource { token: string; vaultId: string; vaultName: 
 interface VaultSourceState { onepassword?: OnePasswordSource }
 /** What the app may see of a connected source: which vault, when it was last pulled, never the token. */
 export interface SourceSummary { id: "1password"; vaultId: string; vaultName: string; lastPullAt: string | null }
-interface VaultPayload { items?: unknown; updatedAt?: string; sources?: unknown; applePasswords?: unknown }
+interface VaultPayload { items?: unknown; updatedAt?: string; sources?: unknown }
 type RepeatedField = "website" | "email" | "phone";
 /** An item as the app list and Bots see it; logins also carry where they fill and whether a password is saved. */
 export interface RedactedItem extends VaultItem { domain?: string; hasPassword?: boolean }
@@ -249,18 +246,10 @@ function normalize(input: VaultInput, existing: VaultItem | null = null): VaultI
   return out;
 }
 
-// Only a local replacement changes the provenance of a password merged from a
-// pull. A title edit or re-saving the same value must leave it excluded.
-function localEdit(input: VaultInput, existing: VaultItem): VaultItem {
-  const item = normalize(input, existing);
-  if (item.password !== existing.password) delete item.pulledCredential;
-  return item;
-}
-
 /** What the app list and Bots may see: everything except the password. */
 export function redact(item: VaultItem): RedactedItem {
   if (item.type !== "login") return { ...item };
-  const { password, source: _source, pulledCredential: _pulled, ...rest } = item;
+  const { password, source: _source, ...rest } = item;
   return { ...rest, domain: siteDomain(item.website), hasPassword: Boolean(password) };
 }
 
@@ -325,7 +314,7 @@ function readSources(raw: unknown): VaultSourceState {
  * What a mutation hands back: the next item list, the sources to store beside it, and the caller's
  * result. Sources are only published once the write lands, so memory never runs ahead of the file.
  */
-type Mutation<T> = { next: VaultItem[]; nextSources?: VaultSourceState; nextApplePasswords?: AppleState; result: T };
+type Mutation<T> = { next: VaultItem[]; nextSources?: VaultSourceState; result: T };
 
 /**
  * Which saved login an imported one updates: the upstream item it came from first, then site and
@@ -370,7 +359,6 @@ function importInto(all: VaultItem[], list: unknown[], replacePasswords: boolean
         if ((prev.password ?? "") === password && !hintsChanged && !websitesChanged) skipped++;
         else {
           all[same] = normalize({ password, hints: item.hints || prev.hints, ...(websitesChanged ? { websites: (raw as { websites?: unknown }).websites } : {}) }, prev);
-          if (replacePasswords && item.source && !prev.source && password !== (prev.password ?? "")) all[same].pulledCredential = true;
           updated++;
         }
         continue;
@@ -392,7 +380,6 @@ export type Vault = ReturnType<typeof createVault>;
 export function createVault({ file, keyFile }: { file: string; keyFile: string }) {
   let key: Buffer | null = null;
   let items: VaultItem[] | null = null;
-  let applePasswords: AppleState = null;
   // Sources load and clear with items: a node-synced vault.enc must apply without a restart.
   let sources: VaultSourceState = {};
   // Bumped whenever the saved source changes, so a pull in flight knows a disconnect beat it home.
@@ -418,7 +405,6 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     if (raw === null) {
       items = [];
       sources = {};
-      applePasswords = null;
       return items;
     }
     let envelope;
@@ -430,28 +416,26 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     const payload = decrypt(key, envelope);
     items = Array.isArray(payload.items) ? payload.items : [];
     sources = readSources(payload.sources);
-    applePasswords = readApplePasswordState(payload.applePasswords);
     return items;
   }
 
-  async function save(next: VaultItem[], nextSources: VaultSourceState, nextApplePasswords: AppleState) {
+  async function save(next: VaultItem[], nextSources: VaultSourceState = sources) {
     // load() always runs first (in mutate), so the key is set.
-    const envelope = encrypt(key!, { items: next, ...(nextSources.onepassword ? { sources: nextSources } : {}), ...(nextApplePasswords ? { applePasswords: nextApplePasswords } : {}), updatedAt: new Date().toISOString() });
+    const envelope = encrypt(key!, { items: next, ...(nextSources.onepassword ? { sources: nextSources } : {}), updatedAt: new Date().toISOString() });
     await writeAtomic(file, JSON.stringify(envelope) + "\n");
     // Published only after the file is written: a failed write leaves both as they were.
     items = next;
     if (nextSources !== sources) sourceRevision++;
     sources = nextSources;
-    applePasswords = nextApplePasswords;
   }
 
   /** Runs fn(items) → next items under a lock and persists the result. */
   function mutate<T>(fn: (items: VaultItem[]) => Mutation<T>): Promise<T> {
     const run = queue.then(async () => {
       const current = await load();
-      const { next, nextSources, nextApplePasswords, result } = await fn(current.slice());
+      const { next, nextSources, result } = await fn(current.slice());
       if (next.length > MAX_ITEMS) throw httpError(400, `The vault holds at most ${MAX_ITEMS} items.`);
-      await save(next, nextSources ?? sources, nextApplePasswords === undefined ? advanceAppleState(current, next, applePasswords) : nextApplePasswords);
+      await save(next, nextSources ?? sources);
       return result;
     });
     queue = run.catch(() => {});
@@ -486,7 +470,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
         const i = all.findIndex((x) => x.id === id);
         if (i === -1) throw httpError(404, "Not found");
         const { id: _i, type: _t, createdAt: _c, ...rest } = patch ?? {};
-        all[i] = localEdit(rest, all[i]);
+        all[i] = normalize(rest, all[i]);
         return { next: all, result: redact(all[i]) };
       });
     },
@@ -510,7 +494,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
         const patch: VaultInput = { ...input, ...("title" in (input ?? {}) ? {} : { title: all[i].title }) };
         // A password refresh through any already-saved site keeps the site's order.
         if (!("websites" in patch) && repeatedValues(all[i], "website").some(site => siteDomain(site) === domain)) delete patch.website;
-        all[i] = localEdit(patch, all[i]);
+        all[i] = normalize(patch, all[i]);
         return { next: all, result: { item: redact(all[i]), updated: true } };
       });
     },
@@ -544,53 +528,6 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     },
     /** Changes whenever the saved source does, so a pull can tell whether a disconnect happened. */
     sourceRevision: () => sourceRevision,
-    async applePasswordsPreview() {
-      return applePreview(await load(), applePasswords);
-    },
-    trackApplePasswords(enabled: boolean, revision: unknown) {
-      return mutate((all) => {
-        if (enabled === Boolean(applePasswords) || revision !== (applePasswords?.revision ?? null)) throw appleConflict();
-        const state = enabled ? { revision: randomUUID(), stages: {} } : null;
-        return { next: all, nextApplePasswords: state, result: applePreview(all, state) };
-      });
-    },
-    // Prepared means a CSV was requested. Only the user's separate confirmation
-    // can mark a specific prepared login complete, including after reopening.
-    appleHandoff(action: "export" | "complete", ids: unknown, revision: unknown) {
-      return mutate((all) => {
-        const selected = checkedAppleItems(applePreview(all, applePasswords), revision, ids);
-        const state = { revision: randomUUID(), stages: { ...applePasswords!.stages } };
-        for (const login of selected) {
-          if (action === "complete" && login.stage !== "prepared") throw appleConflict();
-          state.stages[login.id] = action === "complete" ? "complete" : "prepared";
-        }
-        const byId = new Map(all.map(item => [item.id, item]));
-        const result = action === "export" ? toCsv([
-          ["Title", "URL", "Username", "Password", "Notes", "OTPAuth"],
-          ...selected.map(({ id, origin, username }) => [new URL(origin).hostname, origin, username, byId.get(id)!.password, "", ""]),
-        ]) : applePreview(all, state);
-        return { next: all, nextApplePasswords: state, result };
-      });
-    },
-    // One deliberately chosen match per write. Never upsert an Apple-only row
-    // or trust a client's assessment of uniqueness, origin or eligibility.
-    importApplePassword(entry: unknown, revision: unknown) {
-      return mutate<{ updated: boolean }>((all) => {
-        if (!entry || typeof entry !== "object") throw appleConflict();
-        const { id, origin, username, password } = entry as VaultInput;
-        const [login] = checkedAppleItems(applePreview(all, applePasswords), revision, [id]);
-        if (origin !== login.origin || username !== login.username || typeof password !== "string" ||
-            !password || password.length > MAX_FIELD || password.includes("\0")) throw appleConflict();
-        const index = all.findIndex(item => item.id === id);
-        const updated = all[index].password !== password;
-        if (!updated) return { next: all, result: { updated } };
-        all[index] = normalize({ password }, all[index]);
-        // A confirmed reverse transfer already came from Apple. Commit its
-        // stage atomically with the password, invalidating the review revision.
-        const state = { revision: randomUUID(), stages: { ...applePasswords!.stages, [login.id]: "complete" as const } };
-        return { next: all, nextApplePasswords: state, result: { updated } };
-      });
-    },
     /** CSV with passwords: logins in Chrome's format, or contact info in the Bot format. */
     async exportCsv(type = "login") {
       const all = await load();
@@ -634,7 +571,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     },
     /** Drop cached vault items, sources & key so a synced vault.enc / .vault-key takes effect without restart. */
     reload() {
-      const run = queue.then(async () => { items = null; applePasswords = null; sources = {}; sourceRevision++; key = null; });
+      const run = queue.then(async () => { items = null; sources = {}; sourceRevision++; key = null; });
       queue = run.catch(() => {});
       return run;
     },

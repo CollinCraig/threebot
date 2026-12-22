@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import { ChevronDown, Copy, Download, ExternalLink, Eye, EyeOff, FileUp, KeyRound, Search, UserRound, X } from "lucide-react";
 import { IconButton, Modal, Pill, Spinner, Switch } from "./ui";
-import { ApplePasswords } from "./ApplePasswords";
 import { HelpTip } from "./HelpTip";
 import { toast, useApp } from "../store";
 import { addressLines, contactSummary, exportUrl, siteDomain, siteUrl, vaultApi, vaultSourceApi, type ContactInput, type LoginInput, type OnePasswordVault, type PullCounts, type VaultContact, type VaultItem, type VaultLogin, type VaultSource } from "../lib/vault";
@@ -13,7 +12,7 @@ import { siteIconUrl } from "../lib/siteIcons";
 // contact info, and a dialog per item. Passwords are fetched only to reveal or copy them.
 
 type Tab = "all" | "login" | "payment" | "contact";
-type Sheet = null | { kind: "view"; id: string } | { kind: "edit"; id: string } | { kind: "new"; type: "login" | "contact" } | { kind: "import" } | { kind: "1password" } | { kind: "apple" };
+type Sheet = null | { kind: "view"; id: string } | { kind: "edit"; id: string } | { kind: "new"; type: "login" | "contact" } | { kind: "import" } | { kind: "1password" };
 
 export function VaultPane() {
   const items = useApp((s) => s.vault);
@@ -135,9 +134,6 @@ export function VaultPane() {
         Your Bots can fill website passwords without reading them. API tokens marked as readable and contact info are available to your Bots.
       </div>
       <div className="vault-exports mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px]">
-        <button className="inline-flex items-center gap-1 text-muted underline-offset-2 hover:text-fg hover:underline" onClick={() => setSheet({ kind: "apple" })}>
-          <KeyRound size={12} /> Apple Passwords
-        </button>
         <a href={exportUrl("login")} download className="inline-flex items-center gap-1 text-muted underline-offset-2 hover:text-fg hover:underline">
           <Download size={12} /> Export logins (CSV)
         </a>
@@ -150,7 +146,6 @@ export function VaultPane() {
       {sheet?.kind === "edit" && <EditDialog item={items?.find((i) => i.id === sheet.id) ?? null} onClose={() => setSheet({ kind: "view", id: sheet.id })} />}
       {sheet?.kind === "new" && <EditDialog type={sheet.type} item={null} onClose={() => setSheet(null)} />}
       {sheet?.kind === "import" && <ImportDialog onClose={() => setSheet(null)} />}
-      {sheet?.kind === "apple" && <Sheet title="Apple Passwords" icon={<KeyRound size={18} />} onClose={() => setSheet(null)}><ApplePasswords /></Sheet>}
       {sheet?.kind === "1password" && <OnePasswordDialog onClose={() => setSheet(null)} />}
     </div>
   );

@@ -1,7 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { cleanSourceToken, type Vault, type VaultInput } from "../vault.mts";
 import { listVaults, pullVault, type OnePasswordVault, type PullResult } from "../vault-1password.mts";
-import { createRouter, type RouteContext, type SendFn } from "./router.mts";
+import { createRouter, type SendFn } from "./router.mts";
 
 /** The 1Password calls, so a test can answer them without the CLI. */
 export type OnePasswordSource = {
@@ -40,8 +40,8 @@ export function createVaultRoutes({ vault, send, readBody, requireJson, onePassw
   /**
    * Source routes answer their own failures with no-store, so even an error body never lands in a cache.
    */
-  function guarded(handler: (ctx: RouteContext) => Promise<unknown>) {
-    return async (ctx: RouteContext) => {
+  function guarded(handler: (ctx: Parameters<Parameters<typeof router.get>[1]>[0]) => Promise<unknown>) {
+    return async (ctx: Parameters<Parameters<typeof router.get>[1]>[0]) => {
       try {
         return await handler(ctx);
       } catch (error) {
@@ -94,28 +94,6 @@ export function createVaultRoutes({ vault, send, readBody, requireJson, onePassw
   }));
 
   router.get("/api/vault", async ({ res }) => send(res, 200, { items: await vault.list() }, { "cache-control": "no-store" }));
-  // Keep parser exceptions (which may quote literal input) out of responses and logs.
-  const apple = (run: (body: VaultInput) => Promise<unknown>) => async ({ req, res }: RouteContext) => {
-    try {
-      let body: VaultInput = {};
-      if (req.method === "POST") {
-        requireJson(req);
-        body = await readBody(req, 128 << 10);
-        if (body.confirmed !== true) return send(res, 400, { error: "Confirm your selection first." }, NO_STORE);
-      }
-      const result = await run(body);
-      if (typeof result === "string") return send(res, 200, result, { ...NO_STORE, "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="threebot-apple-passwords.csv"' });
-      return send(res, 200, result, NO_STORE);
-    } catch (error) {
-      return send(res, (error as HttpError)?.status ?? 500, { error: "Couldn’t finish the transfer. Reopen Apple Passwords transfer and review Vault again." }, NO_STORE);
-    }
-  };
-  router.get("/api/vault/apple-passwords/preview", apple(() => vault.applePasswordsPreview()));
-  router.post("/api/vault/apple-passwords/enable", apple(body => vault.trackApplePasswords(true, body.revision)));
-  router.post("/api/vault/apple-passwords/disable", apple(body => vault.trackApplePasswords(false, body.revision)));
-  router.post("/api/vault/apple-passwords/export", apple(body => vault.appleHandoff("export", body.ids, body.revision)));
-  router.post("/api/vault/apple-passwords/complete", apple(body => vault.appleHandoff("complete", body.ids, body.revision)));
-  router.post("/api/vault/apple-passwords/import", apple(body => vault.importApplePassword(body.entry, body.revision)));
   router.post("/api/vault", async ({ req, res }) => {
     requireJson(req);
     return send(res, 200, await vault.create(await readBody(req)));
