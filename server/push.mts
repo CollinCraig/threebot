@@ -23,7 +23,9 @@ const MAX_ENDPOINT = 2_048;
 // A device that is looking at a Bot says so every few seconds; the claim lapses on its own if the
 // page goes away without saying goodbye.
 const WATCHING_MS = 30_000;
-const FALLBACK_SUBJECT = "mailto:threebot@localhost";
+// The contact that signs a push when no address of this install is known, as on a page opened at
+// http://localhost. Apple refuses a localhost one (403 BadJwtToken), so it is the project's site.
+const FALLBACK_SUBJECT = "https://threebot.dev";
 
 export type PushSubscriptionRecord = {
   endpoint: string;
@@ -573,7 +575,7 @@ export function createPushStore({
 
   async function sendWeb(current: PushState, payload: PushPayload, onlyEndpoint?: string): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
     if (!current.subscriptions.length) return { sent: 0, removed: 0, watching: 0 };
-    // The app's own address when nothing is configured: Apple refuses a localhost contact.
+    // The app's own address when nothing is configured, or the project's when even that is local.
     const vapidDetails = { subject: subject?.trim() || usableSubject(appUrl) || current.origin || FALLBACK_SUBJECT, publicKey: current.vapid.publicKey, privateKey: current.vapid.privateKey };
     let sent = 0;
     let skipped = 0;

@@ -280,8 +280,9 @@ test("pushes are signed with a contact Apple accepts", async () => {
     file: path.join(await mkdtemp(path.join(tmpdir(), "threebot-push-")), "push.json"),
     generateKeys: () => keys,
     sender: async (_target, _payload, sendOptions) => { subjects.push(sendOptions?.vapidDetails?.subject); },
-    subject: undefined,
-    appUrl: undefined,
+    // Empty, not undefined: undefined would take VAPID_SUBJECT and APP_URL from whoever runs the tests.
+    subject: "",
+    appUrl: "",
     ...options,
   });
 
@@ -291,7 +292,9 @@ test("pushes are signed with a contact Apple accepts", async () => {
   await learned.send(payload("alpha"));
   await learned.subscribe(subscription, "https://bot.example.com");
   await learned.send(payload("alpha"));
-  assert.deepEqual(subjects.splice(0), ["mailto:threebot@localhost", "https://bot.example.com"]);
+  // A local address is no contact, so the last resort signs: one Apple takes, unlike the localhost one it answers 403 BadJwtToken to.
+  assert.ok(usableSubject(subjects[0]));
+  assert.deepEqual(subjects.splice(0), ["https://threebot.dev", "https://bot.example.com"]);
 
   const withAppUrl = await make({ appUrl: "https://app.example.com/" });
   await withAppUrl.subscribe(subscription, "https://bot.example.com");
