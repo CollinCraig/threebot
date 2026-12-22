@@ -135,17 +135,18 @@ after(async () => {
   await rm(directory, { recursive: true });
 });
 
-const render = async (threadId: string = THREAD(), working = false) =>
-  runtime.act(async () => {
-    root.render(runtime.createElement(runtime.Composer, {
-      bot,
-      threadId,
-      working,
-      embedded: false,
-      inVoiceChat: false,
-      onVoiceChat: () => {},
-    }));
+const element = (threadId: string = THREAD(), working = false) =>
+  runtime.createElement(runtime.Composer, {
+    bot,
+    threadId,
+    working,
+    embedded: false,
+    inVoiceChat: false,
+    onVoiceChat: () => {},
   });
+
+const render = async (threadId: string = THREAD(), working = false) =>
+  runtime.act(async () => { root.render(element(threadId, working)); });
 
 const textarea = () => host.querySelector("textarea") as HTMLTextAreaElement;
 const chip = () => host.querySelector(".composer-suggestion") as HTMLElement | null;
@@ -271,4 +272,21 @@ test("a phone gets a tappable suggestion where Tab cannot exist", async () => {
   await runtime.act(async () => { button!.click(); });
   assert.equal(textarea().value, "Check the build log");
   assert.equal(sends.length, 0, "tapping accepts without sending");
+});
+
+test("one stream serves every composer on a thread, and the last one leaving cancels it", async () => {
+  await render();
+  const other = document.createElement("main");
+  document.body.append(other);
+  const otherRoot = runtime.createRoot(other);
+  await runtime.act(async () => { otherRoot.render(element()); });
+
+  assert.equal(suggestionStreams().length, 1, "two composers, one subscription");
+  await runtime.act(async () => { otherRoot.unmount(); });
+  assert.equal(suggestionStreams()[0].cancelled, 0, "the composer still on screen keeps it");
+
+  await runtime.act(async () => { root.unmount(); });
+  assert.equal(suggestionStreams()[0].cancelled, 1, "unmounting the last reader cancels the stream");
+  root = runtime.createRoot(host);
+  other.remove();
 });
