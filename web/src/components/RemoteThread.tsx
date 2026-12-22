@@ -18,7 +18,7 @@ import { WorkspaceMessageImage } from "./WorkspaceResource";
 import { MessageImages } from "./ImageViewer";
 import { MachineBadge } from "./MachineBadge";
 import { IconButton, Pill, Spinner } from "./ui";
-import { loadMachines, machineOf, openDialog, selectThread, toast, useApp } from "../store";
+import { loadMachines, machineOf, openDialog, backToThread, selectThread, toast, useApp } from "../store";
 
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 function isUserFacingPendingRequest(req: RuntimeRequest | null | undefined): boolean {
@@ -331,7 +331,7 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
     }
   };
   const working = !!thread && ACTIVE.has(thread.status);
-  const back = () => onBack ? onBack() : selectThread(bot, bot.mainThreadId ?? threadId);
+  const back = () => onBack ? onBack() : backToThread(bot, bot.mainThreadId ?? threadId);
   const linkScope = useMemo(() => ({ bot, environmentId }), [bot, environmentId]);
 
   return (

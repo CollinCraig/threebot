@@ -23,6 +23,7 @@ import { createTurnItemBatcher } from "../lib/turnItemBatch";
 import type { Bot, Machine, ModelSelection, ProjectShell, Run, RuntimeRequest, Subagent, ThreadShell, TurnItem } from "../lib/types";
 import { get, set, storeShared, useApp, type Attachment, type ThreadData } from "./context";
 import { botMainThreadKey, botReferenceKey, schedulePreviews } from "./botsSlice";
+import { chatBelow } from "../lib/navigation";
 import { linkedOnly } from "./authSlice";
 import { toast } from "./uiSlice";
 import { emptyThread, formatOutgoingMessageText, mainThreadIds, normalizeThreadMeta, projectionItemsWithRetained, scopedShell } from "./threadHelpers";
@@ -591,6 +592,22 @@ export function selectThread(bot: Bot, threadId: string, fromSearch = false) {
   // Opening a chat in a hidden tab or behind a modal is not reading it.
   if (chatIsOnScreen(bot, threadId)) visitThread(threadId).catch(() => {});
   loadThreadFamily(threadId);
+}
+
+let leaving = false;
+/** True while a thread's own Back opens its parent: the thread's history entry is replaced. */
+export const leavingThread = () => leaving;
+/**
+ * Back from a thread to its parent. Goes back when the parent is what the thread was opened over, and
+ * otherwise takes the thread's place. Opening the parent on top would make its own Back return here.
+ */
+export function backToThread(bot: Bot, parentId: string) {
+  const mainKey = botMainThreadKey(bot);
+  const threadId = parentId === bot.mainThreadId || parentId === mainKey ? null : parentId;
+  const below = chatBelow(history.state);
+  if (below && below.slug === botReferenceKey(bot) && below.threadId === threadId) return history.back();
+  leaving = true;
+  try { selectThread(bot, parentId); } finally { leaving = false; }
 }
 
 function chatIsOnScreen(bot: Bot, threadId: string): boolean {
