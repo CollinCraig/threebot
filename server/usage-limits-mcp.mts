@@ -5,6 +5,7 @@
 import { redactSecrets } from "../shared/secret-text.mts";
 import { isFeatureUnsupported } from "../shared/t3-features.mts";
 import {
+  isProviderConfig,
   mergeProviderUsageWithConfig,
   parseLabFilter,
   parseProviderUsageLimits,
@@ -102,7 +103,7 @@ export function createUsageLimitsTools(deps: UsageLimitsToolsDeps) {
   // One reader per source, so a failed or slow read never blocks the other. Only real answers are
   // cached, and calls that overlap share one request. A refresh never joins an ordinary read, which may
   // have started before whatever the Bot wants to see, but refreshes that overlap share theirs.
-  function sourceReader(read: () => Promise<unknown>, label: string) {
+  function sourceReader(read: () => Promise<unknown>, label: string, usable: (value: object) => boolean = () => true) {
     let cached: SourceRead | undefined;
     let pending: Promise<SourceRead> | undefined;
     let pendingRefresh = false;
@@ -117,6 +118,7 @@ export function createUsageLimitsTools(deps: UsageLimitsToolsDeps) {
           .then((value) => {
             // Both readers resolve to null when T3 is not connected, and config also when T3 could not be read.
             if (typeof value !== "object" || value === null) throw new Error("no data");
+            if (!usable(value)) throw new Error("unexpected answer");
             const result = { at: now(), value, failed: false };
             // A slower, older read must not replace what a refresh or a new T3 token already superseded.
             if (pending === task) cached = result;
@@ -136,7 +138,7 @@ export function createUsageLimitsTools(deps: UsageLimitsToolsDeps) {
     };
   }
   const limitsReader = sourceReader(deps.readProviderUsageLimits, "live limits read");
-  const configReader = sourceReader(deps.readProviderConfig, "provider config read");
+  const configReader = sourceReader(deps.readProviderConfig, "provider config read", isProviderConfig);
 
   async function readTimeZone(): Promise<string> {
     const zone = deps.getTimeZone

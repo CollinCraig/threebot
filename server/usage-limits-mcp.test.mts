@@ -5,6 +5,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { T3FeatureUnsupportedError } from "../shared/t3-features.mts";
 import { createGatewayMcpServices } from "./gateway-services.mts";
+import { readConfigWithHubLimits } from "./hub-usage.mts";
+import { createOpencodeLimitsReader, mergeOpencodeLimits } from "./opencode-usage.mts";
 import { createUsageDashboardRoutes } from "./routes/usage-dashboard.mts";
 import { createGatewaySecretMasker } from "./secret-mask.mts";
 import { createT3ExtendedRpc } from "./t3-extended-rpc.mts";
@@ -395,6 +397,96 @@ test("a failed read with no accounts to show is an error, not an empty list", as
     assert.equal(textOf(result), READ_FAILED);
   }
   assert.equal(body(await make({ readProviderUsageLimits: async () => [], readProviderConfig: async () => ({ providers: [] }) }).call("usage_limits")).providerCount, 0);
+});
+
+test("a malformed T3 config is a failed read, even when OpenCode Go answers, and the next call recovers", async () => {
+  const unsupported = async () => { throw new T3FeatureUnsupportedError("providerUsageLimits"); };
+  const opencode = JSON.stringify({ data: { go: { weekly: { percent: 7, resetsAt: Date.parse(RESET_WEEK) } } } });
+  for (const malformed of ["starting", 42, true, [], CONFIG.providers, {}, { providers: null }, { providers: { codex: {} } }]) {
+    let answer: unknown = malformed;
+    let configReads = 0;
+    // A T3 without the config stream, read and merged the way the gateway does it.
+    const client = {
+      stream: () => { throw new Error("Unsupported request subscribeServerConfig"); },
+      call: async () => { configReads++; return answer; },
+    } as unknown as Parameters<typeof readConfigWithHubLimits>[0];
+    const readOpencodeLimits = createOpencodeLimitsReader({ runner: async () => opencode });
+    const { call } = make({
+      now: () => Date.parse(T), // Never leaves the cache window.
+      readProviderUsageLimits: unsupported,
+      readProviderConfig: async () => {
+        const [config, row] = await Promise.all([readConfigWithHubLimits(client), readOpencodeLimits()]);
+        return mergeOpencodeLimits(config, row);
+      },
+    });
+    const label = JSON.stringify(malformed);
+    const failed = await call("usage_limits", { lab: "openai" });
+    assert.equal(failed.isError, true, label);
+    assert.equal(textOf(failed), READ_FAILED, label);
+
+    answer = CONFIG;
+    const recovered = body(await call("usage_limits", { lab: "openai" }));
+    assert.deepEqual(recovered.providers.map((p: any) => [p.id, p.windows[0].usedPercent]), [["codex", 5]], label);
+    assert.equal(recovered.warnings, undefined);
+    assert.equal(byId(body(await call("usage_limits")), "opencode").windows[0].usedPercent, 7, "a good config still gets the OpenCode row");
+    assert.equal(configReads, 2, "only the good config was cached");
+  }
+});
+
+/** A bad config off T3's stream, with OpenCode Go answering: the first call fails and the next one recovers. */
+async function assertStreamRecovery(frames: (config: object, sources: unknown[]) => unknown[]) {
+  const opencode = JSON.stringify({ data: { go: { weekly: { percent: 7, resetsAt: Date.parse(RESET_WEEK) } } } });
+  const hub = [{
+    id: "hub-local",
+    kind: "cliproxy",
+    accounts: [{ id: "hub-account", driver: "claudeAgent", usageLimits: { checkedAt: T, windows: [{ id: "weekly", label: "Weekly", usedPercent: 42, resetsAt: RESET_WEEK }] } }],
+  }];
+  for (const sources of [[], hub]) {
+    let config: object = { providers: null };
+    let streams = 0;
+    const client = {
+      stream: (_tag: string, _input: object, emit: (frame: unknown) => void) => {
+        streams++;
+        for (const frame of frames(config, sources)) emit(frame);
+        return { done: new Promise(() => {}), cancel() {} };
+      },
+      call: async () => { throw new Error("the stream answered, so nothing else is read"); },
+    } as unknown as Parameters<typeof readConfigWithHubLimits>[0];
+    const readOpencodeLimits = createOpencodeLimitsReader({ runner: async () => opencode });
+    const { call } = make({
+      now: () => Date.parse(T), // Never leaves the cache window.
+      readProviderUsageLimits: async () => { throw new T3FeatureUnsupportedError("providerUsageLimits"); },
+      readProviderConfig: async () => {
+        const [read, row] = await Promise.all([readConfigWithHubLimits(client), readOpencodeLimits()]);
+        return mergeOpencodeLimits(read, row);
+      },
+    });
+    const label = `${sources.length} hub sources`;
+    const failed = await call("usage_limits", { lab: "openai" });
+    assert.equal(failed.isError, true, label);
+    assert.equal(textOf(failed), READ_FAILED, label);
+
+    config = CONFIG;
+    const recovered = body(await call("usage_limits", { lab: "openai" }));
+    assert.deepEqual(recovered.providers.map((p: any) => [p.id, p.windows[0].usedPercent]), [["codex", 5]], label);
+    assert.equal(recovered.warnings, undefined, label);
+    const all = body(await call("usage_limits")).providers;
+    assert.equal(all.filter((p: any) => p.id.startsWith("hub-")).length, sources.length, "a good config still gets the hub rows");
+    assert.equal(streams, 2, "only the good config was cached");
+  }
+}
+
+test("a malformed config snapshot that carries hub sources is a failed read, and the next call recovers", async () => {
+  await assertStreamRecovery((config, sources) => [
+    { type: "snapshot", config: { ...config, usageLimitSources: sources } },
+  ]);
+});
+
+test("a malformed config snapshot followed by a hub sources frame is a failed read, and the next call recovers", async () => {
+  await assertStreamRecovery((config, sources) => [
+    { type: "snapshot", config },
+    { type: "usageLimitSourcesUpdated", payload: { sources } },
+  ]);
 });
 
 test("every time is UTC, whatever offset the source wrote", async () => {

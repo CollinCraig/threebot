@@ -6,6 +6,7 @@ import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { isProviderConfig } from "../shared/usage.mts";
 
 const execFileAsync = promisify(execFile);
 
@@ -115,13 +116,14 @@ export function opencodeUsageRow(payload: unknown, checkedAt: string = new Date(
 /**
  * Add the OpenCode Go row to T3's provider config. An existing OpenCode provider (by instance id or
  * driver) takes the limits unless it already reports windows of its own; otherwise the row is added.
+ * Anything that is not a config comes back as it is: adding the row would make a failed read look good.
  */
 export function mergeOpencodeLimits(
   config: Record<string, unknown> | null,
   row: Record<string, unknown> | null,
 ): Record<string, unknown> | null {
-  if (!config || !row) return config;
-  const providers = Array.isArray(config.providers) ? [...config.providers] : [];
+  if (!row || !isProviderConfig(config)) return config;
+  const providers = [...config.providers];
   const isOpencode = (entry: unknown) => isRecord(entry) &&
     (entry.instanceId === "opencode" || entry.driver === "opencode");
   const index = providers.findIndex(isOpencode);
