@@ -171,6 +171,8 @@ export type State = {
   machines: Machine[] | null;
   /** Labs → Thread groups, per machine ("local" or its environmentId). Absent: off, unread, or a T3 Code without it. */
   threadGroups: Record<string, boolean>;
+  /** T3 Code's own prompt suggestions. Off, or an older T3 without the setting, means no subscription at all. */
+  promptSuggestions: boolean;
 };
 
 export const useApp = create<State>(() => ({
@@ -245,6 +247,7 @@ export const useApp = create<State>(() => ({
   vault: null,
   machines: null,
   threadGroups: {},
+  promptSuggestions: false,
 }));
 
 export const set = useApp.setState;

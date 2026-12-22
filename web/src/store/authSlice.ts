@@ -7,6 +7,7 @@ import { clearCache, FORGET_CHANNEL, readBoot, stopCacheWrites, type CachedBoot 
 import { isShareId, shareIdFromSearch, withoutShareParam } from "../lib/shareTarget";
 import type { Bot, Machine, Provider, Settings } from "../lib/types";
 import { threadGroupsSetting } from "../lib/threadGroups";
+import { promptSuggestionsSetting } from "../lib/promptSuggestion";
 import { vaultApi } from "../lib/vault";
 import { get, keepBoot, set, storeShared } from "./context";
 import { notifyFeedbackChange, resumeGatewayEvents, startGatewayEvents, watchDrafts } from "./events";
@@ -276,6 +277,7 @@ export function applyServerConfig(cfg: any) {
     patch.snoozePresets = cfg.settings.snoozePresets ?? [];
     patch.fallbackModel = cfg.settings.fallbackModelSelection ?? null;
     patch.threadGroups = { ...get().threadGroups, local: threadGroupsSetting(cfg.settings) };
+    patch.promptSuggestions = promptSuggestionsSetting(cfg.settings);
   }
   if (cfg.environment || "shellOlderSettled" in cfg || "threadFind" in cfg) {
     patch.runtimeFeatures = {

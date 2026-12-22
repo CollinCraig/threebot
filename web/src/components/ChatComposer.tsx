@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
-import { ArrowUp, AudioLines, Eraser, GraduationCap, MessageCircle, Mic, TriangleAlert, X } from "lucide-react";
+import { ArrowUp, AudioLines, Eraser, GraduationCap, MessageCircle, Mic, Sparkles, TriangleAlert, X } from "lucide-react";
 import { PendingAttachments } from "./ChatAttachments";
 import { ComposerActions, type ComposerAction } from "./ComposerActions";
 import { ComposerFileDrop, composerBlocked } from "./ComposerFileDrop";
@@ -29,6 +29,7 @@ import { StopAllButton, useThreadRunning } from "./RunControls";
 import { WorkFeedback } from "./QueuedWork";
 import { MentionMenu } from "./MentionMenu";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
+import { watchPromptSuggestion, type PromptSuggestion } from "../lib/promptSuggestion";
 import "../mobile-chat.css";
 import { useT } from "../i18n";
 
@@ -289,6 +290,32 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
       el.style.height = Math.min(el.scrollHeight, 120) + "px";
     }
   }, [text, draft]);
+
+  // T3 Code's suggested next message. Nothing subscribes unless T3's own setting is on.
+  const promptSuggestionsOn = useApp((s) => s.promptSuggestions && !embedded && !offline);
+  const [suggestion, setSuggestion] = useState<PromptSuggestion | null>(null);
+  useEffect(() => {
+    if (!threadId || !promptSuggestionsOn) {
+      setSuggestion(null);
+      return;
+    }
+    // One stream for the open thread; the switch to another thread cancels it.
+    return watchPromptSuggestion(threadId, setSuggestion);
+  }, [threadId, promptSuggestionsOn]);
+  useEffect(() => {
+    // A run that just started already has its next step: a suggestion from the turn before it is stale.
+    if (working) setSuggestion(null);
+  }, [working]);
+  /** Empty, idle and not mid-send: the only state where a suggestion has something to add. */
+  const shownSuggestion = !text && !atts.length && !sending && !working && !replyTo ? suggestion?.text ?? null : null;
+  const acceptSuggestion = () => {
+    const value = shownSuggestion;
+    if (!value) return;
+    setText(value);
+    const el = ta.current;
+    // Phones keep the keyboard down until the user taps, as everywhere else in the composer.
+    if (el && !mobile) requestAnimationFrame(() => { if (composerBlocked(el)) return; el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); });
+  };
 
   const t3Voice = useApp((s) => s.runtimeFeatures.voiceTranscription);
   useEffect(() => {
@@ -642,6 +669,13 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
               {canQueue && <button type="button" className="min-h-8 font-medium text-fg underline" onClick={() => draft.submit({ asMessage: true })}>{t("chat.outbox.queue")}</button>}
             </div>
           )}
+          {/* Phones have no Tab, so the suggestion itself is the button. */}
+          {mobile && shownSuggestion && (
+            <button type="button" className="composer-suggestion" aria-label={t("chat.composer.useSuggestion")} title={t("chat.composer.useSuggestion")} onClick={acceptSuggestion}>
+              <Sparkles size={14} aria-hidden="true" />
+              <span>{shownSuggestion}</span>
+            </button>
+          )}
           <div className="composer-controls flex items-end gap-1.5 p-1.5" data-expanded={replying}>
             <ComposerActions mobile={mobile} onFiles={addFiles} actions={composerActions} resetKey={`${bot.slug}:${threadId ?? ""}`} />
             <textarea
@@ -723,6 +757,13 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
                     return;
                   }
                 }
+                // Tab fills in T3 Code's suggestion without sending, as Tab does in T3 Code itself.
+                // The @ menu above keeps Tab while it is open, since picking a Bot comes first.
+                if (e.key === "Tab" && !e.shiftKey && shownSuggestion) {
+                  e.preventDefault();
+                  acceptSuggestion();
+                  return;
+                }
                 // A new line in a list item continues the list: Shift+Enter on desktop, Enter on mobile.
                 if (e.key === "Enter" && (mobile || e.shiftKey)) {
                   const el = e.currentTarget;
@@ -738,7 +779,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
                   submit();
                 }
               }}
-              placeholder={embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name })}
+              placeholder={!mobile && shownSuggestion ? shownSuggestion : embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name })}
               className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none placeholder:text-faint"
             />
             {!inVoiceChat && <IconButton onClick={dictate} aria-pressed={listening || pendingStart} aria-busy={transcribing} disabled={transcribing} className={clsx("composer-dictate size-9", listening ? "bg-danger text-white hover:bg-danger hover:text-white animate-pulse" : "bg-hover text-muted")} title={transcribing ? t("chat.voice.transcribing") : t("chat.voice.startInput")} aria-label={transcribing ? "Transcribing" : t("chat.voice.startInputWithLang", { lang: voiceLang(settings) })}>

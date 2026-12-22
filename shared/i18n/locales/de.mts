@@ -320,6 +320,7 @@ export const catalog: MessageCatalog = {
   // ── chat ────────────────────────────────────────────────────────────────────
   "chat.composer.placeholder": "{bot} fragen",
   "chat.composer.sidePlaceholder": "Nebenbei fragen",
+  "chat.composer.useSuggestion": "Vorschlag übernehmen",
   "chat.composer.actionsAria": "Eingabe-Aktionen",
   "chat.composer.attachFiles": "Dateien anhängen",
   "chat.composer.chooseFile": "Datei auswählen",
