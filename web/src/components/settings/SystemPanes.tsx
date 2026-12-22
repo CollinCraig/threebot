@@ -342,7 +342,7 @@ export function NotificationsPane() {
       // A reason stays on the page: a toast is gone before a status code can be read or copied.
       if (result.ok) toast("Test notification sent to this device");
       else setProblem(result.reason ?? "This device did not accept the test.");
-      // The gateway has just forgotten this device: the switch shows it.
+      // The gateway and the browser have just let go of a gone subscription: the switch shows it.
       if (result.removed) await refresh();
     } finally {
       setBusy(false);
