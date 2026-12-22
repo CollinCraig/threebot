@@ -325,7 +325,7 @@ export function createPushStore({
   apns = null,
 }: {
   file: string;
-  /** VAPID_SUBJECT. Used as given when set; otherwise the app's own address signs the push. */
+  /** VAPID_SUBJECT. Used as given when set; otherwise the app's own address signs the push, or the project's site when that is local. */
   subject?: string;
   appUrl?: string;
   sender?: Sender;
