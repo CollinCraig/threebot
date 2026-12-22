@@ -314,6 +314,7 @@ export const catalog: MessageCatalog = {
   "nav.commandPalette.actionRunRoutineTitle": "ルーティンを実行: {title}",
   "nav.commandPalette.actionRunRoutineDetail": "{bot} · 今すぐ実行（スケジュールはそのまま維持）",
   "nav.commandPalette.botNowUsesModel": "{bot} のモデルを {model} に変更しました",
+  "nav.commandPalette.threadNowUsesModel": "この会話のモデルを {model} に変更しました",
   "nav.commandPalette.botDefaultModelSet": "{bot} の新しいチャットは {model} を使うようになりました",
   "nav.commandPalette.botModelPartial": "{bot} の新しいチャットに {model} を保存しましたが、メインチャットを更新できませんでした。詳細から再試行してください。",
 

@@ -314,6 +314,7 @@ export const catalog: MessageCatalog = {
   "nav.commandPalette.actionRunRoutineTitle": "Lancer la routine\u00A0: {title}",
   "nav.commandPalette.actionRunRoutineDetail": "{bot} · S’exécute maintenant sans changer sa planification",
   "nav.commandPalette.botNowUsesModel": "{bot} utilise maintenant {model}",
+  "nav.commandPalette.threadNowUsesModel": "Cette conversation utilise maintenant {model}",
   "nav.commandPalette.botDefaultModelSet": "{bot} utilise maintenant {model} pour les nouvelles discussions",
   "nav.commandPalette.botModelPartial": "{model} enregistré pour les nouvelles discussions de {bot}, mais la discussion principale n’a pas pu être mise à jour. Réessayez dans Détails.",
 

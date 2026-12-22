@@ -314,6 +314,7 @@ export const catalog: MessageCatalog = {
   "nav.commandPalette.actionRunRoutineTitle": "Executar rotina: {title}",
   "nav.commandPalette.actionRunRoutineDetail": "{bot} · Executa agora; o agendamento continua igual",
   "nav.commandPalette.botNowUsesModel": "{bot} agora usa {model}",
+  "nav.commandPalette.threadNowUsesModel": "Esta conversa agora usa {model}",
   "nav.commandPalette.botDefaultModelSet": "{bot} agora usa {model} para novos chats",
   "nav.commandPalette.botModelPartial": "{model} salvo para novos chats de {bot}, mas não foi possível atualizar o chat principal. Tente de novo em Detalhes.",
 

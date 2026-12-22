@@ -7,7 +7,7 @@ import { botMainThreadKey, botReferenceKey, navigateSearchHit, openApps, openBot
 import { appendPrompt } from "../lib/chatDrafts";
 import { botScopedKey } from "../lib/botThreads";
 import { workspaceClient } from "../lib/workspaceTransport";
-import { copyText, t3, threadKey } from "../lib/t3";
+import { copyText, t3, threadClient, threadKey, threadTarget } from "../lib/t3";
 import { executorApi, type ExecutorApp } from "../lib/executor";
 import { APPLE, cycleFilter, parseQuery, scoreMatch, shortcutLabel, type Searchable } from "../lib/commandPalette";
 import { useGlobalShortcutsActive } from "../lib/shortcuts";
@@ -16,6 +16,7 @@ import { applyModelPreferences } from "../lib/modelPicker";
 import { getDisplayModelName, getTriggerDisplayModelName, selectionForModel } from "../lib/modelTraits";
 import { canStartSideChat } from "../lib/sideChats";
 import { MOBILE_LAYOUT_QUERY } from "../lib/layout";
+import { useScopedModelLabelData } from "../lib/useModelPickerData";
 import { isWorkflowStep } from "../lib/workflowSteps";
 import { compareWork, workOwner, workRoots, workState } from "../lib/workOverview";
 import { useWorkRows } from "./useWorkOverview";
@@ -92,8 +93,8 @@ export function SearchDialog() {
   const machines = useApp((s) => s.machines);
   const threads = useApp((s) => s.threads);
   const projects = useApp((s) => s.projects);
-  const providers = useApp((s) => s.providers);
-  const preferences = useApp((s) => s.providerModelPreferences);
+  const localProviders = useApp((s) => s.providers);
+  const localPreferences = useApp((s) => s.providerModelPreferences);
   const selected = useApp((s) => s.selected);
   const selectedThreadId = useApp((s) => s.selectedThreadId);
   const detailsOpen = useApp((s) => s.detailsOpen);
@@ -131,6 +132,10 @@ export function SearchDialog() {
   const workspaceKey = JSON.stringify(Object.values(bots).map((bot) => [bot.slug, bot.workspaceRoot, botMainThreadKey(bot)]));
   const bot = selected && chatShown ? bots[selected] : undefined;
   const threadId = bot ? selectedThreadId ?? botMainThreadKey(bot) : null;
+  // A conversation on a paired machine can only use that machine's models; they load while the palette is open.
+  const scoped = useScopedModelLabelData({ threadId, watch: true });
+  const providers = useMemo(() => scoped.isRemote ? scoped.providers.filter((provider) => provider.enabled && provider.status === "ready") : localProviders, [scoped.isRemote, scoped.providers, localProviders]);
+  const preferences = scoped.isRemote ? scoped.preferences : localPreferences;
 
   useEffect(() => {
     setMatches([]); setFiles([]); setErrors([]); setLoading(false);
@@ -184,7 +189,13 @@ export function SearchDialog() {
     return [...waiting, ...drafts].sort(compareWork).map(({ id, owner, title, status, threadId }): Extract<Result, { kind: "work" }> => (
       { kind: "work", key: `work:${id}`, bot: owner, title, detail: status === "Failed" ? `${owner.name} · Failed` : owner.name, threadId }));
   }, [t, threads, bots, tasks, routineAlerts, machines, workRows]);
-  const currentModel = bot ? chatModelFrom(bot, bot.mainThreadId ? threads[botMainThreadKey(bot)!] : undefined, bot.projectId ? projects[botScopedKey(bot, bot.projectId)] : undefined) : null;
+  // Another conversation of the Bot keeps its own model, as in Details: it shows and changes only that thread,
+  // also before its shell has arrived (a link straight into it). A Bot with no main chat has only its default.
+  const otherThread = bot && selectedThreadId && (bot.mainThreadId || threads[selectedThreadId]) && selectedThreadId !== botMainThreadKey(bot) && selectedThreadId !== bot.mainThreadId ? selectedThreadId : null;
+  const botProject = bot?.projectId ? projects[botScopedKey(bot, bot.projectId)] : undefined;
+  const currentModel = !bot ? null : otherThread
+    ? threads[otherThread]?.modelSelection ?? botProject?.defaultModelSelection ?? null
+    : chatModelFrom(bot, bot.mainThreadId ? threads[botMainThreadKey(bot)!] : undefined, botProject);
   const enterModels = () => { setModels(true); setQ(""); setI(0); input.current?.focus({ preventScroll: true }); };
   const leaveModels = () => { setModels(false); setQ(""); setI(0); input.current?.focus({ preventScroll: true }); };
 
@@ -322,6 +333,12 @@ export function SearchDialog() {
       openDialog(null);
       if (!bot || result.current) return;
       const model = result.title;
+      if (otherThread) {
+        void threadClient(otherThread).dispatch({ type: "thread.model-selection.set", threadId: threadTarget(otherThread).threadId, modelSelection: result.selection })
+          .then(() => toast(t("nav.commandPalette.threadNowUsesModel", { model })),
+            (error: unknown) => toast(error instanceof Error ? error.message : t("bots.details.changeModelError")));
+        return;
+      }
       void setBotModel(bot.slug, result.selection).then((write) => {
         if (write.status === "saved") {
           toast(write.mainThread === "not-attempted"

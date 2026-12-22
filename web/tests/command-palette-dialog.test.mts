@@ -17,10 +17,10 @@ for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 window.HTMLElement.prototype.getClientRects = () => [{ width: 32, height: 32 }] as unknown as DOMRectList;
 const src = fileURLToPath(new URL('../src/', import.meta.url));
-const bundle = await buildOnce({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"development"' }, plugins: [{ name: 'palette', resolveId: id => id.endsWith('virtual:palette') ? '\0palette' : undefined, load: id => id === '\0palette' ? `export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client'; export { SearchDialog } from ${JSON.stringify(src + 'components/SearchDialog.tsx')}; export { WorkRows } from ${JSON.stringify(src + 'components/useWorkOverview.ts')}; export { setKeyboardShortcutsMode } from ${JSON.stringify(src + 'lib/shortcuts.ts')}; export * from ${JSON.stringify(src + 'store.ts')}; export { environmentT3, t3 } from ${JSON.stringify(src + 'lib/t3.ts')};` : undefined }], ssr: { noExternal: true }, build: { ssr: 'virtual:palette', write: false, rollupOptions: { output: { codeSplitting: false } } } });
+const bundle = await buildOnce({ configFile: false, logLevel: 'silent', define: { 'process.env.NODE_ENV': '"development"' }, plugins: [{ name: 'palette', resolveId: id => id.endsWith('virtual:palette') ? '\0palette' : undefined, load: id => id === '\0palette' ? `export { createElement, act } from 'react'; export { createRoot } from 'react-dom/client'; export { SearchDialog } from ${JSON.stringify(src + 'components/SearchDialog.tsx')}; export { WorkRows } from ${JSON.stringify(src + 'components/useWorkOverview.ts')}; export { setKeyboardShortcutsMode } from ${JSON.stringify(src + 'lib/shortcuts.ts')}; export * from ${JSON.stringify(src + 'store.ts')}; export { environmentT3, t3, threadKey } from ${JSON.stringify(src + 'lib/t3.ts')};` : undefined }], ssr: { noExternal: true }, build: { ssr: 'virtual:palette', write: false, rollupOptions: { output: { codeSplitting: false } } } });
 const directory = await mkdtemp(path.join(tmpdir(), 'bot-palette-test-'));
 await writeFile(path.join(directory, 'entry.mjs'), entryChunk(bundle).code);
-const { createElement: h, act, createRoot, SearchDialog, WorkRows, setKeyboardShortcutsMode, useApp, environmentT3, t3 } = await import(pathToFileURL(path.join(directory, 'entry.mjs')).href);
+const { createElement: h, act, createRoot, SearchDialog, WorkRows, setKeyboardShortcutsMode, useApp, environmentT3, t3, threadKey } = await import(pathToFileURL(path.join(directory, 'entry.mjs')).href);
 
 const bot = { slug: 'sample', name: 'Sample', projectId: 'project', mainThreadId: 'main', shape: 'blob', color: 'blue', createdAt: '2026-01-01', workspaceRoot: '/fixture', notifications: true };
 const quiet = { ...bot, slug: 'quiet', name: 'Quiet', projectId: 'quiet-project', mainThreadId: 'quiet-main' };
@@ -231,6 +231,67 @@ test('Switch model lists the models, Esc backs out, Enter sets the Bot model', a
   assert.deepEqual(mutate.payload.defaultModelSelection, { instanceId: 'codex', model: 'gpt-deep', options: [] });
   assert.equal(calls.find((call) => call.tag === 'dispatch').payload.type, 'thread.model-selection.set');
   assert.equal(useApp.getState().toast, 'Sample now uses GPT Deep');
+});
+
+test('with another conversation open, Switch model shows and changes only that thread', async () => {
+  const deep = { instanceId: 'codex', model: 'gpt-deep' };
+  useApp.setState({ selected: 'sample', selectedThreadId: 'side', threads: { ...useApp.getState().threads, main: { ...shell('main', '2026-01-02T00:00:00Z'), modelSelection: model }, side: { ...shell('side', '2026-01-02T00:00:00Z'), modelSelection: deep } } });
+  await open();
+  await type('switch mod');
+  assert.match(options()[0].textContent, /Sample · Deep/, 'shows the open thread model, not the main chat one');
+  await key('Enter');
+  assert.deepEqual(options().filter((option) => option.textContent.endsWith('Current')).map((option) => option.querySelector('span > span').textContent), ['GPT Deep']);
+  await type('fast'); await key('Enter');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.deepEqual(calls.filter((call) => call.tag === 'dispatch').map((call) => call.payload), [{ type: 'thread.model-selection.set', threadId: 'side', modelSelection: { instanceId: 'codex', model: 'gpt-fast', options: [] } }]);
+  assert.ok(!calls.some((call) => call.tag === 'projects.mutate'), 'the project default stays');
+  assert.equal(useApp.getState().toast, 'This conversation now uses GPT Fast');
+});
+
+test('a conversation opened before its shell arrived still gets the model change, not the Bot', async () => {
+  useApp.setState({ selected: 'sample', selectedThreadId: 'late' });
+  await open();
+  await type('switch mod'); await key('Enter');
+  await type('fast'); await key('Enter');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.deepEqual(calls.filter((call) => call.tag === 'dispatch').map((call) => [call.payload.type, call.payload.threadId]), [['thread.model-selection.set', 'late']]);
+  assert.ok(!calls.some((call) => call.tag === 'projects.mutate'), 'the project default stays');
+});
+
+test('a thread without its own model shows the project default as current', async () => {
+  useApp.setState({ selected: 'sample', selectedThreadId: 'side', projects: { project: { id: 'project', defaultModelSelection: model } }, threads: { ...useApp.getState().threads, side: shell('side', '2026-01-02T00:00:00Z') } });
+  await open();
+  await type('switch mod'); await key('Enter');
+  assert.deepEqual(options().filter((option) => option.textContent.endsWith('Current')).map((option) => option.querySelector('span > span').textContent), ['GPT Fast']);
+});
+
+test('a thread on a paired machine changes its model through that machine with the raw thread id', async () => {
+  const remote: { tag: string; payload: any }[] = [];
+  environmentT3('desk').dispatch = async (command) => { remote.push({ tag: 'dispatch', payload: command }); return { sequence: 1 }; };
+  // That machine has Claude and this one Codex: only Claude can answer there.
+  const desk = [{ instanceId: 'claude', driver: 'claudeAgent', displayName: 'Claude', enabled: true, status: 'ready', models: [{ slug: 'opus', name: 'Opus' }, { slug: 'sonnet', name: 'Sonnet' }] }];
+  environmentT3('desk').call = async () => ({ providers: desk });
+  environmentT3('desk').stream = (_tag, _payload, onItem) => { queueMicrotask(() => onItem({ type: 'snapshot', config: { providers: desk } })); return { cancel() {}, done: new Promise(() => {}), live: () => true }; };
+  const remoteKey = threadKey({ environmentId: 'desk', threadId: 'side' });
+  useApp.setState({ selected: 'sample', selectedThreadId: remoteKey, threads: { ...useApp.getState().threads, [remoteKey]: { ...shell('side', '2026-01-02T00:00:00Z'), modelSelection: { instanceId: 'claude', model: 'opus' } } } });
+  await open();
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  await type('switch mod'); await key('Enter');
+  assert.ok(!titles().some((title) => title.includes('GPT')), 'no model of this machine');
+  await type('sonnet'); await key('Enter');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.deepEqual(remote.map((call) => call.payload), [{ type: 'thread.model-selection.set', threadId: 'side', modelSelection: { instanceId: 'claude', model: 'sonnet', options: [] } }]);
+  assert.ok(!calls.some((call) => call.tag === 'dispatch' || call.tag === 'projects.mutate'), 'nothing reaches this machine');
+});
+
+test('a failed thread model change reports the error', async () => {
+  t3.dispatch = async () => { throw new Error('Thread is gone'); };
+  useApp.setState({ selected: 'sample', selectedThreadId: 'side', threads: { ...useApp.getState().threads, side: { ...shell('side', '2026-01-02T00:00:00Z'), modelSelection: model } } });
+  await open();
+  await type('switch mod'); await key('Enter');
+  await type('deep'); await key('Enter');
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  assert.equal(useApp.getState().toast, 'Thread is gone');
 });
 
 test('Run routine asks for a second Enter, Esc cancels it, and the run reports back', async () => {

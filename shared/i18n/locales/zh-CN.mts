@@ -314,6 +314,7 @@ export const catalog: MessageCatalog = {
   "nav.commandPalette.actionRunRoutineTitle": "运行例程：{title}",
   "nav.commandPalette.actionRunRoutineDetail": "{bot} · 立即运行一次，原有计划不变",
   "nav.commandPalette.botNowUsesModel": "{bot} 现已切换为 {model}",
+  "nav.commandPalette.threadNowUsesModel": "此对话现已切换为 {model}",
   "nav.commandPalette.botDefaultModelSet": "{bot} 的新对话现在使用 {model}",
   "nav.commandPalette.botModelPartial": "已为 {bot} 的新对话保存 {model}，但主对话未能更新。请在详情中重试。",
 

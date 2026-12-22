@@ -314,6 +314,7 @@ export const en = {
   "nav.commandPalette.actionRunRoutineTitle": "Run routine: {title}",
   "nav.commandPalette.actionRunRoutineDetail": "{bot} · Runs now; its schedule stays",
   "nav.commandPalette.botNowUsesModel": "{bot} now uses {model}",
+  "nav.commandPalette.threadNowUsesModel": "This conversation now uses {model}",
   "nav.commandPalette.botDefaultModelSet": "{bot} now uses {model} for new chats",
   "nav.commandPalette.botModelPartial": "Saved {model} for {bot}'s new chats, but main chat couldn't be updated. Retry in Details.",
 

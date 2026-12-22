@@ -314,6 +314,7 @@ export const catalog: MessageCatalog = {
   "nav.commandPalette.actionRunRoutineTitle": "루틴 실행: {title}",
   "nav.commandPalette.actionRunRoutineDetail": "{bot} · 지금 바로 실행하며 기존 일정은 유지돼요",
   "nav.commandPalette.botNowUsesModel": "{bot} 모델이 {model}(으)로 변경되었어요",
+  "nav.commandPalette.threadNowUsesModel": "이 대화의 모델이 {model}(으)로 변경되었어요",
   "nav.commandPalette.botDefaultModelSet": "{bot}의 새 채팅이 이제 {model}을(를) 사용해요",
   "nav.commandPalette.botModelPartial": "{bot}의 새 채팅에 {model}을(를) 저장했지만 기본 채팅을 업데이트하지 못했어요. 세부정보에서 다시 시도해 주세요.",
 
