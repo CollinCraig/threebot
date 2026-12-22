@@ -225,20 +225,91 @@ export function synthesizeUnifiedDiff(oldText: string, newText: string): string 
   return [`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`, ...diffBody].join("\n");
 }
 
+const HUNK_RE = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+const GIT_META_RE = /^(?:(?:old|new|deleted file|new file) mode |(?:dis)?similarity index |(?:rename|copy) (?:from|to) )/;
+const APPLY_PATCH_FILE_RE = /^\*\*\* (?:Update|Add|Delete) File: /;
+
+/** Whether `--- `/`+++ ` lines at `at` name a file, rather than being a deleted `-- ` and an added `++ ` line. */
+function isFileHeader(raw: readonly string[], at: number, inBareHunk: boolean): boolean {
+  const from = raw[at];
+  const to = raw[at + 1];
+  if (!from.startsWith("--- ") || !to?.startsWith("+++ ")) return false;
+  if (/^--- (?:"?a\/|\/dev\/null)/.test(from) && /^\+\+\+ (?:"?b\/|\/dev\/null)/.test(to)) return true;
+  // Other paths need the file's first hunk right after them. A bare `@@` can also just continue the same file.
+  return (inBareHunk ? /^@@+ -\d/ : /^@@/).test(raw[at + 2] ?? "");
+}
+
 /** Parse a unified diff string into syntax-colored lines (stripping git file header boilerplate). */
 export function parseDiffLines(diff: string): DiffLine[] {
   if (!diff.trim()) return [];
   const raw = diff.replace(/\r\n/g, "\n").split("\n");
   if (raw.length > 1 && raw[raw.length - 1] === "") raw.pop();
   const lines: DiffLine[] = [];
-  for (const line of raw) {
-    if (line.startsWith("diff --git ") || line.startsWith("index ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
+  // Lines the current counted hunk still owes on each side. Until both sides run out, `--- ` and
+  // `+++ ` are content (a truncated counted hunk without a `diff --git` boundary is ambiguous).
+  let oldLeft = 0;
+  let newLeft = 0;
+  let inGitHeader = false;
+  let inBareHunk = false;
+  let inApplyPatch = false;
+  for (let i = 0; i < raw.length; i++) {
+    const line = raw[i];
+    if (line.startsWith("diff --git ")) {
+      oldLeft = newLeft = 0;
+      inGitHeader = true;
+      inBareHunk = false;
+      inApplyPatch = false;
       continue;
     }
-    if (line.startsWith("@@")) lines.push({ kind: "hunk", text: line });
-    else if (line.startsWith("+")) lines.push({ kind: "add", text: line });
-    else if (line.startsWith("-")) lines.push({ kind: "del", text: line });
-    else lines.push({ kind: "ctx", text: line });
+    if (inGitHeader) {
+      if (line.startsWith("index ")) continue;
+      if (line.startsWith("--- ") || line.startsWith("+++ ")) {
+        inGitHeader = !line.startsWith("+++ ");
+        continue;
+      }
+      if (GIT_META_RE.test(line)) {
+        lines.push({ kind: "ctx", text: line });
+        continue;
+      }
+      inGitHeader = false;
+    }
+    if (line.startsWith("index ")) continue;
+    if (APPLY_PATCH_FILE_RE.test(line)) {
+      oldLeft = newLeft = 0;
+      inBareHunk = false;
+      inApplyPatch = true;
+      lines.push({ kind: "ctx", text: line });
+      continue;
+    }
+    if (line === "*** End Patch") {
+      inApplyPatch = false;
+      lines.push({ kind: "ctx", text: line });
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      const counts = HUNK_RE.exec(line);
+      oldLeft = counts ? Number(counts[1] ?? 1) : 0;
+      newLeft = counts ? Number(counts[2] ?? 1) : 0;
+      inBareHunk = !counts;
+      lines.push({ kind: "hunk", text: line });
+    } else if (line.startsWith("+")) {
+      newLeft--;
+      lines.push({ kind: "add", text: line });
+    } else if (line.startsWith("-")) {
+      if (!inApplyPatch && oldLeft <= 0 && newLeft <= 0 && isFileHeader(raw, i, inBareHunk)) {
+        i++;
+        continue;
+      }
+      oldLeft--;
+      lines.push({ kind: "del", text: line });
+    } else {
+      // "\ No newline at end of file" describes the line above it and belongs to neither side.
+      if (!line.startsWith("\\")) {
+        oldLeft--;
+        newLeft--;
+      }
+      lines.push({ kind: "ctx", text: line });
+    }
   }
   return lines;
 }

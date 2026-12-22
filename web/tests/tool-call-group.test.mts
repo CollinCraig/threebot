@@ -1067,3 +1067,115 @@ test("dynamic command tools preserve item.command and unclipped distinct input.s
   assert.equal(fromInputScript?.label, "Ran set -euo pipefail …");
   assert.deepEqual(fromInputScript?.input, [{ name: "cwd", value: "/repo" }]);
 });
+
+const parsed = (diff: string) => toolCalls.parseDiffLines(diff).map((line: { kind: string; text: string }) => `${line.kind}:${line.text}`);
+
+test("edits to lines that look like diff file headers keep both sides and count them", () => {
+  const cases = [
+    { name: "SQL comment", before: "-- old comment", after: "-- new comment", lines: ["--- old comment", "+-- new comment"] },
+    { name: "SQL comment to increment", before: "-- old", after: "++ new", lines: ["--- old", "+++ new"] },
+    { name: "comment that reads like a path", before: "-- a/schema.sql", after: "++ b/schema.sql", lines: ["--- a/schema.sql", "+++ b/schema.sql"] },
+  ];
+  for (const { name, before, after, lines } of cases) {
+    const calls = [
+      toolCalls.toToolCallSummary(makeItem("dynamic_tool", { toolName: "Edit", input: { file_path: "/repo/q.sql", old_string: before, new_string: after } }), "/repo"),
+      toolCalls.toToolCallSummary(makeItem("file_change", { fileName: "/repo/q.sql", oldStr: before, newStr: after }), "/repo"),
+      toolCalls.toToolCallSummary(makeItem("file_change", { fileName: "/repo/q.sql", diffStr: `--- a/q.sql\r\n+++ b/q.sql\r\n@@ -1 +1 @@\r\n${lines.join("\r\n")}\r\n` }), "/repo"),
+    ];
+    for (const call of calls) {
+      assert.deepEqual(parsed(call.diff).slice(1), [`del:${lines[0]}`, `add:${lines[1]}`], name);
+      assert.deepEqual([call.additions, call.deletions], [1, 1], name);
+    }
+  }
+});
+
+test("multi-file diffs drop file headers but keep lines inside hunks that look like them", () => {
+  const first = ["--- a/one.sql", "+++ b/one.sql", "@@ -1,3 +1,3 @@", " select 1;", "--- old", "+++ new", " select 2;"];
+  const second = ["--- a/two.sql", "+++ b/two.sql", "@@ -4 +4 @@ -- section", "--- before", "+-- after"];
+  const expected = [
+    "hunk:@@ -1,3 +1,3 @@", "ctx: select 1;", "del:--- old", "add:+++ new", "ctx: select 2;",
+    "hunk:@@ -4 +4 @@ -- section", "del:--- before", "add:+-- after",
+  ];
+  const git = [
+    "diff --git a/one.sql b/one.sql", "index 1111111..2222222 100644", ...first,
+    "diff --git a/old.sql b/two.sql", "old mode 100644", "new mode 100755", "similarity index 90%", "rename from old.sql", "rename to two.sql", "index 3333333..4444444", ...second,
+  ];
+  const expectedGit = [
+    "hunk:@@ -1,3 +1,3 @@", "ctx: select 1;", "del:--- old", "add:+++ new", "ctx: select 2;",
+    "ctx:old mode 100644", "ctx:new mode 100755", "ctx:similarity index 90%", "ctx:rename from old.sql", "ctx:rename to two.sql",
+    "hunk:@@ -4 +4 @@ -- section", "del:--- before", "add:+-- after",
+  ];
+  for (const [name, diff, want] of [["bare", [...first, ...second], expected], ["git", git, expectedGit]] as const) {
+    assert.deepEqual(parsed(diff.join("\n")), want, name);
+    assert.deepEqual(parsed(`${diff.join("\r\n")}\r\n`), want, `${name} with CRLF`);
+    assert.deepEqual(toolCalls.countDiffChanges(diff.join("\n")), { additions: 2, deletions: 2 }, name);
+  }
+  // Rename-only and mode-only diffs keep their metadata lines so the preview is not blank.
+  assert.deepEqual(parsed("diff --git a/old.ts b/new.ts\nsimilarity index 100%\nrename from old.ts\nrename to new.ts"), [
+    "ctx:similarity index 100%", "ctx:rename from old.ts", "ctx:rename to new.ts",
+  ]);
+  assert.deepEqual(parsed("diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755"), [
+    "ctx:old mode 100644", "ctx:new mode 100755",
+  ]);
+  // Paths without a/ and b/ (git's noprefix, plain diff -u) are recognized by the hunk that follows.
+  assert.deepEqual(parsed([...first, ...second].join("\n").replace(/ [ab]\//g, " ")), expected);
+});
+
+test("hunk line counts decide where file headers can start", () => {
+  // Added and deleted files, with the missing-newline marker between two files.
+  assert.deepEqual(parsed([
+    "--- /dev/null", "+++ b/new.md", "@@ -0,0 +1,2 @@", "+++ title", "+body", "\\ No newline at end of file",
+    "--- a/gone.md", "+++ /dev/null", "@@ -1,2 +0,0 @@", "--- title", "-body",
+  ].join("\n")), [
+    "hunk:@@ -0,0 +1,2 @@", "add:+++ title", "add:+body", "ctx:\\ No newline at end of file",
+    "hunk:@@ -1,2 +0,0 @@", "del:--- title", "del:-body",
+  ]);
+  // The marker takes no line from either side, and a blank context line may have lost its space.
+  assert.deepEqual(parsed([
+    "@@ -1,2 +1,2 @@", "", "--- old", "\\ No newline at end of file", "+++ new", "\\ No newline at end of file",
+    "--- a/b.sql", "+++ b/b.sql", "@@ -1 +1 @@", "-x", "+y",
+  ].join("\n")), [
+    "hunk:@@ -1,2 +1,2 @@", "ctx:", "del:--- old", "ctx:\\ No newline at end of file", "add:+++ new", "ctx:\\ No newline at end of file",
+    "hunk:@@ -1 +1 @@", "del:-x", "add:+y",
+  ]);
+  // A cut-off hunk does not swallow the next file's headers.
+  assert.deepEqual(parsed("@@ -1,9 +1,9 @@\n-x\ndiff --git a/b b/b\nindex 1..2\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n--- p\n+++ q"), [
+    "hunk:@@ -1,9 +1,9 @@", "del:-x", "hunk:@@ -1 +1 @@", "del:--- p", "add:+++ q",
+  ]);
+});
+
+test("diffs without numbered hunks keep header-shaped lines and drop real file headers", () => {
+  assert.deepEqual(parsed("--- old\n+++ new"), ["del:--- old", "add:+++ new"]);
+  assert.deepEqual(parsed("--- only a deletion"), ["del:--- only a deletion"]);
+  assert.deepEqual(parsed("+++ only an addition"), ["add:+++ only an addition"]);
+  assert.deepEqual(parsed("--- a/q.sql\n+++ b/q.sql\n--- old\n+++ new"), ["del:--- old", "add:+++ new"]);
+  assert.deepEqual(parsed("diff --git a/q.sql b/q.sql\n--- q.sql\n+++ q.sql\n--- old\n+++ new"), ["del:--- old", "add:+++ new"]);
+  assert.deepEqual(parsed("--- q.sql\n+++ q.sql\n@@\n-x\n+y"), ["hunk:@@", "del:-x", "add:+y"]);
+  // apply_patch separates hunks with a bare @@ and never uses ---/+++ file headers inside an Update File block.
+  assert.deepEqual(parsed("@@\n--- old\n+++ new\n@@ select\n-x\n+y"), ["hunk:@@", "del:--- old", "add:+++ new", "hunk:@@ select", "del:-x", "add:+y"]);
+  assert.deepEqual(parsed("*** Begin Patch\n*** Update File: q.sql\n@@\n--- a/q.sql\n+++ b/q.sql\n*** End Patch"), [
+    "ctx:*** Begin Patch", "ctx:*** Update File: q.sql", "hunk:@@", "del:--- a/q.sql", "add:+++ b/q.sql", "ctx:*** End Patch",
+  ]);
+  assert.deepEqual(toolCalls.countDiffChanges("*** Begin Patch\n*** Update File: q.sql\n@@\n--- a/q.sql\n+++ b/q.sql\n*** End Patch"), { additions: 1, deletions: 1 });
+});
+
+test("change badges and the expanded diff show edited lines that look like file headers", async () => {
+  const entries = buildEntries(
+    [
+      makeItem("dynamic_tool", { id: "sql-edit", ordinal: 1, toolName: "Edit", input: { file_path: "/repo/q.sql", old_string: "-- old comment", new_string: "-- new comment" } }),
+      makeItem("file_change", { id: "sql-diff", ordinal: 2, fileName: "/repo/r.sql", diffStr: "--- a/r.sql\n+++ b/r.sql\n@@ -1 +1 @@\n--- old\n+++ new" }),
+    ],
+    ctx,
+  );
+  await renderGroup(entries.find((entry: { kind: string }) => entry.kind === "tool-group"));
+  const trigger = host.querySelector(".tool-group-trigger");
+  assert.equal(trigger?.querySelector(".tool-group-diff-stats")?.getAttribute("aria-label"), "2 additions, 2 deletions");
+  await click(trigger);
+  for (const [id, removed, added] of [["sql-edit", "--- old comment", "+-- new comment"], ["sql-diff", "--- old", "+++ new"]]) {
+    const row = host.querySelector(`[data-tool-id="${id}"]`)!;
+    assert.equal(row.querySelector(".tool-stat-add")?.textContent, "+1");
+    assert.equal(row.querySelector(".tool-stat-del")?.textContent, "-1");
+    assert.deepEqual([...row.querySelectorAll('[data-diff-kind="del"]')].map((el) => el.textContent), [removed]);
+    assert.deepEqual([...row.querySelectorAll('[data-diff-kind="add"]')].map((el) => el.textContent), [added]);
+  }
+});
