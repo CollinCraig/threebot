@@ -281,7 +281,7 @@ test("the long walkthroughs moved to the bundled docs, and the rules stayed", ()
   for (const step of ["accounts.oauthSetup", "oauthClients.list", "oauthClients.register", "appAccounts.userConnect", "<your Executor URL>/api/oauth/callback", "never pastes the secret in chat", "the whole organization as the audience", "says why", "Codex's Gmail plugin"]) assert.ok(apps.includes(step), `connected-apps guide: ${step}`);
   // Vault: every rule and tool name stays; the shell snippet, the file's lifetime and the walkthroughs are a doc.
   for (const rule of [
-    "vault_list", "vault_fill_username", "vault_fill_password", "vault_secret_file", "vault_save_login", "vault_save_contact", "request_secret", 'delivery: "file"', "`apiToken: true`",
+    "vault_list", "vault_fill_username", "vault_fill_password", "vault_generate_login", "vault_secret_file", "vault_save_login", "vault_save_contact", "request_secret", 'delivery: "file"', "`apiToken: true`",
     "always take threadId t", "Never fill into a search box, chat box or any field that isn't the site's password field",
     "A login only fills on its saved website and its subdomains", "it may be a lookalike site", "don't work around it",
     "never print it", "keep the login id, not the path", "Never try to read website passwords any other way", "the vault file or its key", "Don't write secrets anywhere",
@@ -289,7 +289,7 @@ test("the long walkthroughs moved to the bundled docs, and the rules stayed", ()
     "never read that file yourself", "don't ask again in chat or another way", "set to exactly what they pasted", "Never repeat it", "`threebot_docs` slug `vault`",
   ]) assert.ok(self.includes(rule), rule);
   const vault = guide("vault");
-  for (const step of ['TOKEN="$(cat <file>)" && curl', 'with `value` set to exactly what you pasted and `delivery: "file"`', "deleted after an hour", "remember the login id (not the file's path)", "If you paste a secret into chat", "`value` set to exactly what you pasted", "`vault_save_contact`", "never reads the secret's file itself"]) assert.ok(vault.includes(step), `vault guide: ${step}`);
+  for (const step of ['vault_generate_login', 'TOKEN="$(cat <file>)" && curl', 'with `value` set to exactly what you pasted and `delivery: "file"`', "deleted after an hour", "remember the login id (not the file's path)", "If you paste a secret into chat", "`value` set to exactly what you pasted", "`vault_save_contact`", "never reads the secret's file itself"]) assert.ok(vault.includes(step), `vault guide: ${step}`);
   const cloud = renderAgentsMd({ bot: { name: "Roka", slug: "roka" }, settings: {}, botsRoot: "/bots", executor: { kind: "cloud", organization: "acme", skippedApps: ["Slack", "Notion"] } });
   for (const rule of [
     "organization acme", "`search` and `describe`", "`call` or `execute`", "appAccounts.userConnect", "appAccounts.appConnect", "accounts.connection", "**returned direct connection URL**",

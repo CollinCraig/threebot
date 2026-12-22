@@ -174,7 +174,7 @@ test("MCP tools/list and vault_list never expose passwords", async () => {
 
     const list = await tools.handleRpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
     const listed = (list!.result as { tools: { name: string; inputSchema: { type: string } }[] }).tools;
-    assert.deepEqual(listed.map((x) => x.name).sort(), ["vault_fill_password", "vault_fill_username", "vault_list", "vault_save_contact", "vault_save_login", "vault_secret_file"]);
+    assert.deepEqual(listed.map((x) => x.name).sort(), ["vault_fill_password", "vault_fill_username", "vault_generate_login", "vault_list", "vault_save_contact", "vault_save_login", "vault_secret_file"]);
     for (const tool of listed) assert.equal(tool.inputSchema.type, "object");
 
     const res = await tools.handleRpc({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "vault_list", arguments: {} } });
@@ -227,6 +227,75 @@ test("vault_fill_password fills only on the saved site and never returns the pas
   } finally {
     await t.cleanup();
   }
+});
+
+test("generated website logins survive restart, fill on site and never become API tokens", async (ctx) => {
+  const t = await tempVault();
+  ctx.after(t.cleanup);
+  const { tools, typed } = fakeDeps(t, [{ tabId: "signup", url: "https://jobs.example.com/signup" }]);
+  const threadId = "thread-1";
+  const input = { threadId, website: "jobs.example.com", username: "new-user", title: "Example" };
+  const call = (args: Record<string, unknown>) => tools.callTool("vault_generate_login", args);
+  assert.equal((await call({ ...input, threadId: "unknown" })).isError, true);
+  assert.equal((await tools.callTool("vault_generate_login", input, { botSlug: "another", legacy: false })).isError, true);
+  assert.equal((await t.vault.list()).length, 0);
+  const result = await call(input);
+  const { loginId } = JSON.parse(textOf(result));
+  assert.ok(loginId);
+  assert.deepEqual(JSON.parse(textOf(result)), { saved: true, loginId, site: "jobs.example.com" });
+  assert.equal(typed.length, 0, "saving does not fill or register anything");
+  const reopened = createVault({ file: t.file, keyFile: t.keyFile });
+  const [login] = await reopened.list();
+  assert.equal(login.id, loginId);
+  assert.equal(login.hasPassword, true);
+  assert.equal(login.botCanRead, false);
+  assert.ok(!("password" in login));
+  const fill = await tools.callTool("vault_fill_password", { threadId, loginId });
+  const generated = typed[0].text;
+  assert.equal(generated.length, 20);
+  assert.ok(/[A-Z]/.test(generated) && /[a-z]/.test(generated) && /[0-9]/.test(generated) && /[!@#$%*_?-]/.test(generated));
+  assert.ok((await reopened.get(loginId, { reveal: true }))?.password === generated);
+  const refused = await tools.callTool("vault_secret_file", { threadId, loginId });
+  assert.equal(refused.isError, true);
+  const wrong = fakeDeps(t, [{ tabId: "elsewhere", url: "https://jobs.example.com.invalid" }]);
+  assert.equal((await wrong.tools.callTool("vault_fill_password", { threadId, loginId })).isError, true);
+  assert.equal(wrong.typed.length, 0);
+  for (const value of [result, fill, refused, await tools.callTool("vault_list"), await readFile(t.file, "utf8")]) {
+    assert.ok(!JSON.stringify(value).includes(generated));
+  }
+});
+
+test("generation checks every saved alias under the write lock and leaves collisions untouched", async (ctx) => {
+  const t = await tempVault();
+  ctx.after(t.cleanup);
+  const input = { website: "example.com", username: "Someone" };
+  const existing = await t.vault.create({ type: "login", websites: ["first.test", "www.example.com/login"], username: "someone", password: PASSWORD });
+  const before = await readFile(t.file, "utf8");
+  await assert.rejects(t.vault.generateLogin(input), { status: 409 });
+  assert.ok(before === await readFile(t.file, "utf8"));
+  assert.ok((await t.vault.get(existing.id, { reveal: true }))?.password === PASSWORD);
+  const other = { ...input, username: "second" };
+  const attempts = await Promise.allSettled([t.vault.generateLogin(other), t.vault.generateLogin(other)]);
+  assert.deepEqual(attempts.map(p => p.status), ["fulfilled", "rejected"]);
+  assert.equal((await t.vault.list()).length, 2);
+});
+
+test("generation respects site rules and rejects unsafe inputs before saving", async (ctx) => {
+  const t = await tempVault();
+  ctx.after(t.cleanup);
+  const input = { website: "https://example.test", username: "test" };
+  for (const bad of [
+    { website: "http://example.test" }, { website: "https://user@example.test" }, { website: "javascript:alert(1)" },
+    { website: "https://example.test/?code=untrusted" }, { website: "" }, { username: " " },
+    { length: 11 }, { length: 65 }, { length: 14.5 }, { length: "20" }, { symbols: "az" }, { symbols: " $" },
+    { symbols: false }, { apiToken: true }, { botCanRead: true }, { password: "supplied" }, { websites: ["second.test"] },
+  ]) await assert.rejects(t.vault.generateLogin({ ...input, ...bad }), { status: 400 });
+  assert.equal((await t.vault.list()).length, 0);
+  const short = await t.vault.generateLogin({ ...input, length: 12, symbols: "" });
+  const long = await t.vault.generateLogin({ ...input, website: "another.test", length: 64, symbols: "!" });
+  assert.ok(/^[A-Za-z0-9]{12}$/.test((await t.vault.get(short.id, { reveal: true }))!.password!));
+  const value = (await t.vault.get(long.id, { reveal: true }))!.password!;
+  assert.ok(/^[A-Za-z0-9!]{64}$/.test(value) && value.includes("!"));
 });
 
 test("vault_save_login moves a request_secret file into the Vault", async () => {

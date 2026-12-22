@@ -98,6 +98,10 @@ export function createVaultRoutes({ vault, send, readBody, requireJson, onePassw
     requireJson(req);
     return send(res, 200, await vault.create(await readBody(req)));
   });
+  router.post("/api/vault/generate", guarded(async ({ req, res }) => {
+    requireJson(req);
+    return send(res, 200, await vault.generateLogin(await readBody(req)), NO_STORE);
+  }));
   router.post("/api/vault/import", async ({ req, res }) => {
     requireJson(req);
     const body = await readBody(req, 8 << 20);

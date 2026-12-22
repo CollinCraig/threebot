@@ -35,6 +35,14 @@ For a login saved with `apiToken: true`:
 
 3. Never print the token. The file is deleted after an hour, so call `vault_secret_file` again whenever the token is needed, and remember the login id (not the file's path).
 
+## Generating a password for a new website account
+
+In **Settings › Vault › New item › Login**, enter one HTTPS website and a username. Leave the password blank and choose **Generate password**. Adjust the length (12–64 characters) or clear **Allowed symbols** for letters and digits only. Choose **Generate and save** (**Save** on mobile). This creates the login in Vault. You still need to register on the website.
+
+If you authorize a Bot to create an account, it checks `vault_list` and any pending registration first. For a new login it can call `vault_generate_login` with the signup site's HTTPS origin and username. The default is 20 characters with uppercase letters, lowercase letters, digits and punctuation. For site-specific rules, set `length` and `symbols` (allowed ASCII punctuation, or an empty string for none).
+
+The gateway generates the password and saves it encrypted. The Bot gets the login id and site, then uses `vault_fill_password` for each password field and checks the registration result separately. No secret card is needed. A matching site and username, including a saved website alias, stops generation. If the response is lost, check Vault before continuing. A saved login alone does not prove registration succeeded.
+
 ## Asking for a new password, token or key
 
 When nothing saved fits, the Bot saves a new login. This is the only way it asks for a secret:

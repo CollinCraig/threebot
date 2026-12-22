@@ -466,9 +466,9 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         const name = shortTool(toolName(i));
         const input = parseInput(i);
         // Never surface vault or secret-handling tool payloads in grouped tool rows.
-        if (/vault_(?:save|fill)_|request_secret/i.test(name)) {
+        if (/vault_(?:save|generate|fill)_|request_secret/i.test(name)) {
           if (i.status === "failed") break;
-          if (/vault_save_(login|contact)$/.test(name)) {
+          if (/vault_(?:save_(?:login|contact)|generate_login)$/.test(name)) {
             const out_ = outputText(i);
             if (i.status !== "completed" || !/"saved"\s*:\s*true/.test(out_)) break;
             const strong = name.endsWith("contact") ? "contact info" : (/"title"\s*:\s*"([^"]{1,200})"/.exec(out_)?.[1] ?? /"site"\s*:\s*"([^"]{1,200})"/.exec(out_)?.[1] ?? "a login");
@@ -699,7 +699,7 @@ const TOOL_KEYS: [RegExp, MessageKey][] = [
   [/schedule_task|scheduled_task/, "chat.activity.routine"],
   [/delegate_task|t3_thread_launch|t3_thread_send|task_status/, "chat.activity.otherBot"],
   [/request_secret/, "chat.activity.input"],
-  [/vault_save/, "chat.activity.vault"],
+  [/vault_(?:save|generate)/, "chat.activity.vault"],
   [/vault_fill/, "chat.activity.signIn"],
   [/^executor|mcp/, CONNECTED_APP],
   [/read|file/, "chat.activity.file"],

@@ -1309,12 +1309,68 @@ test("a T3 Code that can't manage MCP servers still shows its hosted apps", asyn
   assert.deepEqual([...document.querySelectorAll("[data-app]")].map((card) => card.getAttribute("data-app")), ["gmail"], "only hosted apps can be connected here");
 });
 
+test("Vault generates only on save, with explicit site rules and no secret in the browser", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  const login = { id: "generated", type: "login", title: "example.test", domain: "example.test", hasPassword: true, botCanRead: false };
+  const defaultRequest = handleRequest;
+  handleRequest = (url, init) => url === "/api/vault/generate" ? Response.json(login) : defaultRequest(url, init);
+  await render(); await click(button("New item")); await click(button("Login"));
+  const field = (name: string) => document.querySelector<HTMLInputElement>(`.vault-field-${name} input`);
+  const writes = () => requests.filter(request => request.method === "POST");
+  await click(button("Generate password"));
+  assert.equal(button("Generate and save").disabled, true);
+  assert.equal(field("password"), null);
+  assert.equal(labeled("API token or key"), null);
+  assert.equal(button("Add website"), undefined);
+  assert.equal(field("length").value, "20");
+  await input(field("website"), "https://example.test");
+  await input(field("username-or-email"), "new-user");
+  await input(field("length"), "11");
+  assert.equal(button("Save").disabled, true);
+  await input(field("length"), "16");
+  await input(field("allowed-symbols"), "");
+  assert.equal(writes().length, 0);
+  await click(button("Generate and save"));
+  assert.deepEqual(writes().map(req => [req.url, JSON.parse(req.body)]), [
+    ["/api/vault/generate", { website: "https://example.test", username: "new-user", hints: "", length: 16, symbols: "" }],
+  ]);
+  assert.deepEqual(useApp.getState().vault, [login]);
+  assert.ok(!requests.some(req => req.url.includes("reveal=")));
+  await click(document.querySelector(".vault-items button"));
+  await click(button("Edit"));
+  assert.equal(button("Generate password"), undefined);
+});
+
+test("Vault preserves typed passwords and keeps conflicts open without retrying", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  const defaultRequest = handleRequest;
+  handleRequest = (url, init) => url === "/api/vault/generate"
+    ? Response.json({ error: "Already saved" }, { status: 409 }) : defaultRequest(url, init);
+  await render(); await click(button("New item")); await click(button("Login"));
+  const password = document.querySelector(".vault-field-password input");
+  await input(password, "typed-fixture");
+  assert.equal(button("Generate password"), undefined);
+  await input(password, "");
+  await click(button("Generate password"));
+  await click(button("Enter a password instead"));
+  assert.ok(document.querySelector(".vault-field-password input"));
+  await input(document.querySelector(".vault-field-website input"), "example.test");
+  await input(document.querySelector(".vault-field-username-or-email input"), "new-user");
+  await click(button("Generate password"));
+  await click(button("Save"));
+  assert.ok(button("Generate and save"));
+  assert.equal(document.querySelector<HTMLInputElement>(".vault-field-username-or-email input").value, "new-user");
+  assert.deepEqual(requests.filter(req => req.method === "POST").map(req => req.url), ["/api/vault/generate"]);
+  assert.deepEqual(useApp.getState().vault, []);
+});
+
 test("Vault token toggle edits the form without submitting it", async () => {
   useApp.setState({ settingsPane: "vault" }); await render(); await click(button("New item")); await click(button("Login"));
   const sheet = [...document.querySelectorAll('[role="dialog"]')].at(-1);
   const website = [...sheet.querySelectorAll("label")].find((el) => el.textContent.startsWith("Website")).querySelector("input");
   await input(website, "https://example.test"); await click(labeled("API token or key"));
   assert.equal(labeled("API token or key").getAttribute("aria-checked"), "true");
+  assert.equal(button("Generate password"), undefined);
   assert.equal(requests.filter((request) => request.method === "POST").length, 0);
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 2);
   await key(labeled("API token or key"), "Escape");

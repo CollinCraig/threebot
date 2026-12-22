@@ -1,6 +1,7 @@
 // The Bots' own MCP server ("bot"), served by the gateway at POST /mcp/bot (Streamable HTTP,
 // plain JSON responses). Its tools let a Bot use the Vault without ever seeing a password:
-// the gateway types the password into the Bot's browser tab itself. New secrets come in through
+// the gateway generates new website logins and types passwords into the Bot's browser tab itself.
+// User-supplied secrets come in through
 // T3's own secure card (request_secret, delivery "file"), so asking works in every T3 client;
 // vault_save_login then moves the value from T3's file into the Vault.
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -96,6 +97,26 @@ export const TOOLS = [
       type: "object",
       properties: { loginId: { type: "string" }, threadId: threadIdProp, tabId: { type: "string" }, tabThreadId: tabThreadIdProp },
       required: ["loginId", "threadId"],
+    },
+  },
+  {
+    name: "vault_generate_login",
+    title: "Generate and save a website login",
+    description:
+      "For a new account the user authorized, check vault_list first. Generate and save a password without seeing it. Never replaces an existing login or registers the account. Use the returned loginId with vault_fill_password on the signup page.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        threadId: threadIdProp,
+        website: { type: "string", description: "The HTTPS signup origin, e.g. https://accounts.example.com." },
+        username: { type: "string", description: "The new account's username or email." },
+        title: { type: "string", description: "A short account name. Defaults to the site." },
+        hints: { type: "string", description: "When to use this login." },
+        length: { type: "integer", minimum: 12, maximum: 64, description: "Password length. Defaults to 20." },
+        symbols: { type: "string", maxLength: 32, description: "Allowed ASCII punctuation. Defaults to !@#$%*-_? . Use an empty string for letters and digits only." },
+      },
+      required: ["website", "username", "threadId"],
     },
   },
   {
@@ -376,12 +397,19 @@ export function createBotTools({ vault, findBotByThread, mainThreadOf, listTabs,
                 ? { id: i.id, type: "login", title: i.title, website: i.website, websites: repeatedValues(i, "website"), fillsOn: repeatedValues(i, "website").map(siteDomain).filter(Boolean).map(domain => `${domain} and its subdomains`).join(", ") || null, username: i.username ?? "", hasPassword: i.hasPassword, apiToken: i.botCanRead === true, hints: i.hints ?? "" }
                 : (({ createdAt: _c, updatedAt: _u, ...c }) => c)(i),
             );
-          return toolJson({ items, note: items.length ? "Passwords are never shown. Fill them with vault_fill_password; read API tokens with vault_secret_file." : "Nothing saved. Ask the user with request_secret (delivery \"file\"), then vault_save_login." });
+          return toolJson({ items, note: items.length ? "Passwords are never shown. Fill them with vault_fill_password; read API tokens with vault_secret_file." : "Nothing saved. Use vault_generate_login for an authorized new signup. For user-supplied secrets use request_secret (delivery \"file\"), then vault_save_login." });
         }
         case "vault_fill_password":
           return await fill(args, "password", auth);
         case "vault_fill_username":
           return await fill(args, "username", auth);
+        case "vault_generate_login": {
+          const { threadId, ...input } = args;
+          const bot = await botFor(threadId, auth);
+          const item = await vault.generateLogin(input);
+          log(`vault: generated login ${item.id}, bot ${bot.slug}`);
+          return toolJson({ saved: true, loginId: item.id, site: item.domain });
+        }
         case "vault_save_login": {
           const bot = await botFor(args.threadId, auth);
           const website = String(args.website ?? "").trim();
@@ -450,7 +478,7 @@ export function createBotTools({ vault, findBotByThread, mainThreadOf, listTabs,
           protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: "bot", title: "Bot", version: "0.1.0" },
-          instructions: "The user's Vault: saved logins, API tokens and contact info. You never see website passwords; fill them into your browser tab with vault_fill_password. To save a new one, ask with T3's request_secret (delivery \"file\"), then vault_save_login." + (extra?.instructions ? ` ${extra.instructions}` : ""),
+          instructions: "The user's Vault: saved logins, API tokens and contact info. Fill website passwords without seeing them with vault_fill_password. For an authorized new signup, check vault_list before vault_generate_login. For user-supplied secrets, use T3's request_secret (delivery \"file\"), then vault_save_login." + (extra?.instructions ? ` ${extra.instructions}` : ""),
         });
       }
       case "ping":

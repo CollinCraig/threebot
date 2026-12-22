@@ -7,7 +7,7 @@
 // Writes are atomic (temp file + fsync + rename) and serialized.
 //
 // Never log or return passwords from here except through get(id, {reveal:true}) and exportCsv().
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
@@ -246,6 +246,27 @@ function normalize(input: VaultInput, existing: VaultItem | null = null): VaultI
   return out;
 }
 
+/** Only the Vault handles the generated value. A site can limit length or allowed punctuation. */
+function generatePassword(length: unknown = 20, symbols: unknown = "!@#$%*-_?"): string {
+  if (typeof length !== "number" || !Number.isInteger(length) || length < 12 || length > 64) {
+    throw httpError(400, "Choose a password length from 12 to 64.");
+  }
+  if (typeof symbols !== "string" || symbols.length > 32 || /[a-zA-Z0-9]|[^\x21-\x7e]/.test(symbols)) {
+    throw httpError(400, "Use only ASCII punctuation for symbols or leave them empty.");
+  }
+  const groups = ["ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789"];
+  if (symbols) groups.push([...new Set(symbols)].join(""));
+  const alphabet = groups.join("");
+  const pick = (choices: string) => choices[randomInt(choices.length)]!;
+  const chars = groups.map(pick);
+  while (chars.length < length) chars.push(pick(alphabet));
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    [chars[i], chars[j]] = [chars[j]!, chars[i]!];
+  }
+  return chars.join("");
+}
+
 /** What the app list and Bots may see: everything except the password. */
 export function redact(item: VaultItem): RedactedItem {
   if (item.type !== "login") return { ...item };
@@ -462,6 +483,31 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     create(input?: VaultInput | null) {
       return mutate((all) => {
         const item = normalize(input ?? {});
+        return { next: [...all, item], result: redact(item) };
+      });
+    },
+    /** Create only. Check aliases and write inside the same queue, including when the app and a Bot race. */
+    generateLogin(input: VaultInput) {
+      return mutate((all) => {
+        if (!input || Object.keys(input).some(key => !["website", "username", "title", "hints", "length", "symbols"].includes(key))) {
+          throw httpError(400, "Generate a new website login using only site, username, title, hints and password rules.");
+        }
+        const { website, username, title, hints, length, symbols } = input;
+        const site = typeof website === "string" && website.length <= 2000 ? parseSite(website) : null;
+        if (!site || site.protocol !== "https:" || site.username || site.password || /[\\\s@?#]/.test(website.trim())) {
+          throw httpError(400, "Enter an HTTPS website without credentials, a query or a fragment.");
+        }
+        if (typeof username !== "string" || !username.trim() || username.length > MAX_FIELD) {
+          throw httpError(400, "Enter a username or email.");
+        }
+        const domain = siteDomain(site.origin);
+        const user = username.trim().toLowerCase();
+        if (all.some((x) => x.type === "login" && x.username?.toLowerCase() === user &&
+          repeatedValues(x, "website").some((alias) => siteDomain(alias) === domain))) {
+          throw httpError(409, "A login already exists for this site and username. Check the saved login in Vault.");
+        }
+        const item = normalize({ type: "login", website: site.origin, username, title, hints, botCanRead: false });
+        item.password = generatePassword(length, symbols);
         return { next: [...all, item], result: redact(item) };
       });
     },

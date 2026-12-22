@@ -47,6 +47,8 @@ export type LoginInput = { title?: string; website?: string; websites?: string[]
 export type ContactInput = Partial<Omit<VaultContact, "id" | "type" | "createdAt" | "updatedAt">>;
 export type ImportItem = ({ type: "login" } & LoginInput) | ({ type: "contact" } & ContactInput);
 
+type GenerateLoginInput = { website: string; username: string; title?: string; hints?: string; length: number; symbols: string };
+
 async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...init, headers: init.body ? { "content-type": "application/json" } : undefined, cache: "no-store" });
   const body = await res.json().catch(() => ({}));
@@ -59,6 +61,7 @@ export const vaultApi = {
   reveal: (id: string) => req<VaultLogin & { password?: string }>(`/api/vault/${id}?reveal=1`),
   create: (item: ImportItem) => req<VaultItem>("/api/vault", { method: "POST", body: JSON.stringify(item) }),
   update: (id: string, patch: LoginInput | ContactInput) => req<VaultItem>(`/api/vault/${id}`, { method: "PUT", body: JSON.stringify(patch) }),
+  generate: (input: GenerateLoginInput) => req<VaultLogin>("/api/vault/generate", { method: "POST", body: JSON.stringify(input) }),
   remove: (id: string) => req<{ ok: true }>(`/api/vault/${id}`, { method: "DELETE" }),
   import: (items: ImportItem[]) => req<{ added: number; updated: number; skipped: number }>("/api/vault/import", { method: "POST", body: JSON.stringify({ items }) }),
 };

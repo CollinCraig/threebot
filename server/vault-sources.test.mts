@@ -43,6 +43,22 @@ function harness(vault: Vault, client?: OnePasswordSource) {
   };
 }
 
+test("generate endpoint returns only a redacted login and prevents duplicate or token writes", async (t) => {
+  const vault = await tempVault(t);
+  const request = harness(vault);
+  const generate = (body: unknown) => request("POST", "/api/vault/generate", body);
+  const input = { website: "https://example.test", username: "fixture" };
+  const first = await generate(input);
+  assert.equal(first.status, 200);
+  assert.equal(first.headers["cache-control"], "no-store");
+  assert.equal(first.body.hasPassword, true);
+  assert.equal(first.body.botCanRead, false);
+  assert.ok(!("password" in first.body));
+  assert.equal((await generate(input)).status, 409);
+  assert.equal((await generate({ ...input, username: "token", botCanRead: true })).status, 400);
+  assert.deepEqual(await vault.reopen().list(), [first.body]);
+});
+
 test("a connected source survives create, update, remove, saveLogin and importItems", async (t) => {
   const vault = await tempVault(t);
   await vault.setSource({ token: TOKEN, vaultId: VAULT_ID, vaultName: "Work", lastPullAt: "2026-12-19T10:00:00.000Z" });
