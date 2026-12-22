@@ -23,6 +23,7 @@ import { createTurnItemBatcher } from "../lib/turnItemBatch";
 import type { Bot, Machine, ModelSelection, ProjectShell, Run, RuntimeRequest, Subagent, ThreadShell, TurnItem } from "../lib/types";
 import { get, set, storeShared, useApp, type Attachment, type ThreadData } from "./context";
 import { botMainThreadKey, botReferenceKey, schedulePreviews } from "./botsSlice";
+import { chatBelow } from "../lib/navigation";
 import { linkedOnly } from "./authSlice";
 import { toast } from "./uiSlice";
 import { emptyThread, formatOutgoingMessageText, mainThreadIds, normalizeThreadMeta, projectionItemsWithRetained, scopedShell } from "./threadHelpers";
@@ -591,6 +592,26 @@ export function selectThread(bot: Bot, threadId: string, fromSearch = false) {
   // Opening a chat in a hidden tab or behind a modal is not reading it.
   if (chatIsOnScreen(bot, threadId)) visitThread(threadId).catch(() => {});
   loadThreadFamily(threadId);
+}
+
+let leaving = false;
+/** True while a thread's own Back opens its parent: the thread's history entry is replaced. */
+export const leavingThread = () => leaving;
+/**
+ * A thread's own Back. Goes back when the thread was opened over its parent, over another Bot's chat (a
+ * link can open a thread in a project another Bot owns), or, for a thread with no parent, over any chat.
+ * Otherwise the parent, or the Bot's main chat, takes the thread's place: opened on top, its own Back
+ * would return here.
+ */
+export function backToThread(bot: Bot, parentId: string | null) {
+  const mainKey = botMainThreadKey(bot);
+  const threadId = parentId === bot.mainThreadId || parentId === mainKey ? null : parentId;
+  const below = chatBelow(history.state);
+  if (below && (!parentId || below.slug !== botReferenceKey(bot) || below.threadId === threadId)) return history.back();
+  const target = parentId ?? mainKey ?? bot.mainThreadId;
+  if (!target) return;
+  leaving = true;
+  try { selectThread(bot, target); } finally { leaving = false; }
 }
 
 function chatIsOnScreen(bot: Bot, threadId: string): boolean {

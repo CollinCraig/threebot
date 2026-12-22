@@ -112,6 +112,8 @@ export {
   threadKey,
   threadTarget,
   selectEnvironmentThread,
+  backToThread,
+  leavingThread,
   setThreadDone,
   setThreadAutoSettle,
   snoozeThread,
