@@ -103,9 +103,14 @@ final class MainWebView: WKWebView {
     private func waitForRelease() {
         stopWaitingForRelease()
         guard press.owesRelease else { return }
-        let start = ProcessInfo.processInfo.systemUptime
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
-            guard let self else { timer.invalidate(); return }
+        scheduleReleaseCheck(since: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// Each check schedules the next one, so there is never more than one timer to stop.
+    private func scheduleReleaseCheck(since start: TimeInterval) {
+        let waited = ProcessInfo.processInfo.systemUptime - start
+        let timer = Timer(timeInterval: WindowPress.releaseInterval(waited: waited), repeats: false) { [weak self] _ in
+            guard let self else { return }
             MainActor.assumeIsolated { self.checkRelease(since: start) }
         }
         releaseTimer = timer
@@ -114,7 +119,7 @@ final class MainWebView: WKWebView {
 
     private func checkRelease(since start: TimeInterval) {
         switch press.releaseStep(buttons: NSEvent.pressedMouseButtons, waited: ProcessInfo.processInfo.systemUptime - start) {
-        case .wait: return
+        case .wait: scheduleReleaseCheck(since: start)
         case .stop: stopWaitingForRelease()
         case .send:
             stopWaitingForRelease()

@@ -51,6 +51,7 @@ public enum WindowDrag {
           try {
             if (window.location.origin !== new URL(\(DesktopShell.jsString(gateway.absoluteString))).origin) return;
           } catch { return; }
+          // STRIP is .chat-header's height in web/src/styles/theme-grokbot.css (other themes may differ); TITLE is a standard macOS title bar's.
           const STRIP = 52, TITLE = 28, SCROLL_BAR = 16, SLOP = 3;
           const CONTROLS = "a,button,input,textarea,select,option,label,summary,img,video,audio,canvas,iframe,embed,object," +
             "[contenteditable]:not([contenteditable=false]),[draggable=true],[tabindex]:not([tabindex^='-'])," +
@@ -198,6 +199,11 @@ public struct WindowPress {
         guard owesRelease else { return .stop }
         if buttons == 0 { return .send }
         return waited < 600 ? .wait : .stop
+    }
+
+    /// How long until the next look at the buttons: every frame for the first second, then rarely.
+    public static func releaseInterval(waited: TimeInterval) -> TimeInterval {
+        waited < 1 ? 1.0 / 60 : 0.25
     }
 
     /// False when the page already got a release for this press.

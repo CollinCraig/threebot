@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import JavaScriptCore
 import XCTest
@@ -309,6 +310,11 @@ final class WindowDragTests: XCTestCase {
         XCTAssertEqual(press.releaseStep(buttons: 0, waited: 0), .stop)
     }
 
+    func testTheReleaseIsCheckedLessOftenAfterASecond() {
+        for waited in [0, 0.5, 0.999] { XCTAssertEqual(WindowPress.releaseInterval(waited: waited), 1.0 / 60) }
+        for waited in [1, 30, 599.0] { XCTAssertEqual(WindowPress.releaseInterval(waited: waited), 0.25) }
+    }
+
     func testDoubleClickNeedsARecentRealOneAtThatPoint() {
         let ask = request(.doubleClick, clicks: 2)
         var press = pressed()
@@ -342,5 +348,41 @@ final class WindowDragTests: XCTestCase {
         XCTAssertEqual(TitleBarDoubleClick(setting: "Fill"), .zoom)
         XCTAssertEqual(TitleBarDoubleClick(setting: "Minimize"), .minimize)
         XCTAssertEqual(TitleBarDoubleClick(setting: "None"), .nothing)
+    }
+
+    // MARK: Window content
+
+    @MainActor
+    func testTheWindowStillResizesAfterTheLoadingScreen() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: true
+        )
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 360, height: 480)
+        let content = try XCTUnwrap(window.contentView)
+
+        // The loading screen in Pairing.swift.
+        let label = NSTextField(labelWithString: "Starting")
+        label.translatesAutoresizingMaskIntoConstraints = false
+        let loading = NSView()
+        loading.addSubview(label)
+        NSLayoutConstraint.activate([label.centerXAnchor.constraint(equalTo: loading.centerXAnchor), label.centerYAnchor.constraint(equalTo: loading.centerYAnchor)])
+        WindowContent.show(loading, in: window)
+        window.layoutIfNeeded()
+
+        let page = NSView()
+        WindowContent.show(page, in: window)
+        XCTAssertTrue(window.contentView === content)
+        XCTAssertEqual(content.subviews, [page])
+        XCTAssertEqual(page.autoresizingMask, [.width, .height])
+        for size in [NSSize(width: 1400, height: 900), NSSize(width: 500, height: 600)] {
+            window.setContentSize(size)
+            window.layoutIfNeeded()
+            XCTAssertEqual(content.frame.size, size)
+            XCTAssertEqual(page.frame, NSRect(origin: .zero, size: size))
+        }
     }
 }

@@ -189,15 +189,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    /// Shows one view in the main window. The window keeps its own content view and this one follows its
-    /// size, so a swapped-in view can't hold the window at one size once the loading screen's
-    /// constraints turn on Auto Layout.
+    /// Shows one view in the main window.
     func show(_ view: NSView) {
-        guard let content = window.contentView else { return }
-        for shown in content.subviews where shown !== view { shown.removeFromSuperview() }
-        view.frame = content.bounds
-        view.autoresizingMask = [.width, .height]
-        if view.superview !== content { content.addSubview(view) }
+        WindowContent.show(view, in: window)
         if view === webView { window.makeFirstResponder(view) }
     }
 
