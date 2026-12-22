@@ -134,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var avatarLoads: [String: (generation: UInt64, task: Task<Void, Never>, flushTextOnly: @MainActor () -> Void)] = [:]
     let notificationAvatars = NotificationAvatars()
     var window: NSWindow!
-    var webView: WKWebView!
+    var webView: MainWebView!
     var popupViews: [ObjectIdentifier: WKWebView] = [:]
     var documentWindows: [NSWindow] = []
     private var downloads: [ObjectIdentifier: WKDownload] = [:]
@@ -149,9 +149,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         configuration.websiteDataStore = .default()
         // The Connect Apps popup must start from a user gesture.
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
-        webView = WKWebView(frame: .zero, configuration: configuration)
+        webView = MainWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        webView.enableWindowDrag()
         installUserScripts()
 
         window = NSWindow(
@@ -167,7 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         window.contentMinSize = NSSize(width: 360, height: 480)
         window.collectionBehavior = [.fullScreenPrimary]
         window.isReleasedWhenClosed = false
-        window.contentView = webView
+        show(webView)
         if !window.setFrameUsingName("ThreebotMainWindow") {
             window.center()
         }
@@ -186,6 +187,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             await refreshNotificationPermission()
             await startup()
         }
+    }
+
+    /// Shows one view in the main window. The window keeps its own content view and this one follows its
+    /// size, so a swapped-in view can't hold the window at one size once the loading screen's
+    /// constraints turn on Auto Layout.
+    func show(_ view: NSView) {
+        guard let content = window.contentView else { return }
+        for shown in content.subviews where shown !== view { shown.removeFromSuperview() }
+        view.frame = content.bounds
+        view.autoresizingMask = [.width, .height]
+        if view.superview !== content { content.addSubview(view) }
+        if view === webView { window.makeFirstResponder(view) }
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -221,6 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     func installUserScripts() {
         let controller = webView.configuration.userContentController
         controller.removeAllUserScripts()
+        controller.addUserScript(webView.windowDragScript(gateway: gateway))
         controller.addUserScript(WKUserScript(source: DesktopShell.flagScript(gateway: gateway), injectionTime: .atDocumentStart, forMainFrameOnly: true))
         guard notificationScriptEnabled else { return }
         let source = notificationScript.replacingOccurrences(of: "__PERMISSION__", with: notificationPermission)
@@ -484,7 +498,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.activate(ignoringOtherApps: true)
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
-        guard window.contentView === webView, let page = webView.url, isSameOrigin(page) else {
+        guard webView.window === window, let page = webView.url, isSameOrigin(page) else {
             NSSound.beep()
             return
         }
