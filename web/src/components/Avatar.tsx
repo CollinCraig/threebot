@@ -73,7 +73,7 @@ export function Avatar({
   const player = useRef<AvatarPlayer | null>(null);
   // An object nobody can resolve, such as one a Bot wrote badly, falls back to the ball.
   const engineShape = isObjectShape(shape) ? "ball" : shape;
-  const props = { shape: engineShape, fill: botColor(color), size, state };
+  const props = { shape: engineShape, fill: botColor(color), size, state, still };
   const latest = useRef(props);
   latest.current = props;
 
@@ -88,8 +88,8 @@ export function Avatar({
   }, [picture, petdex, !object]);
 
   useLayoutEffect(() => {
-    player.current?.update({ shape: engineShape, fill: botColor(color), size, state });
-  }, [engineShape, color, size, state, picture]);
+    player.current?.update({ shape: engineShape, fill: botColor(color), size, state, still });
+  }, [engineShape, color, size, state, picture, still]);
 
   const silhouette = object ? (
     <svg viewBox="0 0 100 100" className="block size-full" aria-hidden="true">

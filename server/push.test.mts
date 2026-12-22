@@ -987,3 +987,248 @@ test("a T3 restart: the shell stream resubscribes once at a time, backs off, log
   notifier.stop();
   assert.equal(live, 0);
 });
+
+test("a live second pending request while already waiting sends a renotified waiting push without duplicate spam or premature resolve", async () => {
+  let handler: ((event: any) => void) | null = null;
+  const client = {
+    stream(_tag: string, _payload: unknown, onItem: (event: any) => void) {
+      handler = onItem;
+      return { done: new Promise<void>(() => {}), cancel() {} };
+    },
+  };
+  const bot = { slug: "alpha", name: "Alpha", projectId: "project", mainThreadId: "thread-1", notifications: true, hidden: false };
+  const sent: any[] = [];
+  const notifier = createPushNotifier({
+    connect: async () => client as any,
+    bots: async () => [bot as any],
+    send: async (payload) => { sent.push(payload); },
+    retryMs: 60_000,
+    log: () => {},
+  });
+  void notifier.start();
+  await new Promise((resolve) => setImmediate(resolve));
+  const thread = (extra: Record<string, unknown> = {}) => ({
+    id: "thread-1", projectId: "project", status: "waiting", activityRunStatus: "waiting",
+    pendingRuntimeRequest: null, updatedAt: "2026-11-10T10:00:00.000Z", lineage: { parentThreadId: null }, ...extra,
+  });
+
+  // Seed initial idle state.
+  handler!({ kind: "snapshot", snapshot: { threads: [thread({ status: "running", activityRunStatus: "running" })] } });
+
+  // 1. First pending request A arrives.
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: { id: "req-a" } }) });
+  await until(() => sent.length === 1);
+  assert.equal(sent[0].kind, "waiting");
+  assert.equal(sent[0].url, "/?bot=alpha&thread=thread-1&request=req-a");
+  assert.equal(sent[0].renotify, undefined);
+
+  // 2. Unrelated update with same request A does not spam.
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: { id: "req-a" }, updatedAt: "2026-11-10T10:00:10.000Z" }) });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sent.length, 1);
+
+  // 3. Live A -> B transition sends a fresh waiting push with renotify: true (and no spurious resolved push).
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: { id: "req-b" }, updatedAt: "2026-11-10T10:00:20.000Z" }) });
+  await until(() => sent.length === 2);
+  assert.equal(sent[1].kind, "waiting");
+  assert.equal(sent[1].tag, "waiting:alpha:thread-1");
+  assert.equal(sent[1].url, "/?bot=alpha&thread=thread-1&request=req-b");
+  assert.equal(sent[1].renotify, true);
+
+  // 4. Answering B while already-announced A remains pending does not falsely re-announce A or resolve.
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: { id: "req-a" }, updatedAt: "2026-11-10T10:00:30.000Z" }) });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sent.length, 2);
+
+  // 5. Answering A clears the thread's waiting notice with a single resolved push.
+  handler!({ kind: "thread.updated", thread: thread({ status: "running", activityRunStatus: "running", pendingRuntimeRequest: null, updatedAt: "2026-11-10T10:00:40.000Z" }) });
+  await until(() => sent.length === 3);
+  assert.equal(sent[2].kind, "resolved");
+  assert.equal(sent[2].tag, "waiting:alpha:thread-1");
+
+  notifier.stop();
+});
+
+test("pendingQuestionRequestIds and pendingRequestCount transitions notify for newly arrived questions without automatic tool-call spam", async () => {
+  let handler: ((event: any) => void) | null = null;
+  const client = {
+    stream(_tag: string, _payload: unknown, onItem: (event: any) => void) {
+      handler = onItem;
+      return { done: new Promise<void>(() => {}), cancel() {} };
+    },
+  };
+  const bot = { slug: "alpha", name: "Alpha", projectId: "project", mainThreadId: "thread-1", notifications: true, hidden: false };
+  const sent: any[] = [];
+  let previewProjection: Parameters<typeof latestPreview>[0] = null;
+  const notifier = createPushNotifier({
+    connect: async () => client as any,
+    bots: async () => [bot as any],
+    send: async (payload) => { sent.push(payload); },
+    preview: async () => latestPreview(previewProjection),
+    retryMs: 60_000,
+    log: () => {},
+  });
+  void notifier.start();
+  await new Promise((resolve) => setImmediate(resolve));
+  const thread = (extra: Record<string, unknown> = {}) => ({
+    id: "thread-1", projectId: "project", status: "running", activityRunStatus: "running",
+    pendingRuntimeRequest: null, updatedAt: "2026-11-10T10:00:00.000Z", lineage: { parentThreadId: null }, ...extra,
+  });
+
+  // Seed thread already waiting on q-1 at startup (no notification).
+  handler!({ kind: "snapshot", snapshot: { threads: [thread({ pendingRuntimeRequest: { id: "q-1" }, pendingQuestionRequestIds: ["q-1"], pendingRequestCount: 1 })] } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sent.length, 0);
+
+  // 1. A second question q-2 arrives in pendingQuestionRequestIds while pendingRuntimeRequest stays q-1.
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: { id: "q-1" }, pendingQuestionRequestIds: ["q-1", "q-2"], pendingRequestCount: 2, updatedAt: "2026-11-10T10:00:10.000Z" }) });
+  await until(() => sent.length === 1);
+  assert.equal(sent[0].kind, "waiting");
+  assert.equal(sent[0].url, "/?bot=alpha&thread=thread-1&request=q-2");
+  assert.equal(sent[0].renotify, true);
+
+  // 2. An automatic dynamic_tool_call bumps pendingRequestCount 2 -> 3 while projection only has q-1 & q-2 -> no spam.
+  previewProjection = {
+    turnItems: [{ ordinal: 1, type: "assistant_message", text: "Working" }],
+    runtimeRequests: [
+      { id: "q-1", kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+      { id: "q-2", kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+      { id: "tool-1", kind: "dynamic_tool_call", status: "pending" },
+      { id: "dead-1", kind: "user_input", status: "pending", responseCapability: { type: "not_resumable" } },
+    ],
+  };
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: { id: "q-1" }, pendingQuestionRequestIds: ["q-1", "q-2"], pendingRequestCount: 3, updatedAt: "2026-11-10T10:00:20.000Z" }) });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(sent.length, 1, "automatic dynamic_tool_call does not trigger a waiting push");
+
+  // 3. A genuine third user-facing request q-3 bumps pendingRequestCount 3 -> 4 (detected via preview pendingRequestIds).
+  previewProjection = {
+    turnItems: [{ ordinal: 1, type: "assistant_message", text: "Working" }],
+    runtimeRequests: [
+      { id: "q-1", kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+      { id: "q-2", kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+      { id: "q-3", kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+    ],
+  };
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: { id: "q-1" }, pendingQuestionRequestIds: ["q-1", "q-2"], pendingRequestCount: 4, updatedAt: "2026-11-10T10:00:30.000Z" }) });
+  await until(() => sent.length === 2);
+  assert.equal(sent[1].kind, "waiting");
+  assert.equal(sent[1].url, "/?bot=alpha&thread=thread-1&request=q-3");
+  assert.equal(sent[1].renotify, true);
+
+  // 4. Answering q-1 while q-2 and q-3 remain does not resolve or re-announce.
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: { id: "q-2" }, pendingQuestionRequestIds: ["q-2", "q-3"], pendingRequestCount: 2, updatedAt: "2026-11-10T10:00:40.000Z" }) });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sent.length, 2);
+
+  // 5. Answering all remaining questions resolves once.
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: null, pendingQuestionRequestIds: [], pendingRequestCount: 0, updatedAt: "2026-11-10T10:00:50.000Z" }) });
+  await until(() => sent.length === 3);
+  assert.equal(sent[2].kind, "resolved");
+  assert.equal(sent[2].tag, "waiting:alpha:thread-1");
+  assert.equal(typeof sent[2].timestamp, "number");
+
+  notifier.stop();
+});
+
+test("gateway seeds multi-request startup waits, detects live-only questions via preview, skips stale reads after resolve, and avoids premature resolve", async () => {
+  let handler: ((event: any) => void) | null = null;
+  const client = {
+    stream(_tag: string, _payload: unknown, onItem: (event: any) => void) {
+      handler = onItem;
+      return { done: new Promise<void>(() => {}), cancel() {} };
+    },
+  };
+  const bot = { slug: "alpha", name: "Alpha", projectId: "project", mainThreadId: "thread-1", notifications: true, hidden: false };
+  const sent: any[] = [];
+  let previewProjection: Parameters<typeof latestPreview>[0] = null;
+  let releasePreview: (() => void) | null = null;
+  const notifier = createPushNotifier({
+    connect: async () => client as any,
+    bots: async () => [bot as any],
+    send: async (payload) => { sent.push(payload); },
+    preview: async () => {
+      if (releasePreview) await new Promise<void>((resolve) => { const done = releasePreview!; releasePreview = null; done(); resolve(); });
+      return latestPreview(previewProjection);
+    },
+    retryMs: 60_000,
+    log: () => {},
+  });
+  void notifier.start();
+  await new Promise((resolve) => setImmediate(resolve));
+  const thread = (extra: Record<string, unknown> = {}) => ({
+    id: "thread-1", projectId: "project", status: "running", activityRunStatus: "running",
+    pendingRuntimeRequest: null, updatedAt: "2026-11-10T10:00:00.000Z", lineage: { parentThreadId: null }, ...extra,
+  });
+
+  // Startup has primary q-1 with pendingRequestCount: 2 (q-1 and q-2 already waiting, even with no message items in projection).
+  previewProjection = {
+    turnItems: [],
+    runtimeRequests: [
+      { id: "q-1", kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+      { id: "q-2", kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+    ],
+  };
+  assert.deepEqual(latestPreview(previewProjection)?.pendingRequestIds, ["q-1", "q-2"], "preview preserves pendingRequestIds without transcript rows");
+  handler!({ kind: "snapshot", snapshot: { threads: [thread({ pendingRuntimeRequest: { id: "q-1" }, pendingRequestCount: 2 })] } });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(sent.length, 0);
+
+  // Automatic tool call bumps count 2 -> 3: old q-2 was seeded at startup and must NOT replay!
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: { id: "q-1" }, pendingRequestCount: 3, updatedAt: "2026-11-10T10:00:10.000Z" }) });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(sent.length, 0, "startup-seeded q-2 is not replayed on later count bump");
+
+  // Live-only q-3 arrives while shell keeps primary q-1 and same count, bumping updatedAt -> discovered via preview!
+  previewProjection = {
+    turnItems: [],
+    runtimeRequests: [
+      { id: "q-1", kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+      { id: "q-2", kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+      { id: "q-3", kind: "user_input", status: "pending", responseCapability: { type: "message" } },
+    ],
+  };
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: { id: "q-1" }, pendingRequestCount: 3, updatedAt: "2026-11-10T10:00:20.000Z" }) });
+  await until(() => sent.length === 1);
+  assert.equal(sent[0].kind, "waiting");
+  assert.equal(sent[0].url, "/?bot=alpha&thread=thread-1&request=q-3");
+  assert.equal(sent[0].renotify, true);
+
+  // Clearing primary while pendingRequestCount: 1 remains reconciles with preview and does NOT prematurely resolve.
+  previewProjection = {
+    turnItems: [],
+    runtimeRequests: [{ id: "q-3", kind: "user_input", status: "pending", responseCapability: { type: "message" } }],
+  };
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: null, pendingRequestCount: 1, updatedAt: "2026-11-10T10:00:30.000Z" }) });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(sent.length, 1, "does not prematurely resolve while q-3 still waits");
+
+  // Once count drops to 0 after primary was already cleared, the tracked projection wait resolves cleanly.
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: null, pendingRequestCount: 0, updatedAt: "2026-11-10T10:00:35.000Z" }) });
+  await until(() => sent.length === 2);
+  assert.equal(sent[1].kind, "resolved");
+  assert.ok(typeof sent[1].sentAt === "number" && typeof sent[0].sentAt === "number" && sent[1].sentAt > sent[0].sentAt, "resolved carries a strictly newer monotonic sentAt than the waiting push");
+
+  // Non-user-facing dynamic_tool_call in pendingRuntimeRequests does not notify.
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: { id: "q-3" }, pendingRuntimeRequests: [{ id: "q-3", kind: "user_input" }, { id: "tool-1", kind: "dynamic_tool_call" }], updatedAt: "2026-11-10T10:00:40.000Z" }) });
+  await until(() => sent.length === 3);
+  assert.equal(sent[2].url, "/?bot=alpha&thread=thread-1&request=q-3");
+  // Updating with only tool-1 added does not re-notify.
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: { id: "q-3" }, pendingRuntimeRequests: [{ id: "q-3", kind: "user_input" }, { id: "tool-2", kind: "dynamic_tool_call" }], updatedAt: "2026-11-10T10:00:45.000Z" }) });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(sent.length, 3);
+
+  // Removing a thread whose wait survives via projection tracking (after primary cleared) still resolves its push.
+  previewProjection = {
+    turnItems: [],
+    runtimeRequests: [{ id: "q-3", kind: "user_input", status: "pending", responseCapability: { type: "message" } }],
+  };
+  handler!({ kind: "thread.updated", thread: thread({ pendingRuntimeRequest: null, pendingRequestCount: 1, updatedAt: "2026-11-10T10:00:50.000Z" }) });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(sent.length, 3);
+  handler!({ kind: "thread.removed", threadId: "thread-1" });
+  await until(() => sent.length === 4);
+  assert.equal(sent[3].kind, "resolved");
+
+  notifier.stop();
+});

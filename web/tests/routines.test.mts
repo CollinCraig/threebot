@@ -12,9 +12,9 @@ const window = domWindow(new Window({ url: 'http://routines.test' }));
 for (const key of ['window','document','navigator','HTMLElement','Element','Node','Event','MouseEvent','localStorage','requestAnimationFrame','cancelAnimationFrame','IntersectionObserver']) Object.defineProperty(globalThis,key,{configurable:true,value:window[key]});
 globalThis.getComputedStyle = window.getComputedStyle.bind(window); globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const src = fileURLToPath(new URL('../src/',import.meta.url));
-const bundle = await buildOnce({ configFile:false,logLevel:'silent',define:{'process.env.NODE_ENV':'"development"'}, plugins:[{name:'routine-tests',resolveId:id=>id.endsWith('virtual:routines')?'\0routines':undefined,load:id=>id==='\0routines'?`export {createElement,act} from 'react'; export {createRoot} from 'react-dom/client'; export * from ${JSON.stringify(src+'lib/routines.ts')}; export * from ${JSON.stringify(src+'lib/routineReports.ts')}; export * from ${JSON.stringify(src+'lib/routineAlerts.ts')}; export {chatDraft} from ${JSON.stringify(src+'lib/chatDrafts.ts')}; export {Details, RoutineDetail, RoutineRow} from ${JSON.stringify(src+'components/Details.tsx')}; export {useApp, refreshRoutineRuns} from ${JSON.stringify(src+'store.ts')}; export {t3, T3RpcError, environmentT3} from ${JSON.stringify(src+'lib/t3.ts')}; export {resetT3Features} from ${JSON.stringify(src+'lib/t3Extensions.ts')};`:undefined}],ssr:{noExternal:true},build:{ssr:'virtual:routines',write:false, rollupOptions: { output: { codeSplitting: false } } }});
+const bundle = await buildOnce({ configFile:false,logLevel:'silent',define:{'process.env.NODE_ENV':'"development"'}, plugins:[{name:'routine-tests',resolveId:id=>id.endsWith('virtual:routines')?'\0routines':undefined,load:id=>id==='\0routines'?`export {createElement,act} from 'react'; export {createRoot} from 'react-dom/client'; export * from ${JSON.stringify(src+'lib/routines.ts')}; export * from ${JSON.stringify(src+'lib/routineReports.ts')}; export * from ${JSON.stringify(src+'lib/routineAlerts.ts')}; export {chatDraft} from ${JSON.stringify(src+'lib/chatDrafts.ts')}; export {Details, DetailsRoutinesTab, RoutineDetail, RoutineRow} from ${JSON.stringify(src+'components/Details.tsx')}; export {useApp} from ${JSON.stringify(src+'store.ts')}; export {refreshRoutineRuns} from ${JSON.stringify(src+'store/routineRuns.ts')}; export {t3, T3RpcError, environmentT3} from ${JSON.stringify(src+'lib/t3.ts')}; export {resetT3Features} from ${JSON.stringify(src+'lib/t3Extensions.ts')};`:undefined}],ssr:{noExternal:true},build:{ssr:'virtual:routines',write:false, rollupOptions: { output: { codeSplitting: false } } }});
 const temp = await mkdtemp(join(tmpdir(),'bot-routine-tests-')); const file=join(temp,'test.mjs'); await writeFile(file,entryChunk(bundle).code);
-const {createElement:h,act,createRoot,chatDraft,Details,RoutineDetail,RoutineRow,useApp,t3,T3RpcError,resetT3Features,...r} = await import(pathToFileURL(file).href);
+const {createElement:h,act,createRoot,chatDraft,Details,DetailsRoutinesTab,RoutineDetail,RoutineRow,useApp,t3,T3RpcError,resetT3Features,...r} = await import(pathToFileURL(file).href);
 after(async()=>{for(const c of channels){c.port1.close();c.port2.close();}await window.happyDOM.close();await rm(temp,{recursive:true,force:true});});
 const model={instanceId:'provider',model:'example',options:[{id:'effort',value:'high'}]};
 const bot={slug:'lab',name:'Lab',projectId:'project',mainThreadId:'thread',model};
@@ -1215,6 +1215,144 @@ test('gate script capability and learned refusals are scoped per owning environm
  }
 });
 
+test('a Markdown-wrapped gate script gets a calm warning and saves exactly as typed',async()=>{
+ useApp.setState({runtimeFeatures:{...useApp.getState().runtimeFeatures,scheduledTaskGateScripts:true}});
+ transport=async(_tag,payload)=>({task:{...original,...payload}});
+ await mount(original);
+ await click(document.querySelector('[aria-label="Edit advanced options"]'));
+ const fenced='```sh\ntest -n "$(git status --porcelain)"\n```';
+ await typeInto(field('Gate script'),fenced);
+ assert.equal(document.querySelector('[data-gate-wrapping]')?.getAttribute('data-gate-wrapping'),'fence');
+ assert.match(host.textContent,/looks like a Markdown code block/);
+ assert.equal(field('Gate script')!.value,fenced,'the field is never rewritten');
+ await typeInto(field('Gate script'),'`exit 0`');
+ assert.equal(document.querySelector('[data-gate-wrapping]')?.getAttribute('data-gate-wrapping'),'inline');
+ await typeInto(field('Gate script'),'echo `date` > .bot/last-run');
+ assert.equal(document.querySelector('[data-gate-wrapping]'),null,'command substitution inside a command is fine');
+ await typeInto(field('Gate script'),fenced);
+ await click(button('Save'));
+ assert.equal(upserts().length,1,'a warning never blocks saving');
+ assert.equal(upserts()[0].payload.gateScript,fenced,'saved as typed, backticks included');
+});
+
+test('Test gate runs the draft on this machine, shows each verdict, and clears when the script changes',async()=>{
+ useApp.setState({runtimeFeatures:{...useApp.getState().runtimeFeatures,scheduledTaskGateScripts:true}});
+ const posts:{url:string;body:unknown}[]=[];
+ let reply:()=>Response|Promise<Response>=()=>new Response('{}',{status:404});
+ globalThis.fetch=async(url,init)=>{
+  const path=String(url);
+  if(path.endsWith('/test-gate')&&init?.method==='POST'){posts.push({url:path,body:JSON.parse(String(init.body))});return reply();}
+  return new Response('{}',{status:404});
+ };
+ const result=(patch:Record<string,unknown>)=>new Response(JSON.stringify({exitCode:0,signal:null,timedOut:false,durationMs:42,stdout:'',stderr:'',truncated:false,wouldRun:true,...patch}),{status:200,headers:{'content-type':'application/json'}});
+ await mount(original);
+ await click(document.querySelector('[aria-label="Edit advanced options"]'));
+ assert.equal(button('Test gate'),undefined,'nothing to test until there is a script');
+ await typeInto(field('Gate script'),'  exit 0  ');
+
+ // Exit 0, held open first to show the running state.
+ let release=()=>{};
+ const held=new Promise<void>(resolve=>{release=resolve;});
+ reply=async()=>{await held;return result({});};
+ await click(button('Test gate'));
+ const testing=button('Testing...');
+ assert.ok(testing,'the button says it is running');
+ assert.equal(testing!.disabled,true,'and cannot be pressed again');
+ await act(async()=>{release();await held;await new Promise(resolve=>setTimeout(resolve,0));});
+ assert.deepEqual(posts.at(-1),{url:`/api/bots/lab/routines/${original.id}/test-gate`,body:{script:'exit 0'}});
+ assert.match(host.textContent,/Exit 0 · would run the Bot/);
+ assert.match(host.textContent,/42 ms/);
+ assert.equal(document.querySelector('[data-gate-test] details'),null,'no output block when nothing was printed');
+
+ // A non-zero exit, with capped output.
+ reply=()=>result({exitCode:1,wouldRun:false,durationMs:1500,stdout:'no changes',stderr:'warn',truncated:true});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/Exit 1 · would skip \(0 tokens\)/);
+ assert.match(host.textContent,/1\.5 s/);
+ assert.equal(document.querySelector('[data-stream="stdout"]')?.textContent,'no changes');
+ assert.equal(document.querySelector('[data-stream="stderr"]')?.textContent,'warn');
+ assert.match(document.querySelector('[data-gate-test] summary')?.textContent??'',/first 8 KB of each stream/);
+ assert.equal(document.querySelector('[data-gate-test] [role="status"] details'),null,'live region covers verdict/error only, not script output');
+ assert.equal(document.querySelector('[data-stream="stdout"]')?.previousElementSibling?.textContent,'stdout','each stream is labeled');
+ assert.equal(document.querySelector('[data-stream="stderr"]')?.previousElementSibling?.textContent,'stderr');
+
+ // Editing the script drops the stale result, and testing saves nothing.
+ await typeInto(field('Gate script'),'exit 1');
+ assert.doesNotMatch(host.textContent,/would skip|would run/);
+ assert.equal(upserts().length,0,'a test never saves the routine');
+
+ reply=()=>result({exitCode:null,signal:'SIGKILL',timedOut:true,wouldRun:false,durationMs:30000});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/Test stopped after 30s\. Scheduled gates have 60s\./);
+
+ reply=()=>result({exitCode:null,wouldRun:false,durationMs:3,error:'spawn /bin/sh ENOENT'});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/Could not start/);
+ assert.match(host.textContent,/spawn \/bin\/sh ENOENT/);
+
+ reply=()=>new Response(JSON.stringify({code:'busy',error:'A gate test is already running. Try again when it finishes.'}),{status:429,headers:{'content-type':'application/json'}});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/A gate test is already running/);
+ assert.equal(button('Test gate')!.disabled,false,'ready to try again');
+
+ // Another routine starts clean.
+ reply=()=>result({});
+ await click(button('Test gate'));
+ assert.match(host.textContent,/Exit 0 · would run the Bot/);
+ // The open editor stays open on the next routine, but the result belonged to the last one.
+ await mount({...original,id:'routine-2'});
+ assert.ok(field('Gate script'));
+ assert.doesNotMatch(host.textContent,/would run the Bot/);
+ globalThis.fetch=async()=>new Response('{}',{status:404});
+});
+
+test('Test gate is not offered for an ambiguous routine in a shared project',async()=>{
+ useApp.setState({runtimeFeatures:{...useApp.getState().runtimeFeatures,scheduledTaskGateScripts:true}});
+ const other={...bot,slug:'other',name:'Other',mainThreadId:'other-thread'};
+ const task={...original,id:'routine-shared',threadId:'shared-thread',threadMode:'continue',gateScript:'exit 0'};
+ useApp.setState({bots:{lab:bot,other},routineAlerts:{},threads:{'shared-thread':own('shared-thread')}});
+ try{
+  await mount(task);
+  assert.match(host.textContent,/Bot association unavailable/);
+  const edit=document.querySelector('[aria-label="Edit advanced options"]');
+  if(edit)await click(edit);
+  assert.equal(button('Test gate'),undefined,'the gateway would refuse it, so it is not offered');
+  assert.equal(document.querySelector('[data-gate-test]'),null);
+ }finally{
+  useApp.setState({bots:{lab:bot}});
+ }
+});
+
+test('Test gate is not offered for a routine on another machine',async()=>{
+ const baseMachine={status:'online' as const,lastSeenAt:null,t3Version:'0.1.16',threebotVersion:'0.1.46',laptop:false,paired:true,lastError:null};
+ const localMachine={...baseMachine,environmentId:'env-local',label:'Local',local:true,route:'local' as const,scheduledTaskGateScripts:true};
+ const remoteNew={...baseMachine,environmentId:'env-remote-new',label:'New Remote',local:false,route:'direct' as const,scheduledTaskGateScripts:true};
+ useApp.setState({machines:[localMachine,remoteNew],runtimeFeatures:{...useApp.getState().runtimeFeatures,scheduledTaskGateScripts:true}});
+ resetT3Features({routineGateScript:'supported'});
+ try{
+  await mount({...original,environmentId:'env-remote-new',gateScript:'exit 0'});
+  await click(document.querySelector('[aria-label="Edit advanced options"]'));
+  assert.ok(field('Gate script'),'the gate script is still editable there');
+  assert.equal(button('Test gate'),undefined,'but only its own machine can run it');
+  assert.equal(document.querySelector('[data-gate-test]'),null);
+
+  // This machine's routine of a Bot hosted on another machine is not offered either.
+  const savedBot=useApp.getState().bots.lab;
+  const remoteBot={...bot,activeEnvironmentId:'env-remote-new'};
+  useApp.setState({bots:{lab:remoteBot}});
+  useApp.setState({tasks:[structuredClone({...original,gateScript:'exit 0'})]});
+  await render(h(LiveRoutine,{bot:remoteBot,task:{...original,gateScript:'exit 0'}}));
+  const edit=document.querySelector('[aria-label="Edit advanced options"]');
+  if(edit)await click(edit);
+  assert.ok(field('Gate script'));
+  assert.equal(button('Test gate'),undefined);
+  useApp.setState({bots:{lab:savedBot}});
+ }finally{
+  useApp.setState({machines:null});
+  resetT3Features({});
+ }
+});
+
 test("a routine on another machine reads that machine's projection and opens the scoped thread", async () => {
   const task = { ...original, id: "shared-id", threadId: "same", threadMode: "continue", environmentId: "env-remote" };
   const key = r.routineThreadKey(task);
@@ -1497,4 +1635,117 @@ test('chat reports and RoutineRow never misclassify lagging post-completion or p
   assert.equal(useApp.getState().routineRunsStale['task-omitted-done'], undefined);
   assert.equal(useApp.getState().routineRunsStale['task-failed-done'], undefined);
   globalThis.fetch = async () => new Response('{}', { status: 404 });
+});
+
+test('isCompletedOneShotRoutine separates completed one-shots from recurring, pending, and actionable tasks', () => {
+  const baseOnce = {
+    ...original,
+    id: 'once-done',
+    title: 'Send recap once',
+    enabled: false,
+    schedule: { type: 'once' as const, runAt: '2026-11-20T09:00:00Z' },
+    runCount: 1,
+    lastRunAt: '2026-11-20T09:00:02Z',
+    lastRunStatus: 'succeeded',
+  };
+  assert.equal(r.isCompletedOneShotRoutine(baseOnce), true);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, enabled: true }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, runCount: 0, lastRunAt: null }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, lastRunStatus: 'failed' }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, lastRunInProgress: true }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, lastRunQueued: true }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, blockedByPolicy: 'Policy' }), false);
+  assert.equal(r.isCompletedOneShotRoutine(baseOnce, { actionable: true }), false);
+  // Paused recurring routines stay in the main list.
+  assert.equal(r.isCompletedOneShotRoutine({ ...original, enabled: false, runCount: 5, lastRunAt: '2026-11-20T09:00:02Z', lastRunStatus: 'succeeded' }), false);
+  assert.equal(r.isCompletedOneShotRoutine({ ...baseOnce, schedule: { type: 'interval', everyMs: 3_600_000 } }), false);
+});
+
+test('DetailsRoutinesTab collapses completed one-shots, keeps actionable items visible, and clears completed on confirm', async () => {
+  const recurringPaused = { ...original, id: 'rec-paused', title: 'Weekly digest', enabled: false, runCount: 3, lastRunAt: '2026-11-20T08:00:00Z', lastRunStatus: 'succeeded' };
+  const failedOnce = { ...original, id: 'once-failed', title: 'Failed one-shot', enabled: false, schedule: { type: 'once' as const, runAt: '2026-11-20T09:00:00Z' }, runCount: 1, lastRunAt: '2026-11-20T09:00:01Z', lastRunStatus: 'failed' };
+  const attentionOnce = { ...original, id: 'once-attn', title: 'Waiting one-shot', enabled: false, threadId: 't-attn', schedule: { type: 'once' as const, runAt: '2026-11-20T09:30:00Z' }, runCount: 1, lastRunAt: '2026-11-20T09:30:01Z', lastRunStatus: 'succeeded' };
+  const doneOnceA = { ...original, id: 'once-done-a', title: 'One-off A', enabled: false, schedule: { type: 'once' as const, runAt: '2026-11-19T09:00:00Z' }, runCount: 1, lastRunAt: '2026-11-19T09:00:02Z', lastRunStatus: 'succeeded' };
+  const doneOnceB = { ...original, id: 'once-done-b', title: 'One-off B', enabled: false, schedule: { type: 'once' as const, runAt: '2026-11-19T10:00:00Z' }, runCount: 1, lastRunAt: '2026-11-19T10:00:02Z', lastRunStatus: 'succeeded' };
+  const allTasks = [recurringPaused, failedOnce, attentionOnce, doneOnceA, doneOnceB];
+
+  useApp.setState({
+    tasks: allTasks,
+    routineRuns: {
+      'once-attn': { threadId: 't-attn', runId: 'run-attn', at: '2026-11-20T09:30:05Z', status: 'waiting', consecutiveFailures: 0 },
+    },
+    routineRunsStale: {},
+    threads: {
+      't-attn': {
+        threadId: 't-attn',
+        projectId: 'p1',
+        title: 'Waiting one-shot',
+        status: 'waiting',
+        latestRunId: 'run-attn',
+        pendingRuntimeRequest: { id: 'req-1', kind: 'approval', blocking: true },
+        archivedAt: null,
+        updatedAt: '2026-11-20T09:30:05Z',
+      },
+    },
+    threadData: {},
+    previews: {},
+  } as any);
+
+  const opened: string[] = [];
+  const deleted: string[] = [];
+  transport = async (tag, payload: any) => {
+    if (tag === 'scheduledTasks.delete') {
+      deleted.push(payload.id);
+      return { id: payload.id };
+    }
+    return {};
+  };
+
+  await render(h(DetailsRoutinesTab, {
+    bot,
+    tasks: allTasks,
+    onOpenRoutine: (id: string) => opened.push(id),
+    onCreate() {},
+    routinesOnly: false,
+  }));
+
+  // Active list shows paused recurring, failed one-shot, and needs-attention one-shot; completed one-shots stay collapsed.
+  const activeBox = host.querySelector('[data-active-routines]');
+  assert.ok(activeBox);
+  assert.match(activeBox.textContent ?? '', /Weekly digest/);
+  assert.match(activeBox.textContent ?? '', /Failed one-shot/);
+  assert.match(activeBox.textContent ?? '', /Waiting one-shot/);
+  assert.doesNotMatch(host.textContent ?? '', /One-off A|One-off B/);
+
+  const disclosureBtn = [...host.querySelectorAll('button')].find((b) => /Completed \(2\)/.test(b.textContent ?? ''));
+  assert.ok(disclosureBtn, 'expected Completed (2) disclosure toggle');
+  assert.equal(disclosureBtn.getAttribute('aria-expanded'), 'false');
+
+  // Expand disclosure and open one completed row.
+  await click(disclosureBtn);
+  assert.equal(disclosureBtn.getAttribute('aria-expanded'), 'true');
+  assert.match(host.textContent ?? '', /One-off A/);
+  assert.match(host.textContent ?? '', /One-off B/);
+  const rowBtn = [...host.querySelectorAll('button')].find((b) => /One-off A/.test(b.textContent ?? ''));
+  assert.ok(rowBtn);
+  await click(rowBtn);
+  assert.deepEqual(opened, ['once-done-a']);
+
+  // Clear completed asks for confirmation; cancel keeps tasks intact.
+  const clearBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Clear completed');
+  assert.ok(clearBtn);
+  await click(clearBtn);
+  assert.match(host.textContent ?? '', /Delete 2 completed one-shot routines\?/);
+  const cancelBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Cancel');
+  assert.ok(cancelBtn);
+  await click(cancelBtn);
+  assert.deepEqual(deleted, []);
+
+  // Confirm deletes only the two completed one-shots, leaving active/paused/failed/attention tasks untouched.
+  await click(clearBtn);
+  const confirmBtn = [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Delete completed');
+  assert.ok(confirmBtn);
+  await click(confirmBtn);
+  assert.deepEqual(deleted, ['once-done-a', 'once-done-b']);
+  assert.deepEqual(useApp.getState().tasks.map((task: any) => task.id), ['rec-paused', 'once-failed', 'once-attn']);
 });

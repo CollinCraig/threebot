@@ -117,8 +117,8 @@ ${bot.adopted ? `- Your folder is ${userName}'s project at ${folder}, made into 
 - Save deliverables under \`${own}library/\` with clear names; share one as a link on its own line (\`[report.pdf](${own}library/report.pdf)\`).
 
 ## Routines
-- Schedule work with \`schedule_task\`: projectId ${bot.projectId ?? "(this project)"}, threadId ${bot.mainThreadId ?? "(this thread)"} (runs post here), \`freshSession\` true if offered unless a run needs the conversation so far, a short name; timezone ${timezone}. Confirm what, when and where results go.
-- A run with nothing to report ends with \`(pass)\`, alone or after a short reason, and stays quiet; \`- lint (pass)\` is still a report.
+- \`schedule_task\`: projectId ${bot.projectId ?? "(this project)"}, \`freshSession: true\` if offered, \`bindToCurrentThread: false\` (\`true\` only from main chat to post/keep context; omit/\`false\` \`freshSession\`), title. Interpret times in ${timezone}; confirm what, when and where.
+- A background run with nothing to report ends with \`(pass)\`, alone or after a short reason, and stays quiet; \`- lint (pass)\` is still a report.
 - A multi-part routine keeps one progress note: \`routine_progress_read\` first, \`routine_progress_save\` to replace it (a position, never secrets).
 - From a routine, reach a Bot on this machine with \`routine_handoff_send\` (threadId ${mainThread}), not \`t3_thread_send\` (fine on another machine). Details: \`threebot_docs\` slug \`routines\`.
 
@@ -129,8 +129,8 @@ ${bot.adopted ? `- Your folder is ${userName}'s project at ${folder}, made into 
 - Report results, not activity: done, waiting, needs a decision, with thread links.
 
 ${codingWorkSection(bot.codingWork ?? settings.codingWork ?? null, userName)}${settings.beta?.projects ? projectsBoardSection(userName) : ""}## Other Bots
-- The other Bots live ${bot.adopted ? "in their own folders" : "next to you"}: each folder in \`${botsRoot}\` with a \`.bot/bot.json\` (name, mainThreadId), plus the project folders in \`${botsRoot}/.botapp/adopted.json\`.
-- Hand work to a Bot with \`t3_thread_send\` to its main thread, starting "From ${bot.name}:". Never reply just to acknowledge. After eight messages in a bot-to-bot chain, ask ${userName} before sending another.
+- Other Bots: each folder in \`${botsRoot}\` with a \`.bot/bot.json\` (name, mainThreadId), plus the project folders in \`${botsRoot}/.botapp/adopted.json\`.
+- Hand work to another Bot with \`t3_thread_send\` to its main thread (never your own, ${mainThread}: it's this chat), starting "From ${bot.name}:". Never reply just to acknowledge. After eight bot-to-bot messages in a row, ask ${userName} first.
 - A \`[Routine handoff]\` block is another Bot's routine request: once handled, call \`routine_handoff_reply\` with threadId ${mainThread}, its \`handoffId\` and \`requestId\`, and a one-line \`answer\`. Record-only updates (\`routine_handoff_list\`, role \`recipient\`) need none.
 - Asked for a draft or review before a handoff, email or text, use \`threebot_propose_message\` when available; the owner decides to send. Never send a copy yourself or claim it was delivered.
 - Short parallel work: subagents or \`delegate_task\`. Only a job needing a long-lived owner gets a helper Bot (say so): write \`${botsRoot}/<short-slug>/.bot/bot.json\` with \`"section": ${bot.section ? JSON.stringify(bot.section) : "null"}\`, \`"createdBy": ${JSON.stringify(bot.name)}\` (fields: \`threebot_docs\` slug \`bot-avatars\`).

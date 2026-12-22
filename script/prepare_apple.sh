@@ -14,12 +14,14 @@ stage=$(mktemp -d "$cache/stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mac="$stage/macOS"
 ios="$stage/iOS"
-mkdir -p "$mac/Resources" "$ios/ThreebotCore"
-cp -R mobile/ios/{project.yml,Threebot} "$ios/"
+mkdir -p "$mac/Resources" "$ios/ThreebotCore" "$ios/Config"
+cp -R mobile/ios/{project.yml,Threebot,ThreebotNotificationService} "$ios/"
+cp mobile/ios/Config/{Threebot.xcconfig,Local.xcconfig.example} "$ios/Config/"
 cp -R mobile/ios/ThreebotCore/{Sources,Tests,Package.swift} "$ios/ThreebotCore/"
 cp -R macos/Distribution/. "$mac/"
 cp -R macos/Sources/ThreebotMac "$mac/Sources"
 cp mobile/ios/ThreebotCore/Sources/ThreebotCore/*.swift "$mac/Sources/"
+cp macos/Sources/ThreebotMacCore/*.swift "$mac/Sources/"
 for file in "$mac/project.yml" "$ios/project.yml"; do
   sed -i '' -E -e "s/MARKETING_VERSION: .*/MARKETING_VERSION: \"$version\"/" \
     -e "s/CURRENT_PROJECT_VERSION: .*/CURRENT_PROJECT_VERSION: \"$build\"/" "$file"

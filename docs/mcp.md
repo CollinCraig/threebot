@@ -14,8 +14,23 @@ One screen for everything a Bot can use, whichever way it connects ([`web/src/co
 
 - **Connected** is one list by name: each MCP server (on/off switch, MCP Gateway sign-in; tap to edit) and each hosted Executor app (account status, Manage or Sign in). **Add custom MCP…** opens the server form; **More** has Import from agents, Copy from another machine and Sync to other machines. With a paired machine picked, only that machine's MCP servers show.
 - **Browse** is one grid from the catalog ([catalog-templates.md](catalog-templates.md)) and, when Executor is on, its hosted apps, one card per app. Apps match by name (lowercased, letters and digits only) or id, and a saved server matches its catalog entry by URL under any name (`savedAs` in [`shared/suggested-mcp-servers.mts`](../shared/suggested-mcp-servers.mts)). The card connects with, in order: the source already connected; the official MCP server (HTTP OAuth); the hosted Executor app; the local command, tagged **Runs locally** and reviewed before it is saved. A hosted app's sheet offers the MCP twin as **Use local MCP instead** while it has no account.
-- **Connect** on an HTTP app saves it at once (a taken name gets a number, so it never replaces a saved server) and starts its MCP Gateway sign-in when the gateway is on; an app that needs its own OAuth client, like GitHub, opens the form with a note instead. Nothing is added by default.
+- **Connect** on an HTTP app saves it at once (a taken name gets a number, so it never replaces a saved server) and starts its MCP Gateway sign-in when the gateway is on; an app that needs its own OAuth client, like GitHub, opens the form with a note instead. A catalog app whose vendor only accepts your own OAuth app asks for one first ([below](#apps-that-need-your-own-oauth-app)). Nothing is added by default.
 - When Executor is configured but off, Browse ends with one **Hosted apps (Executor)** switch; on without its token, Connected shows one notice.
+
+### Apps that need your own OAuth app
+
+Some catalog apps are hosted by the vendor but won't register Threebot as a client themselves: you create the OAuth app in your own account with the vendor, and Threebot signs in with it. Asana, Box, Canva and the official Slack server are examples.
+
+**Connect** on one of these opens a setup dialog before anything is saved. It links to the vendor's own page for creating an OAuth app: open it, register the app there, then paste in what it gives you.
+
+- **Client ID**, always.
+- **Client secret**, when the vendor issues one next to the client ID. The field is tagged **Required** then, and **Optional** when the vendor doesn't use one.
+
+The dialog also repeats the catalog's note about that vendor's flow. **Connect** saves the server and starts its sign-in like any other.
+
+Both values belong to that server, not to the Vault: the secret is stored as a sensitive MCP server variable, write-only like every other secret in [Secrets are write-only](#secrets-are-write-only-38037), and only that server's sign-in uses it. **Settings → Vault** holds the logins and API tokens your Bots use ([vault.md](vault.md)); none of this goes there. To change a client ID, edit the server under **Settings → Apps → Connected**. A client secret can't be read back, so you enter it again rather than copy it out.
+
+A connector with no usable setup page is refused on purpose. Without the vendor's page you can't create the app, so the server could never be signed in, and Threebot won't save a server nobody can connect. The dialog says so and keeps **Connect** disabled.
 
 ## Where servers live
 
@@ -112,6 +127,24 @@ The `bot` server exposes:
 - **T3 Labs MCP Gateway:** When T3 Code enables `mcpGateway.*`, Threebot lists managed gateway connectors (`GET /api/mcp/gateway`, with optional `?projectId=` for a Bot's own HTTP servers) and runs their OAuth lifecycle through `POST /api/mcp/gateway/{start,complete,sign-out}` (with optional `projectId` in the body) without ever exposing credentials to the browser. On an older T3 Code that ignores `projectId` and does not echo it back, per-project gateway status quietly reports `supported: false`.
 - **Curated MCP Store (`swk-tools/threebot-catalog`):** Browse **Official Verified** HTTP OAuth servers and **Reviewed Community** `stdio` servers directly inside **Settings → Apps → Browse**. See [MCP Store, Bot Templates & T3 Labs MCP Gateway](catalog-templates.md).
 
+
+## FAQ
+
+### Does Threebot keep its own copy of my MCP server settings?
+
+No. Threebot reads and writes T3 Code's own settings (`mcpServers`, globally or per Bot) and keeps no copy. A server you add in **Settings → Apps** is the same server T3 Code shows, and its secrets stay write-only in T3's secret store.
+
+### Which MCP servers can I add from the catalog, and how are they checked?
+
+Official servers connect over HTTP with the vendor's own OAuth sign-in, so no token is pasted anywhere. Community servers run a local command: catalog maintainers review them, pin the package they run, and mark their secret settings as sensitive. Every enabled server also passes a real `initialize` and `tools/list` handshake before it is saved.
+
+### Do my MCP tools work in Claude Code, Codex and Gemini alike?
+
+Yes. T3 Code gives every session the enabled servers whichever harness runs it: Claude Code, Codex, Grok, OpenCode and ACP agents such as Antigravity (Gemini). ACP agents that can't use URL servers get the command servers only. Each Bot also gets Threebot's own `bot` server in every harness.
+
+### Can one Bot have MCP servers that other Bots don't?
+
+Yes. A Bot is a T3 Code project, so it can have servers of its own or switch a global server on or off for itself alone. Everything else keeps using the global list.
 ## Gateway routes
 
 | Route | Does |

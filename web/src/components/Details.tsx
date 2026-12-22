@@ -4,22 +4,23 @@ import clsx from "clsx";
 import { Brain, Ellipsis, ChevronsRight, ChevronLeft, CircleUser, FileText, Library as LibraryIcon, Monitor } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botRole } from "../lib/botRoles";
-import { subagentStatus, threadIdentity } from "../lib/threadFamily";
+import { subagentStatusKey, threadIdentity } from "../lib/threadFamily";
 import { IconButton, Menu, Pill, Spinner } from "./ui";
-import { botMainThreadKey, botStatus, botThreadStatus, openDialog, refreshRoutineAlerts, refreshRoutineRuns, selectThread, setDetailsOpen, updateBot, useApp } from "../store";
+import { botMainThreadKey, botStatus, botThreadStatus, openDialog, refreshRoutineAlerts, selectThread, setDetailsOpen, updateBot, useApp } from "../store";
+import { refreshRoutineRuns } from "../store/routineRuns";
 import type { Bot } from "../lib/types";
 import { appendPrompt } from "../lib/chatDrafts";
 import { taskForBot } from "../lib/routineAlerts";
 import { reportedRoutineRunStatus } from "../lib/routines";
 import { AvatarDialog, DetailsOverviewTab } from "./details/DetailsOverviewTab";
-import { RoutineDetail, RoutineRow } from "./details/DetailsRoutinesTab";
+import { DetailsRoutinesTab, RoutineDetail, RoutineRow } from "./details/DetailsRoutinesTab";
 import { RoutineHandoffHistory } from "./RoutineHandoffs";
 import { HANDOFF_ROUTINE_WAIT_MS } from "../lib/routineHandoffs";
 import { optionalView } from "./optionalView";
 import { useT } from "../i18n";
 
 export { scheduleText } from "../lib/routines";
-export { AvatarDialog, RoutineDetail, RoutineRow };
+export { AvatarDialog, DetailsRoutinesTab, RoutineDetail, RoutineRow };
 
 // Non-initial Details sub-pages and secondary tabs load on first visit instead of bloating the Details chunk.
 const SkillsView = optionalView(() => import("./SkillsView").then((module) => module.SkillsView));
@@ -246,7 +247,7 @@ export function Details({ bot, threadId }: { bot: Bot; threadId: string | null }
               </button>
             )}
             {role && <span className="mt-1 rounded-full bg-pill-soft px-2 py-0.5 text-[11px] text-muted">{role}</span>}
-            {threadId && threads[threadId] && <p className="mt-1 text-[12px] text-muted">{subagentStatus(botThreadStatus(bot, threadId))}{!mainSettledByBeta && threads[threadId]?.settledOverride === "settled" ? " · Settled" : ""}</p>}
+            {threadId && threads[threadId] && <p className="mt-1 text-[12px] text-muted">{t(subagentStatusKey(botThreadStatus(bot, threadId)))}{!mainSettledByBeta && threads[threadId]?.settledOverride === "settled" ? ` · ${t("threadFamily.settled")}` : ""}</p>}
             {editing === "label" ? (
               <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && commit()} placeholder={t("bots.details.addLabel")} className="mt-1 w-full bg-transparent text-center text-[13px] text-muted outline-none" />
             ) : (

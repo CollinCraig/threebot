@@ -20,6 +20,7 @@ import type Katex from "katex";
 import { remarkBotLinks } from "../lib/remarkBotLinks";
 import { remarkProse } from "../lib/remarkProse";
 import { parseThreadLink } from "../lib/botMessages";
+import { SafeMarkdownLink } from "./SafeMarkdownLink";
 import {
   hasUnclosedCodeFence,
   INCOMPLETE_IMAGE_URL,
@@ -53,7 +54,8 @@ export type RichMarkdownProps = {
 const EMPTY_BOTS: { slug: string; name: string }[] = [];
 const StreamingMermaidContext = createContext(false);
 
-const DEFAULT_URL_TRANSFORM: NonNullable<Options["urlTransform"]> = (url) =>
+/** The links a message keeps by default: thread and Bot links, then react-markdown's safe URLs. */
+export const DEFAULT_URL_TRANSFORM: NonNullable<Options["urlTransform"]> = (url) =>
   parseThreadLink(url) || url.startsWith("bot:") ? url : defaultUrlTransform(url);
 
 function literalCode(node: ExtraProps["node"]) {
@@ -445,11 +447,7 @@ export function RichMarkdown({
           ? <Anchor {...rest} href={href}>{linkChildren}</Anchor>
           : <Anchor {...rest} node={node} href={href}>{linkChildren}</Anchor>;
       }
-      return (
-        <a {...rest} href={href}>
-          {linkChildren}
-        </a>
-      );
+      return <SafeMarkdownLink href={href}>{linkChildren}</SafeMarkdownLink>;
     };
   }, [stableComponents?.a]);
 

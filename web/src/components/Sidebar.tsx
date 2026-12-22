@@ -9,9 +9,10 @@ import { ActivityAvatar } from "./ActivityAvatar";
 import { Avatar } from "./Avatar";
 import { Menu, Modal, Pill, RoundButton, type MenuItem } from "./ui";
 import { ChatLimits } from "./ChatLimits";
-import { chatModelFrom } from "../lib/routines";
+import { chatModelFrom } from "../lib/routineBasics";
 import { workspaceEnvironment } from "../lib/workspaceTransport";
-import { useUsagePeak } from "./useUsagePeak";
+import { useUsageLowestRemaining } from "./useUsagePeak";
+import { lowestUsageDetailTitle, percentLeftText, type PercentLeftKeys } from "../lib/usageLabels";
 import { openUpdates, useUpdateNotice } from "./updates";
 import { optionalView } from "./optionalView";
 import { SidebarReminders } from "./SidebarReminders";
@@ -30,6 +31,14 @@ import { prefetchIntent } from "../lib/prefetchIntent";
 import { useGlobalShortcutsActive } from "../lib/shortcuts";
 import type { Bot, ThreadShell } from "../lib/types";
 import { useT, type TranslateFn } from "../i18n";
+
+const NAV_PERCENT_LEFT_KEYS: PercentLeftKeys = {
+  percent: "nav.usagePercentLeft",
+  subOne: "nav.usageSubOneLeft",
+  low: "settings.usage.low",
+  staleValue: "settings.usage.lastReported",
+  awaiting: "settings.usage.awaitingRefresh",
+};
 
 function preview(bot: Bot, status: BotStatus, t: TranslateFn) {
   const s = useApp.getState();
@@ -51,13 +60,14 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   const fileDrop = useSidebarFileDrop();
   const bots = useApp((s) => s.bots);
   const homeInstanceId = useApp(s => {
-    if (!wide || quiet) return null;
+    if (!wide || quiet || s.settings?.showChatLimits === false) return null;
     const primary = Object.values(s.bots).find(bot => bot.primary && !bot.hidden && !archivedInT3(bot, s.projects));
     if (!primary) return defaultModel(s)?.instanceId;
     if (workspaceEnvironment(botMainThreadKey(primary))) return null;
     return chatModelFrom(primary, mainThread(primary, s), botProject(primary, s))?.instanceId;
   });
   const projects = useApp((s) => s.projects);
+  const homeScope = Object.values(bots).find((bot) => bot.primary && !bot.hidden && !archivedInT3(bot, projects))?.name;
   const threads = useApp((s) => s.threads);
   const previews = useApp((s) => s.previews);
   // A routine's quiet pass clears the ink dot once the notifier records it.
@@ -466,7 +476,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
 
       {homeInstanceId && (
         <div className="px-3">
-          <ChatLimits instanceId={homeInstanceId} />
+          <ChatLimits instanceId={homeInstanceId} scope={homeScope ?? t("settings.models.defaultTitle")} />
         </div>
       )}
       <SidebarReminders large={wide} suppressed={quiet} />
@@ -666,6 +676,7 @@ function UpdateButton({ large = false, compact = false, className }: { large?: b
     return <>
       <button type="button" onClick={(e) => { const el = e.currentTarget; setAnchor((open) => open ? null : el); }} title={label} aria-label={label} aria-haspopup="dialog" aria-expanded={Boolean(anchor)}
         data-update-kind="runtime"
+        data-update-style="solid"
         className={clsx("update-button grid shrink-0 place-items-center rounded-full bg-accent text-app transition-[filter] hover:brightness-110", large ? "size-11" : "size-[30px]", className)}>
         <CloudDownload size={large ? 21 : 16} aria-hidden="true" />
       </button>
@@ -709,9 +720,9 @@ function UpdateButton({ large = false, compact = false, className }: { large?: b
       aria-label={label}
       data-update-kind={update.installKind}
       className={clsx(
-        "update-button inline-flex max-w-[136px] shrink-0 items-center gap-1.5 rounded-full border border-line transition-colors hover:bg-hover hover:text-fg",
-        large ? "h-11 px-3.5 text-[13px]" : "h-[30px] px-2.5 text-[11.5px]",
-        isWindows ? "bg-hover/70 font-medium text-fg" : "bg-transparent text-muted",
+        "update-button inline-flex items-center gap-1.5 rounded-full border border-line transition-colors hover:bg-hover hover:text-fg",
+        large ? "h-11 min-w-0 max-w-[200px] px-3.5 text-[13px]" : "h-[30px] max-w-[136px] shrink-0 px-2.5 text-[11.5px]",
+        isWindows ? "bg-hover/70 font-medium text-fg" : "bg-transparent text-fg",
         className,
       )}
     >
@@ -750,7 +761,13 @@ function lifecycleItems(thread: ThreadShell | undefined, t: TranslateFn): MenuIt
 /** Mounted only while open, so usage is read when asked for rather than for the whole session. */
 function AccountMenu({ x, y, onClose }: { x: number; y: number; onClose: () => void }) {
   const t = useT();
-  const usagePeak = useUsagePeak();
+  const lowest = useUsageLowestRemaining();
+  const usageDetail = !lowest ? undefined : lowest.description.stale
+    ? t("nav.limitsNeedRefresh")
+    : percentLeftText(lowest.description, t, NAV_PERCENT_LEFT_KEYS);
+  const usageTitle = lowest
+    ? lowestUsageDetailTitle(lowest, t, "nav.usageLowestDetail", NAV_PERCENT_LEFT_KEYS)
+    : undefined;
   return (
     <Menu
       x={x}
@@ -758,7 +775,7 @@ function AccountMenu({ x, y, onClose }: { x: number; y: number; onClose: () => v
       onClose={onClose}
       items={[
         { label: t("nav.settings"), icon: <SettingsIcon size={14} />, onSelect: () => openDialog("settings") },
-        { label: t("nav.usage"), icon: <Gauge size={14} />, detail: usagePeak === null ? undefined : t("nav.usagePercentUsed", { percent: usagePeak }), chevron: true, onSelect: () => { useApp.setState({ settingsPane: "usage" }); openDialog("settings"); } },
+        { label: t("nav.usage"), icon: <Gauge size={14} />, detail: usageDetail, title: usageTitle, chevron: true, onSelect: () => { useApp.setState({ settingsPane: "usage" }); openDialog("settings"); } },
         { label: t("nav.apps"), icon: <LayoutGrid size={14} />, onSelect: openApps },
         { label: t("nav.getMobileApp"), icon: <Smartphone size={14} />, onSelect: () => openDialog("mobile") },
         { label: t("settings.updates.whatsNew"), icon: <Sparkles size={14} />, onSelect: () => window.dispatchEvent(new Event("threebot:open-whats-new")) },

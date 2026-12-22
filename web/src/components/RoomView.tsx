@@ -1,12 +1,18 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowUp, ChevronLeft, ChevronRight, RefreshCw, Square, Users, X } from "lucide-react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentPropsWithoutRef } from "react";
+import type { UrlTransform } from "react-markdown";
+import { ArrowUp, ChevronLeft, ChevronRight, Download, RefreshCw, Square, Users, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { BotLink } from "./BotMention";
 import { ApprovalCard, DateSep, MessageTime, QuestionCard, SecretCard } from "./Cards";
 import { RequestCard } from "./T3Cards";
 import { startsDay, useLocalCalendar } from "../lib/messageTime";
 import { MentionMenu } from "./MentionMenu";
-import { RichMarkdown } from "./RichMarkdown";
+import { DEFAULT_URL_TRANSFORM, RichMarkdown } from "./RichMarkdown";
+import { SafeMarkdownLink, threadLinkLabel } from "./SafeMarkdownLink";
+import { WorkspaceFileContext, WorkspaceMessageImage } from "./WorkspaceResource";
+import { MessageImages } from "./ImageViewer";
+import { localImagePath, workspaceLinkPath } from "../lib/workspaceLinks";
+import { parseThreadLink } from "../lib/botMessages";
 import { RoomMembers } from "./RoomMembers";
 import { IconButton, Pill, Spinner } from "./ui";
 import { ChatAttachmentList, PendingAttachments } from "./ChatAttachments";
@@ -15,7 +21,8 @@ import { ComposerFileDrop } from "./ComposerFileDrop";
 import { usePendingAttachments } from "../lib/pendingAttachments";
 import { metadata } from "../lib/attachmentMetadata";
 import { UserMessageText } from "./UserMessageText";
-import { ensureRoom, loadRoom, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
+import { ensureRoom, loadRoom, machineOf, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
+import { botScopedKey } from "../lib/botThreads";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
 import { composerFocusBehavior, replaceText, transcriptDismissBehavior } from "../lib/chatBehavior";
 import { botTextColor } from "../lib/character";
@@ -29,6 +36,40 @@ import { useT, type TranslateFn } from "../i18n";
 import "../mobile-chat.css";
 
 type Reply = RoomLine;
+
+/**
+ * A link in a room reply: Bot mentions, thread links, safe web and mail links (a new tab), app routes and
+ * anchors; anything else (a host or workspace path, a stripped `file:` URL) is its text, never a link into this app.
+ */
+function RoomLink({ href, children, node, ...rest }: ComponentPropsWithoutRef<"a"> & { node?: unknown }) {
+  // This app's own query routes (`/?item=…` board links, `?bot=…`) are links too; its paths are not.
+  if (href?.startsWith("bot:")) return <BotLink {...rest} node={node} href={href}>{children}</BotLink>;
+  if (href && parseThreadLink(href)) return <a className="md-link" href={href}>{threadLinkLabel(children)}</a>;
+  // Web and mail links open in a new tab, drawn as links; app routes and anchors stay in the tab.
+  return <SafeMarkdownLink href={href}>{children}</SafeMarkdownLink>;
+}
+
+const ROOM_REPLY_COMPONENTS = { a: RoomLink, img: WorkspaceMessageImage };
+// A room reply opens no files. The context is there for its pictures.
+const openNoFile = () => {};
+
+/**
+ * One member's reply: its pictures load from that member's room thread, as they do in its own chat,
+ * whether a workspace file or (by absolute path) a picture elsewhere on its machine. The copies kept
+ * belong to the room, so deleting it takes them.
+ */
+export function RoomReplyMarkdown({ roomId, member, bots, children }: { roomId: string; member: MemberView; bots: { slug: string; name: string }[]; children: string }) {
+  const workspaceRoot = useApp((s) => (s.bots[member.slug] ?? Object.values(s.historicalBots).find((bot) => bot.slug === member.slug))?.workspaceRoot ?? "");
+  const workspace = useMemo(() => (member.threadId ? { workspaceRoot, threadId: member.threadId, assetOwner: `room:${roomId}`, openFile: openNoFile } : null), [workspaceRoot, member.threadId, roomId]);
+  // Only an image's source is kept as written; links are drawn by RoomLink.
+  const urlTransform = useCallback<UrlTransform>((url, key, node) =>
+    key === "src" && node?.tagName === "img" && (localImagePath(url) || (workspace && workspaceLinkPath(url, workspace.workspaceRoot))) ? url : DEFAULT_URL_TRANSFORM(url, key, node), [workspace]);
+  return <WorkspaceFileContext value={workspace}>
+    <MessageImages>
+      <RichMarkdown bots={bots} components={ROOM_REPLY_COMPONENTS} urlTransform={urlTransform}>{children}</RichMarkdown>
+    </MessageImages>
+  </WorkspaceFileContext>;
+}
 type EventRow = { kind: "event"; id: string; at: string; text: string; tone?: "danger" };
 type TimelineRow =
   | { kind: "user"; id: string; at: string; turn: RoomTurn }
@@ -45,10 +86,9 @@ type TimelineRow =
 export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => void }) {
   const t = useT();
   useLocalCalendar();
-  const room = useApp((s) => (s.roomView?.id === roomId ? s.roomView : null));
+  const rawRoom = useApp((s) => (s.roomView?.id === roomId ? s.roomView : null));
   const offline = useApp((s) => s.offline);
-  // A live room index can still show replies painted from a member's saved copy: that is a copy too.
-  const stale = useApp((s) => s.selectedRoom === roomId && (s.roomStale || [...(s.roomView?.members ?? []), ...(s.roomView?.formerMembers ?? [])].some((member) => !!member.threadId && s.threadData[member.threadId]?.stale === true)));
+  const roomStale = useApp((s) => s.selectedRoom === roomId && s.roomStale);
   // Storage already answered that there is no copy: the page does not wait for the network to say so.
   const missing = useApp((s) => s.selectedRoom === roomId && s.roomMissing);
   // The gateway said the room is gone; its copy is not a way back in.
@@ -57,6 +97,19 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
   const threadData = useApp((s) => s.threadData);
   const threads = useApp((s) => s.threads);
   const bots = useApp((s) => s.bots);
+  const historicalBots = useApp((s) => s.historicalBots);
+  const machines = useApp((s) => s.machines);
+  // Keep wire IDs in the room and its saved copy. All room consumers use the same
+  // store keys, including after a Bot moves or machine discovery identifies this host.
+  const room = useMemo(() => {
+    if (!rawRoom) return null;
+    const scope = (member: MemberView) => {
+      if (!member.threadId) return member;
+      const bot = bots[member.slug] ?? Object.values(historicalBots).find((candidate) => candidate.slug === member.slug);
+      return bot ? { ...member, threadId: botScopedKey(bot, member.threadId) } : member;
+    };
+    return { ...rawRoom, members: rawRoom.members.map(scope), formerMembers: (rawRoom.formerMembers ?? []).map(scope) };
+  }, [rawRoom, bots, historicalBots, machines]);
   const dismissKeyboard = useMemo(() => transcriptDismissBehavior(), [roomId]);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -75,9 +128,15 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
 
   /** Current members plus the ones that left: their threads still hold the room's history. */
   const historyMembers = useMemo(() => (room ? [...room.members, ...(room.formerMembers ?? [])] : []), [room]);
+  // A live room index can still show replies painted from a member's saved copy.
+  const stale = roomStale || historyMembers.some((member) => !!member.threadId && threadData[member.threadId]?.stale === true);
 
   // The same subscription Chat uses: watchThread feeds threadData for every member thread.
-  const threadKey = historyMembers.flatMap((member) => (member.threadId ? [member.threadId] : [])).join("|");
+  const threadKey = historyMembers.flatMap(({ threadId }) => {
+    if (!threadId) return [];
+    const route = machineOf(threadId, machines)?.route;
+    return route === "linked" || route === "none" ? [] : [threadId];
+  }).join("|");
   useEffect(() => {
     const unsubs = (threadKey ? threadKey.split("|") : []).map((threadId) => watchThread(threadId, false));
     return () => { for (const unsubscribe of unsubs) unsubscribe(); };
@@ -256,6 +315,26 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
             <span className="chat-status block truncate text-[11px] text-muted">{offline ? (stale ? t("chat.status.offlineSavedCopy") : t("common.offline")) : stale ? t("chat.status.savedCopy") : t("rooms.summaryLine", { members: t("nav.roomMemberCount", { count: room.members.length }), mode: modeLabel })}</span>
           </span>
         </button>
+        <div className="chat-header-actions pointer-events-auto absolute right-2 flex items-center">
+          <IconButton
+            className="chat-actions"
+            title={t("rooms.exportMarkdown")}
+            aria-label={t("rooms.exportMarkdown")}
+            onClick={() => {
+              void import("../lib/conversationMarkdown").then(({ downloadConversationMarkdown }) => {
+                downloadConversationMarkdown({
+                  kind: "Room",
+                  title: room.name,
+                  messages: timeline.flatMap((row) => row.kind === "user"
+                    ? [{ sender: "You", at: row.turn.at, text: row.turn.text }]
+                    : row.kind === "reply" ? [{ sender: row.reply.member.name, at: row.at, text: row.reply.text }] : []),
+                });
+              }).catch(() => {});
+            }}
+          >
+            <Download size={16} />
+          </IconButton>
+        </div>
       </header>
 
       <div
@@ -366,7 +445,7 @@ export function RoomView({ roomId, onBack }: { roomId: string; onBack?: () => vo
                   <span className="text-[11px] text-faint"><MessageTime at={row.reply.at} />{row.reply.late ? t("rooms.lateSuffix") : ""}</span>
                 </div>
                 <div data-message-body="markdown" className="md bubble fade-up w-fit rounded-[18px] bg-bubble-bot px-3.5 py-[7px] text-[14px] leading-[22px] break-words">
-                  <RichMarkdown bots={botNames} components={{ a: BotLink }}>{row.reply.text}</RichMarkdown>
+                  <RoomReplyMarkdown roomId={roomId} member={row.reply.member} bots={botNames}>{row.reply.text}</RoomReplyMarkdown>
                 </div>
               </div>
             </div>

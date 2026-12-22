@@ -361,10 +361,18 @@ Notifications** (Details links to that pane); the pane shows permission, subscri
 count, a test notification and the exact failure reason, and the test reaches only the device that
 asks. Each Bot keeps its own Notifications switch in Details.
 
+The native iPhone app gets the same pushes through APNs (`server/apns.mts`) when `APNS_KEY_FILE`,
+`APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_BUNDLE_ID` are set. Its device tokens live in `push.json`
+beside the Web Push subscriptions, under the same device cap, masking and presence rules, and
+`pushStore.send()` fans out to both. The tag, shortened as for Web Push, becomes `apns-collapse-id`,
+and a "resolved" push goes as a silent background push the app uses to remove the notice. Both stay
+within Apple's 4 KB and carry the `originHash` the app registered with. Apple's `410 Unregistered` and
+`400 BadDeviceToken` remove a token. See `mobile/ios/README.md`.
+
 ## Keeping up with T3 Code
 
 Threebot reads live conversations from `orchestration.subscribeShell` and uses `orchestration.getArchivedShellSnapshot` for archived threads. A machine and a thread ID together identify a conversation. Attachments, downloads, goals and retries follow that identity. T3 owns command receipts. When the connection drops before a receipt arrives, a retry carries the same command ID.
 
-Open **Settings → Usage** to compare sources, Bots, models and labs for seven or thirty days. Threebot combines the Bot ledger, T3's account summary and provider windows in the gateway. It reads limits from provider configuration on T3 versions that lack a separate limits RPC. **Settings → Models** reuses the same data. The sidebar can read live provider status without loading account history.
+Open **Settings → Usage** to compare sources, Bots, models and labs for seven or thirty days. Threebot combines the Bot ledger, T3's account summary and provider windows in the gateway. It reads limits from provider configuration on T3 versions that lack a separate limits RPC. **Settings → Models** reuses the same data. The sidebar can read live provider status without loading account history. **Share card** turns the selected window into a PNG drawn in the browser from lab totals, turns and the cache hit rate only, so no Bot, model or account name and no spend can reach the image.
 
 In a source checkout, run `npm run check:t3` with T3 Code installed. Set `THREEBOT_T3_BIN` to test another CLI. The check creates a disposable T3 server on loopback, reads provider and routine data, and creates a temporary project and empty thread. On T3 Code 0.1.14 and newer, it disables, enables and resets a project skill and checks that other project settings and T3’s global skills stay unchanged. It checks how T3 declines an app sign-in without a live session, transfers a text attachment and verifies that replaying a read receipt returns the same sequence. Synthetic messages stay deferred or queued while the check verifies sender identity, duplicate prevention and handling of missing and deleted threads. It starts no provider turn and signs in to no apps. The weekly **T3 Code compatibility** job runs this check against the official installer. The normal CI fixture covers older responses and disconnected environments.

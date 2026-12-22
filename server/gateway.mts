@@ -32,13 +32,14 @@ import { withFileLock } from "./file-lock.mts";
 import { writeInside } from "./fs-safe.mts";
 import { createGatewayAuth, isHttps } from "./gateway-auth.mts";
 import { createGatewayCluster, createGatewayNodeSync } from "./gateway-cluster.mts";
-import { createStaticServer, errorBody, readBody, readIfExists, readRaw, requireJson, send, sendBotImage, writeJson } from "./gateway-http.mts";
+import { createStaticServer, errorBody, readBody, readIfExists, readRaw, requireJson, send, sendBotImage, sendRequestError, writeJson } from "./gateway-http.mts";
 import { createGatewayMcpServices, createGatewayMonitors } from "./gateway-services.mts";
 import { createFeedbackService, createFeedbackTools } from "./github-feedback.mts";
 import { createShippedIssuesSource } from "./shipped-issues.mts";
 import { agentLabel, safeFileName, validateSkillFiles } from "./importers.mts";
 import { INSTRUCTION_LIMITS, sanitizeInstructions, saveInstructions } from "./instructions.mts";
 import { pairedRoutesFile, readRoutes } from "./machines.mts";
+import { readConfigWithHubLimits, HUB_SOURCE_FAILED_NOTE } from "./hub-usage.mts";
 import { createMcpIcons } from "./mcp-icons.mts";
 import { createMcpServers } from "./mcp-servers.mts";
 import { aliasLocalEnvironment } from "./t3-project-settings.mts";
@@ -47,10 +48,13 @@ import { listMemoryNotes, readMemoryFiles, readMemoryNote } from "./memory.mts";
 import { commitProposalToMemory, createMemoryGuardRoutes, createPendingMemoryStore } from "./memory-guard.mts";
 import { memoryTidyPrompt, setMemoryTidy } from "./memory-tidy.mts";
 import { createPreviewBroker } from "./preview-broker.mts";
-import { createProfileT3Guard, isLocalProfileRequest } from "./profiles.mts";
+import { createProfileT3Guard, isLocalProfileRequest, readProfileStartupToken } from "./profiles.mts";
+import { setGlobalDispatcher } from "undici";
+import { createVerifiedT3Agent, createVerifiedT3Dispatcher } from "./verified-t3-connection.mts";
 import { createProjects } from "./projects.mts";
 import { createProjectRoutes } from "./projects-routes.mts";
 import { startProvisioner } from "./provisioner.mts";
+import { apnsConfigFromEnv, createApnsClient } from "./apns.mts";
 import { createPushNotifier, createPushStore, type PushPayload } from "./push.mts";
 import { channelFor, currentVersion, installedRuntime } from "./release.mts";
 import { listRemoteAdoptableProjects, takenProjects } from "./remote-bots.mts";
@@ -84,6 +88,7 @@ import { createPushRoutes } from "./routes/push.mts";
 import { createReadAloudRoutes } from "./routes/read-aloud.mts";
 import { createGatewayRooms } from "./routes/rooms.mts";
 import { createRoutineProgressRoutes } from "./routes/routine-progress.mts";
+import { createRoutineGateTestRoutes } from "./routes/routine-gate-test.mts";
 import { createRoutineHandoffRoutes } from "./routes/routine-handoffs.mts";
 import { createRoutineHandoffStore } from "./routine-handoffs.mts";
 import type { HttpError } from "./routes/router.mts";
@@ -142,11 +147,24 @@ function listenerFromParent() {
       process.send?.({ type: "threebot:listener!" });
       resolve(listener);
     };
-    const onGone = () => process.exit(0);
+    const onGone = () => exitSafelyOnDisconnect();
     process.on("message", onMessage);
     process.once("disconnect", onGone);
     process.send!({ type: "threebot:listener?" });
   });
+}
+
+function exitSafelyOnDisconnect() {
+  if (process.platform === "win32") {
+    // Let libuv finish closing the IPC channel before exiting; forcing process.exit()
+    // synchronously inside "disconnect" can abort the process on Windows. Keep the
+    // short timer ref'd during top-level startup so Node doesn't drain with an
+    // unsettled top-level await warning before process.exit(0) runs.
+    process.exitCode = 0;
+    setTimeout(() => process.exit(0), 100);
+    return;
+  }
+  process.exit(0);
 }
 
 const anyPort = process.env.THREEBOT_LISTENER === "parent"
@@ -159,7 +177,12 @@ if (anyPort) cfg.port = (anyPort.address() as AddressInfo).port;
 
 const profileId = process.env.THREEBOT_PROFILE_ID ?? "personal";
 const secondaryProfile = profileId !== "personal";
-let onProfileDisconnect: () => void = () => process.exit(0);
+let disconnectedEarly = false;
+let deferDisconnectExit = false;
+let onProfileDisconnect: () => void = () => {
+  disconnectedEarly = true;
+  if (!deferDisconnectExit) exitSafelyOnDisconnect();
+};
 if (secondaryProfile) {
   if (!process.connected) process.exit(0);
   process.once("disconnect", () => onProfileDisconnect());
@@ -169,13 +192,55 @@ const profileRootPort = secondaryProfile ? Number(process.env.THREEBOT_PROFILE_R
 const checkProfileT3 = secondaryProfile
   ? createProfileT3Guard(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
   : undefined;
+// checkProfileT3 answers with a clear 409 or 503, but a check and the request after it are separate
+// connections. So in a profile's gateway every connection to its T3 Code, for fetch and Node's WebSocket
+// (the global dispatcher) and for the `ws` proxies (profileT3Agent), first proves on that same socket that
+// it reaches this profile's environment; its token never goes to a server that took the address since.
+const profileT3Agent = secondaryProfile
+  ? createVerifiedT3Agent(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
+  : undefined;
+const profileT3Dispatcher = secondaryProfile
+  ? createVerifiedT3Dispatcher(cfg.t3Url, process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "")
+  : undefined;
+if (profileT3Dispatcher) setGlobalDispatcher(profileT3Dispatcher);
 
 const executorConfig = executorConfiguration();
 cfg.botMcpUrl = (process.env.BOT_MCP_URL ?? `http://127.0.0.1:${cfg.port}/mcp/bot`).replace(/\/$/, "");
 const tokenPath = process.env.T3_TOKEN_FILE
   ?? (existsSync(path.join(dataRoot, "t3-token")) ? path.join(dataRoot, "t3-token") : path.join(here, ".t3-token"));
 const setupTokenFile = process.env.T3_TOKEN_FILE ?? path.join(dataRoot, "t3-token");
-let localToken = (process.env.T3_TOKEN ?? readIfExists(tokenPath) ?? "").trim();
+let localToken = secondaryProfile
+  ? (process.env.T3_TOKEN ?? "").trim()
+  : (process.env.T3_TOKEN ?? readIfExists(tokenPath) ?? "").trim();
+if (secondaryProfile && !localToken) {
+  // Validate the profile's URL and environmentId against profiles.json under the store lock and read its
+  // matching token atomically, so a concurrent URL+token edit never starts a child with mismatched credentials.
+  // Defer disconnect exit until the lock's finally releases the marker and closes SQLite cleanly.
+  deferDisconnectExit = true;
+  let startupToken: string | null;
+  try {
+    startupToken = await readProfileStartupToken(
+      profileRoot,
+      profileRootPort,
+      profileId,
+      cfg.t3Url,
+      process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "",
+    );
+  } finally {
+    deferDisconnectExit = false;
+  }
+  if (disconnectedEarly || startupToken === null) {
+    anyPort?.close();
+    profileT3Agent?.destroy();
+    void profileT3Dispatcher?.destroy().catch(() => {});
+    if (disconnectedEarly) {
+      exitSafelyOnDisconnect();
+      await new Promise<never>(() => {});
+    }
+    process.exit(0);
+  }
+  localToken = startupToken;
+}
 
 const appDir = path.join(cfg.botsRoot, ".botapp");
 const routeFiles = [process.env.T3_ENVIRONMENTS_FILE, pairedRoutesFile(appDir)].filter((file): file is string => Boolean(file));
@@ -217,7 +282,7 @@ const connectLocalT3 = createSharedT3Client(() => new T3Client({
 }));
 async function t3rpc() { requireLocalT3(); return connectLocalT3(); }
 const projectsClient = new T3Client({ baseUrl: cfg.t3Url, token: localToken, beforeRequest: checkProfileT3 });
-const localTarget = { baseUrl: cfg.t3Url, get token() { return localToken; } };
+const localTarget = { baseUrl: cfg.t3Url, get token() { return localToken; }, ...(profileT3Agent ? { agent: profileT3Agent } : {}) };
 const environmentRouter = createEnvironmentRouter({ local: localTarget, localId: localEnvironmentId, file: routeFiles });
 async function resolveEnvironment(environmentId: string | null | undefined) {
   if (!environmentId || environmentId === localIdentity?.id) {
@@ -285,44 +350,73 @@ const recordAudit = (entry: AuditInput) => {
 const sandbox = sandboxConfig();
 const projectsFile = path.join(appDir, "projects.json");
 
+let lastKnownLocalEnvId: string | null = null;
 const { nodeSync, syncAfter } = createGatewayNodeSync({
   botsRoot: cfg.botsRoot, appDir, vaultFile: cfg.vaultFile, vaultKeyFile: cfg.vaultKeyFile, sessionSecretFile: auth.secretPath,
+  localEnvironmentId: remoteOnly ? undefined : async () => {
+    const id = await localEnvironmentId().catch(() => null);
+    if (id && id !== "local") lastKnownLocalEnvId = id;
+    return id ?? lastKnownLocalEnvId;
+  },
+  configuredRoutes,
   onJoined: async () => { await auth.reloadSessionSecret(); await vault.reload(); void secretMasker?.refresh().catch(() => {}); },
   beforeManifest: () => Promise.all([rooms.flushSnapshot(), projects.flushSnapshot()]),
   applyFile: async (rel, write) => {
     if (rel === ".botapp/projects.json") return projects.reload(write);
     if (rel === ".botapp/rooms.json") { const applied = await rooms.reload(write); if (applied) events.emit("rooms"); return applied; }
+    if (rel === ".botapp/main-bot.json" || rel.endsWith("/.bot/bot.json")) {
+      return botWorkspace.mainBots.applyExternal(write);
+    }
     // A canonical or shared skill file lands under the lock a projection takes, so a sync on this machine never
-    // reads it half written. The lock is released before projecting: `syncBotSkills` takes that very same one.
+    // reads it half written. Projection runs in `onApplied` once node-sync's file lock is released and the whole
+    // sync batch (including `main-bot.json` and `bot.json`) has settled, so mid-sync `reconcile()` never races.
     const isSharedSkill = rel.startsWith(".botapp/skills/");
     const skillSlug = rel.includes("/.bot/skills/") ? rel.split("/")[0] : null;
-    const skillBot = skillSlug ? await botWorkspace.getBot(skillSlug).catch(() => null) : null;
     const applied = isSharedSkill
       ? await withFileLock(sharedSkillsLock(appDir), write)
       : skillSlug
-        ? await withFileLock(skillsLock(skillBot?.workspaceRoot ?? path.join(cfg.botsRoot, skillSlug)), write)
+        ? await withFileLock(skillsLock(path.join(cfg.botsRoot, skillSlug)), write)
         : await write();
     if (!applied) return false;
     if (rel === "vault.enc") { await vault.reload().catch(() => {}); void secretMasker?.refresh().catch(() => {}); }
-    if (rel.endsWith("bot.json") || rel.endsWith("AGENTS.md") || rel.includes("/memory/")) events.emit("bots", { action: "synced" });
-    // A canonical skill that arrived from a peer is projected on this machine too: the manifest never travels,
-    // so each node writes its own copies. Both a pulled file and `PUT /api/cluster/file` land here.
-    if (skillBot) await projectBotSkills(skillBot).catch((error) => console.error(`skills: projecting ${skillBot.slug}'s synced skills failed`, error));
     return true;
   },
-  // A shared-library file or Bot metadata that arrived from a peer re-projects only the affected Bots. This runs
-  // after node-sync has released its file lock, so `syncBotSkills` (shared lock → skills lock) cannot deadlock it.
+  // Runs after node-sync has released its file lock and (for syncWithPeer) after the full pull batch has landed.
+  // Uses `rosterBots()` (read-only load without mutating `reconcile()`) so individual `PUT /api/cluster/file`
+  // deliveries of `bot.json` + `main-bot.json` cannot prematurely unhide a demoted main bot between requests.
   onApplied: async (paths) => {
+    const botMetaChanged = paths.some((rel) => rel === ".botapp/main-bot.json" || rel.endsWith("/.bot/bot.json"));
+    if (botMetaChanged) botWorkspace.mainBots.invalidate();
+    const shouldEmitBots = botMetaChanged || paths.some((rel) =>
+      rel.endsWith("/AGENTS.md")
+      || rel.includes("/memory/")
+      || rel.includes("/.bot/avatar-images/"),
+    );
+    if (shouldEmitBots) events.emit("bots", { action: "synced" });
     const sharedSlugs = new Set(paths.flatMap((rel) => rel.startsWith(".botapp/skills/") ? [rel.slice(".botapp/skills/".length).split("/")[0]] : []));
-    const botSlugs = new Set(paths.flatMap((rel) => rel.endsWith("/.bot/bot.json") ? [rel.split("/")[0]] : []));
+    const botSlugs = new Set(paths.flatMap((rel) => (rel.endsWith("/.bot/bot.json") || rel.includes("/.bot/skills/")) ? [rel.split("/")[0]] : []));
+    const agentsSlugs = new Set(paths.flatMap((rel) => (rel.endsWith("/AGENTS.md") || rel.endsWith("/.bot/bot.json")) ? [rel.split("/")[0]] : []));
+    if (sharedSlugs.size === 0 && botSlugs.size === 0 && agentsSlugs.size === 0) return;
+    const bots = await botWorkspace.rosterBots().catch(() => []);
+    if (agentsSlugs.size > 0) {
+      const settings = await settingsStore.settingsOrDefaults().catch(() => null);
+      if (settings) {
+        for (const bot of bots) {
+          if (!agentsSlugs.has(bot.slug)) continue;
+          await botWorkspace.writeAgentsMd(bot, settings).catch((error) => console.error(`agents: refreshing ${bot.slug}'s synced AGENTS.md failed`, error));
+        }
+      }
+    }
     if (sharedSlugs.size === 0 && botSlugs.size === 0) return;
-    for (const bot of await botWorkspace.listBots().catch(() => [])) {
+    for (const bot of bots) {
       const usesChangedShared = sharedSlugs.size > 0 && sanitizeSharedSkills(bot.sharedSkills).some((slug) => sharedSlugs.has(slug));
       if (!usesChangedShared && !botSlugs.has(bot.slug)) continue;
-      await projectBotSkills(bot).catch((error) => console.error(`skills: projecting ${bot.slug}'s shared skills failed`, error));
+      await projectBotSkills(bot).catch((error) => console.error(`skills: projecting ${bot.slug}'s synced skills failed`, error));
     }
   },
 });
+// Eagerly persist local T3 environmentId into cluster.json at startup so subsequent T3 outages still know `selfId`.
+if (!remoteOnly) void nodeSync.selfEnvironmentId().catch(() => {});
 
 const vaultStore = createVault({ file: cfg.vaultFile, keyFile: cfg.vaultKeyFile });
 const wrapVaultWrite = <Args extends unknown[], Result>(fn: (...args: Args) => Promise<Result>) =>
@@ -355,7 +449,14 @@ const routinePrefs = createRoutinePrefs({ file: path.join(appDir, "routine-alert
 // Fallback chains T3 Code doesn't store yet, and the record of every failover (see model-failover.mts).
 const routineFallbacks = createRoutineFallbacks({ file: path.join(appDir, "routine-fallbacks.json") });
 const failoverStore = createFailoverStore({ file: path.join(appDir, "model-failover.json") });
-const pushStore = createPushStore({ file: path.join(appDir, "push.json"), maskText: secretMasker.maskText, locale: () => settingsStore.resolveLocale() });
+// Native iPhone push is on only when all four APNS_* variables are set and the key loads.
+const apnsConfig = apnsConfigFromEnv();
+const apnsClient = apnsConfig ? createApnsClient(apnsConfig) : null;
+if (apnsConfig) console.log(`apns: sending to the iPhone app ${apnsConfig.bundleId}`);
+const pushStore = createPushStore({
+  file: path.join(appDir, "push.json"), maskText: secretMasker.maskText, locale: () => settingsStore.resolveLocale(),
+  apns: apnsConfig && apnsClient ? { bundleId: apnsConfig.bundleId, send: apnsClient.send } : null,
+});
 
 // ---------- executor, bot workspaces, environments & cluster ----------
 async function executorLabOn(): Promise<boolean> {
@@ -426,9 +527,14 @@ monitors.startTimers();
 
 const threadPreviews = createThreadPreviews({
   projection: botEnvs.previewProjection,
+  localEnvironmentId,
   nameFor: async () => {
-    const names = new Map((await botWorkspace.listBots()).map((bot) => [bot.mainThreadId, bot.name]));
-    return (threadId) => names.get(threadId) ?? null;
+    // By machine and thread: a bare thread id names a Bot only on the machine it runs on (#555). The id
+    // this machine last confirmed stands in while a probe fails.
+    const local = (await localEnvironmentId().catch(() => null)) ?? localIdentity?.id ?? null;
+    const machine = (env: string | null | undefined) => !env || env === "local" || env === local ? "local" : env;
+    const names = new Map((await botWorkspace.listBots()).map((bot) => [`${machine(bot.activeEnvironmentId ?? bot.environmentId)}\n${bot.mainThreadId}`, bot.name]));
+    return (threadId, environmentId) => names.get(`${machine(environmentId)}\n${threadId}`) ?? null;
   },
 });
 
@@ -475,10 +581,12 @@ const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices
 });
 
 const iosStatusBarStyle = async () => normalizeIosStatusBarStyle((await settingsStore.settingsOrDefaults()).iosStatusBarStyle);
+// The build of the version this one replaced, kept by the updater, for pages still on its shell.
+const previousStaticDir = process.env.PREVIOUS_STATIC_DIR ?? path.join(dataRoot, "runtime", "previous", "web", "dist");
 const serveStatic = createStaticServer(cfg.staticDir, {
   indexHtml: async (html) => iosStatusBarHtml(html, await iosStatusBarStyle()),
   serviceWorker: async (source) => iosStatusBarWorker(source, await iosStatusBarStyle()),
-});
+}, previousStaticDir);
 const checkOrigin = (req: http.IncomingMessage) => sameOriginRequest(req, auth.originPolicy);
 const launchDefaults = async () => {
   const settings = await settingsStore.settingsOrDefaults();
@@ -527,7 +635,9 @@ const mcpRoutes = createMcpRoutes({
   events, send, readBody, requireJson,
 });
 const profileRoutes = createProfileRoutes({
-  profileId, secondaryProfile, profileRoot, profileRootPort, dataRoot, port: cfg.port, t3Url: cfg.t3Url,
+  profileId, secondaryProfile,
+  profileEnvironmentId: secondaryProfile ? (process.env.THREEBOT_PROFILE_ENVIRONMENT ?? "") : undefined,
+  profileRoot, profileRootPort, dataRoot, port: cfg.port, t3Url: cfg.t3Url,
   t3SecretsDir: cfg.t3SecretsDir, staticDir: cfg.staticDir, getLocalToken: () => localToken,
   getTailnetPort: () => auth.exposure.tailnetPort, profilesOn: settingsStore.profilesOn,
   profilesEnabled: async () => (await settingsStore.settingsOrDefaults()).beta.profiles,
@@ -660,6 +770,13 @@ const importRoutes = createImportRoutes({
   },
   send, readBody, requireJson,
 });
+// One quiet line per ten minutes: a broken hub must not fill the log on every cached dashboard read.
+let hubSourceNoteAt = 0;
+const noteHubSourceFailure = () => {
+  if (Date.now() - hubSourceNoteAt < 10 * 60_000) return;
+  hubSourceNoteAt = Date.now();
+  console.log(HUB_SOURCE_FAILED_NOTE);
+};
 const usageDashboardRoutes = createUsageDashboardRoutes({
   readUsageRows: (opts) => monitors.usagePass.rows(opts),
   refreshUsage: () => monitors.usagePass.refresh(),
@@ -668,10 +785,11 @@ const usageDashboardRoutes = createUsageDashboardRoutes({
   // New T3 versions expose live windows separately. Config also carries provider
   // metadata and is the source of limits on versions without that RPC.
   readProviderUsageLimits: async () => remoteOnly || !localToken ? null : t3Ext.usageLimits(),
+  // Config plus T3's own hub account limits (read from the opt-in config stream, never polled here).
   readProviderConfig: async () => {
     if (remoteOnly || !localToken) return null;
     const client = await withTimeout(t3rpc(), 5_000, "T3 timed out");
-    return withTimeout(client.call("server.getConfig", {}, 5_000), 5_000, "T3 timed out");
+    return readConfigWithHubLimits(client, { onSourceFailed: noteHubSourceFailure });
   },
   readUsageSummary: async (params) => {
     if (remoteOnly || !localToken) return null;
@@ -687,7 +805,6 @@ const projectRoutes = createProjectRoutes({
 const gatewayRooms = createGatewayRooms({
   rooms, environmentPool, environmentForRoomPayload: botEnvs.environmentForRoomPayload,
   listBots: botWorkspace.listBots, getBot: botWorkspace.getBot, launchDefaults,
-  freshContext: async () => (await localDescriptor().catch(() => null))?.capabilities?.freshContext === true,
   sendPush: (payload) => pushStore.send(payload), maskText: secretMasker.maskText, send, readBody, requireJson, checkOrigin,
 });
 const vaultRoutes = createVaultRoutes({ vault, send, readBody, requireJson });
@@ -709,19 +826,30 @@ const externalMemoryRoutes = createExternalMemoryRoutes({
 const routineFallbackRoutes = createRoutineFallbackRoutes({ store: routineFallbacks, readBody });
 const modelFailoverRoutes = createModelFailoverRoutes({ store: failoverStore });
 const routineAlertRoutes = createRoutineAlertRoutes({ store: routinePrefs, botExists: async (slug) => (await botWorkspace.getBot(slug)) !== null, readBody });
+/** This machine's T3 routines, fresh, with the fields the progress and gate test routes check. */
+const localRoutineTasks = async () => (await botEnvs.usageRoutines("local", { fresh: true, timeoutMs: 5_000 }))
+  .filter((task): task is typeof task & { id: string } => typeof task?.id === "string")
+  .map(({ id, projectId, threadId, lastRunStatus, lastRunQueued, lastRunInProgress, workspaceStrategy }) => ({
+    id,
+    projectId,
+    threadId,
+    lastRunStatus,
+    ...(typeof lastRunQueued === "boolean" ? { lastRunQueued } : {}),
+    ...(typeof lastRunInProgress === "boolean" ? { lastRunInProgress } : {}),
+    ...(workspaceStrategy && typeof workspaceStrategy === "object" && !Array.isArray(workspaceStrategy)
+      ? { workspaceStrategy: workspaceStrategy as { type?: string; worktreePath?: string | null } }
+      : {}),
+  }));
 const routineProgressRoutes = createRoutineProgressRoutes({
   getBot: botWorkspace.getBot, listBots: botWorkspace.listBots, records: () => routinePrefs.all(),
-  listTasks: async () => (await botEnvs.usageRoutines("local", { fresh: true, timeoutMs: 5_000 }))
-    .filter((task): task is typeof task & { id: string } => typeof task?.id === "string")
-    .map(({ id, projectId, threadId, lastRunStatus, lastRunQueued, lastRunInProgress }) => ({
-      id,
-      projectId,
-      threadId,
-      lastRunStatus,
-      ...(typeof lastRunQueued === "boolean" ? { lastRunQueued } : {}),
-      ...(typeof lastRunInProgress === "boolean" ? { lastRunInProgress } : {}),
-    })),
-  localEnvironmentId, readBody,
+  listTasks: localRoutineTasks, localEnvironmentId, readBody,
+});
+const routineGateTestRoutes = createRoutineGateTestRoutes({
+  getBot: botWorkspace.getBot, listBots: botWorkspace.listBots, records: () => routinePrefs.all(),
+  listTasks: localRoutineTasks, localEnvironmentId, readBody, requireJson, maskText: secretMasker.maskText,
+  maskOverlapBytes: () => Math.max(1024, secretMasker.maxSecretLength),
+  // Shell threads carry worktreePath: a bound routine's gate runs in its thread's worktree.
+  listThreads: () => botEnvs.shellThreads(false, "local", { fresh: true, timeoutMs: 5_000 }),
 });
 const routineHandoffRoutes = createRoutineHandoffRoutes({
   store: routineHandoffs, listBots: botWorkspace.listBots, instanceOf: botWorkspace.openTasksInstanceId,
@@ -839,7 +967,9 @@ const createLocalProvisioner = () => startProvisioner({
   t3Url: cfg.t3Url, token: localToken, beforeRequest: checkProfileT3,
   listBots: async () => (await botWorkspace.listBots()).filter((bot) => !botWorkspace.importingSlugs.has(bot.slug)),
   saveBot: botWorkspace.saveBot, getSettings: settingsStore.settingsOrDefaults,
-  writeInstructions: botWorkspace.writeBotInstructions, localEnvironmentId,
+  writeInstructions: botWorkspace.writeBotInstructions,
+  syncAdoptedThread: botWorkspace.syncAdoptedThreadInstructions,
+  localEnvironmentId,
 });
 provisioner = !remoteOnly && localToken ? createLocalProvisioner() : null;
 
@@ -886,7 +1016,7 @@ const authenticatedHandlers = [
   profileRoutes.handle, executorRoutes.handle, updateRoutes.handle, voiceRoutes.handle,
   readAloudRoutes.handle, t3ExtensionRoutes.handle, importRoutes.handle, usageDashboardRoutes.handle,
   settingsRoutes.handle, vaultRoutes.handle, pushRoutes.handle, routineHistoryRoutes.handle, externalMemoryRoutes.handle,
-  routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, routineHandoffRoutes.handle, openTasksRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
+  routineAlertRoutes.handle, routineFallbackRoutes.handle, modelFailoverRoutes.handle, routineProgressRoutes.handle, routineGateTestRoutes.handle, routineHandoffRoutes.handle, openTasksRoutes.handle, projectRoutes.handle, gatewayRooms.handle,
   catalogRoutes.handle, themeRoutes.handle, docsRoutes.handle, oauthProxyRoutes.handle,
   memoryGuardRoutes.handle, fileSnapshotRoutes.handle, botSkillsRoutes.handle, botRoutes.handle,
 ];
@@ -942,12 +1072,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith("/api/")) return send(res, 404, { error: "not found" });
     return await serveStatic(req, res, p);
   } catch (err) {
-    console.error(req.method, p, err);
-    if (!res.headersSent) {
-      send(res, (err as HttpError).status ?? 500, errorBody(err));
-    } else {
-      res.end();
-    }
+    sendRequestError(req, res, p, err);
   }
 });
 auth.attachServer(server);
@@ -1025,6 +1150,8 @@ function stopGateway() {
   environmentPool.closeAll();
   events.closeAll();
   auth.remoteAccess.stop();
+  profileT3Agent?.destroy();
+  void profileT3Dispatcher?.destroy().catch(() => {});
   try { db.close(); } catch {}
   if (!secondaryProfile) {
     try { if (readFileSync(pidFile, "utf8").trim() === String(process.pid)) unlinkSync(pidFile); } catch {}
@@ -1043,6 +1170,10 @@ if (!secondaryProfile && process.platform !== "win32") {
   process.on("SIGHUP", () => { profileRoutes.syncProfileGateways().catch((error) => console.error("Could not reload Threebot profiles:", error)); });
 }
 onProfileDisconnect = stopGateway;
+if (disconnectedEarly) {
+  stopGateway();
+  await new Promise<never>(() => {});
+}
 
 await updateRoutes.boot();
 if (!secondaryProfile) monitors.telemetry.start();

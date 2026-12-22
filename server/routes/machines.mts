@@ -8,7 +8,7 @@ import type { EnvironmentTarget } from "../environment-routes.mts";
 import type { AuditInput } from "../db.mts";
 import { remoteNodeOrigin, type Machine } from "../machines.mts";
 import type { HandoffService } from "../handoff.mts";
-import type { NodeSync } from "../node-sync.mts";
+import { parseSyncCapabilitiesHeader, SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER, type NodeSync } from "../node-sync.mts";
 import { isPrivatePeerAddress, resolvePeerAddresses } from "../peer-network.mts";
 import type { T3StreamHandle } from "../t3-adapter.mts";
 import { T3ToolError } from "../t3-mcp.mts";
@@ -329,13 +329,25 @@ export function createClusterPeerRoutes({
 
   router.get("/api/cluster/manifest", async ({ req, res }) => {
     if (!(await nodeSync.verifyBearer(req.headers.authorization))) return send(res, 401, { error: "invalid cluster token" });
-    return send(res, 200, { files: await nodeSync.manifest() }, { "cache-control": "no-store" });
+    const clientCapabilities = parseSyncCapabilitiesHeader(req.headers[SYNC_CAPABILITIES_HEADER]);
+    const environmentId = await nodeSync.selfEnvironmentId();
+    return send(
+      res,
+      200,
+      {
+        files: await nodeSync.manifest({ clientCapabilities }),
+        capabilities: SYNC_CAPABILITIES,
+        ...(environmentId ? { environmentId } : {}),
+      },
+      { "cache-control": "no-store" },
+    );
   });
 
   router.get("/api/cluster/file", async ({ req, res, url }) => {
     if (!(await nodeSync.verifyBearer(req.headers.authorization))) return send(res, 401, { error: "invalid cluster token" });
     const rel = url.searchParams.get("path") ?? "";
-    const file = await nodeSync.readSyncFile(rel);
+    const clientCapabilities = parseSyncCapabilitiesHeader(req.headers[SYNC_CAPABILITIES_HEADER]);
+    const file = await nodeSync.readSyncFile(rel, { clientCapabilities });
     if (!file) return send(res, 404, { error: "not found" });
     res.writeHead(200, { "content-type": "application/octet-stream", "x-sync-sha256": file.sha256, "x-sync-mtime": String(file.mtimeMs), "cache-control": "no-store" });
     res.end(file.bytes);
@@ -348,8 +360,17 @@ export function createClusterPeerRoutes({
     const rel = String(body?.path ?? "");
     const mtimeMs = Number(body?.mtimeMs) || Date.now();
     const epoch = typeof body?.epoch === "number" ? body.epoch : undefined;
+    const incomingStarter = typeof body?.starter === "boolean" ? body.starter : undefined;
+    const senderEnvironmentId = typeof body?.senderEnvironmentId === "string" && body.senderEnvironmentId.trim() && body.senderEnvironmentId.trim() !== "local"
+      ? body.senderEnvironmentId.trim()
+      : undefined;
+    const clientCapabilities = parseSyncCapabilitiesHeader(req.headers[SYNC_CAPABILITIES_HEADER]);
     const bytes = Buffer.from(String(body?.contentBase64 ?? ""), "base64");
-    const applied = await nodeSync.applyIncomingFile(rel, bytes, mtimeMs, epoch);
+    const applied = await nodeSync.applyIncomingFile(rel, bytes, mtimeMs, epoch, {
+      ...(incomingStarter !== undefined ? { incomingStarter } : {}),
+      ...(senderEnvironmentId ? { senderEnvironmentId } : {}),
+      clientCapabilities,
+    });
     if (applied) await onSynced?.([rel]);
     return send(res, 200, { applied }, { "cache-control": "no-store" });
   });

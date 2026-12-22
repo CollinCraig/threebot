@@ -1,6 +1,7 @@
-// Web Push for the installed PWA: VAPID keys and browser subscriptions live in one JSON file,
-// and the gateway watches T3's thread shell for finished or waiting Bots. A push only says which
-// Bot and a short preview; the actual conversation stays in T3.
+// Web Push for the installed PWA and APNs for the native iPhone app: VAPID keys, browser
+// subscriptions and iPhone device tokens live in one JSON file, and the gateway watches T3's thread
+// shell for finished or waiting Bots. A push only says which Bot and a short preview; the actual
+// conversation stays in T3.
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -15,6 +16,7 @@ import { appRouteUrl } from "../shared/deep-link.mts";
 import { draftRecipient, draftTag, type ReviewedAction } from "../shared/reviewed-actions.mts";
 import { createThrottledLog } from "./t3-transient.mts";
 import { singleFlight } from "./single-flight.mts";
+import { apnsTokenGone, validApnsToken, type ApnsDevice, type ApnsEnvironment, type ApnsRequest, type ApnsResult } from "./apns.mts";
 
 const MAX_SUBSCRIPTIONS = 20;
 const MAX_ENDPOINT = 2_048;
@@ -29,9 +31,21 @@ export type PushSubscriptionRecord = {
   createdAt: string;
 };
 
+/** An iPhone running the native app, registered with its APNs device token. */
+export type ApnsDeviceRecord = {
+  token: string;
+  /** Which APNs host the token belongs to: Debug builds get sandbox tokens. */
+  environment: ApnsEnvironment;
+  /** The gateway address the app registered from (see ORIGIN_HASH); older apps send none. */
+  originHash?: string;
+  createdAt: string;
+};
+
 type PushState = {
   vapid: { publicKey: string; privateKey: string };
   subscriptions: PushSubscriptionRecord[];
+  /** Left out of the file while empty, so a Web Push-only gateway writes what it always wrote. */
+  apns?: ApnsDeviceRecord[];
   /** The app's own address, learned from the browser that subscribed. Signs pushes when nothing is configured. */
   origin?: string;
 };
@@ -45,6 +59,10 @@ export type PushPayload = {
   bot?: string;
   /** The room this push is about. A room push is held back on the device looking at that room. */
   room?: string;
+  /** The speaking Bot slug inside a room push, so native notifications identify the speaker. */
+  speaker?: string;
+  /** Display name of the speaking Bot inside a room push. */
+  speakerName?: string;
   /** The conversation this push is about, when it is not the Bot's chat. Presence is compared per thread. */
   thread?: string;
   /** The Bot's picture or drawn avatar, served by the gateway. */
@@ -56,8 +74,12 @@ export type PushPayload = {
   badgeData?: string;
   /** When the event happened, for clients that show it. */
   timestamp?: number;
+  /** Monotonic gateway send timestamp so delayed resolutions never close a newer waiting notice. */
+  sentAt?: number;
   /** "resolved" closes the notification with this tag instead of showing one (see quietClose). */
   kind?: "finished" | "waiting" | "failed" | "resolved";
+  /** Re-alert an existing notification with the same tag (e.g. a new request arrived while waiting). */
+  renotify?: boolean;
 };
 
 // What a presence report may name: a Bot reference as the page keeps it (a slug, or
@@ -98,6 +120,27 @@ function record(value: unknown): PushSubscriptionRecord | null {
   if (candidate.keys.p256dh.length < 16 || candidate.keys.p256dh.length > 512 || candidate.keys.auth.length < 8 || candidate.keys.auth.length > 256) return null;
   return { endpoint: candidate.endpoint, keys: { p256dh: candidate.keys.p256dh, auth: candidate.keys.auth }, createdAt: "" };
 }
+
+/**
+ * Which gateway address an iPhone registered from: the first 16 hex characters of the SHA-256 of
+ * the address, as the app's avatar cache names it (`active-origin.txt`). Pushes carry it back so
+ * the app never shows another gateway's avatar on this one's notice, nor opens or clears a notice
+ * that came from another gateway.
+ */
+const ORIGIN_HASH = /^[0-9a-f]{16}$/u;
+
+function apnsRecord(value: unknown): ApnsDeviceRecord | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as { token?: unknown; environment?: unknown; originHash?: unknown; createdAt?: unknown };
+  if (!validApnsToken(candidate.token)) return null;
+  if (candidate.environment !== "production" && candidate.environment !== "sandbox") return null;
+  // A malformed origin is dropped, as from an older app: the device then gets pushes without one.
+  const originHash = typeof candidate.originHash === "string" && ORIGIN_HASH.test(candidate.originHash) ? candidate.originHash : undefined;
+  return { token: candidate.token, environment: candidate.environment, ...(originHash ? { originHash } : {}), createdAt: typeof candidate.createdAt === "string" ? candidate.createdAt : "" };
+}
+
+/** Presence and the send loop key every device the same way: a Web Push endpoint, or `apns:<token>`. */
+const apnsKey = (token: string) => `apns:${token}`;
 
 /**
  * A contact a push service will accept: a mailto: or https: address on a real domain. Apple answers
@@ -160,6 +203,105 @@ function mustShow(endpoint: string): boolean {
   try { return /(^|\.)push\.services\.mozilla\.com$/u.test(new URL(endpoint).hostname); } catch { return false; }
 }
 
+// APNs refuses a payload over 4 KB. Alerts carry text, routing, and an optional compact iconData fallback for the iOS Notification Service Extension.
+const MAX_APNS_PAYLOAD = 4_096;
+const APNS_TTL_S = 3_600;
+
+/**
+ * The APNs request for a push. A notice is an alert that replaces the earlier one with the same
+ * tag (apns-collapse-id, the Web Push topic). "resolved" has nothing to show: iOS can't take back a
+ * delivered notice from an alert push, and an empty alert would show a blank banner. So it goes as a
+ * background push that wakes the app, which then removes the notice with that tag. iOS may delay or
+ * drop background pushes (and never delivers them after a force quit), so a stale notice can stay
+ * until the app opens, as on Safari.
+ *
+ * Both kinds carry the tag in its short form (pushTopic, the collapse id), so a resolution always
+ * names the notice it takes back, and both stay within Apple's 4 KB. `originHash` is the address
+ * the device registered from, when it sent one. Both also carry `sentAt` (`nowMs`, the gateway's
+ * clock): the app compares a resolution's against the notice's own, so a phone clock hours ahead of
+ * or behind the gateway's never keeps an older notice or takes back a newer one.
+ */
+export function apnsRequest(payload: PushPayload, nowMs = Date.now(), originHash?: string): ApnsRequest {
+  const expiration = String(Math.floor(nowMs / 1000) + APNS_TTL_S);
+  const tag = pushTopic(payload.tag);
+  const origin = originHash && ORIGIN_HASH.test(originHash) ? { originHash } : {};
+  const fits = (json: string) => Buffer.byteLength(json) <= MAX_APNS_PAYLOAD;
+  if (payload.kind === "resolved") {
+    // `sentAt`: iOS may hold a background push for a while. The app removes only notices delivered
+    // before this, so a late resolution never takes back a newer request in the same conversation.
+    // The app needs only kind, tag and sentAt; the route goes first when the payload is too big.
+    const body = (route: boolean) => JSON.stringify({
+      aps: { "content-available": 1 },
+      ...(route && payload.bot ? { bot: payload.bot } : {}),
+      ...(route && payload.room ? { room: payload.room } : {}),
+      ...(route && payload.thread ? { thread: payload.thread } : {}),
+      tag,
+      kind: "resolved",
+      sentAt: nowMs,
+      ...origin,
+    });
+    const full = body(true);
+    return {
+      headers: { "apns-push-type": "background", "apns-priority": "5", "apns-expiration": expiration },
+      body: fits(full) ? full : body(false),
+    };
+  }
+  const threadId = payload.room ? `room:${payload.room}` : payload.bot ? `bot:${payload.bot}` : undefined;
+  const body = (title: string, text: string, includeIconData: boolean, compactRoute = false) => JSON.stringify({
+    aps: {
+      alert: { title, body: text },
+      sound: "default",
+      "mutable-content": 1,
+      ...(threadId ? { "thread-id": threadId } : {}),
+    },
+    // Compacted: no url, so the app rebuilds the Bot or room route from what is left.
+    ...(!compactRoute && payload.url ? { url: payload.url } : {}),
+    ...(payload.bot ? { bot: payload.bot } : {}),
+    ...(payload.room ? { room: payload.room } : {}),
+    ...(!compactRoute && payload.thread ? { thread: payload.thread } : {}),
+    tag,
+    ...(!compactRoute && payload.speaker ? { speaker: payload.speaker } : {}),
+    ...(!compactRoute && payload.speakerName ? { speakerName: payload.speakerName } : {}),
+    ...(payload.kind ? { kind: payload.kind } : {}),
+    sentAt: nowMs,
+    ...origin,
+    ...(includeIconData && payload.iconData ? { iconData: payload.iconData } : {}),
+  });
+  // Over 4 KB: the embedded iconData goes first (the app's own avatar cache usually has the face),
+  // then the text is clipped, then the routing is compacted to the Bot or room.
+  let json = body(payload.title, payload.body, true);
+  for (const [length, compactRoute] of [
+    [null, false],
+    [80, false],
+    [24, false],
+    [24, true],
+  ] as Array<[number | null, boolean]>) {
+    if (fits(json)) break;
+    json = body(
+      length === null ? payload.title : clipText(payload.title, length),
+      length === null ? payload.body : clipText(payload.body, length),
+      false,
+      compactRoute,
+    );
+  }
+  if (!fits(json)) {
+    json = JSON.stringify({
+      aps: { alert: { title: clipText(payload.title, 24), body: clipText(payload.body, 24) }, sound: "default" },
+      url: "/",
+      tag,
+      sentAt: nowMs,
+      ...origin,
+    });
+  }
+  return {
+    headers: { "apns-push-type": "alert", "apns-priority": "10", "apns-expiration": expiration, "apns-collapse-id": tag },
+    body: json,
+  };
+}
+
+/** What the push store needs from APNs: the app it sends for, and a sender (createApnsClient's). */
+export type ApnsSender = { bundleId: string; send: (device: ApnsDevice, request: ApnsRequest) => Promise<ApnsResult> };
+
 /** VAPID keys and push subscriptions. The private key never leaves this file or the server. */
 export function createPushStore({
   file,
@@ -170,6 +312,7 @@ export function createPushStore({
   now = () => new Date(),
   maskText,
   locale,
+  apns = null,
 }: {
   file: string;
   /** VAPID_SUBJECT. Used as given when set; otherwise the app's own address signs the push. */
@@ -182,11 +325,21 @@ export function createPushStore({
   maskText?: (text: string) => string;
   /** Optional locale resolver for translated error notices (defaults to `"en"`). */
   locale?: () => string | null | undefined | Promise<string | null | undefined>;
+  /** APNs for the native iPhone app; null (the default) when it is not configured. */
+  apns?: ApnsSender | null;
 }) {
   let state: PushState | null = null;
   let writes = Promise.resolve();
   const watching = new Map<string, { view: string; until: number }>();
   const resolveLocale = async (): Promise<string> => (locale ? (await Promise.resolve(locale()).catch(() => "en")) ?? "en" : "en");
+  // iPhone registrations and unregistrations apply one at a time, in the order they came in, so an
+  // older registration can never land after a later unregister and bring the token back.
+  let apnsMutations: Promise<unknown> = Promise.resolve();
+  function apnsMutation<T>(change: () => Promise<T>): Promise<T> {
+    const result = apnsMutations.catch(() => {}).then(change);
+    apnsMutations = result;
+    return result;
+  }
 
   // Concurrent first reads share one, so two can't each make their own keys.
   const load = singleFlight(readState);
@@ -203,7 +356,11 @@ export function createPushStore({
       ? parsed.subscriptions.map(record).filter((item): item is PushSubscriptionRecord => item !== null).map((item) => ({ ...item, createdAt: item.createdAt || now().toISOString() })).slice(0, MAX_SUBSCRIPTIONS)
       : [];
     const origin = usableSubject(parsed?.origin);
-    state = { vapid: keys, subscriptions, ...(origin ? { origin } : {}) };
+    // Kept even while APNs is unconfigured, so a gateway restarted without its key forgets no iPhone.
+    const devices = Array.isArray(parsed?.apns)
+      ? parsed.apns.map(apnsRecord).filter((item): item is ApnsDeviceRecord => item !== null).map((item) => ({ ...item, createdAt: item.createdAt || now().toISOString() })).slice(0, MAX_SUBSCRIPTIONS)
+      : [];
+    state = { vapid: keys, subscriptions, ...(origin ? { origin } : {}), ...(devices.length ? { apns: devices } : {}) };
     await save();
     return state;
   }
@@ -211,7 +368,8 @@ export function createPushStore({
   function save(): Promise<void> {
     writes = writes.catch(() => {}).then(async () => {
       await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(`${file}.tmp`, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+      const snapshot = state && !state.apns?.length ? (({ apns: _empty, ...rest }) => rest)(state) : state;
+      await fs.writeFile(`${file}.tmp`, `${JSON.stringify(snapshot, null, 2)}\n`, { mode: 0o600 });
       await fs.rename(`${file}.tmp`, file);
     });
     return writes;
@@ -284,60 +442,237 @@ export function createPushStore({
       return { ok: true, watching: true };
     },
 
-    async send(message: PushPayload, options?: { endpoint?: string }): Promise<{ sent: number; removed: number; watching: number }> {
+    /** Whether this gateway can send to the iPhone app (APNS_* are set and the key loaded). */
+    apnsConfigured(): boolean {
+      return apns !== null;
+    },
+
+    /** How many iPhones have registered the native app. */
+    async apnsDevices(): Promise<number> {
+      return (await load()).apns?.length ?? 0;
+    },
+
+    /**
+     * Whether this gateway holds the token. With `originHash`, only when the record also carries that
+     * same address: a record from before the app sent one, or from another address of this gateway,
+     * answers false, so the app registers again and the record gains the address its pushes need.
+     */
+    async hasApns(token: unknown, originHash?: unknown): Promise<boolean> {
+      if (!validApnsToken(token)) return false;
+      if (originHash !== undefined && (typeof originHash !== "string" || !ORIGIN_HASH.test(originHash))) return false;
+      return !!(await load()).apns?.some((device) => device.token === token && (originHash === undefined || device.originHash === originHash));
+    },
+
+    /**
+     * The iPhone app registers its device token. The app names its bundle ID so a build signed for
+     * another app ID is refused with a clear reason instead of failing at Apple (DeviceTokenNotForTopic).
+     */
+    async registerApns(value: unknown): Promise<{ ok: true; devices: number } | { ok: false; message: string; unconfigured?: true }> {
+      // The locale is looked up only for a refusal, outside the queue: a slow lookup must never hold
+      // a registration back until after an unregister that came later.
+      type Refusal = { key: Parameters<typeof tr>[1]; vars?: Parameters<typeof tr>[2]; unconfigured?: true };
+      const outcome = await apnsMutation(async (): Promise<{ ok: true; devices: number } | Refusal> => {
+        if (!apns) return { key: "gateway.error.apnsUnconfigured", unconfigured: true };
+        const body = (value && typeof value === "object" ? value : {}) as { token?: unknown; environment?: unknown; bundleId?: unknown; originHash?: unknown };
+        const item = apnsRecord({ token: typeof body.token === "string" ? body.token.toLowerCase() : body.token, environment: body.environment });
+        if (!item) return { key: "gateway.error.apnsInvalidToken" };
+        // Optional (older apps send none), but never quietly dropped when it is malformed: the
+        // device would then get pushes its app can't tie to this gateway.
+        if (body.originHash !== undefined && (typeof body.originHash !== "string" || !ORIGIN_HASH.test(body.originHash))) {
+          return { key: "gateway.error.apnsInvalidOrigin" };
+        }
+        if (body.bundleId !== undefined && body.bundleId !== apns.bundleId) {
+          return { key: "gateway.error.apnsWrongApp", vars: { bundleId: apns.bundleId } };
+        }
+        const current = await load();
+        const others = (current.apns ?? []).filter((device) => device.token !== item.token);
+        if (others.length >= MAX_SUBSCRIPTIONS) return { key: "gateway.error.pushMaxDevices" };
+        const originHash = typeof body.originHash === "string" ? { originHash: body.originHash } : {};
+        current.apns = [...others, { ...item, ...originHash, createdAt: now().toISOString() }];
+        await save();
+        return { ok: true, devices: current.apns.length };
+      });
+      if ("ok" in outcome) return outcome;
+      return { ok: false, message: tr(await resolveLocale(), outcome.key, outcome.vars), ...(outcome.unconfigured ? { unconfigured: true as const } : {}) };
+    },
+
+    /**
+     * The iPhone app stops getting this gateway's pushes. A malformed or missing token is refused
+     * before anything is written; a valid token this gateway doesn't hold is already gone, so that
+     * succeeds too.
+     */
+    async unregisterApns(token: unknown): Promise<{ ok: true; devices: number } | { ok: false; message: string }> {
+      const lower = typeof token === "string" ? token.toLowerCase() : token;
+      if (!validApnsToken(lower)) return { ok: false, message: tr(await resolveLocale(), "gateway.error.apnsInvalidToken") };
+      return apnsMutation(async () => {
+        const current = await load();
+        current.apns = (current.apns ?? []).filter((device) => device.token !== lower);
+        watching.delete(apnsKey(lower));
+        await save();
+        return { ok: true as const, devices: current.apns?.length ?? 0 };
+      });
+    },
+
+    /** The iPhone app's presence report: the same rule as a browser's, keyed by its device token. */
+    async apnsPresence(token: unknown, bot: unknown, room: unknown = null, thread: unknown = null): Promise<{ ok: true; watching: boolean } | { ok: false; message: string }> {
+      const lower = typeof token === "string" ? token.toLowerCase() : token;
+      if (!validApnsToken(lower)) return { ok: false, message: tr(await resolveLocale(), "gateway.error.apnsInvalidToken") };
+      const view = viewKey(bot, room, thread);
+      if (view === undefined) return { ok: false, message: tr(await resolveLocale(), "gateway.error.pushInvalidPresence") };
+      if (!(await load()).apns?.some((device) => device.token === lower)) return { ok: true, watching: false };
+      if (!view) {
+        watching.delete(apnsKey(lower));
+        return { ok: true, watching: false };
+      }
+      watching.set(apnsKey(lower), { view, until: now().getTime() + WATCHING_MS });
+      return { ok: true, watching: true };
+    },
+
+    /**
+     * Fans a push out to every Web Push subscription and every iPhone. `endpoint` or `apnsToken`
+     * names the one device a Settings test is for; nothing else is sent then. `error` carries the
+     * first failure reason (such as APNs's BadDeviceToken) so the test can show it.
+     */
+    async send(message: PushPayload, options?: { endpoint?: string; apnsToken?: string }): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
       const masked: PushPayload = maskText
-        ? { ...message, title: maskText(message.title), body: maskText(message.body) }
+        ? { ...message, title: maskText(message.title), body: maskText(message.body), ...(message.speakerName ? { speakerName: maskText(message.speakerName) } : {}) }
         : message;
       const payload = fitPayload(masked);
       const current = await load();
-      if (!current.subscriptions.length) return { sent: 0, removed: 0, watching: 0 };
-      // The app's own address when nothing is configured: Apple refuses a localhost contact.
-      const vapidDetails = { subject: subject?.trim() || usableSubject(appUrl) || current.origin || FALLBACK_SUBJECT, publicKey: current.vapid.publicKey, privateKey: current.vapid.privateKey };
-      let sent = 0;
-      let skipped = 0;
-      // Sends await the network: the live list may change meanwhile (an unsubscribe, a new device),
-      // so iterate a copy, skip what was removed, and prune only the endpoints that are gone.
-      const gone = new Set<PushSubscriptionRecord>();
-      const time = now().getTime();
-      // A push is about one thing: a room, a conversation, or a Bot. With none there is nothing to hold back.
-      const target = payload.room ? `room:${payload.room}` : payload.thread ? `thread:${payload.thread}` : payload.bot ? `bot:${payload.bot}` : null;
-      for (const { endpoint } of [...current.subscriptions]) {
-        // The record as it is now: removed meanwhile (skip it), or replaced by a fresh registration.
-        const subscription = current.subscriptions.find((record) => record.endpoint === endpoint);
-        if (!subscription) continue;
-        // The Settings test names the device that asked; every other subscription stays untouched.
-        if (options?.endpoint && subscription.endpoint !== options.endpoint) continue;
-        if (payload.kind === "resolved" && !quietClose(subscription.endpoint)) continue;
-        const seen = watching.get(subscription.endpoint);
-        if (seen && seen.until <= time) watching.delete(subscription.endpoint);
-        // A resolution is not held back: a device that just looked away may still show the notice.
-        else if (target && seen?.view === target && payload.kind !== "resolved") {
-          skipped += 1;
-          continue;
-        }
-        try {
-          // The same topic as the "waiting" push it answers: a device that was offline gets only this one.
-          await sender(subscription as unknown as PushSubscription, JSON.stringify(payload.kind === "resolved" && mustShow(subscription.endpoint) ? { ...payload, show: true } : payload), { TTL: 3_600, urgency: payload.kind === "resolved" ? "normal" : "high", vapidDetails, topic: pushTopic(payload.tag) });
-          sent += 1;
-        } catch (error) {
-          const status = error instanceof WebPushError ? error.statusCode : 0;
-          if (status === 404 || status === 410) {
-            gone.add(subscription);
-          } else {
-            console.error("push: send failed", status || (error as Error).message);
-          }
-        }
-      }
-      if (gone.size > 0) {
-        // Only the records that failed: a registration made since then is a new, working one.
-        current.subscriptions = current.subscriptions.filter((subscription) => !gone.has(subscription));
-        // Presence goes with the endpoint, unless the device registered it again meanwhile.
-        for (const { endpoint } of gone) if (!current.subscriptions.some((record) => record.endpoint === endpoint)) watching.delete(endpoint);
-        await save();
-      }
-      return { sent, removed: gone.size, watching: skipped };
+      const none: { sent: number; removed: number; watching: number; error?: string } = { sent: 0, removed: 0, watching: 0 };
+      // Side by side: a browser push service that stalls must not hold back the iPhones, or the reverse.
+      const [web, iphone] = await Promise.all([
+        options?.apnsToken ? none : sendWeb(current, payload, options?.endpoint),
+        options?.endpoint ? none : sendApns(current, masked, options?.apnsToken),
+      ]);
+      const error = web.error ?? iphone.error;
+      return { sent: web.sent + iphone.sent, removed: web.removed + iphone.removed, watching: web.watching + iphone.watching, ...(error ? { error } : {}) };
     },
   };
+
+  /** Whether a device has this push's room, conversation or Bot on screen; a lapsed claim is dropped. */
+  function onScreen(key: string, payload: PushPayload, time: number): boolean {
+    // A push is about one thing: a room, a conversation, or a Bot. With none there is nothing to hold back.
+    const target = payload.room ? `room:${payload.room}` : payload.thread ? `thread:${payload.thread}` : payload.bot ? `bot:${payload.bot}` : null;
+    const seen = watching.get(key);
+    if (seen && seen.until <= time) {
+      watching.delete(key);
+      return false;
+    }
+    // A resolution is not held back: a device that just looked away may still show the notice.
+    return !!target && seen?.view === target && payload.kind !== "resolved";
+  }
+
+  async function sendWeb(current: PushState, payload: PushPayload, onlyEndpoint?: string): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
+    if (!current.subscriptions.length) return { sent: 0, removed: 0, watching: 0 };
+    // The app's own address when nothing is configured: Apple refuses a localhost contact.
+    const vapidDetails = { subject: subject?.trim() || usableSubject(appUrl) || current.origin || FALLBACK_SUBJECT, publicKey: current.vapid.publicKey, privateKey: current.vapid.privateKey };
+    let sent = 0;
+    let skipped = 0;
+    let error: string | undefined;
+    // Sends await the network: the live list may change meanwhile (an unsubscribe, a new device),
+    // so iterate a copy, skip what was removed, and prune only the endpoints that are gone.
+    const gone = new Set<PushSubscriptionRecord>();
+    const time = now().getTime();
+    for (const { endpoint } of [...current.subscriptions]) {
+      // The record as it is now: removed meanwhile (skip it), or replaced by a fresh registration.
+      const subscription = current.subscriptions.find((record) => record.endpoint === endpoint);
+      if (!subscription) continue;
+      // The Settings test names the device that asked; every other subscription stays untouched.
+      if (onlyEndpoint && subscription.endpoint !== onlyEndpoint) continue;
+      if (payload.kind === "resolved" && !quietClose(subscription.endpoint)) continue;
+      if (onScreen(subscription.endpoint, payload, time)) {
+        skipped += 1;
+        continue;
+      }
+      try {
+        // The same topic as the "waiting" push it answers: a device that was offline gets only this one.
+        await sender(subscription as unknown as PushSubscription, JSON.stringify(payload.kind === "resolved" && mustShow(subscription.endpoint) ? { ...payload, show: true } : payload), { TTL: 3_600, urgency: payload.kind === "resolved" ? "normal" : "high", vapidDetails, topic: pushTopic(payload.tag) });
+        sent += 1;
+      } catch (failure) {
+        const status = failure instanceof WebPushError ? failure.statusCode : 0;
+        if (status === 404 || status === 410) {
+          gone.add(subscription);
+        } else {
+          error ??= status ? `HTTP ${status}` : (failure as Error).message;
+          console.error("push: send failed", status || (failure as Error).message);
+        }
+      }
+    }
+    if (gone.size > 0) {
+      // Only the records that failed: a registration made since then is a new, working one.
+      current.subscriptions = current.subscriptions.filter((subscription) => !gone.has(subscription));
+      // Presence goes with the endpoint, unless the device registered it again meanwhile.
+      for (const { endpoint } of gone) if (!current.subscriptions.some((record) => record.endpoint === endpoint)) watching.delete(endpoint);
+      await save();
+    }
+    return { sent, removed: gone.size, watching: skipped, ...(error ? { error } : {}) };
+  }
+
+  /**
+   * The same for iPhones, but every request goes out at once: each waits up to APNs's own timeout,
+   * so an outage with 20 iPhones holds the caller (a room turn, say) for one timeout, not twenty.
+   * Apple's 410 Unregistered or 400 BadDeviceToken forgets the token. The first error is reported in
+   * device order, and the gone tokens are pruned once, after every request has settled.
+   */
+  async function sendApns(current: PushState, payload: PushPayload, onlyToken?: string): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
+    if (!apns || !current.apns?.length) return { sent: 0, removed: 0, watching: 0 };
+    const client = apns;
+    const time = now().getTime();
+    // One request per gateway address the iPhones registered from: each carries its own originHash.
+    const requests = new Map<string, ApnsRequest>();
+    const requestFor = (originHash = "") => {
+      let request = requests.get(originHash);
+      if (!request) requests.set(originHash, request = apnsRequest(payload, time, originHash || undefined));
+      return request;
+    };
+    let skipped = 0;
+    const targets: ApnsDeviceRecord[] = [];
+    for (const device of current.apns) {
+      if (onlyToken && device.token !== onlyToken.toLowerCase()) continue;
+      if (onScreen(apnsKey(device.token), payload, time)) {
+        skipped += 1;
+        continue;
+      }
+      targets.push(device);
+    }
+    const results = await Promise.allSettled(targets.map(async (device) => client.send(device, requestFor(device.originHash))));
+    const gone = new Set<ApnsDeviceRecord>();
+    let sent = 0;
+    let error: string | undefined;
+    results.forEach((outcome, index) => {
+      const device = targets[index]!;
+      if (outcome.status === "rejected") {
+        const message = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+        error ??= message;
+        console.error("push: APNs send failed", message);
+        return;
+      }
+      const result = outcome.value;
+      if (result.status === 200) sent += 1;
+      else if (apnsTokenGone(result)) {
+        // Forgotten, and the reason kept: a Settings test then says why nothing arrived.
+        gone.add(device);
+        error ??= result.reason ?? `HTTP ${result.status}`;
+      } else {
+        error ??= result.reason ?? `HTTP ${result.status}`;
+        console.error("push: APNs refused", result.status, result.reason ?? "");
+      }
+    });
+    let removed = 0;
+    if (gone.size > 0) {
+      // Only the records that failed: a token registered again meanwhile is a new record and stays.
+      const before = current.apns ?? [];
+      const kept = before.filter((device) => !gone.has(device));
+      removed = before.length - kept.length;
+      if (removed > 0) {
+        current.apns = kept;
+        for (const { token } of gone) if (!current.apns.some((record) => record.token === token)) watching.delete(apnsKey(token));
+        await save();
+      }
+    }
+    return { sent, removed, watching: skipped, ...(error ? { error } : {}) };
+  }
 }
 
 type ShellThread = {
@@ -346,6 +681,9 @@ type ShellThread = {
   status: string;
   activityRunStatus?: string | null;
   pendingRuntimeRequest?: unknown;
+  pendingRuntimeRequests?: unknown;
+  pendingQuestionRequestIds?: unknown;
+  pendingRequestCount?: unknown;
   archivedAt?: string | null;
   snoozedUntil?: string | null;
   lineage?: { rootThreadId?: string | null; parentThreadId?: string | null; relationshipToParent?: string | null; sideChat?: boolean; workflowStep?: boolean } | null;
@@ -356,7 +694,7 @@ type ShellThread = {
 };
 
 /** The newest visible item of a thread, as the app's own preview reports it. */
-export type PushPreview = { role: string; text: string; at: string | null; routine?: { taskId: string; runId: string }; pass?: true; pendingCard?: { id: string; type: string } };
+export type PushPreview = { role: string; text: string; at: string | null; routine?: { taskId: string; runId: string }; pass?: true; pendingCard?: { id: string; type: string }; pendingRequestIds?: string[] };
 
 /** What became of a draft that no longer waits, in the words its card uses; null while it still does. */
 function draftOutcome({ state, content }: ReviewedAction) {
@@ -384,11 +722,77 @@ type ShellEvent = {
 };
 
 const ACTIVE = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const MAX_ANNOUNCED_PENDING_PER_THREAD = 64;
+const USER_FACING_REQUEST_KINDS = new Set([
+  "user_input",
+  "command",
+  "file-change",
+  "file_change",
+  "file-read",
+  "file_read",
+  "permission",
+  "mcp-elicitation",
+  "mcp_elicitation",
+  "approval",
+  "secret",
+  "auth_refresh",
+]);
+
+function isUserFacingPendingShellRequest(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const req = value as { kind?: unknown; status?: unknown; responseCapability?: { type?: unknown } | null };
+  if (req.status !== undefined && req.status !== "pending") return false;
+  if (req.responseCapability?.type === "not_resumable") return false;
+  return typeof req.kind !== "string" || !req.kind || USER_FACING_REQUEST_KINDS.has(req.kind);
+}
 
 /** The request a waiting thread asks about, so its notice opens on that card. */
 function pendingRequestId(thread: ShellThread): string | null {
   const request = thread.pendingRuntimeRequest;
-  return typeof request === "object" && request !== null && "id" in request && typeof request.id === "string" ? request.id : null;
+  if (!isUserFacingPendingShellRequest(request)) return null;
+  return typeof request === "object" && request !== null && "id" in request && typeof request.id === "string" && request.id ? request.id : null;
+}
+
+/** All user-facing pending request ids reported by a shell thread, deduplicated in order. */
+function pendingRequestIds(thread: ShellThread | undefined): string[] {
+  if (!thread || thread.archivedAt) return [];
+  const ids: string[] = [];
+  const add = (id: unknown) => {
+    if (typeof id === "string" && id && !ids.includes(id)) ids.push(id);
+  };
+  add(pendingRequestId(thread));
+  if (Array.isArray(thread.pendingRuntimeRequests)) {
+    for (const item of thread.pendingRuntimeRequests) {
+      if (isUserFacingPendingShellRequest(item) && "id" in (item as object)) add((item as { id?: unknown }).id);
+    }
+  }
+  if (Array.isArray(thread.pendingQuestionRequestIds)) {
+    for (const id of thread.pendingQuestionRequestIds) add(id);
+  }
+  return ids;
+}
+
+function hasPendingRequest(thread: ShellThread | undefined): boolean {
+  if (!thread || thread.archivedAt) return false;
+  return isUserFacingPendingShellRequest(thread.pendingRuntimeRequest) || pendingRequestIds(thread).length > 0;
+}
+
+function boundPendingSet(set: Set<string>, keep?: ReadonlySet<string>) {
+  while (set.size > MAX_ANNOUNCED_PENDING_PER_THREAD) {
+    let evicted = false;
+    for (const id of set) {
+      if (!keep?.has(id)) {
+        set.delete(id);
+        evicted = true;
+        break;
+      }
+    }
+    if (!evicted) {
+      const oldest = set.values().next().value;
+      if (oldest === undefined) break;
+      set.delete(oldest);
+    }
+  }
 }
 
 /**
@@ -459,6 +863,8 @@ export function createPushNotifier({
   let failures = 0;
   const resolveLocale = async (): Promise<string> => (locale ? (await Promise.resolve(locale()).catch(() => "en")) ?? "en" : "en");
   const previous = new Map<string, ShellThread>();
+  /** Pending request IDs already seen/announced per waiting thread, cleared once all resolve. */
+  const announcedPending = new Map<string, Set<string>>();
   /** Tasks from T3's own subscription; empty until it answers, so no routine is invented. */
   let routineTasks: RoutineTask[] = [];
   /** The last routine notice per conversation, so an answer can close it after the wait is gone. */
@@ -483,6 +889,8 @@ export function createPushNotifier({
   let lastEventAt: number | null = null;
   const QUICK_RETRIES = 6;
   const stamp = () => now().toISOString();
+  let lastNoticeClock = 0;
+  const nextNoticeAt = () => (lastNoticeClock = Math.max(now().getTime(), lastNoticeClock + 1));
 
   const sideChat = (thread: ShellThread) => thread.lineage?.sideChat === true;
   const childThread = (thread: ShellThread) => sideChat(thread) || !!thread.lineage?.parentThreadId || thread.lineage?.relationshipToParent === "subagent" || thread.lineage?.workflowStep === true;
@@ -548,7 +956,7 @@ export function createPushNotifier({
     return safe.slice(0, 140);
   }
 
-  async function sendRoutine(routine: RoutineMatch, thread: ShellThread, kind: "finished" | "waiting" | "failed", value?: PushPreview | null): Promise<void> {
+  async function sendRoutine(routine: RoutineMatch, thread: ShellThread, kind: "finished" | "waiting" | "failed", value?: PushPreview | null, options: { requestId?: string | null; renotify?: boolean } = {}): Promise<void> {
     if (routine.bot.notifications === false) return;
     const loc = await resolveLocale();
     const waiting = kind === "waiting";
@@ -561,17 +969,20 @@ export function createPushNotifier({
     if (routineThreads.size > 200) routineThreads.delete(routineThreads.keys().next().value!);
     // Presence names a conversation. A run in the Bot's chat is the Bot's own view, not a thread key.
     const threadView = thread.id === routine.bot.mainThreadId ? undefined : thread.id;
+    const targetRequestId = waiting ? (options.requestId ?? pendingRequestId(thread) ?? pendingRequestIds(thread)[0] ?? null) : null;
     await send({
       // The Bot and the routine, so a lock-screen notice says which one needs the user.
       title: tr(loc, "push.routine.title", { bot: routine.bot.name, routine: routine.task.title }),
       body,
       tag: waiting ? waitingTag(routine.bot.slug, thread.id) : routineTag(routine.task.id),
-      url: appRouteUrl({ bot: routine.bot.slug, thread: thread.id, request: waiting ? pendingRequestId(thread) : null }),
+      url: appRouteUrl({ bot: routine.bot.slug, thread: thread.id, request: targetRequestId }),
       bot: routine.bot.slug,
       ...(threadView ? { thread: threadView } : {}),
       ...await botIdentity(routine.bot),
       timestamp: Date.parse(thread.updatedAt ?? "") || Date.now(),
+      ...(waiting ? { sentAt: nextNoticeAt() } : {}),
       kind,
+      ...(waiting && options.renotify ? { renotify: true } : {}),
     });
     log(`push: ${kind} ${routine.bot.slug} ${routine.task.id}`);
   }
@@ -631,7 +1042,7 @@ export function createPushNotifier({
     log(`push: dispatch_failed ${owner.slug} ${task.id}`);
   }
 
-  async function notify(thread: ShellThread, kind: "finished" | "waiting") {
+  async function notify(thread: ShellThread, kind: "finished" | "waiting", options: { requestId?: string | null; renotify?: boolean } = {}) {
     const owner = await ownerFor(thread);
     // Only a finished run needs the reply for its body; a wait needs the projection only when an
     // explicit routine preference could change the answer. No polling: previews are cached by stamp.
@@ -652,7 +1063,7 @@ export function createPushNotifier({
         log(`push: silent pass ${routine.bot.slug} ${routine.task.id}`);
         return;
       }
-      return sendRoutine(routine, thread, kind, value);
+      return sendRoutine(routine, thread, kind, value, options);
     }
     if (!owner) return;
     const loc = await resolveLocale();
@@ -660,20 +1071,119 @@ export function createPushNotifier({
       ? completionBody(thread, value) ?? tr(loc, "push.bot.finished")
       : sideChat(thread) ? tr(loc, "push.bot.sideChatWaiting") : tr(loc, "push.bot.waiting");
     const waiting = kind === "waiting";
+    const targetRequestId = waiting ? (options.requestId ?? pendingRequestId(thread) ?? pendingRequestIds(thread)[0] ?? null) : null;
     await send({
       title: owner.name,
       body,
       tag: waiting ? waitingTag(owner.slug, thread.id) : owner.slug,
       // A wait opens its conversation on the card that asks; a completion opens the Bot's chat.
-      url: waiting ? appRouteUrl({ bot: owner.slug, thread: thread.id, request: pendingRequestId(thread) }) : appRouteUrl({ bot: owner.slug }),
+      url: waiting ? appRouteUrl({ bot: owner.slug, thread: thread.id, request: targetRequestId }) : appRouteUrl({ bot: owner.slug }),
       bot: owner.slug,
       // A side chat is a conversation of its own; the Bot's chat is the Bot's view.
       ...(waiting && thread.id !== owner.mainThreadId ? { thread: thread.id } : {}),
       ...await botIdentity(owner),
       timestamp: Date.parse(thread.updatedAt ?? "") || Date.now(),
+      ...(waiting ? { sentAt: nextNoticeAt() } : {}),
       kind,
+      ...(waiting && options.renotify ? { renotify: true } : {}),
     });
     log(`push: ${kind} ${owner.slug}`);
+  }
+
+  /** Seed all currently pending user-facing request IDs from a projection at startup without alerting. */
+  async function seedPendingFromPreview(startupThread: ShellThread) {
+    if (!preview) return;
+    // If a live update already superseded the startup shell, let that update's path handle it instead of swallowing new IDs.
+    if (previous.get(startupThread.id) !== startupThread) return;
+    if (!hasPendingRequest(startupThread)) return;
+    if (!(await ownerFor(startupThread)) && !routineCandidate(startupThread)) return;
+    const value = await preview(startupThread.id, startupThread.updatedAt ?? null).catch(() => null);
+    if (previous.get(startupThread.id) !== startupThread) return;
+    if (!Array.isArray(value?.pendingRequestIds)) return;
+    const previewIds = value.pendingRequestIds.filter((id): id is string => typeof id === "string" && id.length > 0);
+    const seen = announcedPending.get(startupThread.id) ?? new Set(pendingRequestIds(startupThread));
+    for (const id of previewIds) seen.add(id);
+    boundPendingSet(seen, new Set(pendingRequestIds(startupThread)));
+    announcedPending.set(startupThread.id, seen);
+  }
+
+  /**
+   * When a waiting thread updates without exposing new IDs directly on the shell (higher
+   * `pendingRequestCount` or a moved `updatedAt`), check the stamp-cached projection preview so
+   * genuine newly arrived user requests notify while automatic tool calls stay quiet.
+   */
+  async function notifyIfNewPendingFromPreview(thread: ShellThread, fallbackOnMissing: boolean) {
+    const beforeRead = previous.get(thread.id);
+    if (!beforeRead || (!hasPendingRequest(beforeRead) && !(announcedPending.get(thread.id)?.size)) || beforeRead.archivedAt) return;
+    if (beforeRead.snoozedUntil && Date.parse(beforeRead.snoozedUntil) > now().getTime()) return;
+    // Skip threads that cannot notify anyway so unrelated threads never trigger projection reads.
+    if (!(await ownerFor(beforeRead)) && !routineCandidate(beforeRead)) return;
+    const value = preview ? await preview(thread.id, thread.updatedAt ?? null).catch(() => null) : null;
+    // Revalidate after the async read: the thread may have resolved, archived, or been removed meanwhile.
+    const latest = previous.get(thread.id);
+    if (!latest || (!hasPendingRequest(latest) && !(announcedPending.get(thread.id)?.size)) || latest.archivedAt) return;
+    if (latest.snoozedUntil && Date.parse(latest.snoozedUntil) > now().getTime()) return;
+    if (Array.isArray(value?.pendingRequestIds)) {
+      const previewIds = value.pendingRequestIds.filter((id): id is string => typeof id === "string" && id.length > 0);
+      const currentShellIds = pendingRequestIds(latest);
+      const prior = announcedPending.get(thread.id) ?? new Set(currentShellIds);
+      const unseen = previewIds.filter((id) => !prior.has(id));
+      // Prune resolved IDs using the authoritative projection set while keeping current shell IDs, capped to 64.
+      const reconciled = new Set([...currentShellIds, ...previewIds]);
+      boundPendingSet(reconciled, new Set(currentShellIds));
+      if (reconciled.size > 0) announcedPending.set(thread.id, reconciled);
+      else announcedPending.delete(thread.id);
+      if (!unseen.length) return;
+      await notify(latest, "waiting", { requestId: unseen.at(-1)!, renotify: true });
+      return;
+    }
+    if (fallbackOnMissing) {
+      await notify(latest, "waiting", { requestId: pendingRequestId(latest), renotify: true });
+    }
+  }
+
+  /**
+   * When the shell cleared its primary request while still reporting a positive `pendingRequestCount`,
+   * verify via projection preview whether any user-facing request remains before emitting `resolved`.
+   */
+  async function reconcilePendingOrResolve(thread: ShellThread) {
+    const value = preview ? await preview(thread.id, thread.updatedAt ?? null).catch(() => null) : null;
+    const latest = previous.get(thread.id);
+    if (!latest) {
+      announcedPending.delete(thread.id);
+      await resolve(thread);
+      return;
+    }
+    if (latest.archivedAt) {
+      announcedPending.delete(thread.id);
+      await resolve(latest);
+      return;
+    }
+    if (hasPendingRequest(latest)) return;
+    const latestCount = typeof latest.pendingRequestCount === "number" ? latest.pendingRequestCount : 0;
+    const latestStatus = latest.activityRunStatus ?? latest.status;
+    if (Array.isArray(value?.pendingRequestIds)) {
+      const previewIds = value.pendingRequestIds.filter((id): id is string => typeof id === "string" && id.length > 0);
+      if (previewIds.length > 0) {
+        const prior = announcedPending.get(thread.id) ?? new Set<string>();
+        const unseen = previewIds.filter((id) => !prior.has(id));
+        const kept = new Set(previewIds);
+        boundPendingSet(kept);
+        announcedPending.set(thread.id, kept);
+        if (unseen.length > 0 && !(latest.snoozedUntil && Date.parse(latest.snoozedUntil) > now().getTime())) {
+          await notify(latest, "waiting", { requestId: unseen.at(-1)!, renotify: true });
+        }
+        return;
+      }
+      // Authoritative empty projection set: safe to resolve.
+      announcedPending.delete(thread.id);
+      await resolve(latest);
+      return;
+    }
+    // Preview read failed/unavailable while a positive count still indicates a possible wait: keep waiting instead of falsely resolving.
+    if (latestCount > 0) return;
+    announcedPending.delete(thread.id);
+    await resolve(latest);
   }
 
   /** A routine run ended in a provider failure; only an explicit per-routine choice speaks up. */
@@ -729,6 +1239,8 @@ export function createPushNotifier({
       ...(thread.id !== owner.mainThreadId ? { thread: thread.id } : {}),
       // The "Answered" a browser may be left with is still this Bot's.
       ...await botIdentity(owner),
+      timestamp: now().getTime(),
+      sentAt: nextNoticeAt(),
       kind: "resolved",
     });
     log(`push: resolved ${owner.slug}`);
@@ -787,28 +1299,50 @@ export function createPushNotifier({
       droppedAt = null;
       seeded = true;
       let caughtUp = 0;
+      const startupPreviewSeeds: ShellThread[] = [];
       for (const thread of event.snapshot?.threads ?? []) {
         if (typeof thread?.id !== "string") continue;
         const before = previous.get(thread.id);
         if (before) caughtUp += transition(before, thread, undefined, since !== null);
         else if (since !== null) caughtUp += arrived(thread, since);
+        else {
+          const ids = pendingRequestIds(thread);
+          if (ids.length) {
+            announcedPending.set(thread.id, new Set(ids));
+            if (preview && typeof thread.pendingRequestCount === "number" && thread.pendingRequestCount > ids.length) {
+              startupPreviewSeeds.push(thread);
+            }
+          } else {
+            announcedPending.delete(thread.id);
+          }
+        }
       }
       previous.clear();
       for (const thread of event.snapshot?.threads ?? []) if (typeof thread?.id === "string") previous.set(thread.id, thread);
+      for (const id of [...announcedPending.keys()]) if (!previous.has(id)) announcedPending.delete(id);
+      for (const thread of startupPreviewSeeds) inOrder(thread.id, () => seedPendingFromPreview(thread));
       if (since !== null) gap = { ms: now().getTime() - since, notices: caughtUp };
       return;
     }
     if (event.kind === "thread.removed" && typeof event.threadId === "string") {
       const before = previous.get(event.threadId);
+      const hadTracked = (announcedPending.get(event.threadId)?.size ?? 0) > 0;
       previous.delete(event.threadId);
-      if (before?.pendingRuntimeRequest && !before.archivedAt) inOrder(before.id, () => resolve(before));
+      announcedPending.delete(event.threadId);
+      if (before && !before.archivedAt && (hasPendingRequest(before) || hadTracked)) {
+        inOrder(before.id, () => resolve(before));
+      }
       return;
     }
     if (event.kind !== "thread.updated" || !event.thread || typeof event.thread.id !== "string") return;
     const next = event.thread;
     const before = previous.get(next.id);
     previous.set(next.id, next);
-    if (!before) return;
+    if (!before) {
+      const ids = pendingRequestIds(next);
+      if (ids.length) announcedPending.set(next.id, new Set(ids));
+      return;
+    }
     transition(before, next, event.location);
   }
 
@@ -821,22 +1355,81 @@ export function createPushNotifier({
   function transition(before: ShellThread, next: ShellThread, location?: string, catchUp = false): number {
     let queued = 0;
     const archived = location === "archive" || !!next.archivedAt;
-    // In a gap, one request can be answered and the next one asked: both are pending, with other ids.
-    const beforeId = pendingRequestId(before);
-    const replaced = catchUp && !!beforeId && !!next.pendingRuntimeRequest && beforeId !== pendingRequestId(next);
+    const beforeIds = pendingRequestIds(before);
+    const nextIds = archived ? [] : pendingRequestIds(next);
+    const trackedPending = (announcedPending.get(next.id)?.size ?? 0) > 0;
+    const hadPending = hasPendingRequest(before) || (!before.archivedAt && trackedPending);
+    const hasPending = !archived && hasPendingRequest(next);
+
+    let seen = announcedPending.get(next.id);
+    if (hadPending && beforeIds.length > 0) {
+      if (!seen) {
+        seen = new Set(beforeIds);
+        announcedPending.set(next.id, seen);
+      } else {
+        for (const id of beforeIds) seen.add(id);
+      }
+    }
+
+    const newIds = hasPending ? nextIds.filter((id) => !seen?.has(id)) : [];
+    const anyBeforeStillPending = beforeIds.length > 0 && beforeIds.some((id) => nextIds.includes(id));
+    const nextCount = typeof next.pendingRequestCount === "number" ? next.pendingRequestCount : null;
+    const morePendingThanShellIds = nextCount !== null && nextCount > nextIds.length;
+    // In a gap, one request can be answered and the next one asked: close the old notice first
+    // only when no earlier request can still be waiting behind a multi-request count.
+    const catchUpReplaced = catchUp && hadPending && hasPending && !anyBeforeStillPending && !morePendingThanShellIds && newIds.length > 0;
+    const nowStatus = next.activityRunStatus ?? next.status;
+
     // Before the archive and snooze guards: an answered (or archived) request's notice is stale either way.
-    if (before.pendingRuntimeRequest && !before.archivedAt && (!next.pendingRuntimeRequest || archived || replaced)) {
+    if (hadPending && (!hasPending || archived || catchUpReplaced)) {
+      if (!hasPending && !archived && nextCount !== null && nextCount > 0) {
+        if (preview) {
+          inOrder(next.id, () => reconcilePendingOrResolve(next));
+          queued += 1;
+          return queued;
+        }
+        if (!ACTIVE.has(nowStatus) || nowStatus === "waiting") return queued;
+      }
+      if (!hasPending || archived) announcedPending.delete(next.id);
+      else announcedPending.set(next.id, new Set(nextIds));
       inOrder(next.id, () => resolve(next));
       queued += 1;
     }
     if (archived) return queued;
+    // Only a full `pendingRuntimeRequests` array matching `pendingRequestCount` is complete for all request types;
+    // `pendingQuestionRequestIds` only enumerates questions and must never evict non-question or projection-only waits.
+    const completeShellList = Array.isArray(next.pendingRuntimeRequests) && (nextCount === null || nextCount <= nextIds.length);
+    if (hasPending && nextIds.length > 0) {
+      if (!seen || catchUpReplaced || completeShellList) {
+        seen = new Set(nextIds);
+        announcedPending.set(next.id, seen);
+      } else {
+        for (const id of nextIds) seen.add(id);
+      }
+      boundPendingSet(seen, new Set(nextIds));
+    }
     if (next.snoozedUntil && Date.parse(next.snoozedUntil) > now().getTime()) return queued;
     const ranAgain = catchUp && !!next.latestRunStartedAt && next.latestRunStartedAt !== before.latestRunStartedAt;
     const wasActive = ACTIVE.has(before.activityRunStatus ?? before.status) || ranAgain;
-    const nowStatus = next.activityRunStatus ?? next.status;
-    if ((!before.pendingRuntimeRequest || replaced) && next.pendingRuntimeRequest) {
-      inOrder(next.id, () => notify(next, "waiting"));
-    } else if (wasActive && nowStatus === "completed" && !next.pendingRuntimeRequest) {
+    const hasUnseen = nextIds.length > 0 ? newIds.length > 0 : !hadPending;
+    if (hasPending && (hasUnseen || catchUpReplaced)) {
+      const targetRequestId = newIds.at(-1) ?? nextIds.at(-1) ?? pendingRequestId(next);
+      const renotify = hadPending && !catchUpReplaced;
+      inOrder(next.id, () => notify(next, "waiting", { requestId: targetRequestId, renotify }));
+    } else if (hadPending && hasPending) {
+      const beforeCount = typeof before.pendingRequestCount === "number" ? before.pendingRequestCount : Math.max(1, beforeIds.length);
+      const countIncreased = nextCount !== null && nextCount > beforeCount;
+      const updatedWhileWaiting = !completeShellList && !!next.updatedAt && next.updatedAt !== before.updatedAt;
+      if (!countIncreased && !updatedWhileWaiting) return queued;
+      const canTrustCountWithoutPreview = countIncreased && (!ACTIVE.has(nowStatus) || nowStatus === "waiting");
+      if (preview) {
+        inOrder(next.id, () => notifyIfNewPendingFromPreview(next, canTrustCountWithoutPreview));
+      } else if (canTrustCountWithoutPreview) {
+        inOrder(next.id, () => notify(next, "waiting", { requestId: pendingRequestId(next), renotify: true }));
+      } else {
+        return queued;
+      }
+    } else if (wasActive && nowStatus === "completed" && !hasPending) {
       // A side chat speaks only if it ended on a card (notify checks).
       inOrder(next.id, () => notify(next, "finished"));
     } else if (!sideChat(next) && wasActive && nowStatus === "failed") {
@@ -856,8 +1449,10 @@ export function createPushNotifier({
     if (thread.archivedAt || (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > now().getTime())) return 0;
     const after = (value: string | null | undefined) => !!value && Date.parse(value) >= since;
     const nowStatus = thread.activityRunStatus ?? thread.status;
-    if (thread.pendingRuntimeRequest && after(thread.updatedAt)) {
-      inOrder(thread.id, () => notify(thread, "waiting"));
+    const ids = pendingRequestIds(thread);
+    if (ids.length) announcedPending.set(thread.id, new Set(ids));
+    if (hasPendingRequest(thread) && after(thread.updatedAt)) {
+      inOrder(thread.id, () => notify(thread, "waiting", { requestId: ids.at(-1) ?? pendingRequestId(thread) }));
       return 1;
     }
     if (nowStatus === "completed" && after(thread.latestRunStartedAt ?? thread.latestRunRequestedAt)) {

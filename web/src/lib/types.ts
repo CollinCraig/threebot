@@ -1,6 +1,9 @@
 import type { AvatarMaterialName } from "../../../shared/avatar-material.mts";
 import type { IosStatusBarStyle } from "../../../shared/ios-status-bar.mts";
+import type { PeerDiagnostic } from "../../../shared/peer-diagnostics.mts";
 import type { BuiltinPaletteId } from "../../../shared/theme-preferences.mts";
+
+export type { PeerDiagnostic };
 
 export type DetailsTab = "details" | "instructions" | "library" | "computer" | "memory";
 
@@ -76,6 +79,8 @@ export type Machine = {
   threebotStatus?: "detected" | "unreachable" | "not_detected" | "unknown";
   threebotHttpStatus?: number;
   threebotUnreachableUrl?: string;
+  threebotError?: string;
+  threebotDiagnostic?: PeerDiagnostic;
   tailscaleHost?: string | null;
 };
 export type CodingMachine = { environmentId: string; label: string };
@@ -117,6 +122,7 @@ export type Settings = {
   githubFeedback?: GithubFeedbackMode;
   /** Settings → Appearance: show grouped tool/command activity rows in Bot chats (default false). */
   showToolActivity?: boolean;
+  showChatLimits?: boolean;
   /** Settings → Appearance: `apple-mobile-web-app-status-bar-style` for the iPhone Home Screen app. */
   iosStatusBarStyle?: IosStatusBarStyle;
 };
@@ -161,6 +167,10 @@ export type ThreadShell = {
   interactionMode?: string;
   /** `userOnly` (newer T3 Code): a secret or link card only the user can answer. */
   pendingRuntimeRequest: { id: string; kind: string; blocking: boolean; userOnly?: boolean } | null;
+  /** Optional multi-request fields on newer T3 shells. */
+  pendingRuntimeRequests?: Array<{ id: string; kind?: string; blocking?: boolean; userOnly?: boolean }>;
+  pendingQuestionRequestIds?: string[];
+  pendingRequestCount?: number;
   /** T3 Code's move of this thread to a linked machine (pending, departing, departed or failed). */
   handoff?: unknown;
   latestVisibleMessage: { id: string; role: string; text: string; updatedAt: string } | null;

@@ -1,6 +1,7 @@
 import type { CloudTranscription, CloudTranscriptionPatch } from "./cloudSpeech";
-import type { AdoptableProject, Bot, GithubFeedbackMode, Machine, ModelSelection, Settings, ThreadMeta, ThreadPreview } from "./types";
+import type { AdoptableProject, Bot, GithubFeedbackMode, Machine, ModelSelection, PeerDiagnostic, Settings, ThreadMeta, ThreadPreview } from "./types";
 import type { FeedbackClientContext, FeedbackRuntimeContext } from "../../../shared/feedback-context.mts";
+import { isPeerDiagnostic } from "../../../shared/peer-diagnostics.mts";
 
 type Session = { authenticated: boolean; passwordRequired: boolean; accessLogin: boolean };
 type ClusterPrimaryAddress = { primaryUrl?: string | null; primaryUrlAccess?: "private" | "public" | "unverified" | null };
@@ -35,6 +36,7 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...(typeof body.targetEnvironmentId === "string" ? { targetEnvironmentId: body.targetEnvironmentId } : {}),
     ...(typeof body.targetLabel === "string" ? { targetLabel: body.targetLabel } : {}),
     ...(typeof body.requestedModel === "string" ? { requestedModel: body.requestedModel } : {}),
+    ...(isPeerDiagnostic(body.diagnostic) ? { diagnostic: body.diagnostic } : {}),
   });
   return body as T;
 }
@@ -64,7 +66,11 @@ export type UpdateNotice = { kind: "updated" | "rolledBack" | "failed" | "waited
 /** A release as the gateway passes it on; `notes` is the raw GitHub body, parsed by lib/releaseNotes. */
 export type ReleaseInfo = { version: string; url: string; notes: string; publishedAt: string | null; windowsInstallerUrl?: string };
 export type SystemInfo = { version: string; platform?: string; installed: boolean; service: boolean; installKind?: InstallKind; canUpdate?: boolean; canAutoUpdate?: boolean; latest: ReleaseInfo | null; current?: ReleaseInfo | null; updateAvailable: boolean; error: string | null; checkedAt: string | null;
-  auto: boolean; waiting: { version: string; since: number } | null; notice: UpdateNotice | null };
+  auto: boolean; waiting: { version: string; since: number } | null; notice: UpdateNotice | null;
+  /** The gateway's configured release channel ("stable" or "nightly"; legacy "preview" means nightly). Absent on older gateways. */
+  updateChannel?: string;
+  /** Same value as `updateChannel`, kept for older clients. */
+  channel?: string };
 /** The shared failover URL: a Tailscale Service (`svc:threebot`) this machine can host next to its own link. */
 export type TailscaleServiceState = { enabled: boolean; name: string; url: string | null; serving: boolean; approved: boolean; tagged: boolean; supported: boolean };
 export type TailscaleState = { installed: boolean; running?: boolean; needsLogin?: boolean; state?: string; authUrl: string | null; dnsName?: string | null; https?: boolean; login?: string | null; enabled: boolean; fromEnv: boolean; users: string[]; url?: string; serving?: boolean; error?: string;
@@ -86,7 +92,7 @@ export type TelemetryStatus = { enabled: boolean; choice: boolean | null; asked:
 /** One message of a thread on another machine, as T3's t3_thread_read returns it. */
 export type RemoteItem = { position: number; itemId: string; type: string; createdBy?: string; text?: string | null; textTruncated?: boolean; updatedAt?: string; status?: string };
 export type RemoteRead = {
-  thread: { threadId: string; title: string; status: string; itemCount: number; activeRunId: string | null; pendingRequestCount?: number; updatedAt: string } | null;
+  thread: { threadId: string; title: string; status: string; itemCount: number; activeRunId: string | null; pendingRequestCount?: number; pendingQuestionRequestIds?: string[]; pendingRuntimeRequest?: { id?: string; kind?: string } | null; updatedAt: string } | null;
   items: RemoteItem[]; nextPosition: number | null; hasMore: boolean;
 };
 
@@ -347,10 +353,10 @@ export const api = {
     req<{ bot: Bot; threadId: string; projectId: string; target: { environmentId: string; label: string } }>(`/api/bots/${encodeURIComponent(slug)}/failover`, { method: "POST", body: JSON.stringify(input) }),
   snapshotBot: (slug: string) =>
     req<{ ok: boolean; bytes?: number; reason?: string }>(`/api/bots/${encodeURIComponent(slug)}/snapshot`, { method: "POST", body: "{}" }),
-  clusterStatus: () => req<ClusterPrimaryAddress & { enabled: boolean; clusterId?: string; peers: Array<{ id: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null }>; activeJoinCode?: { expiresAt: string } | null }>("/api/cluster/status", { cache: "no-store" }),
+  clusterStatus: () => req<ClusterPrimaryAddress & { enabled: boolean; clusterId?: string; peers: Array<{ id: string; label: string; url: string; lastSyncedAt: string | null; lastError: string | null; lastDiagnostic?: PeerDiagnostic | null }>; activeJoinCode?: { expiresAt: string } | null }>("/api/cluster/status", { cache: "no-store" }),
   clusterCreateJoinCode: () => req<ClusterPrimaryAddress & { code: string; expiresAt: string; clusterId: string }>("/api/cluster/join-code", { method: "POST", body: "{}" }),
-  clusterJoin: (peerUrl: string, code: string) => req<{ clusterId: string; peer: { id: string; label: string; url: string }; synced: { pulled: number; pushed: number; error?: string } }>("/api/cluster/join", { method: "POST", body: JSON.stringify({ peerUrl, code }) }),
-  clusterSync: () => req<{ results: Array<{ peer: string; pulled: number; pushed: number; error?: string }> }>("/api/cluster/sync", { method: "POST", body: "{}" }),
+  clusterJoin: (peerUrl: string, code: string) => req<{ clusterId: string; peer: { id: string; label: string; url: string }; synced: { pulled: number; pushed: number; error?: string; diagnostic?: PeerDiagnostic } }>("/api/cluster/join", { method: "POST", body: JSON.stringify({ peerUrl, code }) }),
+  clusterSync: () => req<{ results: Array<{ peer: string; pulled: number; pushed: number; error?: string; diagnostic?: PeerDiagnostic }> }>("/api/cluster/sync", { method: "POST", body: "{}" }),
   clusterRemovePeer: (peer: string) => req<{ peers: Array<{ id: string; label: string; url: string }> }>("/api/cluster/peers", { method: "DELETE", body: JSON.stringify({ peer }) }),
 };
 

@@ -1,13 +1,14 @@
-import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentPropsWithoutRef } from "react";
 import clsx from "clsx";
-import { defaultUrlTransform, type ExtraProps } from "react-markdown";
+import { defaultUrlTransform, type ExtraProps, type UrlTransform } from "react-markdown";
 import { ArrowDown, AudioLines, ChevronDown, ChevronLeft, Copy, Download, Globe, Monitor, Ellipsis, Share2, Sparkles } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
 import { WatchdogNotice } from "./WatchdogNotice";
 import { DateSep, ErrorLine, EventLine, FileCard, MessageTime, RetryableCard, RoutineReportLine, SubagentCard, ToolImage, useBotsByThread } from "./ChatRows";
-import { isCanonicalAssetUrl, ToolCallGroup, type ToolImageResolver } from "./ToolCallGroup";
+import { useToolActivity, type ToolActivity } from "../lib/toolActivity";
+import type { ToolImageResolver } from "./ToolCallGroup";
 import { assetKey, assetSource } from "../lib/assetCopies";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { workspaceClient } from "../lib/workspaceTransport";
@@ -15,7 +16,7 @@ import { DevServerPill } from "./DevServers";
 import { ComputerReturnButton } from "./ComputerDock";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
 import { MessageReviews, ReviewCards } from "./MessageReviews";
-import { workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
+import { keepsLocalImageSrc, workspaceFilePath, workspaceLinkPath } from "../lib/workspaceLinks";
 import { fileGlyphKind, fileTypeLabel, messageFileLinks, soloFileLinkParagraph, soloMarkdownLink, aboutFilePrompt } from "../lib/fileCards";
 import { FileCard as DocumentCard } from "./FileCard";
 import { MessageFileStack } from "./MessageFileStack";
@@ -31,27 +32,27 @@ import { ChatBanners } from "./ChatBanners";
 import { MessageImages } from "./ImageViewer";
 import { voiceChatSupported } from "./voiceSettings";
 import { preloadDetails } from "./LazyDetails";
-import { optionalView } from "./optionalView";
-import { requestMicrophone } from "../lib/voiceChat";
+import { optionalView, PendingCancel } from "./optionalView";
+import { requestMicrophone } from "../lib/voicePrefs";
 import { shouldProbeMicrophoneForBrowserSpeech } from "../lib/browserDictation";
 import { isExecutorUrl } from "../lib/executor";
-import { IconButton, Menu, type MenuItem } from "./ui";
+import { IconButton, Menu, Spinner, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
-import { assetUrl, botMainThreadKey, botReferenceKey, canStartFresh, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
-import { threadKey, threadTarget } from "../lib/t3";
+import { assetUrl, botMainThreadKey, botReferenceKey, cancelSideChatOpen, canStartFresh, dropInvalidExchange, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, selectThread, sendMessage, setDetailsOpen, toast, useApp, useProjectsOn, watchThread } from "../store";
+import { localEnvironment, threadKey, threadTarget } from "../lib/t3";
 import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
 import { loadedRunFloor, runOrdinal, supplementSubagents, threadIdentity, threadLink } from "../lib/threadFamily";
-import { parseThreadLink } from "../lib/botMessages";
+import { isExchangePeer, parseThreadLink } from "../lib/botMessages";
 import { useLocalCalendar } from "../lib/messageTime";
 import { buildEntries, describeActivity, isActiveRun, modelSwitches, stableEntries, type Entry } from "../lib/transcript";
 import { ChatActivityLine } from "./ChatActivity";
 import { markdownBlocks } from "../lib/streamingMarkdown";
 import { ownConversationRoutines, readRoutineReports, reportKey, routineThreadKey, type RoutineReport } from "../lib/routineReports";
-import { isRoutineRunning, reportedRoutineRunStatus, threadMode } from "../lib/routines";
+import { isRoutineRunning, reportedRoutineRunStatus, threadMode } from "../lib/routineBasics";
 import { getTriggerDisplayModelName } from "../lib/modelTraits";
-import { SideChatPill, SideChatSheet, SideChatsButton } from "./SideChat";
+import { SideChatPill, SideChatsButton } from "./SideChat";
 import { ContextMeter, type ContextUsage } from "./ContextMeter";
 import { detectEmptyTurnFromTranscript } from "../lib/turnRecovery";
 import type { VerifiedOutputFile } from "./TurnRecovery";
@@ -70,10 +71,11 @@ import { QueuedWork } from "./QueuedWork";
 import type { PlanMessage as PlanMessageView } from "./PlanMessage";
 import { ChildApprovals, ForceStop } from "./RunControls";
 import { UserMessageText } from "./UserMessageText";
-import { useChatScroll } from "../lib/chatScroll";
-import { requestEntryId } from "../lib/runtimeRequests";
+import { EXTERNAL_LINK_REL, safeExternalHref } from "../lib/messageLinks";
+import { initialVisibleCount, useChatScroll } from "../lib/chatScroll";
+import { requestEntryId, requestStatus, secretStatus } from "../lib/runtimeRequests";
 import "../mobile-chat.css";
-import { shellWithCard } from "../lib/t3Cards";
+import { cardState, shellWithCard } from "../lib/t3Cards";
 import { useT, type TranslateFn } from "../i18n";
 import { HabitHint, StarterPrompts } from "./ChatNudges";
 import { onPhone, useCompletedTurns } from "../lib/valueSignals";
@@ -81,6 +83,8 @@ import { onPhone, useCompletedTurns } from "../lib/valueSignals";
 // Overlays most chats never open load on first use, outside the startup code.
 const loadVoiceDock = () => import("./VoiceDock");
 const VoiceDock = optionalView(() => loadVoiceDock().then((module) => module.VoiceDock));
+// Opened by the user (a side chat starts closed): the sheet loads then.
+const SideChatSheet = optionalView(() => import("./SideChatPanels").then((module) => module.SideChatSheet));
 const BotExchange = optionalView(() => import("./BotExchange").then((module) => module.BotExchange));
 const BotExportDialog = optionalView(() => import("./BotArchive").then((module) => module.BotExportDialog));
 const ShareTemplateModal = optionalView(() => import("./TemplateStore").then((module) => module.ShareTemplateModal));
@@ -122,7 +126,7 @@ const ConversationWork = memo(function ConversationWork({ threadId, readOnly, of
   const proposedPlans = state.plans.filter((plan) => plan.kind === "proposed_plan").slice(-3);
   const activeTodo = activeFooterTodoPlan(state, threadItems, threadRuns);
   return <>
-    <QueuedWork state={state} />
+    <QueuedWork state={state} threadId={threadId} />
     {proposedPlans.map(plan => <ArtifactPlan key={plan.id} threadId={threadId} plan={plan} inTranscript={transcriptPlanIds.has(plan.id)} />)}
     {activeTodo && <ArtifactPlan key={activeTodo.id} threadId={threadId} plan={activeTodo} inTranscript={transcriptPlanIds.has(activeTodo.id)} />}
     <GoalCard threadId={threadId} state={state} readOnly={readOnly} />
@@ -132,7 +136,7 @@ const ConversationWork = memo(function ConversationWork({ threadId, readOnly, of
 });
 
 /** Keep machine access and sharing reachable from a single conversation menu. */
-function ChatActions({ bot, threadId, archived, offline }: { bot: Bot; threadId: string | null; archived: boolean; offline: boolean }) {
+function ChatActions({ bot, threadId, archived, offline, entries }: { bot: Bot; threadId: string | null; archived: boolean; offline: boolean; entries: Entry[] }) {
   const t = useT();
   const guestShareSupported = useT3Feature("guestShare");
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -156,6 +160,21 @@ function ChatActions({ bot, threadId, archived, offline }: { bot: Bot; threadId:
       },
     },
     { label: t("chat.share.copy"), icon: <Download size={14} />, onSelect: () => setExportOpen(true) },
+    {
+      label: t("chat.exportMarkdown"),
+      icon: <Download size={14} />,
+      onSelect: () => {
+        void import("../lib/conversationMarkdown").then(({ downloadConversationMarkdown }) => {
+          downloadConversationMarkdown({
+            kind: "Bot",
+            title: bot.name,
+            messages: entries.flatMap((entry) => entry.kind === "user"
+              ? [{ sender: "You", at: entry.at, text: entry.text }]
+              : entry.kind === "bot" ? [{ sender: bot.name, at: entry.at, text: entry.text }] : []),
+          });
+        }).catch(() => {});
+      },
+    },
     { label: t("chat.share.template"), icon: <Sparkles size={14} />, onSelect: () => setTemplateOpen(true) },
   ];
   return (
@@ -201,7 +220,7 @@ const ArtifactPlan = memo(function ArtifactPlan({ threadId, plan, inTranscript }
   // A plan from a run older than the loaded rows belongs to history not shown yet.
   const beforeLoaded = useApp(s => {
     const data = s.threadData[threadId];
-    const floor = data ? loadedRunFloor(Object.values(data.items), data.runs, data.hasMoreHistory === true) : null;
+    const floor = data ? loadedRunFloor(Object.values(data.items), data.runs, data.hasMoreHistory === true, data.offWindowItemIds) : null;
     return floor !== null && (runOrdinal(plan.runId, data?.runs) ?? Infinity) < floor;
   });
   return inTranscript || beforeLoaded ? null : (
@@ -211,7 +230,7 @@ const ArtifactPlan = memo(function ArtifactPlan({ threadId, plan, inTranscript }
   );
 });
 
-export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded = false }: { bot: Bot; threadId?: string | null; onBack?: () => void; embedded?: boolean }) {
+export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded = false, suppressEntryFocus }: { bot: Bot; threadId?: string | null; onBack?: () => void; embedded?: boolean; suppressEntryFocus?: () => boolean }) {
   const t = useT();
   useEffect(() => (threadId ? watchThread(threadId) : undefined), [threadId]);
   const data = useApp((s) => (threadId ? s.threadData[threadId] : undefined));
@@ -261,7 +280,16 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const detailsOpen = useApp((s) => s.detailsOpen);
   const dialog = useApp((s) => s.dialog);
   const exchangeBotSlug = useApp((s) => s.exchangeBotSlug);
-  const exchangeBot = useApp((s) => exchangeBotSlug ? s.bots[exchangeBotSlug] ?? s.historicalBots[exchangeBotSlug] : undefined);
+  const exchangeCandidate = useApp((s) => exchangeBotSlug ? s.bots[exchangeBotSlug] ?? s.historicalBots[exchangeBotSlug] : undefined);
+  // A Bot has no exchange with itself, even under another record that keeps its main thread (#555).
+  // This machine's confirmed id, re-read on every store update (it is set just before the machines list).
+  const localEnvironmentId = useApp(() => localEnvironment());
+  const exchangeBot = isExchangePeer(bot, exchangeCandidate, localEnvironmentId) ? exchangeCandidate : undefined;
+  // Bot records can change under an open exchange (#555): one that now names this same chat closes, so
+  // read receipts and file drops, which treat any open exchange as covering the chat, see the chat again.
+  useEffect(() => {
+    if (!embedded && exchangeBotSlug && exchangeCandidate && !exchangeBot) dropInvalidExchange();
+  }, [embedded, exchangeBotSlug, exchangeCandidate, exchangeBot]);
   // Read receipts are strict: a hidden tab, a modal or a narrow-screen drawer does not clear unread.
   // Opening, closing an overlay, returning to the tab, or a new completion retries the acknowledgement.
   // Keyed on news, not lastVisitedAt, so marking the open chat unread is not undone at once.
@@ -306,10 +334,17 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const items = useMemo(() => {
     // Turns a revert rolled back stay in T3's history but are no longer part of the conversation.
     const loaded = Object.values(data?.items ?? {});
-    return withoutRolledBack(supplementSubagents(loaded, Object.values(data?.subagents ?? {}), threadId ?? "", loadedRunFloor(loaded, data?.runs ?? {}, data?.hasMoreHistory === true)), data?.runs);
-  }, [data?.items, data?.subagents, data?.runs, data?.hasMoreHistory, threadId]);
+    return withoutRolledBack(supplementSubagents(loaded, Object.values(data?.subagents ?? {}), threadId ?? "", loadedRunFloor(loaded, data?.runs ?? {}, data?.hasMoreHistory === true, data?.offWindowItemIds), data?.offWindowItemIds), data?.runs);
+  }, [data?.items, data?.subagents, data?.runs, data?.hasMoreHistory, data?.offWindowItemIds, threadId]);
   const providers = useApp((s) => s.providers);
   const sideChat = useApp((s) => s.sideChat);
+  const openSideChatId = !embedded && threadId && sideChat?.parentThreadId === threadId ? sideChat.threadId : null;
+  const sideChatInteracted = useRef<string | null>(null);
+  const prevSideChatId = useRef<string | null>(null);
+  if (prevSideChatId.current !== openSideChatId) {
+    prevSideChatId.current = openSideChatId;
+    sideChatInteracted.current = null;
+  }
   const runs = useMemo(() => Object.values(data?.runs ?? {}), [data?.runs]);
   const switches = useMemo(() => modelSwitches(runs, (selection) => {
     const provider = providers.find((p) => p.instanceId === selection.instanceId);
@@ -325,28 +360,76 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     return (id: string) => byId.get(id) ?? undefined;
   }, [senderIds, senderTitles]);
   const showToolActivity = settings?.showToolActivity === true;
+  // Tool rows and their parser load on demand: most people never turn tool activity on.
+  // When enabled with tool items in the thread, hold the first populated paint until the chunk settles
+  // (or fails offline) so tool groups never flash in between already-painted messages.
+  const toolActivity = useToolActivity(showToolActivity);
+  const toolActivityModule = toolActivity.module;
+  const toolCallSummary = toolActivityModule?.toToolCallSummary;
+  const activeThreadKey = threadId ?? `bot:${bot.slug}`;
+  const paintedThread = useRef<string | null>(null);
+  const paintedOfflineThread = useRef<string | null>(null);
+  const pendingSlots = useRef<{ threadKey: string; ids: Set<string> }>({ threadKey: activeThreadKey, ids: new Set() });
+  if (pendingSlots.current.threadKey !== activeThreadKey || !showToolActivity) {
+    pendingSlots.current = { threadKey: activeThreadKey, ids: new Set() };
+  }
   const calendar = useLocalCalendar();
   // Entries that did not change keep their objects, so memoized rows skip while the last message streams.
   // A new time zone, locale or day changes rows' labels without changing an entry, so it starts afresh.
   const previousEntries = useRef<{ calendar: string; entries: Entry[] }>({ calendar, entries: [] });
-  const entries = useMemo(() => {
-    const built = buildEntries(items, { bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle, ...(threadId ? threadTarget(threadId) : {}), includeToolCalls: showToolActivity });
+  const { entries, builtEntries, waitingForToolActivity } = useMemo(() => {
+    const holdForTools = showToolActivity && toolActivity.holdingPaint && !toolCallSummary && paintedThread.current !== activeThreadKey;
+    // While loading, emit placeholders for every tool group. If a slow chunk download later fails
+    // after placeholders already painted, retain ONLY those existing slots (never inserting new
+    // non-interactive placeholders for later groups) until the module loads.
+    const pendingToolGroups: boolean | ReadonlySet<string> = !showToolActivity || toolCallSummary
+      ? false
+      : holdForTools || (toolActivity.loading && paintedOfflineThread.current !== activeThreadKey)
+        ? true
+        : pendingSlots.current.ids.size > 0
+          ? pendingSlots.current.ids
+          : false;
+    const built = buildEntries(items, {
+      bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle, localEnvironmentId,
+      ...(threadId ? threadTarget(threadId) : {}),
+      toolCallSummary,
+      ...(pendingToolGroups ? { pendingToolGroups } : {}),
+    });
+    // Hold the brief first-paint window ONLY when the initial visible history window actually
+    // contains a deferred tool group; older tool calls hidden behind "Load earlier" never delay paint.
+    if (holdForTools && built.slice(-initialVisibleCount(activeThreadKey, built.length)).some((entry) => entry.kind === "tool-group-pending")) {
+      return { entries: [] as Entry[], builtEntries: built, waitingForToolActivity: true };
+    }
     const previous = previousEntries.current;
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
-    return next;
-  }, [items, bot, botsByThread, threadTitle, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, showToolActivity]);
+    return { entries: next, builtEntries: next, waitingForToolActivity: false };
+  }, [items, bot, botsByThread, threadTitle, localEnvironmentId, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.holdingPaint, toolActivity.loading, toolCallSummary]);
+  const transcriptLoaded = data?.loaded === true && !waitingForToolActivity;
+  useLayoutEffect(() => {
+    if (entries.length > 0) {
+      // Once any row (including pre-snapshot voice-call history) has painted for this thread,
+      // never blank the already-visible history behind the initial tool-activity paint hold.
+      paintedThread.current = activeThreadKey;
+      if (transcriptLoaded && showToolActivity && !toolActivity.loading && !toolCallSummary) {
+        paintedOfflineThread.current = activeThreadKey;
+      } else if (transcriptLoaded && toolCallSummary && paintedOfflineThread.current === activeThreadKey) {
+        paintedOfflineThread.current = null;
+      }
+    }
+  }, [transcriptLoaded, entries.length, activeThreadKey, showToolActivity, toolActivity.loading, toolCallSummary]);
   const transcriptPlanIds = useMemo(
-    () => new Set(entries.flatMap((entry) => (entry.kind === "plan" ? [String(entry.item.planId || entry.item.id)] : []))),
-    [entries],
+    () => new Set(builtEntries.flatMap((entry) => (entry.kind === "plan" ? [String(entry.item.planId || entry.item.id)] : []))),
+    [builtEntries],
   );
   const activeRun = runs.filter(run => isActiveRun(run) && run.status !== "queued").sort((a, b) => b.ordinal - a.ordinal)[0];
   // A stale paint is history: it cannot say a run is going on right now.
   const working = Boolean(activeRun) && !shell?.pendingRuntimeRequest && data?.stale !== true;
   // What the activity line says: the live step, a request waiting on the user, or that this copy can't
   // see now. Worked out on every update; the line itself re-renders only when what it says changes.
-  const activity = useMemo(() => describeActivity({ items, run: activeRun ?? null, pendingRequest: !!shell?.pendingRuntimeRequest, stale: data?.stale === true, offline, toolDetails: showToolActivity }),
-    [items, activeRun, shell?.pendingRuntimeRequest, data?.stale, offline, showToolActivity]);
+  const activity = useMemo(() => describeActivity({ items, run: activeRun ?? null, pendingRequest: !!shell?.pendingRuntimeRequest, stale: data?.stale === true, offline, toolDetails: showToolActivity,
+    environmentId: (threadId ? threadTarget(threadId).environmentId : undefined) ?? localEnvironmentId }),
+    [items, activeRun, shell?.pendingRuntimeRequest, data?.stale, offline, showToolActivity, threadId, localEnvironmentId]);
   const status = isChild && threadId ? conversationStatus(threadId) : botStatus(bot);
   // A page that is not live says so where the Bot's status goes. "Offline" is only claimed when the
   // browser says so or a live socket went away; otherwise the rows are simply a saved copy.
@@ -364,7 +447,14 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const hasQueuedOutbox = Boolean(threadId) && outboxEntries.some((item) => item.threadId === threadId);
 
   const dismissKeyboard = useMemo(() => transcriptDismissBehavior(), [bot.slug, threadId]);
-  const { scroller, showJump, onScrollCapture, onUserScrollIntent, scrollToLatest, scrollToEntry, visibleEntries, hiddenCount, loadEarlier, revealEntry } = useChatScroll({ threadKey: threadId ?? `bot:${bot.slug}`, loaded: data?.loaded === true, stale: data?.stale === true, entries });
+  const { scroller, showJump, onScrollCapture, onUserScrollIntent, scrollToLatest, scrollToEntry, visibleEntries, hiddenCount, loadEarlier, revealEntry } = useChatScroll({ threadKey: activeThreadKey, loaded: transcriptLoaded, stale: data?.stale === true, entries });
+  // Record only placeholders that actually rendered inside the visible history window; older
+  // entries hidden behind "Load earlier" never painted as placeholders and should open normally.
+  useLayoutEffect(() => {
+    for (const entry of visibleEntries) {
+      if (entry.kind === "tool-group-pending") pendingSlots.current.ids.add(entry.id);
+    }
+  }, [visibleEntries]);
   // Revert to before one of your messages, T3 Code style: only on a live, idle, local conversation.
   const remote = !!threadId && !!threadTarget(threadId).environmentId;
   const checkpoints = useRuntimeCheckpoints(threadId && !remote ? threadId : null);
@@ -450,7 +540,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     await sendMessage(bot.slug, aboutFilePrompt(fileName, path, text), [], threadId);
   }, [bot.slug, threadId]);
 
-  const greeting = data?.loaded && !entries.some((e) => e.kind === "user" || e.kind === "bot");
+  const greeting = transcriptLoaded && !entries.some((e) => e.kind === "user" || e.kind === "bot");
   // The Bot's own conversation, live and idle: where the starter prompts and the first-reply hint may show.
   const nudgeable = !!threadId && !embedded && !isChild && !archived && !offline && !working && data?.loaded === true && data.stale !== true && !shell?.pendingRuntimeRequest;
   const turnsSoFar = useCompletedTurns();
@@ -511,15 +601,27 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
   const requestFocus = useApp((s) => s.requestFocus?.thread === threadId ? s.requestFocus.request : null);
   const pendingRequest = shell?.pendingRuntimeRequest?.id;
   useEffect(() => {
-    if (!requestFocus || !data?.loaded) return;
-    const card = requestEntryId(entries, requestFocus);
+    if (!requestFocus || !transcriptLoaded) return;
+    const isLivePendingCard = (entry: Entry | undefined) => {
+      if (!entry) return false;
+      if (entry.kind === "approval" || entry.kind === "question") return requestStatus(entry.item, entry.request) === "pending";
+      if (entry.kind === "secret") return secretStatus(entry.item) === "pending";
+      if (entry.kind === "card") return cardState(entry.item, !!threadId && entry.item.threadId === threadTarget(threadId).threadId).kind === "pending";
+      return false;
+    };
+    let card = requestEntryId(entries, requestFocus);
+    // If the notified request was already answered while another request is still waiting, jump to the live one.
+    if (card && !isLivePendingCard(entries.find((entry) => entry.id === card))) {
+      const fallback = entries.find(isLivePendingCard);
+      if (fallback) card = fallback.id;
+    }
     // A saved copy, or one kept from an earlier visit, may predate the request: while the thread
     // still says it is waiting on it, the card is on its way.
     if (!card && (data.stale || pendingRequest === requestFocus)) return;
     useApp.setState({ requestFocus: null });
     if (card) setJumpTarget({ id: card, reached: t("chat.quote.requestReached") });
     else scrollToLatest("auto");
-  }, [requestFocus, data?.loaded, data?.stale, entries, pendingRequest, t]);
+  }, [requestFocus, transcriptLoaded, data?.stale, entries, pendingRequest, threadId, t]);
   const citeTo = useRef<((quote: string) => void) | null>(null);
   const cite = useCallback((quote: string) => citeTo.current?.(quote), []);
   const voiceObservation = useMemo(() => {
@@ -566,7 +668,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
             <ComputerReturnButton bot={bot} />
             <DevServerPill bot={bot} />
             {threadId && !archived && <SideChatsButton bot={bot} threadId={threadId} compact={detailsOpen} />}
-            <ChatActions key={threadId ?? bot.slug} bot={bot} threadId={threadId} archived={archived} offline={offline} />
+            <ChatActions key={threadId ?? bot.slug} bot={bot} threadId={threadId} archived={archived} offline={offline} entries={builtEntries} />
           </div>
         </div>
       </header>}
@@ -586,7 +688,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
         <WorkspaceFileContext value={workspace}>
         <MessageReviews key={threadId} threadId={threadId ?? null} readOnly={archived || data?.stale === true}>
         <div className={clsx("chat-messages mx-auto flex w-full max-w-[960px] flex-col px-4 pb-4", embedded ? "pt-3" : "pt-16")}>
-          <ChatBanners bot={bot} threadId={threadId} data={data} isChild={isChild} offline={offline} />
+          <ChatBanners bot={bot} threadId={threadId} data={data} isChild={isChild} offline={offline} loading={waitingForToolActivity} />
           {threadId && !embedded && !archived && !offline && <ChatThreadMetaBar threadId={threadId} initialTags={shell?.tags} />}
           {greeting && !embedded && (
             <BotBubble text={settings?.userName ? t("chat.greetingNamed", { name: settings.userName }) : t("chat.greeting")} />
@@ -596,7 +698,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           {openDay?.kind === "date" && <DateSep at={openDay.at} />}
           {visibleEntries.map((e, i) => (
             <div key={e.id} className="chat-entry" data-chat-entry={e.id} tabIndex={-1}>
-              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} showToolActivity={showToolActivity} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
+              <EntryView entry={e} prevKind={visibleEntries[i - 1]?.kind} bot={bot} threadId={threadId!} onOpenFile={openWorkspaceFile} onReply={archived ? undefined : reply} onCite={archived ? undefined : cite} onJump={jumpToQuote} accent={settings?.accent ?? "bot"} onAsk={archived ? undefined : askAboutFile} toolActivity={toolActivityModule} toolActivityLoading={e.kind === "tool-group-pending" ? toolActivity.loading : undefined} hydratedToolGroup={e.kind === "tool-group" && pendingSlots.current.ids.has(e.id)} onRevert={revertTargets.has(e.id) ? askRevert : undefined} />
               {(e.kind === "bot" || e.kind === "user") && <ReviewCards itemId={e.id} />}
             </div>
           ))}
@@ -676,7 +778,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
           onNotify={toast}
         />
       )}
-      {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">{t("chat.archivedReadOnly")}</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} restoreTo={restoreTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat || startingVoiceChat} onVoiceChat={async () => {
+      {archived ? <div className="shrink-0 px-5 py-5 text-center text-[13px] text-muted">{t("chat.archivedReadOnly")}</div> : <ChatComposer key={threadId ?? bot.slug} bot={bot} threadId={threadId} citeTo={citeTo} restoreTo={restoreTo} working={working} embedded={embedded} offline={offline} inVoiceChat={voiceChat || startingVoiceChat} suppressEntryFocus={suppressEntryFocus} onVoiceChat={async () => {
         if (!threadId || voiceChat || startingVoiceChat || !voiceChatSupported()) return;
         const token = ++voiceChatToken.current;
         setStartingVoiceChat(true);
@@ -694,7 +796,35 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       {openFile && <FileViewer bot={bot} threadId={threadId} path={openFile.path} itemId={openFile.itemId} onOpenFile={openWorkspaceFile} onClose={() => setOpenFile(null)} onAsk={archived ? undefined : askAboutFile} />}
       </div>
       {exchangeBot && !embedded && <BotExchange bot={bot} other={exchangeBot} loading={<section className="bot-exchange absolute inset-0 z-30 bg-chat" aria-busy="true" aria-label={`Bot exchange between ${bot.name} and ${exchangeBot.name}`} />} onFail={() => { toast(t("chat.needsConnection")); openExchange(null); }} />}
-      {!embedded && threadId && sideChat?.parentThreadId === threadId && <SideChatSheet bot={bot} parentThreadId={threadId} threadId={sideChat.threadId}><Chat key={sideChat.threadId} bot={bot} threadId={sideChat.threadId} embedded /></SideChatSheet>}
+      {openSideChatId && threadId && (
+        <SideChatSheet
+          bot={bot}
+          parentThreadId={threadId}
+          threadId={openSideChatId}
+          loading={
+            <PendingCancel
+              key={openSideChatId}
+              onCancel={() => cancelSideChatOpen(openSideChatId)}
+              onInteract={(target) => {
+                sideChatInteracted.current = target instanceof Element && target.closest(".side-chat-pill") ? null : openSideChatId;
+              }}
+            />
+          }
+          onFail={() => { cancelSideChatOpen(openSideChatId); toast(t("chat.needsConnection")); }}
+        >
+          <Chat
+            key={openSideChatId}
+            bot={bot}
+            threadId={openSideChatId}
+            embedded
+            suppressEntryFocus={() => {
+              if (sideChatInteracted.current !== openSideChatId) return false;
+              const active = document.activeElement;
+              return Boolean(active && active !== document.body && active !== document.documentElement && !active.closest(".side-chat-sheet"));
+            }}
+          />
+        </SideChatSheet>
+      )}
     </section>
   );
 }
@@ -712,16 +842,21 @@ function ThreadReport({ entry, bot }: { entry: Extract<Entry, { kind: "thread-re
   return (
     <div className="thread-report fade-up flex flex-col items-center px-2 py-3 text-[12.5px] text-muted">
       <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen((value) => !value)} className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md px-1 hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2">
-        <span className="shrink-0">Message from</span>
-        {/* The sender's name gives way last: the summary shrinks first, then the machine. */}
-        <span className="min-w-[4ch] shrink-[0.1] truncate text-fg" title={entry.title}>{entry.title}</span>
+        {entry.self ? (
+          // A message this chat sent itself (#555): never framed as coming from another Bot or thread.
+          <span className="shrink-0">Sent to <span className="text-fg">{entry.title}</span></span>
+        ) : <>
+          <span className="shrink-0">Message from</span>
+          {/* The sender's name gives way last: the summary shrinks first, then the machine. */}
+          <span className="min-w-[4ch] shrink-[0.1] truncate text-fg" title={entry.title}>{entry.title}</span>
+        </>}
         {remote && <MachineBadge environmentId={remote} className="min-w-0 shrink-[0.5]" />}
         {entry.summary && <span className="min-w-0 flex-1 basis-0 truncate text-left" title={entry.summary}>· {entry.summary}</span>}
         <ChevronDown size={13} aria-hidden="true" className={clsx("shrink-0 transition-transform", open && "rotate-180")} />
       </button>
       {open && (
         <div id={bodyId} className="mt-2 w-full max-w-[640px] min-w-0 rounded-2xl bg-card px-3.5 py-2.5 text-left">
-          <div className="md text-[14px] leading-[22px] text-fg [overflow-wrap:anywhere]"><MessageImages><MessageContent text={entry.text} /></MessageImages></div>
+          <div className="md text-[14px] leading-[22px] text-fg [overflow-wrap:anywhere]"><ReportScope sender={remote && entry.sender ? entry.sender : null}><MessageImages><MessageContent text={entry.text} /></MessageImages></ReportScope></div>
           <div className="mt-1.5 flex items-center justify-between gap-3 text-[12px]">
             <MessageTime at={entry.at} />
             {entry.sender && <ReportThreadLink bot={bot} sender={entry.sender} title={entry.title} />}
@@ -730,6 +865,22 @@ function ThreadReport({ entry, bot }: { entry: Extract<Entry, { kind: "thread-re
       )}
     </div>
   );
+}
+
+const openNoReportFile = () => {};
+
+/**
+ * A report from another machine names that machine's files: its pictures are signed by its own thread
+ * there, and its paths never resolve against this Bot's workspace. A report from this machine keeps
+ * the conversation's scope.
+ */
+function ReportScope({ sender, children }: { sender: { threadId: string; environmentId: string | null } | null; children: React.ReactNode }) {
+  // What it keeps belongs to the conversation showing it, so deleting that takes the copies too.
+  const viewer = useContext(WorkspaceFileContext)?.threadId;
+  // Only a machine paired directly signs files: through T3's link (or none) its pictures are alt text.
+  const signs = useApp((s) => !!sender?.environmentId && s.machines?.find((machine) => machine.environmentId === sender.environmentId)?.route === "direct");
+  const scope = useMemo(() => sender ? { workspaceRoot: "", threadId: signs ? threadKey({ threadId: sender.threadId, environmentId: sender.environmentId ?? undefined }) : null, ...(viewer ? { assetOwner: `view:${viewer}` } : {}), openFile: openNoReportFile } : null, [sender?.threadId, sender?.environmentId, viewer, signs]);
+  return scope ? <WorkspaceFileContext value={scope}>{children}</WorkspaceFileContext> : <>{children}</>;
 }
 
 /** Opens the sending thread beside this Bot; a machine the gateway can't reach hands off to T3 Code. */
@@ -760,7 +911,8 @@ function duration(seconds: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk, showToolActivity, onRevert }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void>; showToolActivity: boolean; onRevert?: (entryId: string) => void }) {
+const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOpenFile, onReply, onCite, onJump, accent, onAsk, toolActivity, toolActivityLoading, hydratedToolGroup, onRevert }: { entry: Entry; prevKind?: Entry["kind"]; bot: Bot; threadId: string; onOpenFile: (p: string) => void; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; onJump?: (quote: ReplyQuote) => void; accent: string; onAsk?: (fileName: string, text: string, path?: string | null) => Promise<void>; toolActivity: ToolActivity | null; toolActivityLoading?: boolean; hydratedToolGroup?: boolean; onRevert?: (entryId: string) => void }) {
+  const t = useT();
   const tight = prevKind === entry.kind && (entry.kind === "bot" || entry.kind === "user");
   switch (entry.kind) {
     case "date":
@@ -842,18 +994,34 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
     case "unknown":
       return <UnknownItemLine entry={entry} threadId={threadId} />;
     case "tool-group":
-      return showToolActivity ? <ChatToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} /> : null;
+      return toolActivity ? <ChatToolCallGroup view={toolActivity} entry={entry} threadId={threadId} onOpenFile={onOpenFile} hydrated={hydratedToolGroup} /> : null;
+    case "tool-group-pending":
+      return (
+        <div
+          className="my-1 flex min-h-[36px] max-w-[min(100%,640px)] min-w-0 items-center gap-2 rounded-[14px] border border-line bg-card px-2.5 py-1.5 text-[13px] leading-[18px] text-muted"
+          role="status"
+          aria-busy={toolActivityLoading || undefined}
+          data-tool-group-pending={toolActivityLoading ? "true" : "offline"}
+        >
+          {toolActivityLoading ? <Spinner size={14} /> : <span aria-hidden="true" className="inline-block size-3.5 shrink-0 rounded-full border border-line-strong" />}
+          <span className="truncate">{t("chat.tools.count", { count: entry.count })}</span>
+        </div>
+      );
   }
 });
 
 const ChatToolCallGroup = memo(function ChatToolCallGroup({
+  view,
   entry,
   threadId,
   onOpenFile,
+  hydrated = false,
 }: {
+  view: ToolActivity;
   entry: Extract<Entry, { kind: "tool-group" }>;
   threadId: string;
   onOpenFile: (path: string) => void;
+  hydrated?: boolean;
 }) {
   const resolveImage = useCallback<ToolImageResolver>(
     async (image) => {
@@ -863,7 +1031,7 @@ const ChatToolCallGroup = memo(function ChatToolCallGroup({
           async () => {
             workspaceClient(threadId);
             const signed = await workspaceAssetUrl(resource);
-            if (!isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
+            if (!view.isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
             return signed;
           },
           assetKey(resource, threadId),
@@ -874,16 +1042,16 @@ const ChatToolCallGroup = memo(function ChatToolCallGroup({
       return assetSource(
         async () => {
           const signed = await assetUrl(resource);
-          if (!isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
+          if (!view.isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
           return signed;
         },
         assetKey(resource, threadId),
         { owner: `view:${threadId}` },
       );
     },
-    [threadId],
+    [threadId, view],
   );
-  return <ToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} resolveImage={resolveImage} />;
+  return <view.ToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} resolveImage={resolveImage} hydrated={hydrated} />;
 });
 
 function BotReplyRow({
@@ -978,9 +1146,11 @@ const MessageContent = memo(function MessageContent({ text, isAnimating = false 
   // Bot polling replaces objects even when names have not changed. Markdown
   // parsing depends on those names, not on labels, run status or timestamps.
   const referencesKey = JSON.stringify(Object.values(bots).map((b) => ({ slug: b.slug, name: b.name })));
-  const urlTransform = useCallback(
-    (url: string) =>
-      parseThreadLink(url) || url.startsWith("bot:") || (workspace && workspaceLinkPath(url, workspace.workspaceRoot, workspace.fromPath))
+  // A workspace path stays as written for a link or a picture; a host path elsewhere only for a picture
+  // (`keepsLocalImageSrc`), never for a link.
+  const urlTransform = useCallback<UrlTransform>(
+    (url, key, node) =>
+      parseThreadLink(url) || url.startsWith("bot:") || (workspace && workspaceLinkPath(url, workspace.workspaceRoot, workspace.fromPath)) || keepsLocalImageSrc(url, key, node?.tagName)
         ? url
         : defaultUrlTransform(url),
     [workspace],
@@ -1040,27 +1210,30 @@ function MessageLink({ href, children }: { href?: string; children?: React.React
       const key = threadKey({ environmentId: reference.environmentId, threadId: reference.threadId });
       return <a className="md-link inline-flex items-baseline gap-1" href={`?environment=${encodeURIComponent(reference.environmentId)}&thread=${encodeURIComponent(reference.threadId)}`} onClick={(e) => { if (e.button === 0 && !e.metaKey && !e.ctrlKey) { e.preventDefault(); selectThread(host, key); } }}>{typeof children === "string" && children.startsWith("t3-thread:") ? "Open thread" : children}<MachineBadge environmentId={reference.environmentId} className="self-center" /></a>;
     }
-    return <a className="md-link" href={reference.environmentId ? threadLink({ kind: "remote", ...reference, environmentId: reference.environmentId, label: "T3 Code" }) : undefined} target="_blank" rel="noreferrer">{typeof children === "string" && children.startsWith("t3-thread:") ? "Open thread" : children}</a>;
+    return <a className="md-link" href={reference.environmentId ? threadLink({ kind: "remote", ...reference, environmentId: reference.environmentId, label: "T3 Code" }) : undefined} target="_blank" rel={EXTERNAL_LINK_REL}>{typeof children === "string" && children.startsWith("t3-thread:") ? "Open thread" : children}</a>;
   }
   if (href?.startsWith("bot:")) return <>{children}</>;
   const boardItem = href && projectsOn ? parseItemLink(href) : null;
   if (boardItem) return <BoardItemChip id={boardItem}>{children}</BoardItemChip>;
   const path = href && workspace ? workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath) : null;
   if (path && workspace) return <button className="text-left underline" onClick={() => workspace.openFile(path, { itemId: workspace.itemId })}>{children}</button>;
-  // Unresolved local paths must never become browser URLs pointing at host files.
-  if (!href || (!/^(https?:|mailto:|tel:)/i.test(href) && !href.startsWith("//") && !href.startsWith("#"))) return <>{children}</>;
-  if (href && isExecutorUrl(href, executorUrl)) {
+  // Unresolved local paths must never become browser URLs pointing at host files, and only a safe web or
+  // mail address (no `javascript:`, no credentials hiding the host) opens in a new tab.
+  const external = href ? safeExternalHref(href) : null;
+  if (!href || (!external && !/^tel:/i.test(href) && !href.startsWith("#"))) return <>{children}</>;
+  if (!external) return <a className="md-link" href={href}>{children}</a>;
+  if (isExecutorUrl(external, executorUrl)) {
     const label = String(Array.isArray(children) ? children.join("") : (children ?? "")).replace(/^connect\s+/i, "") || "app";
     const fallbackLink = (
-      <a className="md-link" href={href} target="_blank" rel="noreferrer">
+      <a className="md-link" href={external} target="_blank" rel={EXTERNAL_LINK_REL}>
         <Globe size={14} className="mr-1 inline-block align-baseline text-muted" aria-hidden="true" />{children}
       </a>
     );
-    return <ExecutorConnectCard url={href} name={label} loading={fallbackLink} failed={fallbackLink} />;
+    return <ExecutorConnectCard url={external} name={label} loading={fallbackLink} failed={fallbackLink} />;
   }
   return (
-    <a className="md-link" href={href} target="_blank" rel="noreferrer">
-      {/^https?:/i.test(href) && <Globe size={14} className="mr-1 inline-block align-baseline text-muted" aria-hidden="true" />}{children}
+    <a className="md-link" href={external} target="_blank" rel={EXTERNAL_LINK_REL}>
+      {/^https?:/i.test(external) && <Globe size={14} className="mr-1 inline-block align-baseline text-muted" aria-hidden="true" />}{children}
     </a>
   );
 }

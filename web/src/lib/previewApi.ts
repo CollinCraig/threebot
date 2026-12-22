@@ -11,6 +11,8 @@ export type BrowserTab = {
   status: "Idle" | "Loading" | "Success" | "LoadFailed";
   error: string | null;
   download: { id: string; fileName: string } | null;
+  /** The page zoom T3 applies to the tab (snapshot zoomFactor, 1 when not reported). */
+  zoomFactor: number;
 };
 export type BrowserIndex = { serverEpoch: string; revision: number; tabs: BrowserTab[] };
 export type BrowserState =
@@ -42,6 +44,7 @@ export function parseBrowserTab(value: unknown): BrowserTab {
     status, url: status === "Idle" ? "" : string(nav.url), title: status === "Idle" ? "" : string(nav.title),
     error: status === "LoadFailed" ? string(nav.description) : null,
     download: download ? { id: string(download.id), fileName: string(download.fileName) } : null,
+    zoomFactor: typeof tab.zoomFactor === "number" && Number.isFinite(tab.zoomFactor) && tab.zoomFactor > 0 ? tab.zoomFactor : 1,
   };
 }
 export function parseBrowserIndex(value: unknown): BrowserIndex {

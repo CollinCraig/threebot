@@ -9,7 +9,7 @@
 - Docs: https://threebot.dev/docs/
 - Short summary: https://threebot.dev/llms.txt
 - Repository: https://github.com/swk-tools/threebot
-- Latest release: https://github.com/swk-tools/threebot/releases/latest (0.1.60)
+- Latest release: https://github.com/swk-tools/threebot/releases/latest (0.1.63)
 - License: MIT. Threebot is an independent project, not affiliated with or endorsed by T3 Tools Inc., xAI, OpenClaw, or Nous Research.
 
 ---
@@ -147,6 +147,9 @@ No. Bots run on the providers you already use with T3 Code, or on local models. 
 
 **Can I use my existing Claude, ChatGPT (Codex) or Gemini subscription instead of an API key?**
 Yes. Sign in to each provider in T3 Code (first-run setup or **+ Add provider** in the model picker) with the account that holds your plan, and T3 Code runs that provider's own harness (Claude Code, Codex, Antigravity) with your sign-in, so there is no per-token API bill from Threebot. Plan limits still apply; a backup model and per-routine Fallback Model Chains move work to another provider when one runs out. See https://threebot.dev/docs/existing-subscriptions/.
+
+**Can Threebot switch to another AI provider when my subscription hits its limit?**
+Yes. A Bot's chat turn continues once on your backup model, and a routine moves along its Fallback Model Chain (up to 6 models from up to 3 providers, a local model included) to the next model, never one it already tried. See https://threebot.dev/docs/multi-provider-fallback/.
 
 **Can Threebot run scheduled routines 24/7 on a Mac mini, home server or TrueNAS?**
 Yes. Install it on an always-on machine (a Mac mini with sleep turned off, a Linux server with systemd linger, or a Linux VM on TrueNAS) and `threebot up` installs a background service. Routines run in their own conversation (`freshSession`), Zero-Token Gate Scripts skip quiet runs without starting a model, and per-routine push alerts reach your phone. See https://threebot.dev/docs/home-server-routines/.
@@ -414,7 +417,7 @@ A routine can list up to **6 models** across up to **3 provider families**, for 
 - A stop you asked for, a refused permission or an unknown error is never retried.
 - Every decision is recorded and shown under the routine as **Last failover**.
 
-Before sending a chat message, Threebot also checks T3 Code's usage windows: if the Bot's account is used up and the backup's isn't, the message goes straight to the backup. Full rules: [Routines → Fallback Model Chains](routines.md#fallback-model-chains).
+Before sending a chat message, Threebot also checks T3 Code's usage windows: if the Bot's account is used up and the backup's isn't, the message goes straight to the backup. Full rules: [Routines → Fallback Model Chains](routines.md#fallback-model-chains). To decide which plan does which work, see [Route Bots across Claude, Codex, Gemini and local models](multi-provider-fallback.md).
 
 #### What stays on your machine
 
@@ -435,6 +438,10 @@ Before sending a chat message, Threebot also checks T3 Code's usage windows: if 
 
 No. Sign in to each provider with the account that holds your subscription, and T3 Code runs the provider's own harness with that sign-in. API keys work too if you prefer pay-as-you-go billing.
 
+##### Which plans work: Claude Pro or Max, ChatGPT Plus or Pro, Google AI Pro or Ultra?
+
+Any plan the provider's own agent accepts. Claude Pro, Max and Team plans run through Claude Code, ChatGPT Plus, Pro and Business plans through Codex, and Google AI plans through Antigravity. Each plan's own usage limits and terms apply.
+
 ##### Does Threebot charge for AI usage?
 
 No. Threebot is free and MIT-licensed, with no account, paid tier or markup. You pay only your existing provider plans, or nothing with local models.
@@ -443,6 +450,10 @@ No. Threebot is free and MIT-licensed, with no account, paid tier or markup. You
 
 Yes. Each Bot has its own model, so one Bot can run on Claude, another on Codex and another on Gemini or a local model, all from the same Threebot.
 
+##### Can I mix subscriptions with local models?
+
+Yes. A local model through Ollama is just another model in the picker, so one Bot can run locally while others use your plans, and a local model can be the last step of a routine's fallback chain.
+
 ##### What happens when my plan runs out of usage?
 
 A Bot's turn continues once on your backup model, and a routine moves along its fallback chain to the next provider. You see which model took over and why.
@@ -450,6 +461,92 @@ A Bot's turn continues once on your backup model, and a routine moves along its 
 ##### Does my data go through Threebot's servers?
 
 No. Threebot has no servers in the path. Everything it stores stays under `~/.threebot`, and prompts go from your machine to the provider you picked.
+
+---
+
+### Route self-hosted AI Bots across Claude, Codex, Gemini and local models
+
+- Slug: `multi-provider-fallback`
+- Category: Getting Started
+- Web URL: https://threebot.dev/docs/multi-provider-fallback/
+- Source: `docs/multi-provider-fallback.md`
+
+Give each self-hosted Bot the subscription that suits its work, move routines to another provider when a plan runs out, and keep every run's prompt short and cache-friendly.
+
+Threebot has no model of its own. Each Bot is a [T3 Code](https://t3.codes/) thread with its own model, each routine can run on a different model with its own fallback chain, and every model comes from a plan you already signed in to ([Use your existing Claude, Codex & Gemini subscriptions](existing-subscriptions.md)).
+
+#### Short answer
+
+1. [Install Threebot](https://threebot.dev/#install) and sign in to two or more providers: in first-run setup, or later with **+ Add provider** in the model picker.
+2. Pick each Bot's model in the model picker, and each routine's model in **Bot Details → Routines**.
+3. Set **Settings → Models → Backup model** for chats, and give every unattended routine a **Fallback Model Chain** under **Bot Details → Routines → Advanced**.
+4. Run routines in their own conversation (`freshSession`) and keep `MEMORY.md` short, so each run starts from a small, stable prompt.
+
+#### Split the work across your plans
+
+A model belongs to a Bot or a routine, not to Threebot, so you can spread work across every plan you have. One possible split:
+
+| Work | Example model | Why it fits |
+|---|---|---|
+| Many small scheduled checks: inbox, feeds, digests | Gemini through Antigravity, or a local model | Lots of short runs; a gate script skips quiet ones at zero tokens |
+| Long coding sessions and refactors | Claude through Claude Code | Keeps your largest plan for the work that needs it |
+| Reviews and second opinions | Codex | A model from another lab reads the work with fresh eyes |
+| Private notes and offline work | A local model through Ollama | Nothing leaves your machine |
+
+Pick by your own plans and results: this table is an example, not a ranking. The model picker lists every signed-in provider and its accounts, so two Bots on the same provider can also use two different accounts.
+
+- **A Bot's model** is set in the model picker and kept for its whole conversation until you change it.
+- **A routine's model** is set when you edit the routine in **Bot Details → Routines**. It can differ from the Bot's chat model, so a Bot can chat on Claude while its hourly check runs on Gemini.
+- **Skills and tools follow the Bot.** Its skills in `.bot/skills/` and its `bot` tools (memory, Vault, routine progress, local docs) reach Claude Code, Codex, Antigravity and Pi alike, so switching models doesn't lose them ([Harnesses](harnesses.md)).
+
+#### When a plan hits its limit
+
+Subscriptions have usage windows, and a busy day or an overnight batch can use one up. Threebot handles that in two places.
+
+**Chats: the backup model.** In **Settings → Models → Backup model**, choose a model from another provider. When a Bot's turn fails because its plan is out of usage, rate limited, overloaded or down, the turn continues once on the backup, and the chat says which model took over and offers **Switch back**. Before sending, Threebot also checks T3 Code's usage windows and goes straight to the backup when the Bot's account is used up.
+
+**Routines: the Fallback Model Chain.** In **Bot Details → Routines → Advanced**, list up to **6 models** from up to **3 providers**, for example Claude → Codex → Gemini through Antigravity → a local Ollama model. Two accounts on one provider count as one provider.
+
+- On a capacity failure (out of usage, rate limited, overloaded, provider down), the run moves to the next model: never a model or account already tried, and never one whose usage window is used up.
+- A run that hit its usage limit continues where it stopped, without repeating its work. Other capacity failures retry only if the run hadn't used any tools yet.
+- A stop you asked for, a refused permission, a bad request or an unknown error never retries.
+- Every decision is recorded and shown under **Advanced → Last failover**. A routine with no chain falls back once to the backup model.
+
+Put a local model last in the chain if you want a run to finish even when every plan is used up. The **Usage Dashboard** shows which plan is running low, combining T3 Code's usage limits with Threebot's ledger of Bot and routine turns. Full rules: [Routines → Fallback Model Chains](routines.md#fallback-model-chains).
+
+#### Keep prompts small and cache-friendly
+
+On every model call, an agent harness sends the conversation so far: the instructions, then each message and tool result. Providers keep a prompt cache, so a call that starts with the same text as a recent one rereads that part from cache instead of processing it again. Claude, OpenAI and Gemini all cache a repeated start of a prompt, and their API pricing charges cached input at a fraction of fresh input.
+
+Within one run, each tool step repeats everything before it, so most of a long run's input is the same text sent again. Three habits keep that repeated part small and identical:
+
+- **Keep memory short and stable.** A Bot's memory reaches every session as a snapshot at the end of its `AGENTS.md` instructions, capped at 200 lines or 8,000 characters. A short `MEMORY.md` makes a short start, and one that doesn't change between runs keeps that start identical. Put long material in `memory/notes/`, which the Bot reads only when it needs it through `memory_search`.
+- **Run routines in their own conversation.** With `freshSession`, each run starts from the instructions and a short progress note (`routine_progress_read`, 8 KB at most) instead of weeks of chat. Every run then sends little, and repeats the same few kilobytes.
+- **Skip the runs that would find nothing.** A **Zero-Token Gate Script** runs before each timed run and skips it without starting a model when nothing changed. A quiet run that does start can end with `(pass)` so it never notifies you ([Routines](routines.md#zero-token-gate-scripts)).
+
+The [public stats](https://threebot.dev/stats/) show daily tokens per AI lab across opted-in installs. Those totals count cached input as well, which is why they run far above output.
+
+#### FAQ
+
+##### Can different Bots use different AI subscriptions?
+
+Yes. Each Bot has its own model, so one Bot can run on Claude, another on Codex and a third on Gemini or a local model, all in one Threebot. Each routine can also have a model of its own.
+
+##### What happens when one subscription hits its rate limit?
+
+A chat turn continues once on your backup model, and a routine moves along its Fallback Model Chain to the next provider. Threebot never retries a model or account it already tried, and it shows which model took over and why.
+
+##### How many models can a fallback chain have?
+
+Up to 6 models from up to 3 providers. Two accounts on the same provider count as one, and a routine with no chain falls back once to your backup model.
+
+##### Can a local model be part of the chain?
+
+Yes. A local model through Ollama is a model like any other, and putting it last means a run can still finish when every plan is used up, with nothing leaving your machine.
+
+##### Why do short memory files and fresh sessions keep costs down?
+
+Each model call resends the conversation so far, and providers serve a repeated start of a prompt from their cache. A short, stable `MEMORY.md` and routines that start from a short progress note keep that repeated part small and unchanged, so most input is a cheap cache read.
 
 ---
 
@@ -513,6 +610,28 @@ Not sure whether you need remote access, machine linking or node sync? [Remote c
 - **Quick-tunnel links change on restart.** After a restart, scan the new QR code; on iPhone you may need to add it to the Home Screen and allow notifications again. Tailscale or your own domain avoid this.
 
 Something not working? [Troubleshooting](troubleshooting.md) covers push, sign-in and connection problems.
+
+#### FAQ
+
+##### How do I use self-hosted T3 Code Bots from my phone without opening router ports?
+
+Turn on Tailscale or a Cloudflare link in **Settings → Remote access**. Both connect out from your computer, so there is no port to forward on your router. Tailscale keeps the address private to your own devices; a Cloudflare link works anywhere and asks for your Threebot password; your own domain with [Cloudflare Access](cloudflare-access.md) adds Google sign-in.
+
+##### Do I need an App Store app on iPhone or Android?
+
+No. On iPhone or iPad, open the link in Safari and add it to the Home Screen (push needs iOS 16.4 or later); on Android, install it from Chrome. Native [iPhone](mobile-ios.md#7-native-iphone-app-beta) and [Android](mobile-android.md#6-native-android-app-beta) apps are in early beta for testers, but the Home Screen app is the one to use every day.
+
+##### Do my T3 Code Bots keep running when I lock my phone?
+
+Yes. The Bots, T3 Code and Threebot run on your computer or server, and the phone only shows the conversation and sends your messages and approvals. Push notifications tell you when a Bot needs you or a routine has news, as long as that computer stays awake.
+
+##### How is Threebot's phone app different from using T3 Code's own client?
+
+Threebot is a messaging app built around Bots: each Bot is one long-lived T3 Code thread with a face, memory and routines. On the phone you get Rooms where several Bots talk, a Work inbox of everything waiting on you, approval cards, a live view of a Bot's browser you can take over, and the encrypted Vault for logins. Every Bot is still a normal T3 Code thread you can open in T3 Code.
+
+##### Is the connection private and encrypted?
+
+Yes. Every option uses HTTPS: Tailscale lets only devices on your own tailnet in, a Cloudflare link asks for your Threebot password, and your own domain with Cloudflare Access asks for Google sign-in. Chats and memory stay on your computer, because Threebot has no relay or server of its own; with a Cloudflare link or domain, traffic passes through Cloudflare's network like any Cloudflare-proxied site.
 
 ---
 
@@ -623,16 +742,42 @@ The beta app opens your Threebot gateway in its own window, with the same Bots a
 - **Switch Bots.** Tap or swipe the slim handle on the right edge to open the Bot list. It uses your existing sign-in. Your main and pinned Bots come first, and search also finds hidden Bots. Share or copy a Bot's link from the list, or touch and hold its row.
 - **App links.** `threebot://open` opens your gateway and `threebot://open?bot=<slug>` opens a Bot's chat, which is handy in Apple Shortcuts.
 - **Files and media.** **`+`** uses the iOS photo, camera and file pickers. Downloads open the iOS share sheet so you can Save to Files, Save Image or AirDrop. Original files open in a viewer inside the app. Voice input asks for microphone access once, and the camera asks each time.
+- **Notifications.** When the gateway has an APNs key (see [Native push notifications](#native-push-notifications)), the app asks once for permission and gets notified when a Bot finishes or needs you. Tapping a notification opens that conversation. **Settings → Notifications** shows the permission, whether the server is set up and whether this iPhone is registered, and has **Send Test Notification**. **Sign Out** and **Change Server…** stop that gateway's notifications on the iPhone.
 - **Stays inside Threebot.** Only your gateway and its sign-in pages open in the app. Other links open in Safari, Mail or Phone. If iOS closes the page to free memory, it reloads by itself.
 
 ##### What the Home Screen PWA Still Covers (and Fallback)
 
 Keep the Home Screen web app installed next to the beta app. Both use the same gateway and Bots, and the web app still handles the following.
 
-- **Push notifications.** iOS doesn't allow web notifications inside apps like this one, and the beta has no push service of its own. **Settings → Notifications** in the app explains this and has an **Open in Safari** button.
+- **Push notifications without an APNs key.** iOS doesn't allow web notifications inside apps like this one. If the gateway has no APNs key, **Settings → Notifications** in the app says so and has an **Open in Safari** button for the Home Screen web app.
 - **iPad and sharing from other apps.** The beta is iPhone only and doesn't appear in the iOS Share Sheet. Use the Home Screen web app on iPad and the Shortcut from [Section 5](#5-pwa-share-target-on-ios) to share. Widgets and Home Screen quick actions aren't available either.
 - **Google sign-in.** Google and some other providers block sign-in inside apps like this one, for example behind Cloudflare Access. Use Tailscale, a Cloudflare Access one-time PIN, GitHub or a compatible work login, or switch to Safari. Connect Apps sign-ins open in Safari. If one doesn't finish, complete it in Safari or the Home Screen web app.
 - **Quick switch.** Open the right-edge handle, tap the gear icon, then **Open in Safari**.
+
+##### Native push notifications
+
+The native app gets notifications through Apple Push Notification service (APNs). The gateway sends them itself over HTTP/2 with a token-signed (ES256) key, so no extra service or package is involved. It needs an Apple Developer account and four settings in `~/.threebot/.env`:
+
+```sh
+APNS_KEY_FILE=/path/to/AuthKey_ABC123DEFG.p8   # Keys → Apple Push Notifications service (APNs)
+APNS_KEY_ID=ABC123DEFG                          # the key's 10-character ID
+APNS_TEAM_ID=ABCDE12345                         # your team ID
+APNS_BUNDLE_ID=com.example.threebot             # the app's bundle ID (THREEBOT_BUNDLE_ID below)
+```
+
+Restart the gateway. The log says `apns: sending to the iPhone app <bundle id>`. If a value is missing or the key doesn't load, the log says which, and the gateway keeps sending Web Push only. `GET /api/push` reports `apnsConfigured`.
+
+Build the app with the same bundle ID and team: copy `mobile/ios/Config/Local.xcconfig.example` to `Local.xcconfig` (git-ignored) and set `THREEBOT_BUNDLE_ID` and `THREEBOT_DEVELOPMENT_TEAM`. Enable the Push Notifications capability for that App ID in the developer account. Debug builds are signed with `aps-environment` `development` and get sandbox tokens. Release builds use `production`. The app reads the value from its embedded provisioning profile (falling back to the build configuration when there is none, as in the Simulator), tells the gateway which one it has, and the gateway picks `api.sandbox.push.apple.com` or `api.push.apple.com` to match.
+
+Notifications follow the same rules as Web Push: one per Bot for completions, one per conversation for waiting requests, nothing for what the iPhone has on screen, and secrets are masked. When a waiting request is answered elsewhere, the gateway sends a silent background push and the app removes that notice. iOS can delay those or skip them after the app is force-quit, so an answered notice may stay until you open the app. A token that Apple reports as `Unregistered` or `BadDeviceToken` is removed.
+
+Each notification shows the Bot's own avatar, through iOS Communication Notifications and a small Notification Service extension (`ThreebotNotificationService`). The app keeps the gateway's Bot avatars in a shared App Group, and the extension falls back to a compact picture in the push itself. Each push names the gateway address the iPhone registered from, so a notice from another gateway never shows this one's avatars, and the app neither opens nor clears it. In a self-hosted build, set these up in the developer account for your `THREEBOT_BUNDLE_ID`:
+
+- An App Group named `group.<bundle id>`, enabled on the app's App ID.
+- The Communication Notifications capability on the app's App ID.
+- A second App ID, `<bundle id>.NotificationService`, for the extension, with the same App Group.
+
+With automatic signing, Xcode can register these for your team. With manual signing, add them and their provisioning profiles before you build.
 
 ##### Build, Test, and Try on macOS
 
@@ -1022,25 +1167,32 @@ More connection problems: [Troubleshooting → Tailscale & Cloudflare Remote Acc
 - Web URL: https://threebot.dev/docs/routines/
 - Source: `docs/routines.md`
 
-Automate recurring Bot work on top of T3 Code's scheduler — with natural-language schedules, quiet `(pass)` runs, Fallback Model Chains, Zero-Token Gate Scripts, persistent progress notes, Bot handoffs that skip unchanged requests, and inline editing.
+Automate recurring Bot work on T3 Code's scheduler — with natural-language schedules, quiet `(pass)` runs, Fallback Model Chains, Zero-Token Gate Scripts, progress notes, Bot handoffs, and inline editing.
 
 #### How Routines Work
 
 Every routine is a **T3 Code scheduled task**, run in one of three places:
 
-- **In the Bot's main chat:** Posts in the main conversation with the Bot's normal notification settings.
-- **In its own conversation (`freshSession`):** Runs in a separate T3 thread so routine noise stays out of your main chat, which shows a single concise report line (`Completed`, `Passed quietly`, `Failed`, `Needs attention`, or `Running…`) with an **Open** button.
-- **In a fresh thread per run (`new_thread`):** Starts a new thread each run, still reporting back to the owning Bot.
+- **In the Bot's main chat (`bindToCurrentThread: true`, called from that chat):** Posts in main chat with normal notification settings; omit `freshSession` (or pass `freshSession: false` on update) to keep prior context, or set `freshSession: true` for fresh turns there.
+- **In its own conversation (`bindToCurrentThread: false`, `freshSession: true`):** Runs in a dedicated T3 thread outside main chat, which shows one concise report line (`Completed`, `Passed quietly`, `Failed`, `Needs attention`, or `Running…`) with **Open**.
+- **In a fresh thread per run (`new_thread`):** Starts a new thread each run (`bindToCurrentThread: false`, without `freshSession` — also the fallback on older T3 versions without `freshSession`), reporting back to the owning Bot.
 
 #### Natural-Language Schedules
 
 Ask any Bot in chat:
 
 - *"Check my GitHub notifications every weekday at 8:30am and summarize anything blocking a release."*
-- *"Every 2 hours during business hours, scan the support queue and alert me only if a P0 ticket arrives."*
-- *"Every Sunday night at 9pm, tidy your memory notes."*
+- *"Every 2 hours, scan the support queue and alert me only if a P0 ticket arrives."* (Background routines start with push alerts off — turn on **Finished** in **Bot Details → Routines** so hits notify while `(pass)` stays quiet.)
+- For recurring memory cleanup, use **Memory → Tidy automatically** (**Weekly** or **Nightly**) instead of a chat schedule (it runs in the project root, not a Git worktree).
 
-The Bot creates the task via `schedule_task` using your timezone from **Settings → Timezone** (defaulting to the server's local timezone). It passes its project and main thread ids (runs post to its chat), sets `freshSession` when offered unless a run needs the conversation so far, names it briefly, and confirms what, when and where results go. You can also create and manage routines directly in **Bot Details → Routines**.
+The Bot interprets your request in your timezone (**Settings → Timezone**, else server time), translates it into `schedule_task`'s `schedule` fields (fixed-time routines run on the scheduler's server clock — disclose if DST can shift the local hour), calls `schedule_task` with its `projectId` and a short `title`, and checks `nextRunAt` before confirming:
+
+- **Default (background / quiet `(pass)`):** `bindToCurrentThread: false` and `freshSession: true` when offered (older T3 versions without `freshSession` start a new thread per run). Runs stay outside main chat so `(pass)` stays quiet and real runs leave a concise report line in chat.
+- **Main chat:** Set `bindToCurrentThread: true` — called from the Bot's main chat, since it binds the caller's thread — only when a routine must post in or share context with main chat. Omit `freshSession` on creation, or set `freshSession: false` when updating an existing fresh-session task, to keep prior context.
+- **Repairing a bound routine:** T3 rejects `bindToCurrentThread: false` + `freshSession: true` while a task is still bound. Update `scheduledTaskId` in two calls: first `bindToCurrentThread: false`, then `freshSession: true`.
+- **Adopted / Git & shared projects:** Unbound Git routines may run in a default-branch worktree lacking git-ignored `.bot/` files or managed instructions (use **Memory → Tidy automatically** for memory cleanup, and account for worktree paths when local files are needed). In adopted or shared projects, Threebot cannot infer ownership from `projectId` alone (reports and handoffs wait until linked): direct the user to **Bot Details → Routines** and select **Link it to** `<Bot>`.
+
+The Bot confirms what, when and where results go. You can also manage routines in **Bot Details → Routines**.
 
 #### Quiet `(pass)` Runs
 
@@ -1053,33 +1205,33 @@ Nothing new in the inbox since 08:00. (pass)
 - Threebot records the run as **Passed quietly** (`passed` in routine history).
 - **No push notification** and **no in-app alert** are raised.
 - Checklist or status lines that merely contain the word — such as `- lint (pass)` — are **not** treated as silent passes, so real status reports always come through normally.
+- In the Bot's main chat, a `(pass)` reply remains visible in the transcript.
 
 #### Fallback Model Chains
 
-- Configure a **Fallback Model Chain** per routine in **Bot Details → Routines → Advanced** with up to **6 models** across up to **3 provider families** (for example: Claude → Codex → Gemini via Antigravity → local Ollama). It works on any T3 Code version: for this machine's routines the Threebot gateway keeps the chain (`.botapp/routine-fallbacks.json`, keyed by task id, removed with the routine) and runs it. Once T3 Code stores chains itself (`capabilities.routineFallbackModels`), the editor saves there instead and the gateway reads the chain from the task.
-- When a run fails because its model is **out of usage**, **rate limited**, **overloaded** or its **provider is down**, the gateway moves the run to the next model in the chain: one model per failure, never the model that failed, a model already tried, or an account whose usage window is used up, and never more times than the chain is long. A run that hit its usage limit is resumed with T3's own continuation on the next model, so nothing it already did is repeated; any other capacity failure is sent again only if the run ran no tools (no command, file change or MCP call). A user's stop, a refused permission, a bad request or an unknown error is never retried.
-- A routine with no chain uses **Settings → Models → Backup model**, once. Every decision is recorded (`.botapp/model-failover.json`, `GET /api/model-failover?task=<id>`) and shown under the routine's **Advanced** options as **Last failover**, with whether the backup finished the run.
+- Configure a **Fallback Model Chain** per routine in **Bot Details → Routines → Advanced** with up to **6 models** across **3 provider families** (e.g. Claude → Codex → Ollama). On this machine the gateway stores chains in `.botapp/routine-fallbacks.json` (keyed by task id, removed with the routine); once T3 Code exposes `capabilities.routineFallbackModels`, the editor saves there instead.
+- On **out of usage**, **rate limited**, **overloaded**, or **provider is down**, the gateway retries on the next eligible model in the chain (never the failed model, one already tried, or an exhausted account). Usage-limit runs resume via T3's continuation so prior work isn't repeated; other capacity failures retry only if no tools ran. Stops, refused permissions, bad requests, and unknown errors never retry.
+- Routines without a chain fall back once to **Settings → Models → Backup model**. Decisions are recorded (`.botapp/model-failover.json`, `GET /api/model-failover?task=<id>`) and shown under **Advanced → Last failover**.
 
 #### Backup model for Bots
 
-**Settings → Models → Backup model** is T3 Code's own setting, which T3 applies only to brand-new threads with no model of their own. A Bot lives in one long conversation and Threebot always names its model, so Threebot runs the backup itself:
+**Settings → Models → Backup model** is T3 Code's setting for new threads without a model. Because a Bot lives in one conversation with an explicit model, Threebot handles failover itself:
 
-- When a turn in a Bot's chat fails on capacity (the same rules as above), the gateway continues it on the backup model once and says so in the chat: which model took over, why, whether it finished, and a **Switch back** button. A failover it declined (the backup is the same model or account, also out of usage, or the turn had already run tools) says why too.
-- Sending with a model makes T3 keep it, so the Bot stays on the backup until you switch back.
-- Before sending, the app also checks T3's usage windows: if the conversation's account is used up and the backup's isn't, the message goes straight to the backup.
-- **Consecutive failure recovery:** After three or more consecutive observed failures (`consecutiveObservedFailures`), **Bot Details → Routines** shows a recovery card with the latest error and **Try another model** (no immediate run), **View history**, **Open conversation** and **Run now**.
+- On a capacity failure in a Bot's chat (same rules as above), the gateway continues once on the backup model and notes in chat which model took over, why, whether it finished, and a **Switch back** button (or why failover was declined). Sending on the backup keeps it until you switch back.
+- Before sending, the app checks T3's usage windows and routes straight to a configured backup on a different, non-exhausted account when the primary account is used up.
+- **Consecutive failure recovery:** After three or more consecutive observed failures (`consecutiveObservedFailures`), **Bot Details → Routines** shows a recovery card with the latest error and **Try another model** (no immediate run), **View history**, **Open conversation**, and **Run now**.
 
 #### Zero-Token Gate Scripts
 
-A **Zero-Token Gate Script** runs a fast local shell command *before* waking up an AI model on timed scheduled runs. If nothing has changed, the run exits early and spends **zero tokens**.
+A **Zero-Token Gate Script** runs a fast local shell command *before* waking an AI model on timed runs; if nothing changed, it exits early and spends **zero tokens**.
 
 ##### How the Gate Contract Works
 
-1. Before a timed scheduled run, T3 Code executes your gate script via `/bin/sh -c <script>` (`cmd.exe /d /s /c <script>` on Windows) in the routine's bound thread worktree (falling back to the project root), with a fixed **60-second timeout**.
-2. **Proceed (wake the Bot):** Exit `0` when work needs to happen. T3 starts the routine normally; stdout from the gate script is **not** injected into the prompt.
-3. **Skip (zero tokens):** Exit with **any non-zero code** when there is nothing new. No model session is started, no tokens are consumed, and T3 reschedules for the next slot.
-4. **Timeout or launch error (fails closed):** If the command times out after 60 seconds or cannot spawn, T3 records the error on the routine and reschedules **without** waking the model.
-5. **Timed runs only:** Manual **Test** / **Run now** triggers and **webhook** routines bypass the gate script (webhook routines do not expose a gate script field). Requires T3 Code with `scheduledTaskGateScripts` capability.
+1. Before a timed run, T3 executes the script via `/bin/sh -c <script>` (`cmd.exe /d /s /c <script>` on Windows) in the routine's bound worktree (else project root), with a **60-second timeout**.
+2. **Proceed (wake the Bot):** Exit `0`; stdout is **not** injected into the prompt.
+3. **Skip (zero tokens):** Any non-zero exit skips the model and reschedules for the next slot.
+4. **Timeout or launch error (fails closed):** Timeouts (60s) or spawn errors record the error and reschedule **without** waking the model.
+5. **Timed runs only:** Manual **Test** / **Run now** and **webhook** routines bypass the gate (webhooks hide the gate field). Requires `scheduledTaskGateScripts` capability.
 
 ##### Example: Stateless Git Change Check
 
@@ -1126,24 +1278,24 @@ Routines often start in fresh sessions, so multi-part workflows keep one compact
 
 #### Bot Handoffs Across Runs
 
-A routine in a fresh session can't remember asking another Bot the same thing an hour ago, and every `t3_thread_send` starts a turn in that Bot. Routine handoffs keep a gateway-owned ledger per **sending Bot + routine + item `key` + receiving Bot**: skip an unchanged request, log an update without waking anyone, see the last answer.
+Fresh-session routines don't remember prior `t3_thread_send` calls, and each wakes the other Bot. Handoffs keep a gateway ledger per **sending Bot + routine + item `key` + receiving Bot** to skip unchanged requests, log updates quietly, and read the last answer.
 
-- **`routine_handoff_send`** (`bot` MCP server): `threadId` (your main thread), `routineId` (one of your own routines), `toBot`, a stable `key` (`invoice-1042`), an `evidenceRev` that changes only with the evidence (a hash, `updatedAt`, last event id), `message`, optional `changeSummary`, and `mode`:
-  - `wake_if_changed` (default) delivers only when `evidenceRev` differs from the last one the other Bot was **woken** for; otherwise it returns the last request and answer.
+- **`routine_handoff_send`** (`bot` MCP server): `threadId` (your main thread), `routineId` (your routine), `toBot`, stable `key` (`invoice-1042`), an `evidenceRev` that changes only when the evidence changes (hash, `updatedAt`, or last event id), `message`, optional `changeSummary`, and `mode`:
+  - `wake_if_changed` (default) delivers only when `evidenceRev` differs from the last wake; otherwise returns the last request and answer.
   - `record_only` logs an update without waking the other Bot; it never counts as a wake.
   - `force_wake` always delivers: only for your explicit request, due monitoring, or an uncertain write.
-- **Same machine only:** both Bots must run on this Threebot gateway (the ledger is per gateway); for a Bot on another machine use `t3_thread_send`.
-- **Answers:** a delivered handoff quotes the request, then a `[Routine handoff]` block with the sender, routine, evidence, last request and answer, what changed, and its `handoffId` and `requestId`. **`routine_handoff_reply`** (`threadId`, `handoffId`, `requestId`, `answer`) lets only the receiving Bot answer that wake. **`routine_handoff_list`** pages both sides, record-only updates included (check it before asking again); role `recipient` shows updates logged for you, which need no answer.
-- **Honest delivery:** a wake is saved with a fresh T3 command id before it's sent and counts only once T3 accepts it. An unconfirmed one is retried with the same id and text (never twice); a refused one isn't. Normal messages and `t3_thread_send` are untouched.
-- **In the app:** a routine that hands work off shows a badge in **Bot Details → Routines**; its page lists each handoff (request, answer, status, counts, timeline) and updates live. Each Bot's Details lists recent **Routine handoffs**, sent and received; **Activity & Security** records them on both Bots.
-- **Limits:** 300 groups (old timelines are trimmed first), 40 events each; known Vault secrets and control characters are refused; a deleted Bot's handoffs are removed (`GET /api/routine-handoffs?routineId=` or `?bot=`).
+- **Same machine only:** both Bots must run on this gateway; for a Bot on another machine use `t3_thread_send`.
+- **Answers:** delivered handoffs include a `[Routine handoff]` block with sender, routine, evidence, last request/answer, changes, `handoffId`, and `requestId`. **`routine_handoff_reply`** (`threadId`, `handoffId`, `requestId`, `answer`) lets the recipient answer that wake. **`routine_handoff_list`** pages both sides including record-only updates (check it before asking again); role `recipient` shows logged updates that need no answer.
+- **Honest delivery:** wakes persist a fresh T3 command id first, count only once accepted, and retry unconfirmed wakes with the same id (never twice); refused ones don't count. Normal messages and `t3_thread_send` are untouched.
+- **In the app:** handoff routines show a badge in **Bot Details → Routines** with live request/answer timelines; **Bot Details** and **Activity & Security** list recent handoffs.
+- **Limits:** 300 groups (oldest trimmed first), 40 events each; Vault secrets and control characters are refused; deleting a Bot clears its handoffs (`GET /api/routine-handoffs?routineId=` or `?bot=`).
 
 #### Inline Editing, Alerts & Run History
 
-- **Inline editing:** In **Bot Details → Routines**, edit a routine's **title**, **instruction prompt**, **schedule**, **model / fallback chain**, and **gate script** in place.
-- **Per-routine alerts:** Own-thread and new-thread routines start with **Finished**, **Failed**, and **Waiting** push alerts off, so routines never cause alert fatigue. Toggle each per routine (`PUT /api/routine-alerts/<taskId>`).
-- **Run history:** Threebot keeps up to **200 recent observations** per routine in `threebot.db` (`GET /api/routine-history`), each linked to its run's thread and reply.
-- **Manual trigger:** **Run now** tests a routine without altering its schedule.
+- **Inline editing:** In **Bot Details → Routines**, edit **title**, **prompt**, **schedule**, **model / fallback chain**, and **gate script** in place.
+- **Per-routine alerts:** Own-thread and new-thread routines start with **Finished**, **Failed**, and **Waiting** push alerts off. Toggle each per routine (`PUT /api/routine-alerts/<taskId>`).
+- **Run history:** Up to **200 recent observations** per routine in `threebot.db` (`GET /api/routine-history`), linked to each run's thread and reply.
+- **Manual trigger:** **Run now** tests a routine without changing its schedule.
 
 #### Worked example
 
@@ -1269,6 +1421,24 @@ It compares the repository's last push and its most recently updated issue or pu
 - Turn this into a weekly changelog draft with the **Release Notes Herald** template in the [catalog](https://threebot.dev/catalog/?tab=templates&item=release-notes-herald).
 - Read the digest on your phone: [Use T3 Code from your phone](phone-access.md).
 - Everything routines can do: [Routines](routines.md).
+
+#### FAQ
+
+##### Can the digest Bot change anything in my repository?
+
+The prompt only reads and tells the Bot never to comment, merge, push or edit. That is an instruction, not a sandbox: the Bot has whatever access its GitHub sign-in has. For a hard limit, sign `gh` in with a fine-grained token that can only read that repository.
+
+##### What happens on days when nothing changed?
+
+The Bot replies with one short line ending in `(pass)`. Threebot records the run as **Passed quietly** and sends no push notification. An optional gate script can skip quiet runs before a model starts, so they spend no tokens.
+
+##### Do I need a GitHub token or an AI API key?
+
+No. The Bot reads GitHub with your own sign-in, through the GitHub app in **Settings → Apps** or the `gh` CLI, and runs on the Claude, Codex or Gemini subscription you already use with T3 Code. See [Use your existing subscriptions](existing-subscriptions.md).
+
+##### Can one digest cover several repositories or run on another schedule?
+
+Yes. List several repositories in place of `OWNER/REPO`, or create one routine per repository. Change the time or days by asking the Bot, or edit the schedule in **Bot Details → Routines**.
 
 ---
 
@@ -1457,7 +1627,7 @@ Extend your Bots safely with curated MCP servers from `swk-tools/threebot-catalo
 
 Browse every connector and template on the web at **[threebot.dev/catalog](https://threebot.dev/catalog/)**: copy an MCP config, download a template's JSON, or use **[Submit to Catalog](https://threebot.dev/catalog/#submit)** to open a pull request or issue on `swk-tools/threebot-catalog`.
 
-In the app, open **Settings → Apps → Browse** to connect apps from the open-source **`swk-tools/threebot-catalog`** registry: one card per app with its icon and a one-line description; local commands are tagged **Runs locally** ([mcp.md](mcp.md#settings--apps) has how cards merge and connect).
+In the app, open **Settings → Apps → Browse** to connect apps from the open-source **`swk-tools/threebot-catalog`** registry: one card per app with its icon and a one-line description; local commands are tagged **Runs locally** ([mcp.md](mcp.md#settings--apps) has how cards merge and connect). A few hosted apps, such as Asana, Box, Canva and the official Slack server, want your own OAuth app before Threebot can sign in; [mcp.md](mcp.md#apps-that-need-your-own-oauth-app) covers that dialog.
 
 ##### Two Trust Tiers
 
@@ -1538,8 +1708,23 @@ One screen for everything a Bot can use, whichever way it connects ([`web/src/co
 
 - **Connected** is one list by name: each MCP server (on/off switch, MCP Gateway sign-in; tap to edit) and each hosted Executor app (account status, Manage or Sign in). **Add custom MCP…** opens the server form; **More** has Import from agents, Copy from another machine and Sync to other machines. With a paired machine picked, only that machine's MCP servers show.
 - **Browse** is one grid from the catalog ([catalog-templates.md](catalog-templates.md)) and, when Executor is on, its hosted apps, one card per app. Apps match by name (lowercased, letters and digits only) or id, and a saved server matches its catalog entry by URL under any name (`savedAs` in [`shared/suggested-mcp-servers.mts`](../shared/suggested-mcp-servers.mts)). The card connects with, in order: the source already connected; the official MCP server (HTTP OAuth); the hosted Executor app; the local command, tagged **Runs locally** and reviewed before it is saved. A hosted app's sheet offers the MCP twin as **Use local MCP instead** while it has no account.
-- **Connect** on an HTTP app saves it at once (a taken name gets a number, so it never replaces a saved server) and starts its MCP Gateway sign-in when the gateway is on; an app that needs its own OAuth client, like GitHub, opens the form with a note instead. Nothing is added by default.
+- **Connect** on an HTTP app saves it at once (a taken name gets a number, so it never replaces a saved server) and starts its MCP Gateway sign-in when the gateway is on; an app that needs its own OAuth client, like GitHub, opens the form with a note instead. A catalog app whose vendor only accepts your own OAuth app asks for one first ([below](#apps-that-need-your-own-oauth-app)). Nothing is added by default.
 - When Executor is configured but off, Browse ends with one **Hosted apps (Executor)** switch; on without its token, Connected shows one notice.
+
+##### Apps that need your own OAuth app
+
+Some catalog apps are hosted by the vendor but won't register Threebot as a client themselves: you create the OAuth app in your own account with the vendor, and Threebot signs in with it. Asana, Box, Canva and the official Slack server are examples.
+
+**Connect** on one of these opens a setup dialog before anything is saved. It links to the vendor's own page for creating an OAuth app: open it, register the app there, then paste in what it gives you.
+
+- **Client ID**, always.
+- **Client secret**, when the vendor issues one next to the client ID. The field is tagged **Required** then, and **Optional** when the vendor doesn't use one.
+
+The dialog also repeats the catalog's note about that vendor's flow. **Connect** saves the server and starts its sign-in like any other.
+
+Both values belong to that server, not to the Vault: the secret is stored as a sensitive MCP server variable, write-only like every other secret in [Secrets are write-only](#secrets-are-write-only-38037), and only that server's sign-in uses it. **Settings → Vault** holds the logins and API tokens your Bots use ([vault.md](vault.md)); none of this goes there. To change a client ID, edit the server under **Settings → Apps → Connected**. A client secret can't be read back, so you enter it again rather than copy it out.
+
+A connector with no usable setup page is refused on purpose. Without the vendor's page you can't create the app, so the server could never be signed in, and Threebot won't save a server nobody can connect. The dialog says so and keeps **Connect** disabled.
 
 #### Where servers live
 
@@ -1636,6 +1821,24 @@ The `bot` server exposes:
 - **T3 Labs MCP Gateway:** When T3 Code enables `mcpGateway.*`, Threebot lists managed gateway connectors (`GET /api/mcp/gateway`, with optional `?projectId=` for a Bot's own HTTP servers) and runs their OAuth lifecycle through `POST /api/mcp/gateway/{start,complete,sign-out}` (with optional `projectId` in the body) without ever exposing credentials to the browser. On an older T3 Code that ignores `projectId` and does not echo it back, per-project gateway status quietly reports `supported: false`.
 - **Curated MCP Store (`swk-tools/threebot-catalog`):** Browse **Official Verified** HTTP OAuth servers and **Reviewed Community** `stdio` servers directly inside **Settings → Apps → Browse**. See [MCP Store, Bot Templates & T3 Labs MCP Gateway](catalog-templates.md).
 
+
+#### FAQ
+
+##### Does Threebot keep its own copy of my MCP server settings?
+
+No. Threebot reads and writes T3 Code's own settings (`mcpServers`, globally or per Bot) and keeps no copy. A server you add in **Settings → Apps** is the same server T3 Code shows, and its secrets stay write-only in T3's secret store.
+
+##### Which MCP servers can I add from the catalog, and how are they checked?
+
+Official servers connect over HTTP with the vendor's own OAuth sign-in, so no token is pasted anywhere. Community servers run a local command: catalog maintainers review them, pin the package they run, and mark their secret settings as sensitive. Every enabled server also passes a real `initialize` and `tools/list` handshake before it is saved.
+
+##### Do my MCP tools work in Claude Code, Codex and Gemini alike?
+
+Yes. T3 Code gives every session the enabled servers whichever harness runs it: Claude Code, Codex, Grok, OpenCode and ACP agents such as Antigravity (Gemini). ACP agents that can't use URL servers get the command servers only. Each Bot also gets Threebot's own `bot` server in every harness.
+
+##### Can one Bot have MCP servers that other Bots don't?
+
+Yes. A Bot is a T3 Code project, so it can have servers of its own or switch a global server on or off for itself alone. Everything else keeps using the global list.
 #### Gateway routes
 
 | Route | Does |
@@ -1665,7 +1868,7 @@ Threebot runs each Bot as a T3 thread, so the provider decides how tools reach t
 Claude Code read a project MCP file directly. Pi reads one too. Antigravity needs one host-level
 stdio bridge because its ACP session only gets T3's own `t3-code` server.
 
-Each harness runs with the provider sign-in you already have, so Bots use your existing plans ([Use your existing Claude, Codex & Gemini subscriptions](existing-subscriptions.md)).
+Each harness runs with the provider sign-in you already have, so Bots use your existing plans ([Use your existing Claude, Codex & Gemini subscriptions](existing-subscriptions.md)). To give different Bots different harnesses and fall back across them, see [Route Bots across Claude, Codex, Gemini and local models](multi-provider-fallback.md).
 
 This page documents the difference and the supported setup. It does not require a T3 change: T3
 already loads its Antigravity profile's MCP config, and the bridge is a Threebot script.
@@ -1680,7 +1883,7 @@ When T3 Code supports project-scoped MCP settings (`projectSettingsOverrides[pro
 | Claude Code | T3 project MCP settings (fallback: `.mcp.json` + `.claude/settings.json`) | Automatic, managed by the gateway |
 | Grok Build / OpenCode / ACP | T3 project MCP settings | Automatic, managed by the gateway |
 | Pi | `.pi/mcp.json` (project), after project trust | Automatic, written by the gateway |
-| Antigravity | T3's Antigravity profile `mcp_config.json` (host), through the stdio bridge | Automatic, written by the gateway |
+| Antigravity | T3 project MCP settings (fallback on older T3: T3's Antigravity profile `mcp_config.json` via the stdio bridge) | Automatic, managed by the gateway |
 
 All harnesses receive the `bot` server — Vault (`vault_*`), Memory (`memory_search`), Routine Progress (`routine_progress_*`), Local Docs (`threebot_docs`), Reviewed Drafts (`threebot_propose_message`), and Projects (`projects_*` when enabled) — plus `executor` when configured. Memory editing itself needs no MCP tools: the Bot edits its Markdown files, and the snapshot in `AGENTS.md` works in every harness.
 
@@ -1775,17 +1978,28 @@ gateway still checks the per-Bot bearer.
 
 #### Antigravity
 
-Antigravity's ACP `session/new` only receives T3's `t3-code` server, and Antigravity has no
-per-project MCP file. It loads only `$GEMINI_HOME/config/mcp_config.json`, and T3 sets
-`GEMINI_HOME` to a private profile per Antigravity instance:
-`~/.t3/userdata/providers/antigravity/<instance>/` (set `T3_STATE_DIR` if T3's state lives
-elsewhere). Newer T3 links that profile's `mcp_config.json` to `~/.gemini/config/mcp_config.json`.
+When T3 Code supports project-scoped MCP settings (`projectSettingsOverrides[projectId].mcpServers`),
+T3 injects `bot` (and `executor` when configured) directly into Antigravity ACP sessions just like
+Claude Code, Codex, and OpenCode. In that mode the gateway skips adding the `threebot` stdio bridge
+to T3's Antigravity profiles and removes any previous Threebot-installed entry from T3-owned regular
+profile configs, while leaving `~/.gemini/config/mcp_config.json` intact for standalone Antigravity
+CLI. If `~/.gemini/config/mcp_config.json` is symlinked into T3's profile and has `threebot`
+installed, the bridge reads `.bot/mcp-t3.json` inside T3 sessions and skips servers T3 already
+injects, avoiding duplicate `bot__*` / `executor__*` tools while keeping standalone Antigravity CLI
+working.
 
-The gateway keeps a `threebot` bridge entry in each profile's file whenever it writes a Bot's MCP
-config, so Antigravity Bots get `bot` and `executor` with no setup. A linked file is written through
-the link. A missing or empty file is linked to `~/.gemini`'s when that file exists, as T3 does. The
-entry holds no token, and Bot deletion needs no cleanup: the deleted Bot's `.mcp.json` goes with
-its folder, so the bridge has nothing to serve there.
+On older T3 Code without project-scoped MCP settings, Antigravity's ACP `session/new` only receives
+T3's `t3-code` server and Antigravity has no per-project MCP file. It loads only
+`$GEMINI_HOME/config/mcp_config.json`, and T3 sets `GEMINI_HOME` to a private profile per
+Antigravity instance: `~/.t3/userdata/providers/antigravity/<instance>/` (set `T3_STATE_DIR` if
+T3's state lives elsewhere). Newer T3 links that profile's `mcp_config.json` to
+`~/.gemini/config/mcp_config.json`.
+
+In that fallback mode, the gateway keeps a `threebot` bridge entry in each profile's file whenever
+it writes a Bot's MCP config, so Antigravity Bots still get `bot` and `executor` with no setup. A
+linked file is written through the link. A missing or empty file is linked to `~/.gemini`'s when
+that file exists, as T3 does. The entry holds no token, and Bot deletion needs no cleanup: the
+deleted Bot's `.mcp.json` goes with its folder, so the bridge has nothing to serve there.
 
 For a standalone Antigravity outside T3, install the bridge in `~/.gemini` by hand:
 
@@ -2010,6 +2224,10 @@ Push notifications open the exact routine run, and approvals or questions from a
 
 Yes. Install it on the Mac mini, turn off sleep in System Settings → Energy, and enable automatic login so the launchd service starts after a reboot. Routines then run on schedule even when your laptop is closed.
 
+##### Can I keep routines running 24/7 on a Windows PC?
+
+Yes, while the PC stays on and signed in. Threebot starts from a shortcut in your Startup folder when you sign in to Windows, so set sleep to **Never** in Power settings and sign in again after a restart. For a box that runs unattended, a Mac mini or a Linux server is simpler.
+
 ##### Can I run Threebot on TrueNAS?
 
 Yes, inside a Linux VM or container on the NAS rather than on the TrueNAS host itself. Install it in the guest like any Linux server, and set the guest to start when TrueNAS boots.
@@ -2017,6 +2235,10 @@ Yes, inside a Linux VM or container on the NAS rather than on the TrueNAS host i
 ##### Do scheduled routines cost tokens when nothing has changed?
 
 Not with a Zero-Token Gate Script. The script runs before each timed run, and when it exits non-zero the run is skipped without starting a model, so it spends zero tokens.
+
+##### Why should a routine run in its own conversation?
+
+A routine with `freshSession` gets its own T3 thread, so each run starts from the Bot's instructions and a short progress note instead of a long chat history. Runs stay small and quick, overnight work never clutters your main chat, and quiet `(pass)` runs never notify you.
 
 ##### How do I get notified on my phone when a routine finds something?
 
@@ -2419,6 +2641,28 @@ APP_URL=https://bot.example.com
 - **The quick-tunnel link** in Settings isn't behind Access, so it still uses the password. You don't need it once your own domain works.
 - **Turning it off:** remove the three `CF_ACCESS_*` lines and restart Threebot, then delete the Access application and the tunnel route in Cloudflare.
 
+#### FAQ
+
+##### How do I put a self-hosted app like Threebot behind Google sign-in?
+
+Run a Cloudflare Tunnel from the machine to your own domain, create a Cloudflare Access application for that address with Google as its only login method, then set `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD` and `CF_ACCESS_EMAILS` in Threebot and restart it. Nobody reaches the app until Google has signed them in.
+
+##### Is Cloudflare Access free for a personal setup?
+
+Yes. Cloudflare Zero Trust's free plan covers up to 50 people, and the tunnel itself costs nothing. You only need a domain on Cloudflare, on any plan.
+
+##### Does it work with a personal Gmail account, or only Google Workspace?
+
+A personal Gmail account works: this guide uses Cloudflare's Google login, which accepts any Google account. List the addresses you allow in both the Access policy and `CF_ACCESS_EMAILS`. With a Workspace domain you can use Cloudflare's Google Workspace login instead.
+
+##### What does Threebot check besides Cloudflare's login page?
+
+Every request must carry Cloudflare's signed token. Threebot verifies its signature against your team's public keys, that its audience matches your AUD tag, that it hasn't expired, and that its email is on your `CF_ACCESS_EMAILS` list. A request that reaches the app without a valid token doesn't get in.
+
+##### How often will my phone ask me to sign in again?
+
+Only when the Access session ends. Set **Session Duration** on the Access application to something long, such as one month, and the Home Screen app stays signed in until then.
+
 ---
 
 ### Bot Isolation & Sandboxing Guide
@@ -2517,6 +2761,23 @@ The Bot doesn't ask again. It calls `request_secret` with `value` set to exactly
 #### Contact info
 
 Names, emails, phone numbers and addresses in the Vault are there for Bots to type into forms. When a Bot needs details that aren't saved, it asks in chat, then saves them with `vault_save_contact`.
+
+#### Pulling logins from 1Password (optional)
+
+Off until you connect an account, and it makes no network call until you press **List vaults** or **Pull**. **Settings › Vault › New item › Pull from 1Password…** reads one vault through 1Password's own `op` command-line tool ([install it first](https://developer.1password.com/docs/cli/get-started/)) using a service-account token you paste in. Threebot then stores the logins in this Vault, like any other login.
+
+It is a read, not a live connection: nothing is written back to 1Password, no Bot ever contacts 1Password, and filling a password still comes from `vault.enc`. Service accounts can't read Personal, Private or Employee vaults, so connect a vault made for this.
+
+What a pull does:
+
+- Saves `Login`, `Password` and `API Credential` items as Vault logins (title, every URL in the item with the primary one first, username, password, notes as hints). Notes, cards, documents and other categories are counted and skipped.
+- Matches an item already saved for the same site and username, updating its password, websites and hints. A password cleared in 1Password clears here too, so what you see in 1Password is what a Bot types.
+- Leaves **Bots can read this** off on every item, API credentials included. An API credential becomes readable only if you turn that on for it in the Vault afterwards.
+- Never deletes anything: an item you remove in 1Password stays in the Vault until you remove it here. Deleting the token (**Disconnect**) keeps the logins it pulled.
+
+The token is a credential: it lives in the same encrypted `vault.enc` as the logins, is never shown again in the app, never appears in `vault_list`, a CSV export or a Bot's context, and is passed to `op` through its environment rather than its arguments. Disconnecting wipes it.
+
+A pull reads the vault item by item, and a service account has hourly and daily read limits, so pull when you need to rather than on a schedule. Threebot runs one pull at a time. See [PRIVACY.md](../PRIVACY.md#1password-vault-source-opt-in) for what leaves this machine.
 
 ---
 
@@ -3168,11 +3429,19 @@ Notifications** (Details links to that pane); the pane shows permission, subscri
 count, a test notification and the exact failure reason, and the test reaches only the device that
 asks. Each Bot keeps its own Notifications switch in Details.
 
+The native iPhone app gets the same pushes through APNs (`server/apns.mts`) when `APNS_KEY_FILE`,
+`APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_BUNDLE_ID` are set. Its device tokens live in `push.json`
+beside the Web Push subscriptions, under the same device cap, masking and presence rules, and
+`pushStore.send()` fans out to both. The tag, shortened as for Web Push, becomes `apns-collapse-id`,
+and a "resolved" push goes as a silent background push the app uses to remove the notice. Both stay
+within Apple's 4 KB and carry the `originHash` the app registered with. Apple's `410 Unregistered` and
+`400 BadDeviceToken` remove a token. See `mobile/ios/README.md`.
+
 #### Keeping up with T3 Code
 
 Threebot reads live conversations from `orchestration.subscribeShell` and uses `orchestration.getArchivedShellSnapshot` for archived threads. A machine and a thread ID together identify a conversation. Attachments, downloads, goals and retries follow that identity. T3 owns command receipts. When the connection drops before a receipt arrives, a retry carries the same command ID.
 
-Open **Settings → Usage** to compare sources, Bots, models and labs for seven or thirty days. Threebot combines the Bot ledger, T3's account summary and provider windows in the gateway. It reads limits from provider configuration on T3 versions that lack a separate limits RPC. **Settings → Models** reuses the same data. The sidebar can read live provider status without loading account history.
+Open **Settings → Usage** to compare sources, Bots, models and labs for seven or thirty days. Threebot combines the Bot ledger, T3's account summary and provider windows in the gateway. It reads limits from provider configuration on T3 versions that lack a separate limits RPC. **Settings → Models** reuses the same data. The sidebar can read live provider status without loading account history. **Share card** turns the selected window into a PNG drawn in the browser from lab totals, turns and the cache hit rate only, so no Bot, model or account name and no spend can reach the image.
 
 In a source checkout, run `npm run check:t3` with T3 Code installed. Set `THREEBOT_T3_BIN` to test another CLI. The check creates a disposable T3 server on loopback, reads provider and routine data, and creates a temporary project and empty thread. On T3 Code 0.1.14 and newer, it disables, enables and resets a project skill and checks that other project settings and T3’s global skills stay unchanged. It checks how T3 declines an app sign-in without a live session, transfers a text attachment and verifies that replaying a read receipt returns the same sequence. Synthetic messages stay deferred or queued while the check verifies sender identity, duplicate prevention and handling of missing and deleted threads. It starts no provider turn and signs in to no apps. The weekly **T3 Code compatibility** job runs this check against the official installer. The normal CI fixture covers older responses and disconnected environments.
 

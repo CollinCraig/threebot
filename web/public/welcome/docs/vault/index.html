@@ -4,14 +4,14 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>Vault: how Bots sign in and use API tokens — Threebot Docs</title>
+<title>Vault: How Bots Use Logins &amp; API Tokens — Threebot Docs</title>
 <meta name="description" content="Step by step: how a Bot signs in with a saved login, uses an API token without seeing it, and asks for a new password, token or key through the Vault." />
 <meta name="theme-color" content="#0b0a12" />
 <meta name="color-scheme" content="dark" />
 <link rel="canonical" href="https://threebot.dev/docs/vault/" />
 <link rel="alternate" type="text/plain" title="LLM summary" href="https://threebot.dev/llms.txt" />
 <link rel="alternate" type="text/plain" title="LLM full text" href="https://threebot.dev/llms-full.txt" />
-<meta property="og:title" content="Vault: how Bots sign in and use API tokens — Threebot Docs" />
+<meta property="og:title" content="Vault: How Bots Use Logins &amp; API Tokens — Threebot Docs" />
 <meta property="og:description" content="Step by step: how a Bot signs in with a saved login, uses an API token without seeing it, and asks for a new password, token or key through the Vault." />
 <meta property="og:type" content="article" />
 <meta property="og:url" content="https://threebot.dev/docs/vault/" />
@@ -111,7 +111,8 @@ img { display: block; max-width: 100%; height: auto; }
 .nav a:not(.brand):not(.btn) { font-size: 14px; color: var(--muted); transition: color .15s; }
 .nav a:not(.brand):not(.btn):hover, .nav a[aria-current="page"] { color: var(--fg); }
 .nav .links { display: flex; align-items: center; gap: 24px; }
-@media (max-width: 1020px) { .nav .links a.opt { display: none; } }
+@media (max-width: 1180px) { .nav .links a.opt { display: none; } }
+@media (min-width: 761px) and (max-width: 960px) { .nav .wrap, .nav .links { gap: 16px; } .nav .links a { white-space: nowrap; } }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding-inline: 16px; border: 0; border-radius: 999px; background: var(--pill); color: var(--pill-fg); font-size: 14px; font-weight: 500; cursor: pointer; }
 .btn.soft { background: var(--pill-soft); color: var(--fg); }
 .btn.sm { height: 34px; padding-inline: 14px; }
@@ -213,6 +214,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a href="/hermes/" class="opt">For Hermes</a>
       <a href="https://github.com/swk-tools/threebot" rel="noopener">GitHub</a>
     </div>
+    <a class="btn sm soft qi" href="#install-box" data-quick-install><span class="qi-long">Quick install</span><span class="qi-short">Install</span></a>
     <a class="btn sm" href="https://github.com/swk-tools/threebot/releases/latest" rel="noopener">Download</a>
   </div>
 </nav>
@@ -226,11 +228,13 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
     <a href="#asking-for-a-new-password-token-or-key">Asking for a new password, token or key</a>
     <a class="sub" href="#if-you-paste-a-secret-into-chat">If you paste a secret into chat</a>
     <a href="#contact-info">Contact info</a>
+    <a href="#pulling-logins-from-1password-optional">Pulling logins from 1Password (optional)</a>
     <div class="toc-sep"></div>
     <div class="toc-title">All guides</div>
     <a href="/docs/">Documentation Hub</a>
     <a href="/docs/migrate-from-hermes/">Migrate from Hermes Agent</a>
     <a href="/docs/existing-subscriptions/">Use your existing Claude, Codex &amp; Gemini subscriptions with self-hosted bots</a>
+    <a href="/docs/multi-provider-fallback/">Route self-hosted AI Bots across Claude, Codex, Gemini and local models</a>
     <a href="/docs/phone-access/">Use T3 Code from your phone with a self-hosted Bot</a>
     <a href="/docs/mobile-ios/">Mobile Setup — iOS</a>
     <a href="/docs/mobile-android/">Mobile Setup — Android</a>
@@ -263,7 +267,7 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
       <a class="btn soft" href="https://github.com/swk-tools/threebot/blob/main/docs/vault.md" rel="noopener">View Markdown</a>
       <a class="btn soft" href="/llms.txt">llms.txt</a>
     </div>
-    <aside class="ib" data-install-box aria-labelledby="ib-title">
+    <aside class="ib" id="install-box" data-install-box aria-labelledby="ib-title">
       <div class="ib-head">
         <p class="ib-title" id="ib-title">Install Threebot</p>
         <p class="ib-sub">Free and open source. One command, and it sets up Node.js and T3 Code if they're missing.</p>
@@ -295,6 +299,13 @@ footer a { color: var(--muted); text-decoration: underline; text-underline-offse
 <p>The Bot doesn&#39;t ask again. It calls <code>request_secret</code> with <code>value</code> set to exactly what you pasted and <code>delivery: &quot;file&quot;</code> (no card is shown), saves the file it returns with <code>vault_save_login</code> as in step 3, and suggests you change the secret if it was sensitive. It never repeats it in a reply.</p>
 <h2 id="contact-info">Contact info</h2>
 <p>Names, emails, phone numbers and addresses in the Vault are there for Bots to type into forms. When a Bot needs details that aren&#39;t saved, it asks in chat, then saves them with <code>vault_save_contact</code>.</p>
+<h2 id="pulling-logins-from-1password-optional">Pulling logins from 1Password (optional)</h2>
+<p>Off until you connect an account, and it makes no network call until you press <strong>List vaults</strong> or <strong>Pull</strong>. <strong>Settings › Vault › New item › Pull from 1Password…</strong> reads one vault through 1Password&#39;s own <code>op</code> command-line tool (<a href="https://developer.1password.com/docs/cli/get-started/" rel="noopener">install it first</a>) using a service-account token you paste in. Threebot then stores the logins in this Vault, like any other login.</p>
+<p>It is a read, not a live connection: nothing is written back to 1Password, no Bot ever contacts 1Password, and filling a password still comes from <code>vault.enc</code>. Service accounts can&#39;t read Personal, Private or Employee vaults, so connect a vault made for this.</p>
+<p>What a pull does:</p>
+<ul><li>Saves <code>Login</code>, <code>Password</code> and <code>API Credential</code> items as Vault logins (title, every URL in the item with the primary one first, username, password, notes as hints). Notes, cards, documents and other categories are counted and skipped.</li><li>Matches an item already saved for the same site and username, updating its password, websites and hints. A password cleared in 1Password clears here too, so what you see in 1Password is what a Bot types.</li><li>Leaves <strong>Bots can read this</strong> off on every item, API credentials included. An API credential becomes readable only if you turn that on for it in the Vault afterwards.</li><li>Never deletes anything: an item you remove in 1Password stays in the Vault until you remove it here. Deleting the token (<strong>Disconnect</strong>) keeps the logins it pulled.</li></ul>
+<p>The token is a credential: it lives in the same encrypted <code>vault.enc</code> as the logins, is never shown again in the app, never appears in <code>vault_list</code>, a CSV export or a Bot&#39;s context, and is passed to <code>op</code> through its environment rather than its arguments. Disconnecting wipes it.</p>
+<p>A pull reads the vault item by item, and a service account has hourly and daily read limits, so pull when you need to rather than on a schedule. Threebot runs one pull at a time. See <a href="https://github.com/swk-tools/threebot/blob/main/PRIVACY.md#1password-vault-source-opt-in" rel="noopener">PRIVACY.md</a> for what leaves this machine.</p>
     </div>
   </article>
 </main>
