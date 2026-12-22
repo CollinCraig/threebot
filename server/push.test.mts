@@ -4,7 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { generateVAPIDKeys, WebPushError } from "web-push";
-import { createPushNotifier, createPushStore, pushTopic, usableSubject, type PushPreview } from "./push.mts";
+import { createPushNotifier, createPushStore, pushTopic, usableSubject, webPushTopic, type PushPreview } from "./push.mts";
 import { isSilentRoutinePass } from "../shared/routine-pass.mts";
 import type { ReviewedAction } from "../shared/reviewed-actions.mts";
 import { latestPreview } from "./thread-meta.mts";
@@ -46,7 +46,7 @@ test("push subscriptions dedupe, unsubscribe and remove a gone endpoint", async 
   assert.equal(await gone.devices(), 0);
 });
 
-test("each push carries an RFC 8030 topic: the tag when it fits, a hash otherwise", async () => {
+test("each push carries an RFC 8030 topic every push service takes: a hash of its tag", async () => {
   const file = path.join(await mkdtemp(path.join(tmpdir(), "threebot-push-")), "push.json");
   const topics: Array<string | undefined> = [];
   const store = createPushStore({
@@ -57,11 +57,14 @@ test("each push carries an RFC 8030 topic: the tag when it fits, a hash otherwis
   assert.equal((await store.subscribe(subscription)).ok, true);
   await store.send({ title: "Bot", body: "Finished", tag: "alpha", url: "/?bot=alpha", bot: "alpha" });
   await store.send({ title: "Bot", body: "Waiting", tag: "waiting:alpha:thread-1", url: "/?bot=alpha&thread=thread-1", bot: "alpha" });
-  assert.equal(topics[0], "alpha");
-  assert.equal(topics[1], pushTopic("waiting:alpha:thread-1"));
-  assert.match(topics[1]!, /^[A-Za-z0-9_-]{32}$/u);
+  await store.send({ title: "Bot", body: "Waiting", tag: "waiting:alpha:thread-1", url: "/?bot=alpha&thread=thread-1", bot: "alpha", kind: "resolved" });
+  assert.deepEqual(topics, [webPushTopic("alpha"), webPushTopic("waiting:alpha:thread-1"), webPushTopic("waiting:alpha:thread-1")]);
+  assert.notEqual(topics[0], topics[1]);
+  // Apple answers 400 BadWebPushTopic to a topic that can't be base64url, as "alpha" itself (4n + 1 characters) can't.
+  for (const tag of ["a", "ab", "bot", "beta", "alpha", "canonical", "a".repeat(40)]) assert.match(webPushTopic(tag), /^[A-Za-z0-9_-]{32}$/u, tag);
+  // The native app matches a resolution to its notice by the short tag, which stays as it was.
+  assert.equal(pushTopic("alpha"), "alpha");
   assert.equal(pushTopic("a".repeat(40)).length, 32);
-  assert.equal(pushTopic("a".repeat(40)), pushTopic("a".repeat(40)));
 });
 
 test("a targeted send reaches only the endpoint that asked", async () => {
@@ -148,8 +151,8 @@ test("a resolved push skips Safari, and asks Firefox to leave a quiet notice", a
   delivered.length = 0;
   assert.equal((await store.send({ title: "Alpha", body: "Answered", tag, url: "/", bot: "alpha", kind: "resolved" })).sent, 2);
   assert.deepEqual(delivered, [
-    { endpoint: subscription.endpoint, urgency: "normal", topic: pushTopic(tag), show: undefined },
-    { endpoint: mozilla.endpoint, urgency: "normal", topic: pushTopic(tag), show: true },
+    { endpoint: subscription.endpoint, urgency: "normal", topic: webPushTopic(tag), show: undefined },
+    { endpoint: mozilla.endpoint, urgency: "normal", topic: webPushTopic(tag), show: true },
   ]);
   assert.equal(await store.devices(), 3, "skipped devices keep their subscription");
 });
