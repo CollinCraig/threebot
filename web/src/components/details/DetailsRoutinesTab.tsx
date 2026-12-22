@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowLeft, ChevronRight, Clock, Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { ModelLabel, ModelPicker, modelDisplayName } from "../ModelPicker";
+import { ModelLabel, ModelPicker, modelDisplayName, savedModelNote } from "../ModelPicker";
 import { IconButton, Pill, Switch } from "../ui";
 import { openDialog, selectThread, toast, useApp } from "../../store";
 import { updateRoutineAlerts } from "../../store/routineRuns";
@@ -9,7 +9,8 @@ import type { Bot, ModelSelection, ScheduledTask } from "../../lib/types";
 import { pushDeviceStatus, type PushDeviceStatus } from "../../lib/push";
 import "../routines.css";
 import { anyAlert, effectiveAlerts, isLocalRoutineTask, observedFailureStreak, REPEATED_FAILURE_THRESHOLD, routineOwner, routinePlace } from "../../lib/routineAlerts";
-import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isCompletedOneShotRoutine, isLocalBot, isRoutineRunning, localDateTime, moveRoutineToChat, forgetRoutineChain, loadRoutineChains, readRoutineProgress, removeRoutine, reportedRoutineRunStatus, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, scheduleText, setRoutineModel, testRoutine, testRoutineGate, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
+import { changeRoutineEnabled, changeRoutineFreshSession, chatModelFrom, clearRoutineProgress, copyWebhookUrl, displayTimezone, isCompletedOneShotRoutine, isLocalBot, isRoutineRunning, localDateTime, moveRoutineToChat, forgetRoutineChain, loadRoutineChains, readRoutineProgress, removeRoutine, reportedRoutineRunStatus, routineDate, routineDestination, routineHistory, routineScheduleDraft, routineScheduleFromDraft, routineScheduleSame, saveRoutineModel, scheduleText, setRoutineModel, testRoutine, testRoutineGate, threadMode, updateRoutineDetails, type RoutineProgressNote, type RoutineSchedule, type RoutineScheduleDraft, type RoutineScheduleInput, type RoutineScheduleUnit } from "../../lib/routines";
+import { modelSelectionsEqual } from "../../lib/botModel";
 import { shellWithCard } from "../../lib/t3Cards";
 import { threadKey } from "../../lib/t3";
 import { useScopedModelLabelData } from "../../lib/useModelPickerData";
@@ -310,11 +311,6 @@ function DiscardChanges({ boxRef, busy, onKeep, onDiscard }: { boxRef: React.Ref
   </div>;
 }
 
-/** A model as one string, so an unchanged pick and a real change are told apart without deep compares. */
-function modelKeyOf(selection: ModelSelection | null | undefined) {
-  return selection ? `${selection.instanceId}:${selection.model}:${(selection.options ?? []).map((option) => `${option.id}=${String(option.value)}`).sort().join(",")}` : "";
-}
-
 /** How much of a long error the card shows before asking: enough to recognise it, never a wall of text. */
 function errorPreview(error: string): string | null {
   const lines = error.split("\n");
@@ -326,6 +322,7 @@ function errorPreview(error: string): string | null {
 }
 
 export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bot; task: ScheduledTask; onBack: () => void; onEdit: () => void; leaveRef?: { current: ((next: () => void) => void) | null } }) {
+  const t = useT();
   const [confirm, setConfirm] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const busy = useRef(false);
@@ -407,7 +404,8 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const project = useApp((s) => (bot.projectId ? s.projects[scoped(bot.projectId)] : undefined));
   const chatModel = chatModelFrom(bot, chatThread, project);
   // Watched: this screen edits the routine's fallback models, which come from its own machine.
-  const { providers } = useScopedModelLabelData({ environmentId: ownerEnvId, watch: true });
+  const modelData = useScopedModelLabelData({ environmentId: ownerEnvId, watch: true });
+  const { providers } = modelData;
   const bots = useApp((s) => s.bots);
   const records = useApp((s) => s.routineAlerts);
   const owner = routineOwner(task, Object.values(bots), records);
@@ -432,7 +430,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const conversation = knownRun && !runStale ? knownRun.threadId : destination === "own" && ownThread?.latestRunId ? task.threadId : null;
   const [recoveryError, setRecoveryError] = useState("");
   // The model this card changed the routine to, until it runs or something else changes it.
-  const [changedTo, setChangedTo] = useState<string | null>(null);
+  const [changedTo, setChangedTo] = useState<ModelSelection | null>(null);
   const [errorExpanded, setErrorExpanded] = useState(false);
   const failureHeadingId = useId();
   const identity = `${bot.slug}|${task.id}|${task.environmentId ?? ""}`;
@@ -440,7 +438,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const liveIdentity = useRef(identity);
   liveIdentity.current = identity;
   // Our own save updates `task.modelSelection`; this marks that a live change is not an outside one.
-  const changingTo = useRef<string | null>(null);
+  const changingTo = useRef<ModelSelection | null>(null);
   const movingFromCard = useRef(false);
   const picker = useRef<HTMLButtonElement>(null);
   const modelAction = useRef<HTMLButtonElement>(null);
@@ -464,7 +462,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   // A change made elsewhere ends the confirmation; our own save is marked first, so it is not undone by the update it caused.
   useEffect(() => {
     if (!changedTo || changingTo.current !== null) return;
-    if (modelKeyOf(task.modelSelection) !== changedTo) setChangedTo(null);
+    if (!modelSelectionsEqual(task.modelSelection, changedTo)) setChangedTo(null);
   }, [changedTo, task.modelSelection]);
   // Moving the routine replaces the control that had focus; send it to the control that appears once the change settles.
   useEffect(() => {
@@ -662,12 +660,20 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
       announce(`Model set to ${nameOf(selection)}.`);
     });
   };
+  // The conversation decides what runs; picking its model again brings a stored selection that fell behind up to date.
+  // Until that conversation has loaded, `model` is only a fallback and proves nothing.
+  const runningModel = (destination === "own" ? ownThread : destination === "chat" ? chatThread : undefined)?.modelSelection;
+  const savedNote = savedModelNote(task.modelSelection, runningModel, modelData, t);
+  const repickModel = runningModel && savedNote ? () => void action("model", async () => {
+    await saveRoutineModel(task, runningModel);
+    announce(`Model set to ${nameOf(runningModel)}.`);
+  }) : undefined;
   // The sheet owns this step: it stays open, with the pick, until the move really worked.
   const moveOut = async (selection: ModelSelection, recovering = false) => {
     if (busy.current) throw new Error("Another change is already in progress.");
     busy.current = true;
     setPending("move"); setError(""); setRecoveryError("");
-    if (recovering) { changingTo.current = modelKeyOf(selection); movingFromCard.current = true; }
+    if (recovering) { changingTo.current = selection; movingFromCard.current = true; }
     try {
       const saved = await setRoutineModel(task, bot, selection);
       if (recovering && saved) noteModelChanged(selection);
@@ -689,8 +695,8 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const noteModelChanged = (selection: ModelSelection) => {
     if (liveIdentity.current !== identity) return false;
     const stored = useApp.getState().tasks.find((entry) => entry.id === task.id && (entry.environmentId ?? "local") === (task.environmentId ?? "local"));
-    if (!stored || modelKeyOf(stored.modelSelection) !== modelKeyOf(selection)) return false;
-    setChangedTo(modelKeyOf(selection));
+    if (!stored || !modelSelectionsEqual(stored.modelSelection, selection)) return false;
+    setChangedTo(selection);
     return true;
   };
   // Same guard as the page's actions, with its own message: it belongs beside the failure it answers.
@@ -706,7 +712,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
   const tryAnotherModel = (selection: ModelSelection) => {
     if (destination === "chat") return;
     void recovery(async () => {
-      changingTo.current = modelKeyOf(selection);
+      changingTo.current = selection;
       try {
         const saved = await setRoutineModel(task, bot, selection);
         if (saved && noteModelChanged(selection)) announce(`Model set to ${nameOf(selection)}.`);
@@ -833,7 +839,7 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
       {destination === "chat" ? <>
         <div className="flex min-w-0 items-center gap-2"><ModelLabel environmentId={ownerEnvId} value={chatModel} wrap /></div>
         <p id="routine-destination-note" className="mt-1 text-[12px] leading-relaxed text-muted">{destinationNote}</p>
-        <ModelPicker environmentId={ownerEnvId} value={chatModel} onChange={chooseModel} trigger={(open) => <button ref={modelAction} type="button" onClick={open} disabled={running} aria-haspopup="dialog" aria-describedby={`routine-destination-note${error && errorAt === "card" ? " routine-error" : ""}`} className="mt-1 flex min-h-10 items-center text-[13px] text-fg hover:underline disabled:text-muted disabled:hover:no-underline max-sm:min-h-11">Use its own model…</button>} title="Model for this routine" note={`A model of its own means a conversation of its own. ${bot.name}’s chat keeps its model.`} confirmStep={{
+        <ModelPicker environmentId={ownerEnvId} value={chatModel} onChange={chooseModel} onRepick={repickModel} trigger={(open) => <button ref={modelAction} type="button" onClick={open} disabled={running} aria-haspopup="dialog" aria-describedby={`routine-destination-note${savedNote && " routine-saved-model"}${error && errorAt === "card" ? " routine-error" : ""}`} className="mt-1 flex min-h-10 items-center text-[13px] text-fg hover:underline disabled:text-muted disabled:hover:no-underline max-sm:min-h-11">Use its own model…</button>} title="Model for this routine" note={`${savedNote && `${savedNote} `}A model of its own means a conversation of its own. ${bot.name}’s chat keeps its model.`} confirmStep={{
           title: "Move this routine to its own conversation?",
           describe: () => <>Future runs answer in the routine’s own conversation. {bot.name}’s chat gets a one-line summary and keeps its model.</>,
           actionLabel: "Move routine",
@@ -841,8 +847,10 @@ export function RoutineDetail({ bot, task, onBack, onEdit, leaveRef }: { bot: Bo
           unavailable: running ? "A run is in progress. You can move it when the run finishes." : undefined,
           onConfirm: moveOut,
         }} />
+        {savedNote && <p id="routine-saved-model" className="mt-1 break-words text-[12px] text-muted">{savedNote}</p>}
       </> : <>
-        <ModelPicker environmentId={ownerEnvId} value={model} onChange={chooseModel} triggerRef={picker} triggerClassName="min-h-11" describedBy={`routine-destination-note${error && errorAt === "card" ? " routine-error" : ""}`} title="Model for this routine" />
+        <ModelPicker environmentId={ownerEnvId} value={model} onChange={chooseModel} onRepick={repickModel} triggerRef={picker} triggerClassName="min-h-11" describedBy={`routine-destination-note${savedNote && " routine-saved-model"}${error && errorAt === "card" ? " routine-error" : ""}`} title="Model for this routine" />
+        {savedNote && <p id="routine-saved-model" className="mt-1 break-words text-[12px] text-muted">{savedNote}</p>}
         <p id="routine-destination-note" className="mt-1 text-[12px] leading-relaxed text-muted">{destinationNote}</p>
       </>}
       {destination === "own" && <div className="mt-1 flex flex-wrap items-center gap-x-4">

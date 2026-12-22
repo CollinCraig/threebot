@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { ArrowRightLeft, ChevronRight, Clock, Folder, Sparkles } from "lucide-react";
 import { api, isFailoverModelError, type FailoverModelError } from "../../lib/api";
-import { ModelPicker, modelDisplayName } from "../ModelPicker";
+import { ModelPicker, modelWithDetail, optionDetail } from "../ModelPicker";
 import { CodingWorkRows } from "../MachinesPane";
 import { BotExportDialog } from "../BotArchive";
 import { BotMcpSection } from "../McpServers";
@@ -25,7 +25,6 @@ import { useAvatarDrawing } from "../useAvatarDrawing";
 import type { Bot, ModelSelection, Provider, ScheduledTask } from "../../lib/types";
 import { botModelRelation, modelSelectionsEqual, sameModelIdentity, type BotModelWriteResult } from "../../lib/botModel";
 import { useScopedModelLabelData } from "../../lib/useModelPickerData";
-import { buildTraitsTriggerDisplay, getSelectedTraits } from "../../lib/modelTraits";
 import { formatTokens, readBotUsage, totalIn } from "../../lib/usageApi";
 import { pushDeviceStatus, type PushDeviceStatus } from "../../lib/push";
 import { chatModelFrom } from "../../lib/routines";
@@ -103,27 +102,6 @@ export function DetailsOverviewTab({
       )}
     </>
   );
-}
-
-function optionDetail(selection: ModelSelection, providers: Provider[]): string {
-  const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
-  const model = provider?.models.find((candidate) => candidate.slug === selection.model);
-  if (provider && model) {
-    const display = buildTraitsTriggerDisplay({ driver: provider.driver, descriptors: getSelectedTraits(model, selection.options).descriptors });
-    if (display.label) return display.label;
-  }
-  return (selection.options ?? []).map((option) => `${option.id}: ${String(option.value)}`).join(", ");
-}
-
-function modelName(selection: ModelSelection | null | undefined, providers: Provider[]): string {
-  return selection ? modelDisplayName(selection, providers) || selection.model : "";
-}
-
-function modelWithDetail(selection: ModelSelection, providers: Provider[], detail: boolean): string {
-  const name = modelName(selection, providers);
-  if (!detail) return name;
-  const options = optionDetail(selection, providers);
-  return options ? `${name} (${options})` : name;
 }
 
 function fullModelLabel(selection: ModelSelection | null | undefined, providers: Provider[], empty: string): string {

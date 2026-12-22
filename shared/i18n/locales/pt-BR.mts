@@ -1033,6 +1033,8 @@ export const catalog: MessageCatalog = {
   "bots.routines.statusStopped": "Parada",
   "bots.routines.statusUnavailable": "Resultado indisponível",
   "bots.routines.runStateUnavailable": "Status da execução indisponível",
+  "bots.routines.savedModel": "Modelo salvo: {saved}.",
+  "bots.routines.savedModelUpdate": "Modelo salvo: {saved}. Escolha {shown} de novo para atualizar.",
   "bots.routines.failureStreak": "{count, plural, zero {# falhas observadas} one {# falha observada} other {# falhas observadas}}",
   "bots.routines.scheduleEvery": "A cada",
   "bots.routines.scheduleDailyWeekly": "Diária e semanal",
