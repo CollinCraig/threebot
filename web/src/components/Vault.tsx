@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { ChevronDown, Copy, Download, ExternalLink, Eye, EyeOff, FileUp, KeyRound, Search, UserRound, X } from "lucide-react";
 import { IconButton, Modal, Pill, Spinner, Switch } from "./ui";
 import { HelpTip } from "./HelpTip";
+import { ApplePasswords } from "./ApplePasswords";
 import { toast, useApp } from "../store";
 import { addressLines, contactSummary, exportUrl, siteDomain, siteUrl, vaultApi, vaultSourceApi, type ContactInput, type LoginInput, type OnePasswordVault, type PullCounts, type VaultContact, type VaultItem, type VaultLogin, type VaultSource } from "../lib/vault";
 import { parseVaultCsv, type CsvImport } from "../lib/vaultCsv";
@@ -133,6 +134,7 @@ export function VaultPane() {
       <div className="vault-boundary mt-4 text-[12px] leading-relaxed text-muted">
         Your Bots can fill website passwords without reading them. API tokens marked as readable and contact info are available to your Bots.
       </div>
+      <ApplePasswords items={items} />
       <div className="vault-exports mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px]">
         <a href={exportUrl("login")} download className="inline-flex items-center gap-1 text-muted underline-offset-2 hover:text-fg hover:underline">
           <Download size={12} /> Export logins (CSV)

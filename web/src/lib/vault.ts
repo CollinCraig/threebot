@@ -66,6 +66,18 @@ export const vaultApi = {
   import: (items: ImportItem[]) => req<{ added: number; updated: number; skipped: number }>("/api/vault/import", { method: "POST", body: JSON.stringify({ items }) }),
 };
 
+export type AppleQueue = { on: boolean; waiting: { id: string; title: string; username: string; problem?: string }[] };
+export const appleApi = {
+  get: () => req<AppleQueue>("/api/vault/apple"),
+  set: (on: boolean) => req("/api/vault/apple", { method: "PUT", body: JSON.stringify({ on }) }),
+  done: (ids: string[]) => req("/api/vault/apple/done", { method: "POST", body: JSON.stringify({ ids }) }),
+  csv: async (ids: string[]) => {
+    const response = await fetch("/api/vault/apple/export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }) });
+    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? "Couldn't download the file.");
+    return response.blob();
+  },
+};
+
 export const exportUrl = (type: "login" | "contact") => `/api/vault/export.csv${type === "contact" ? "?type=contact" : ""}`;
 
 /** A password manager the Vault pulls logins from. The service-account token itself never comes back here. */

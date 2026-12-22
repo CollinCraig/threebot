@@ -323,3 +323,32 @@ test("a pull in flight never re-saves a token that was swapped underneath it", a
   assert.equal((await pending).status, 200);
   assert.equal(await vault.sourceToken(), "ops_NEWERTOKEN0123456789abcdef", "the newer token stays");
 });
+
+test("new logins queue for Apple Passwords once it's on, and only those are exported", async (t) => {
+  const vault = await tempVault(t);
+  const call = harness(vault);
+  const waiting = async () => (await call("GET", "/api/vault/apple")).body.waiting;
+  const old = await vault.create({ type: "login", website: "old.example", username: "me", password: "old" });
+  await call("PUT", "/api/vault/apple", { on: true });
+  const made = await vault.generateLogin({ website: "https://jobs.example", username: "me" });
+  const { item: saved } = await vault.saveLogin({ website: "https://bank.example", username: "me", password: 'a,"b', hints: "asks for my hardware token" });
+  const token = await vault.create({ type: "login", website: "api.example", username: "me", password: "k", botCanRead: true });
+  await vault.saveLogin({ website: "https://old.example", username: "me", password: "changed" });
+  await vault.importItems([{ type: "login", website: "https://imported.example", username: "me", password: "x" }]);
+  await vault.create({ type: "contact", name: "Someone" });
+  assert.deepEqual((await waiting()).map((x: any) => [x.id, x.problem]), [[made.id, undefined], [saved.id, undefined], [token.id, "API token"]]);
+
+  const csv = await call("POST", "/api/vault/apple/export", { ids: [saved.id] });
+  assert.equal(csv.headers["cache-control"], "no-store");
+  assert.equal(csv.body, 'Title,URL,Username,Password,Notes,OTPAuth\r\nbank.example,https://bank.example,me,"a,""b",,\r\n');
+  for (const ids of [[], undefined, [old.id], [token.id], [saved.id, old.id]]) {
+    assert.equal((await call("POST", "/api/vault/apple/export", { ids })).status, 409);
+  }
+
+  // A login saved during the import keeps waiting, and off keeps the list but stops adding.
+  const late = await vault.create({ type: "login", website: "late.example", username: "me", password: "l" });
+  await call("POST", "/api/vault/apple/done", { ids: [made.id, saved.id, token.id] });
+  await call("PUT", "/api/vault/apple", { on: false });
+  await vault.create({ type: "login", website: "after.example", username: "me", password: "a" });
+  assert.deepEqual((await vault.reopen().appleQueue()), { on: false, waiting: [{ id: late.id, title: "late.example", username: "me" }] });
+});

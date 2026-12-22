@@ -1877,3 +1877,41 @@ test("Settings Bots, New Bot and Settings search expose the agents importer dire
   assert.equal(document.querySelector(".import-workspace-modal") === null, true, "the importer closes with it");
   useApp.setState({ dialog: null });
 });
+
+test("Vault collects new accounts for Apple Passwords and clears only the ones it downloaded", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  let on = false;
+  let waiting = [{ id: "a", title: "Jobs", username: "me" }, { id: "t", title: "Key", username: "me", problem: "API token" }];
+  const done: string[][] = [];
+  handleRequest = async (url, init) => {
+    if (url === "/api/vault") return Response.json({ items: [] });
+    if (url === "/api/vault/apple" && init?.method === "PUT") { on = JSON.parse(init.body).on; return Response.json({ ok: true }); }
+    if (url === "/api/vault/apple") return Response.json({ on, waiting: on ? waiting : [] });
+    if (url === "/api/vault/apple/export") {
+      assert.deepEqual(JSON.parse(init.body).ids, ["a"]);
+      waiting = [...waiting, { id: "late", title: "Late", username: "me" }];
+      return new Response("csv", { headers: { "content-type": "text/csv" } });
+    }
+    if (url === "/api/vault/apple/done") {
+      const { ids } = JSON.parse(init.body);
+      done.push(ids); waiting = waiting.filter((x) => !ids.includes(x.id));
+      return Response.json({ ok: true });
+    }
+    throw new Error("Unexpected route " + url);
+  };
+  const original = window.HTMLAnchorElement.prototype.click;
+  let file = "";
+  window.HTMLAnchorElement.prototype.click = function () { file = this.download; };
+  try {
+    await render();
+    await click(document.querySelector('[role="switch"][aria-labelledby="apple-passwords"]'));
+    assert.match(document.body.textContent, /1 waiting/);
+    assert.match(document.body.textContent, /Key can’t be imported: API token/);
+    assert.ok(!button("I imported them"), "nothing to confirm before a download");
+    await click(button("Download"));
+    assert.equal(file, "new-accounts-for-apple-passwords.csv");
+    await click(button("I imported them"));
+    assert.deepEqual(done, [["a"]]);
+    assert.match(document.body.textContent, /1 waiting/);
+  } finally { window.HTMLAnchorElement.prototype.click = original; }
+});
