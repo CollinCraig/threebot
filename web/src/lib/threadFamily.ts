@@ -244,18 +244,20 @@ export function variantShape(parent: string, id: string) {
   return shapes[hash % shapes.length];
 }
 
-export function threadIdentity(bot: Bot, threadId: string, threads: Record<string, ThreadShell>): Pick<Bot, "name" | "shape" | "color" | "avatarImage" | "avatarPetdex" | "avatarAnimation" | "material"> {
+/** A conversation with the Bot itself, main or topic (topicsOf's keys), keeps the Bot's own look; whatever it starts gets a variant. */
+export function threadIdentity(bot: Bot, threadId: string, threads: Record<string, ThreadShell>, topics: ReadonlySet<string> = new Set()): Pick<Bot, "name" | "shape" | "color" | "avatarImage" | "avatarPetdex" | "avatarAnimation" | "material"> {
   const ancestors: string[] = [];
   const seen = new Set<string>();
   let current: string | null = threadId;
-  while (current && current !== bot.mainThreadId && !seen.has(current)) {
+  const own = (id: string) => id === bot.mainThreadId || topics.has(id);
+  while (current && !own(current) && !seen.has(current)) {
     seen.add(current);
     ancestors.unshift(current);
     current = threads[current]?.lineage.parentThreadId ?? null;
   }
   let shape = bot.shape;
   for (const id of ancestors) shape = variantShape(shape, id);
-  return { name: threadId === bot.mainThreadId ? bot.name : threads[threadId]?.title || "Subagent", shape, color: bot.color, material: bot.material, ...(threadId === bot.mainThreadId && bot.avatarImage ? { avatarImage: bot.avatarImage } : {}), ...(threadId === bot.mainThreadId && bot.avatarPetdex ? { avatarPetdex: bot.avatarPetdex } : {}), ...(threadId === bot.mainThreadId && bot.avatarAnimation ? { avatarAnimation: bot.avatarAnimation } : {}) };
+  return { name: threadId === bot.mainThreadId ? bot.name : threads[threadId]?.title || "Subagent", shape, color: bot.color, material: bot.material, ...(own(threadId) && bot.avatarImage ? { avatarImage: bot.avatarImage } : {}), ...(own(threadId) && bot.avatarPetdex ? { avatarPetdex: bot.avatarPetdex } : {}), ...(own(threadId) && bot.avatarAnimation ? { avatarAnimation: bot.avatarAnimation } : {}) };
 }
 
 export function localAncestors(threadId: string, threads: Record<string, ThreadShell>) {

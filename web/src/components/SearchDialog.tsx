@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { Brain, BriefcaseBusiness, ChevronLeft, Clock, CornerUpLeft, FileText, FolderKanban, Info, Keyboard, LayoutGrid, Library, Link2, Monitor, Map as MapIcon, MessageCircle, MessageSquareText, Moon, PanelLeft, PanelRight, Play, Plus, Search, Settings, ShieldCheck, Sparkles, Sun, Users, Vault, X } from "lucide-react";
 import { Avatar, GroupAvatar } from "./Avatar";
 import { Modal } from "./ui";
-import { botMainThreadKey, botReferenceKey, navigateSearchHit, openApps, openBotMap, openDialog, openProjects, openWork, projectsEnabled, saveSettings, selectThread, setBotModel, setDetailsOpen, setSidebarCompact, showRoom, startSideChat, toast, useApp, useExecutorOn, useProjectsOn, type SearchFilter } from "../store";
+import { botMainThreadKey, botReferenceKey, navigateSearchHit, openApps, openBotMap, openDialog, openProjects, openWork, projectsEnabled, saveSettings, selectThread, setBotModel, setDetailsOpen, setSidebarCompact, showRoom, startSideChat, toast, topicsOf, useApp, useExecutorOn, useProjectsOn, type SearchFilter } from "../store";
 import { appendPrompt } from "../lib/chatDrafts";
 import { botScopedKey } from "../lib/botThreads";
 import { workspaceClient } from "../lib/workspaceTransport";
@@ -46,7 +46,7 @@ type Action = { kind: "action"; key: string; group: "bot" | "app" | "routine"; t
 type Result =
   | { kind: "bot"; key: string; bot: Bot; detail: string }
   | { kind: "room"; key: string; room: RoomSummary; detail: string }
-  | { kind: "message"; key: string; bot: Bot; detail: string; threadId: string; messageId?: string }
+  | { kind: "message"; key: string; bot: Bot; title?: string; detail: string; threadId: string; messageId?: string }
   | { kind: "file"; key: string; threadId: string; title: string; detail: string; path: string }
   | { kind: "app"; key: string; title: string; detail: string }
   | { kind: "routine"; key: string; bot: Bot; title: string; detail: string }
@@ -202,7 +202,7 @@ export function SearchDialog() {
   const actions = useMemo(() => {
     const list: Action[] = [];
     const close = () => openDialog(null);
-    // Closing the palette goes Back in history, and returning to the chat entry closes Details. A
+    // Closing the palette goes Back in history, and on a phone returning to the chat entry closes Details. A
     // Details action moves forward instead, as opening a search result does.
     const closeForward = () => useApp.setState((s) => ({ dialog: null, searchResultRevision: s.searchResultRevision + 1 }));
     const add = (id: string, action: Omit<Action, "kind" | "key" | "group">, group: Action["group"] = "app") => list.push({ kind: "action", key: `action:${id}`, group, ...action });
@@ -295,7 +295,10 @@ export function SearchDialog() {
     // The server already ranked messages and files; they follow the local matches in its order.
     if (view === "All" || view === "Messages") for (const match of matches) {
       const owner = byThread.get(match.threadId) ?? byProject.get(match.projectId);
-      if (owner) entries.push({ label: t("nav.commandPalette.filterMessages"), item: { kind: "message", key: `message:${match.threadId}:${match.messageId ?? match.snippet}`, bot: owner, detail: match.snippet, threadId: match.threadId, messageId: match.messageId }, score: -1 });
+      if (!owner) continue;
+      // A hit in a topic says which one; the Bot's name alone would read as its main chat.
+      const topic = topicsOf(owner).keys.has(match.threadId) ? threads[match.threadId]?.title : null;
+      entries.push({ label: t("nav.commandPalette.filterMessages"), item: { kind: "message", key: `message:${match.threadId}:${match.messageId ?? match.snippet}`, bot: owner, ...(topic ? { title: `${owner.name} · ${topic}` } : {}), detail: match.snippet, threadId: match.threadId, messageId: match.messageId }, score: -1 });
     }
     if (view === "All" || view === "Files") for (const file of files) entries.push({ label: t("nav.commandPalette.filterFiles"), item: file, score: -1 });
     return sectionsOf(entries.filter((entry) => entry !== null), !!needle);

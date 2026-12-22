@@ -436,7 +436,8 @@ function useNavigationHistory(narrow: boolean) {
       }
       restoring = true;
       const s = useApp.getState();
-      const restored = restoreNavigation(route, { ...s.historicalBots, ...s.bots }, localEnvironment());
+      // Docked beside the chat, Details is not a step of its own: Back leaves it as it is.
+      const restored = { ...restoreNavigation(route, { ...s.historicalBots, ...s.bots }, localEnvironment()), ...(narrowRef.current ? {} : { detailsOpen: s.detailsOpen }) };
       // A Projects entry from before the board was switched off in Labs shows the chat instead. The entry
       // is rewritten in place: pushing a new one would bring Back here again, and again.
       const gone = route.view === "projects" && s.settingsConfirmed && !projectsEnabled(s);

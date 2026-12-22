@@ -1,6 +1,7 @@
 import { environmentT3, uuid } from "./t3";
 import { botScopedKey } from "./botThreads";
 import { tagTask } from "./remoteTasks";
+import { ROUTINE_THREAD_PREFIX } from "./routineAlerts";
 import { useApp } from "../store";
 import type { Bot, ModelSelection, ScheduledTask } from "./types";
 import { modelSelectionsEqual } from "./botModel";
@@ -34,9 +35,6 @@ export type RoutineCreationSource = "web" | "mobile" | "mcp" | "provider" | "ser
 export type RoutineModelRef = { instanceId: string; model: string };
 export type RoutineTask = Omit<ScheduledTask, "schedule"> & { schedule: RoutineSchedule; workspaceStrategy: WorkspaceStrategy; modelSelection: ModelSelection; runtimeMode: "approval-required" | "auto-accept-edits" | "full-access" | "auto"; interactionMode: "default" | "plan"; createdBy?: RoutineActor; creationSource?: RoutineCreationSource; lastRunError?: string | null; webhook?: { path: string; url: string | null; hasSecret: boolean }; fallbackModels?: RoutineModelRef[]; gateScript?: string };
 export type RoutineInput = Pick<RoutineTask, "title" | "prompt" | "enabled" | "schedule" | "projectId" | "threadId" | "workspaceStrategy" | "modelSelection" | "runtimeMode" | "interactionMode"> & { threadMode?: ThreadMode; id?: string; requireExisting?: boolean; commandId: string; createdBy: RoutineActor; creationSource: RoutineCreationSource; fallbackModels?: RoutineModelRef[]; gateScript?: string | null };
-
-/** The id prefix of a conversation Threebot started for a routine of its own. */
-export const ROUTINE_THREAD_PREFIX = "threebot-routine:";
 /** Where T3 will run it: the Bot's chat, a conversation of its own, or one it creates on the first (or every) run. */
 export type RoutineDestination = "chat" | "own" | "own-pending" | "new-thread";
 /** As T3 reads it: servers before thread modes omit it, and their bound tasks continue the conversation. */
