@@ -1,4 +1,4 @@
-import { answerQuestion, requestNotificationPermission, sendMessage, toast, useApp, type Attachment } from "../store";
+import { answerQuestion, requestNotificationPermission, sendMessage, toast, useApp, type Attachment, type ThreadData } from "../store";
 import { botMainThreadKey } from "./botThreads";
 import { threadTarget, uuid } from "./t3";
 import { parseReply, readReplyQuote, withReply, type ReplyQuote } from "./reply";
@@ -134,13 +134,11 @@ class ChatDraft {
   retryAttachment = (id: string) => this.transfers.retry(id);
   addFiles = (files: FileList | File[]) => this.transfers.addFiles(files);
 
-  private submitQuestion(text: string) {
-    const threadId = this.threadId;
-    if (!threadId) return false;
-    const data = useApp.getState().threadData[threadId];
+  pendingQuestion(data: ThreadData | undefined) {
     if (!data || data.stale) return false;
 
     const items = Object.values(data.items);
+    if (!items.some((item) => item.type === "user_input_request")) return false;
     const claimed = new Set(items.flatMap((item) =>
       typeof item.requestId === "string" && item.requestId && data.requests[item.requestId] ? [item.requestId] : [],
     ));
@@ -156,6 +154,15 @@ class ChatDraft {
     const questions = requestQuestions(item.questions);
     if (questions.length !== 1 || typeof requestId !== "string" || !requestId) return false;
     const [question] = questions;
+    return question.allowCustomAnswer && { item, request, requestId, questions, question };
+  }
+
+  private submitQuestion(text: string) {
+    const threadId = this.threadId;
+    if (!threadId) return false;
+    const pending = this.pendingQuestion(useApp.getState().threadData[threadId]);
+    if (!pending) return false;
+    const { item, request, requestId, questions, question } = pending;
     const answer = customQuestionAnswer(question, text);
     if (answer === null) return false;
 
@@ -165,7 +172,8 @@ class ChatDraft {
     const revision = this.revision;
     requestNotificationPermission();
     this.update({ sending: true });
-    void owner.send(() => answerQuestion(threadId, request?.id ?? requestId, { [question.id]: answer })).then((sent) => {
+    const answers = { [question.id]: answer };
+    void owner.send(() => answerQuestion(threadId, request?.id ?? requestId, answers), { answers }).then((sent) => {
       const clear = sent && revision === this.revision;
       this.update(clear ? { text: "", sending: false } : { sending: false }, clear);
     });

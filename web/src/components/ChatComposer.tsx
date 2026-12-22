@@ -36,6 +36,8 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   const t = useT();
   const draft = chatDraft(bot, threadId);
   const { text, attachments: atts, sending, failed, replyTo, fresh } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
+  const data = useApp((s) => threadId ? s.threadData[threadId] : undefined);
+  const question = useMemo(() => draft.pendingQuestion(data), [draft, data]);
   const { setText, setReply, setFresh } = draft;
   // A native picker may finish after the original draft has left the idle cache.
   const addFiles = (files: FileList | File[]) => chatDraft(bot, threadId).addFiles(files);
@@ -738,7 +740,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
                   submit();
                 }
               }}
-              placeholder={embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name })}
+              placeholder={question && !atts.length && !replyTo && !fresh ? t("cards.question.yourAnswer") : embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name })}
               className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none placeholder:text-faint"
             />
             {!inVoiceChat && <IconButton onClick={dictate} aria-pressed={listening || pendingStart} aria-busy={transcribing} disabled={transcribing} className={clsx("composer-dictate size-9", listening ? "bg-danger text-white hover:bg-danger hover:text-white animate-pulse" : "bg-hover text-muted")} title={transcribing ? t("chat.voice.transcribing") : t("chat.voice.startInput")} aria-label={transcribing ? "Transcribing" : t("chat.voice.startInputWithLang", { lang: voiceLang(settings) })}>

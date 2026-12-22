@@ -48,7 +48,7 @@ const { act, buildEntries, Composer, createElement: h, createRoot, QuestionCard,
 
 const bot = { slug: "example", name: "Example", mainThreadId: "main", color: "teal", shape: "sphere", projectId: null };
 const question: Question = { id: "example", question: "Which example?", options: [{ label: "First", value: "first" }] };
-const answer = "A different example";
+const answer = "A different example that is longer than the compact receipt summary.\nKeep this final line visible.";
 const at = "2026-11-23T00:00:00Z";
 const sent: Record<string, unknown>[] = [];
 let host: HTMLElement;
@@ -124,15 +124,17 @@ async function sendText(withAttachment = false) {
 test("composer text answers the single pending custom question", async () => {
   const pending = ask("pending", [question]);
   await render(pending);
+  assert.equal(host.querySelector("textarea")?.placeholder, "Your answer");
   await sendText();
   assert.deepEqual(sent.map(({ type, threadId, requestId, answers }) => ({ type, threadId, requestId, answers })), [{
     type: "runtime-request.respond", threadId: bot.mainThreadId, requestId: pending.request.id,
     answers: { [question.id]: answer },
   }]);
   assert.match(host.textContent ?? "", /Waiting for confirmation/);
+  assert.ok(host.textContent?.includes(answer));
   const resolved = { ...pending.request, status: "resolved" as const, answers: { [question.id]: answer } };
   await render({ item: { ...pending.item, status: "completed" }, request: resolved });
-  assert.match(host.querySelector('[aria-label="Answered question"]')?.textContent ?? "", /A different example/);
+  assert.ok(host.querySelector('[aria-label="Answered question"]')?.textContent?.includes(answer));
   assert.equal(host.querySelector("textarea")?.value, "");
 });
 
@@ -150,9 +152,14 @@ test("composer text answers a pending async message-mode question whose turn ite
     answers: { [question.id]: answer },
   }]);
   assert.match(host.textContent ?? "", /Waiting for confirmation/);
+  assert.ok(host.textContent?.includes(answer));
   const resolved = { ...pending.request, status: "resolved" as const, answers: { [question.id]: answer } };
-  await render({ item: { ...pending.item, questionAnswer: { requestId: pending.request.id, answers: { [question.id]: answer } } }, request: resolved });
-  assert.match(host.querySelector('[aria-label="Answered question"]')?.textContent ?? "", /A different example/);
+  const item = { ...pending.item, questionAnswer: { requestId: pending.request.id, answers: { [question.id]: answer } } };
+  await render({ item, request: resolved });
+  assert.ok(host.querySelector('[aria-label="Answered question"]')?.textContent?.includes(answer));
+  await act(async () => root.render(null));
+  await render(structuredClone({ item, request: { ...pending.request, status: "resolved" as const } }));
+  assert.ok(host.querySelector('[aria-label="Answered question"]')?.textContent?.includes(answer));
   assert.equal(host.querySelector("textarea")?.value, "");
 });
 
