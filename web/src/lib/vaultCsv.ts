@@ -3,7 +3,7 @@
 import type { ContactKind, ImportItem } from "./vault";
 
 /** RFC 4180 CSV: quoted fields, doubled quotes, CRLF or LF, a leading BOM. */
-export function parseCsv(text: string): string[][] {
+export function parseCsv(text: string, strict = false): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -16,10 +16,15 @@ export function parseCsv(text: string): string[][] {
         if (s[i + 1] === '"') {
           field += '"';
           i++;
-        } else quoted = false;
+        } else {
+          if (strict && i + 1 < s.length && !/[,\r\n]/.test(s[i + 1])) throw new Error("Invalid quoted field");
+          quoted = false;
+        }
       } else field += ch;
-    } else if (ch === '"') quoted = true;
-    else if (ch === ",") {
+    } else if (ch === '"') {
+      if (strict && field) throw new Error("Invalid quote");
+      quoted = true;
+    } else if (ch === ",") {
       row.push(field);
       field = "";
     } else if (ch === "\n" || ch === "\r") {
@@ -30,6 +35,7 @@ export function parseCsv(text: string): string[][] {
       field = "";
     } else field += ch;
   }
+  if (strict && quoted) throw new Error("Unclosed field");
   if (field || row.length) {
     row.push(field);
     rows.push(row);

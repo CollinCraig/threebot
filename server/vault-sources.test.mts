@@ -307,3 +307,97 @@ test("a pull in flight never re-saves a token that was swapped underneath it", a
   assert.equal((await pending).status, 200);
   assert.equal(await vault.sourceToken(), "ops_NEWERTOKEN0123456789abcdef", "the newer token stays");
 });
+
+test("Apple transfer is opt-in, redacted and revision-bound across saves and reopen", async t => {
+  const vault = await tempVault(t);
+  const call = harness(vault);
+  const base = "/api/vault/apple-passwords/";
+  const preview = async () => (await call("GET", base + "preview")).body;
+  const post = (action: string, body: object) => call("POST", base + action, { confirmed: true, ...body });
+  const log = t.mock.method(console, "log", () => {});
+  const login = { type: "login", website: "https://site.invalid/path?private", username: "user", password: 'synthetic,"value"', hints: "private note" };
+  const { id } = await vault.create(login);
+  const excluded = [
+    { website: "http://unsafe.invalid" }, { website: "https://user@other.invalid" },
+    { website: "https://token.invalid", botCanRead: true }, { username: "" }, { website: "https://empty.invalid", password: "" },
+    { website: "https://other.invalid", title: "API key" },
+    { website: "https://source.invalid", source: { provider: "1password", vaultId: "v", itemId: "i" } },
+  ];
+  const hidden = [];
+  for (const extra of excluded) hidden.push((await vault.create({ ...login, ...extra })).id);
+  await vault.create({ type: "contact", name: "Example" });
+  assert.deepEqual(await preview(), { items: [], conflicts: 0, revision: null });
+  assert.equal((await post("export", { ids: [id], revision: null })).status, 409);
+  assert.equal((await post("enable", { confirmed: false, revision: null })).status, 400);
+  const enabled = await post("enable", { revision: null });
+  assert.equal(enabled.headers["cache-control"], "no-store");
+  const { revision, items } = enabled.body;
+  assert.ok(typeof revision === "string");
+  assert.deepEqual(items, [{ id, origin: "https://site.invalid", username: "user", stage: "pending" }]);
+  const selection = { ids: [id], revision };
+  assert.equal((await post("complete", selection)).status, 409);
+  for (const ids of [[], [id, id], ...hidden.map(other => [id, other])]) {
+    assert.equal((await post("export", { ids, revision })).status, 409);
+  }
+  assert.equal((await post("export", { ...selection, confirmed: false })).status, 400);
+  const csv = await post("export", selection);
+  assert.equal(csv.status, 200);
+  assert.equal(csv.headers["cache-control"], "no-store");
+  assert.ok(csv.body === 'Title,URL,Username,Password,Notes,OTPAuth\r\nsite.invalid,https://site.invalid,user,"synthetic,""value""",,\r\n');
+  assert.equal((await post("complete", selection)).status, 409);
+  const prepared = await preview();
+  assert.equal(prepared.items[0].stage, "prepared");
+  const done = await post("complete", { ids: [id], revision: prepared.revision });
+  assert.equal(done.status, 200);
+  assert.equal((await vault.reopen().applePasswordsPreview()).items[0].stage, "complete");
+  await vault.saveLogin({ ...login, password: "changed" });
+  assert.equal((await preview()).items[0].stage, "pending");
+  await post("export", { ids: [id], revision: (await preview()).revision });
+  const before = await preview();
+  await vault.importItems([{ ...login, password: "changed again" }]);
+  assert.equal((await post("complete", { ids: [id], revision: before.revision })).status, 409);
+  assert.equal((await preview()).items[0].stage, "pending");
+  await vault.saveLogin({ ...login, website: "new.invalid" });
+  assert.equal((await preview()).items.length, 2);
+  assert.equal((await post("disable", { revision: (await preview()).revision })).status, 200);
+  assert.equal((await vault.reopen().applePasswordsPreview()).revision, null);
+  assert.equal(log.mock.callCount(), 0);
+});
+
+test("Apple updates require one confirmed, current exact match and preserve aliases and metadata", async t => {
+  const vault = await tempVault(t);
+  const call = harness(vault);
+  const log = t.mock.method(console, "log", () => {});
+  const websites = ["https://www.site.invalid/login", "https://alias.invalid"];
+  const saved = await vault.create({ type: "login", title: "Example", websites, username: "User", password: "before", hints: "keep" });
+  const { revision } = await vault.trackApplePasswords(true, null);
+  const entry = { id: saved.id, origin: "https://www.site.invalid", username: "User", password: "after" };
+  const update = (extra: object) => call("POST", "/api/vault/apple-passwords/import", { confirmed: true, entry, revision, ...extra });
+  assert.equal((await update({ confirmed: false })).status, 400);
+  for (const patch of [{ id: "unrelated" }, { origin: "https://site.invalid" }, { origin: websites[1] }, { origin: entry.origin + ":8443" },
+    { username: "user" }, { password: "" }, { password: "x".repeat(4001) }]) {
+    const result = await update({ entry: { ...entry, ...patch } });
+    assert.equal(result.status, 409);
+    assert.equal(result.headers["cache-control"], "no-store");
+    assert.ok(!JSON.stringify(result.body).includes(entry.password));
+  }
+  assert.ok((await vault.get(saved.id, { reveal: true }))?.password === "before");
+  const result = await update({});
+  assert.deepEqual(result.body, { updated: true });
+  const changed = await vault.get(saved.id, { reveal: true });
+  assert.ok(changed?.password === entry.password);
+  assert.deepEqual(changed?.websites, websites);
+  assert.equal(changed?.title, saved.title);
+  assert.equal(changed?.hints, saved.hints);
+  assert.equal((await update({})).status, 409);
+  const fresh = await vault.applePasswordsPreview();
+  await vault.update(saved.id, { password: "changed locally" });
+  assert.equal((await update({ revision: fresh.revision })).status, 409);
+  await vault.create({ type: "login", websites: ["other.invalid", "site.invalid"], username: "user", botCanRead: true, password: "excluded" });
+  const conflict = await vault.applePasswordsPreview();
+  assert.equal(conflict.conflicts, 1);
+  assert.equal(conflict.items.length, 0);
+  assert.equal((await update({ revision: conflict.revision })).status, 409);
+  assert.ok((await vault.get(saved.id, { reveal: true }))?.password === "changed locally");
+  assert.equal(log.mock.callCount(), 0);
+});

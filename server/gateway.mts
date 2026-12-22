@@ -425,6 +425,8 @@ const vault = {
   ...vaultStore,
   create: wrapVaultWrite(vaultStore.create), update: wrapVaultWrite(vaultStore.update),
   remove: wrapVaultWrite(vaultStore.remove), importItems: wrapVaultWrite(vaultStore.importItems), saveLogin: wrapVaultWrite(vaultStore.saveLogin),
+  trackApplePasswords: syncAfter(vaultStore.trackApplePasswords), appleHandoff: syncAfter(vaultStore.appleHandoff),
+  importApplePassword: wrapVaultWrite(vaultStore.importApplePassword),
 };
 
 const revealStore = createServerRevealStore();
