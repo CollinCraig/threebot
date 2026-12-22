@@ -1044,8 +1044,8 @@ const ChatToolCallGroup = memo(function ChatToolCallGroup({
 }) {
   const resolveImage = useCallback<ToolImageResolver>(
     async (image) => {
-      if (image.kind === "workspace") {
-        const resource = { _tag: "workspace-file", threadId, path: image.path } as const;
+      if (image.kind !== "tool-output") {
+        const resource = { _tag: image.kind === "host" ? "media-file" : "workspace-file", threadId, path: image.path } as const;
         return assetSource(
           async () => {
             workspaceClient(threadId);
@@ -1165,7 +1165,7 @@ const MessageContent = memo(function MessageContent({ text, isAnimating = false 
   // Bot polling replaces objects even when names have not changed. Markdown
   // parsing depends on those names, not on labels, run status or timestamps.
   const referencesKey = JSON.stringify(Object.values(bots).map((b) => ({ slug: b.slug, name: b.name })));
-  // A workspace path stays as written for a link or a picture; a host path elsewhere only for a picture
+  // A workspace path stays as written for a link or a picture; a host path elsewhere only for a picture, video or sound
   // (`keepsLocalImageSrc`), never for a link.
   const urlTransform = useCallback<UrlTransform>(
     (url, key, node) =>

@@ -11,7 +11,7 @@ import { DEFAULT_URL_TRANSFORM, RichMarkdown } from "./RichMarkdown";
 import { SafeMarkdownLink, threadLinkLabel } from "./SafeMarkdownLink";
 import { WorkspaceFileContext, WorkspaceMessageImage } from "./WorkspaceResource";
 import { MessageImages } from "./ImageViewer";
-import { localImagePath, workspaceLinkPath } from "../lib/workspaceLinks";
+import { localMediaPath, workspaceLinkPath } from "../lib/workspaceLinks";
 import { parseThreadLink } from "../lib/botMessages";
 import { RoomMembers } from "./RoomMembers";
 import { IconButton, Pill, Spinner } from "./ui";
@@ -23,6 +23,7 @@ import { metadata } from "../lib/attachmentMetadata";
 import { UserMessageText } from "./UserMessageText";
 import { ensureRoom, loadRoom, machineOf, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
 import { botScopedKey } from "../lib/botThreads";
+import { threadTarget } from "../lib/t3";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
 import { composerFocusBehavior, replaceText, transcriptDismissBehavior } from "../lib/chatBehavior";
 import { botTextColor } from "../lib/character";
@@ -56,14 +57,16 @@ const openNoFile = () => {};
 /**
  * One member's reply: its pictures load from that member's room thread, as they do in its own chat,
  * whether a workspace file or (by absolute path) a picture elsewhere on its machine. The copies kept
- * belong to the room, so deleting it takes them.
+ * belong to the room, so deleting it takes them. Only this machine, or one paired directly, signs files:
+ * through T3's link (or none) a reply kept from before shows its pictures as alt text and asks for nothing.
  */
 export function RoomReplyMarkdown({ roomId, member, bots, children }: { roomId: string; member: MemberView; bots: { slug: string; name: string }[]; children: string }) {
   const workspaceRoot = useApp((s) => (s.bots[member.slug] ?? Object.values(s.historicalBots).find((bot) => bot.slug === member.slug))?.workspaceRoot ?? "");
-  const workspace = useMemo(() => (member.threadId ? { workspaceRoot, threadId: member.threadId, assetOwner: `room:${roomId}`, openFile: openNoFile } : null), [workspaceRoot, member.threadId, roomId]);
+  const signs = useApp((s) => !!member.threadId && (!threadTarget(member.threadId).environmentId || machineOf(member.threadId, s.machines)?.route === "direct"));
+  const workspace = useMemo(() => (signs ? { workspaceRoot, threadId: member.threadId, assetOwner: `room:${roomId}`, openFile: openNoFile } : null), [workspaceRoot, member.threadId, roomId, signs]);
   // Only an image's source is kept as written; links are drawn by RoomLink.
   const urlTransform = useCallback<UrlTransform>((url, key, node) =>
-    key === "src" && node?.tagName === "img" && (localImagePath(url) || (workspace && workspaceLinkPath(url, workspace.workspaceRoot))) ? url : DEFAULT_URL_TRANSFORM(url, key, node), [workspace]);
+    key === "src" && node?.tagName === "img" && (localMediaPath(url) || (workspace && workspaceLinkPath(url, workspace.workspaceRoot))) ? url : DEFAULT_URL_TRANSFORM(url, key, node), [workspace]);
   return <WorkspaceFileContext value={workspace}>
     <MessageImages>
       <RichMarkdown bots={bots} components={ROOM_REPLY_COMPONENTS} urlTransform={urlTransform}>{children}</RichMarkdown>

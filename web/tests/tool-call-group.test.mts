@@ -589,7 +589,7 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
   );
   assert.deepEqual(fileUrlImage?.images, [{ kind: "workspace", path: "shots/hero.png", alt: "hero.png" }]);
 
-  // Traversal outside workspace is rejected.
+  // Outside the workspace a file is named by its own normalized path, never as a workspace file.
   const escapeImg = toolCalls.toToolCallSummary(
     makeItem("dynamic_tool", {
       id: "escape-img",
@@ -599,7 +599,7 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
     }),
     "/repo",
   );
-  assert.equal(escapeImg?.images, undefined);
+  assert.deepEqual(escapeImg?.images, [{ kind: "host", path: "/etc/passwd.png", alt: "passwd.png" }]);
 
   // A Windows workspace takes either separator, any drive-letter case and `file:///C:/` URLs, with the same containment.
   const windowsImages = (path: string, root = "C:\\Users\\me\\bot") => toolCalls.toToolCallSummary(
@@ -612,13 +612,34 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
     ["file:///C:/Users/me/bot/shots/chart.png#preview", "C:\\Users\\me\\bot"],
   ]) assert.deepEqual(windowsImages(path, root), [{ kind: "workspace", path: "shots/chart.png", alt: "chart.png" }], `${root} ${path}`);
   assert.deepEqual(windowsImages("C:\\Users\\me\\bot\\shots\\my#chart%20.png"), [{ kind: "workspace", path: "shots/my#chart%20.png", alt: "my#chart%20.png" }]);
+  for (const [path, expected] of [
+    ["C:\\Users\\me\\bot\\..\\secret.png", "C:\\Users\\me\\secret.png"], ["C:/Users/me/bot2/chart.png", "C:\\Users\\me\\bot2\\chart.png"], ["file:///D:/my%20shots/chart.png", "D:\\my shots\\chart.png"],
+  ]) assert.deepEqual(windowsImages(path), [{ kind: "host", path: expected, alt: expected.split("\\").at(-1) }], path);
   for (const path of [
-    "C:\\Users\\me\\bot\\..\\secret.png", "..\\secret.png", "C:\\Users\\me\\bot2\\chart.png", "D:\\Users\\me\\bot\\chart.png",
+    "..\\secret.png", "C:\\Users\\me\\bot\\notes.txt", "C:\\Users\\me\\clip.mp4", "~other\\..\\..\\chart.png",
     "\\\\server\\share\\chart.png", "//server/share/chart.png", "file://server/share/chart.png", "C:chart.png", "\\Users\\me\\bot\\chart.png",
     "C:\\Users\\me\\bot\\chart.png:stream", "C:\\Users\\me\\bot\\bad\u0000.png", "https://tracker.example/chart.png",
   ]) assert.equal(windowsImages(path), undefined, JSON.stringify(path));
-  assert.equal(windowsImages("C:\\chart.png", "C:\\"), undefined, "a drive root is no workspace");
+  assert.equal(windowsImages("C:\\chart.png", "C:\\")?.[0].kind, "host", "a drive root is no workspace");
   assert.equal(windowsImages("/repo/shots\\chart.png", "/repo"), undefined, "a POSIX workspace keeps refusing backslashes");
+
+  // T3 names the file a tool viewed and serves no output image for it (issue #586).
+  const read = (path: string, extra: Record<string, unknown> = {}) => toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: `read-${path}`, ordinal: 6, toolName: "Read", input: { path }, viewedImagePath: path, output: { content: [{ type: "image", mimeType: "image/png" }] }, ...extra }),
+    "/repo",
+  )?.images;
+  assert.deepEqual(read("/other/shots/a#1.png"), [{ kind: "host", path: "/other/shots/a#1.png", alt: "a#1.png" }]);
+  assert.deepEqual(read("~/shots/a.png"), [{ kind: "host", path: "~/shots/a.png", alt: "a.png" }]);
+  // Every picture name T3 previews counts, or the item would wait for an output image T3 never serves.
+  for (const extension of ["jfif", "heif", "HEIF", "apng"]) {
+    assert.deepEqual(read(`/other/a.${extension}`), [{ kind: "host", path: `/other/a.${extension}`, alt: `a.${extension}` }]);
+    assert.deepEqual(read(`/repo/a.${extension}`), [{ kind: "workspace", path: `a.${extension}`, alt: `a.${extension}` }]);
+  }
+  assert.deepEqual(read("/repo/shots/a.png"), [{ kind: "workspace", path: "shots/a.png", alt: "a.png" }]);
+  for (const path of ["~root/../../a.png", "~/../a.png", "../a.png", "//server/a.png"]) assert.equal(read(path)?.some((image) => image.kind !== "tool-output"), false, path);
+  assert.equal(read("/etc/passwd", { viewedImagePath: undefined, output: "root" }), undefined);
+  // An item with a picture of its own draws that one, not the outside file its path names as well.
+  assert.deepEqual(read("/tmp/shot.png", { viewedImagePath: undefined })?.map((image) => image.kind), ["tool-output"]);
 
   // Component-level defense-in-depth: even hand-crafted external HTTPS or unsafe URLs never render as <img>.
   const openedFiles: string[] = [];
@@ -639,6 +660,8 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
           { kind: "url" as const, src: "javascript:alert(1)", alt: "XSS" },
           { kind: "url" as const, src: "vbscript:msgbox(1)", alt: "VB" },
           { kind: "workspace" as const, path: "shots/hero.png", alt: "hero.png" },
+          { kind: "host" as const, path: "/etc/passwd", alt: "Not an image" },
+          { kind: "host" as const, path: "~root/a.png", alt: "Another user" },
           { kind: "tool-output" as const, itemId: "img-call", index: 0, alt: "Tool output" },
         ],
       },
