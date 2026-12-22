@@ -284,6 +284,21 @@ test('a thread on a paired machine changes its model through that machine with t
   assert.ok(!calls.some((call) => call.tag === 'dispatch' || call.tag === 'projects.mutate'), 'nothing reaches this machine');
 });
 
+test('a message found in a topic says which topic, and one in the main chat only the Bot', async () => {
+  useApp.setState({ threads: { ...useApp.getState().threads, trip: { ...shell('trip', '2026-01-02T00:00:00Z'), title: 'Trip to Lisbon', createdAt: '2026-01-02T00:00:00Z' } } });
+  t3.call = async (tag, payload) => {
+    calls.push({ tag, payload });
+    return tag === 'orchestration.searchThreads'
+      ? { matches: [{ threadId: 'trip', projectId: 'project', messageId: 'm1', snippet: 'the ferry leaves at nine' }, { threadId: 'main', projectId: 'project', messageId: 'm2', snippet: 'ferry tickets' }] }
+      : { entries: [], truncated: false };
+  };
+  await open();
+  await type('ferry');
+  const hits = () => options().filter((option) => /ferry/.test(option.textContent));
+  for (let tries = 0; tries < 40 && hits().length < 2; tries++) await act(async () => new Promise((resolve) => setTimeout(resolve, 25)));
+  assert.deepEqual(hits().map((option) => option.querySelector('span > span').textContent), ['Sample · Trip to Lisbon', 'Sample']);
+});
+
 test('a failed thread model change reports the error', async () => {
   t3.dispatch = async () => { throw new Error('Thread is gone'); };
   useApp.setState({ selected: 'sample', selectedThreadId: 'side', threads: { ...useApp.getState().threads, side: { ...shell('side', '2026-01-02T00:00:00Z'), modelSelection: model } } });
