@@ -1932,3 +1932,27 @@ test("Select pending caps the outbound batch and skips prepared and confirmed lo
   assert.ok(checkboxes().every(el => !el.checked));
   assert.ok(!requests.some(r => r.method === "POST"));
 });
+
+test("Apple Passwords retains the list on a conflict and refreshes without repeating the write", async () => {
+  useApp.setState({ settingsPane: "vault" });
+  let changed = false;
+  handleRequest = async url => {
+    if (url === "/api/vault") return Response.json({ items: [] });
+    if (url.endsWith("/preview")) return Response.json({
+      revision: changed ? "r2" : "r1", conflicts: 0,
+      items: [{ id: "one", origin: "https://site.invalid", username: changed ? "Current" : "Previous", stage: "pending" }],
+    });
+    if (url.endsWith("/export")) { changed = true; return Response.json({}, { status: 409 }); }
+    throw new Error("Unexpected request");
+  };
+  await render(); await click(button("Apple Passwords"));
+  await click(button("Select pending (1)")); await click(button("Prepare CSV (1)")); await click(button("Download CSV"));
+  const sheet = document.querySelector(".vault-sheet");
+  assert.match(sheet.querySelector('[role="alert"]').textContent, /Vault changed/);
+  assert.ok(sheet.textContent.includes("Previous"));
+  await click(button("Refresh list"));
+  assert.ok(sheet.textContent.includes("Current") && !sheet.textContent.includes("Previous"));
+  assert.ok(!sheet.querySelector('[role="alert"]'));
+  assert.ok(button("Prepare CSV (0)").disabled);
+  assert.equal(requests.filter(r => r.method === "POST").length, 1);
+});

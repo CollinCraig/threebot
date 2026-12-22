@@ -249,6 +249,14 @@ function normalize(input: VaultInput, existing: VaultItem | null = null): VaultI
   return out;
 }
 
+// Only a local replacement changes the provenance of a password merged from a
+// pull. A title edit or re-saving the same value must leave it excluded.
+function localEdit(input: VaultInput, existing: VaultItem): VaultItem {
+  const item = normalize(input, existing);
+  if (item.password !== existing.password) delete item.pulledCredential;
+  return item;
+}
+
 /** What the app list and Bots may see: everything except the password. */
 export function redact(item: VaultItem): RedactedItem {
   if (item.type !== "login") return { ...item };
@@ -362,7 +370,7 @@ function importInto(all: VaultItem[], list: unknown[], replacePasswords: boolean
         if ((prev.password ?? "") === password && !hintsChanged && !websitesChanged) skipped++;
         else {
           all[same] = normalize({ password, hints: item.hints || prev.hints, ...(websitesChanged ? { websites: (raw as { websites?: unknown }).websites } : {}) }, prev);
-          if (replacePasswords && item.source && !prev.source) all[same].pulledCredential = true;
+          if (replacePasswords && item.source && !prev.source && password !== (prev.password ?? "")) all[same].pulledCredential = true;
           updated++;
         }
         continue;
@@ -478,7 +486,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
         const i = all.findIndex((x) => x.id === id);
         if (i === -1) throw httpError(404, "Not found");
         const { id: _i, type: _t, createdAt: _c, ...rest } = patch ?? {};
-        all[i] = normalize(rest, all[i]);
+        all[i] = localEdit(rest, all[i]);
         return { next: all, result: redact(all[i]) };
       });
     },
@@ -502,7 +510,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
         const patch: VaultInput = { ...input, ...("title" in (input ?? {}) ? {} : { title: all[i].title }) };
         // A password refresh through any already-saved site keeps the site's order.
         if (!("websites" in patch) && repeatedValues(all[i], "website").some(site => siteDomain(site) === domain)) delete patch.website;
-        all[i] = normalize(patch, all[i]);
+        all[i] = localEdit(patch, all[i]);
         return { next: all, result: { item: redact(all[i]), updated: true } };
       });
     },
@@ -567,7 +575,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     // One deliberately chosen match per write. Never upsert an Apple-only row
     // or trust a client's assessment of uniqueness, origin or eligibility.
     importApplePassword(entry: unknown, revision: unknown) {
-      return mutate((all) => {
+      return mutate<{ updated: boolean }>((all) => {
         if (!entry || typeof entry !== "object") throw appleConflict();
         const { id, origin, username, password } = entry as VaultInput;
         const [login] = checkedAppleItems(applePreview(all, applePasswords), revision, [id]);
@@ -575,8 +583,12 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
             !password || password.length > MAX_FIELD || password.includes("\0")) throw appleConflict();
         const index = all.findIndex(item => item.id === id);
         const updated = all[index].password !== password;
-        if (updated) all[index] = normalize({ password }, all[index]);
-        return { next: all, result: { updated } };
+        if (!updated) return { next: all, result: { updated } };
+        all[index] = normalize({ password }, all[index]);
+        // A confirmed reverse transfer already came from Apple. Commit its
+        // stage atomically with the password, invalidating the review revision.
+        const state = { revision: randomUUID(), stages: { ...applePasswords!.stages, [login.id]: "complete" as const } };
+        return { next: all, nextApplePasswords: state, result: { updated } };
       });
     },
     /** CSV with passwords: logins in Chrome's format, or contact info in the Bot format. */

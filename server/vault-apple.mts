@@ -14,20 +14,24 @@ export function readApplePasswordState(raw: unknown): AppleState {
   return { revision: state.revision, stages };
 }
 
-// All writers, including Bot saves and CSV imports, go through the same atomic
-// save. A changed or deleted login loses its old handoff status.
+// Preserve a handoff only while its CSV fields and eligibility stay the same.
+// Recheck the whole set: an alias on a different login can introduce a conflict.
+// Compare passwords in memory without persisting a password-derived fingerprint.
 export function advanceAppleState(previous: VaultItem[], next: VaultItem[], state: AppleState): AppleState {
   if (!state) return null;
-  const before = new Map(previous.map(item => [item.id, item]));
   const stages: NonNullable<AppleState>["stages"] = {};
-  for (const item of next) {
-    const old = before.get(item.id);
-    if (old && state.stages[item.id] && old.password === item.password && old.username === item.username &&
-        old.website === item.website && old.botCanRead === item.botCanRead && old.updatedAt === item.updatedAt) {
-      stages[item.id] = state.stages[item.id];
+  const updated = { revision: randomUUID(), stages };
+  if (!Object.keys(state.stages).length) return updated;
+  const before = new Map(applePreview(previous, state).items.map(login => [login.id, login]));
+  const passwords = new Map(previous.map(item => [item.id, item.password]));
+  const unchanged = new Set(next.filter(item => item.password === passwords.get(item.id)).map(item => item.id));
+  for (const { id, origin, username } of applePreview(next, state).items) {
+    const old = before.get(id);
+    if (state.stages[id] && old?.origin === origin && old.username === username && unchanged.has(id)) {
+      stages[id] = state.stages[id];
     }
   }
-  return { revision: randomUUID(), stages };
+  return updated;
 }
 
 export function applePreview(all: VaultItem[], state: AppleState): ApplePreview {

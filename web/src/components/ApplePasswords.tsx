@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ApplePreview } from "../../../shared/apple-passwords.mts";
-import { appleApi, reviewAppleCsv } from "../lib/applePasswords";
+import { appleApi, AppleConflict, reviewAppleCsv } from "../lib/applePasswords";
 import { vaultApi } from "../lib/vault";
 import { useApp } from "../store";
 import { Pill, Spinner } from "./ui";
@@ -13,6 +13,7 @@ export function ApplePasswords() {
   const [review, setReview] = useState<ReturnType<typeof reviewAppleCsv>>();
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [needsRefresh, setNeedsRefresh] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [confirm, setConfirm] = useState<"export" | "complete" | "update" | "disable">();
@@ -20,7 +21,12 @@ export function ApplePasswords() {
   useEffect(() => {
     let active = true;
     appleApi.preview().then(value => { if (active) setPreview(value); })
-      .catch(() => { if (active) setError("Couldn’t load the transfer list. Reopen to try again."); });
+      .catch(() => {
+        if (active) {
+          setNeedsRefresh(true);
+          setError("Couldn’t load the transfer list.");
+        }
+      });
     return () => { active = false; };
   }, []);
 
@@ -30,6 +36,16 @@ export function ApplePasswords() {
     setSelected([]);
     setConfirm(undefined);
     setReview(undefined);
+  };
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      setPreview(await appleApi.preview());
+      setNeedsRefresh(false);
+      reset();
+    } catch {
+      setError("Couldn’t refresh the transfer list. Try again.");
+    } finally { setBusy(false); }
   };
   const changeMode = () => {
     reset();
@@ -72,9 +88,12 @@ export function ApplePasswords() {
         if (vault) useApp.setState({ vault });
         setPreview(await appleApi.preview());
       }
-    } catch {
-      setPreview(undefined);
-      setError("Reopen this list and check Vault before trying again. Your selection may have changed.");
+    } catch (error) {
+      setReverse(false);
+      setNeedsRefresh(true);
+      setError(error instanceof AppleConflict
+        ? "Vault changed. Refresh the list and review your selection again."
+        : "Couldn’t verify the transfer. Refresh the list and check Vault before trying again.");
     } finally {
       setBusy(false);
       setSelected([]);
@@ -93,13 +112,14 @@ export function ApplePasswords() {
     <p>Vault → Apple Passwords is a manual transfer on your Mac. Threebot can’t read iCloud Keychain or verify an import.</p>
     <p>CSV files contain plaintext passwords. Keep them private, avoid spreadsheets and delete them after use.</p>
     {error && <p role="alert" className="text-danger">{error}</p>}
+    {needsRefresh && <Pill variant="soft" onClick={refresh}>Refresh list</Pill>}
     {notice && <p role="status">{notice}</p>}
     {!preview && !error && <Spinner />}
-    {preview && !preview.revision && <>
+    {preview && !preview.revision && !needsRefresh && <>
       <p>Tracking is off. Turn it on to list existing, new and changed HTTPS logins in this Vault. Each transfer needs your approval.</p>
       <Pill onClick={() => apply("enable")}>Track website logins</Pill>
     </>}
-    {preview?.revision && <>
+    {preview?.revision && <fieldset className="min-w-0 space-y-3" disabled={needsRefresh}>
       <div className="flex flex-wrap items-center gap-2">
         <Pill variant="soft" onClick={changeMode}>{reverse ? "Back to one-way" : "Two-way sync"}</Pill>
         {!reverse && <button className="text-muted hover:underline" onClick={() => setConfirm("disable")}>Turn off tracking</button>}
@@ -159,6 +179,6 @@ export function ApplePasswords() {
           <Pill disabled={!chosen.length || chosen.length > 1000} onClick={() => setConfirm("export")}>Prepare CSV ({chosen.length})</Pill>
           <Pill variant="soft" disabled={!chosen.length || chosen.length > 1000 || chosen.some(item => item.stage !== "prepared")} onClick={() => setConfirm("complete")}>Mark imported</Pill>
         </div>}
-    </>}
+    </fieldset>}
   </fieldset>;
 }

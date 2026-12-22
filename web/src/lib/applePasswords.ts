@@ -4,11 +4,14 @@ import { triggerBlobDownload } from "./download";
 
 const path = "/api/vault/apple-passwords/";
 
+export class AppleConflict extends Error {}
+
 async function request(action: string, body?: object) {
   const response = await fetch(path + action, {
     cache: "no-store",
     ...(body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...body, confirmed: true }) }),
   });
+  if (response.status === 409) throw new AppleConflict();
   if (!response.ok) throw new Error("Transfer failed");
   return response;
 }

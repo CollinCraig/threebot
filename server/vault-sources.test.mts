@@ -401,3 +401,100 @@ test("Apple updates require one confirmed, current exact match and preserve alia
   assert.ok((await vault.get(saved.id, { reveal: true }))?.password === "changed locally");
   assert.equal(log.mock.callCount(), 0);
 });
+
+test("an Apple password change completes just that login, while an identical password keeps its stage", async t => {
+  const vault = await tempVault(t);
+  const login = { type: "login", website: "https://site.invalid", username: "user", password: "original" };
+  const { id } = await vault.create(login);
+  const other = await vault.create({ ...login, username: "other" });
+  const { revision } = await vault.trackApplePasswords(true, null);
+  await vault.appleHandoff("export", [id, other.id], revision);
+  const entry = { id, origin: login.website, username: login.username, password: login.password };
+  const preview = () => vault.applePasswordsPreview();
+  const stages = async () => (await vault.reopen().applePasswordsPreview()).items.map(row => row.stage);
+  assert.deepEqual(await vault.importApplePassword(entry, (await preview()).revision), { updated: false });
+  assert.deepEqual(await stages(), ["prepared", "prepared"]);
+  const before = await preview();
+  assert.deepEqual(await vault.importApplePassword({ ...entry, password: "replacement" }, before.revision), { updated: true });
+  assert.deepEqual(await stages(), ["complete", "prepared"]);
+  await assert.rejects(vault.importApplePassword(entry, before.revision), { status: 409 });
+  await vault.update(id, { password: "local replacement" });
+  assert.deepEqual(await stages(), ["pending", "prepared"]);
+});
+
+test("only a local password replacement clears a merged 1Password credential marker", async t => {
+  const vault = await tempVault(t);
+  const login = { type: "login", website: "https://site.invalid", username: "user", password: "original" };
+  const { id } = await vault.create(login);
+  await vault.trackApplePasswords(true, null);
+  const pull = (password: string) => vault.importItems([{ ...login, password, source: { provider: "1password", vaultId: "v", itemId: "i" } }], { replacePasswords: true });
+  const eligible = async () => (await vault.reopen().applePasswordsPreview()).items.map(row => row.id);
+  await pull("first");
+  await pull("second");
+  await vault.update(id, { title: "Website", password: "second" });
+  assert.deepEqual(await eligible(), []);
+  await vault.update(id, { password: "local" });
+  assert.deepEqual(await eligible(), [id]);
+  await pull("third");
+  await vault.saveLogin({ ...login, password: "third" });
+  assert.deepEqual(await eligible(), []);
+  await vault.saveLogin({ ...login, password: "new local" });
+  assert.deepEqual(await eligible(), [id]);
+});
+
+test("Apple stages follow eligibility and exported fields, including conflicts from another login's aliases", async t => {
+  const vault = await tempVault(t);
+  const login = { type: "login", website: "https://site.invalid", username: "user", password: "original" };
+  const { id } = await vault.create(login);
+  const other = await vault.create({ ...login, website: "https://other.invalid" });
+  await vault.trackApplePasswords(true, null);
+  const preview = () => vault.applePasswordsPreview();
+  const stage = async () => (await preview()).items.find(row => row.id === id)?.stage;
+  const handoff = async (action: "export" | "complete") => vault.appleHandoff(action, [id], (await preview()).revision);
+  await handoff("export");
+  await vault.update(id, { title: "Site", hints: "local note", websites: [login.website, "alias.invalid"] });
+  assert.equal(await stage(), "prepared");
+  await handoff("complete");
+  await vault.update(id, { title: "New title", hints: "another note", websites: [login.website + "/login"] });
+  assert.equal(await stage(), "complete");
+  await vault.update(other.id, { websites: ["other.invalid", "site.invalid"] });
+  assert.equal(await stage(), undefined);
+  await vault.update(other.id, { websites: ["other.invalid"] });
+  assert.equal(await stage(), "pending");
+  for (const patch of [{ title: "API key" }, { hints: "access token" }, { botCanRead: true }, { username: "token" }]) {
+    await handoff("export");
+    await vault.update(id, patch);
+    assert.equal(await stage(), undefined);
+    await vault.update(id, { title: "Site", hints: "", botCanRead: false, username: login.username });
+    assert.equal(await stage(), "pending");
+  }
+  for (const patch of [{ username: "changed" }, { website: "new.invalid" }, { password: "changed" }]) {
+    await handoff("export");
+    await vault.update(id, patch);
+    assert.equal(await stage(), "pending");
+  }
+});
+
+test("metadata-only and same-password 1Password pulls preserve a prepared local login", async t => {
+  const vault = await tempVault(t);
+  const login = { type: "login", website: "https://site.invalid", username: "user" };
+  const source = { provider: "1password", vaultId: "v", itemId: "i" };
+  const { id } = await vault.create({ ...login, password: "local" });
+  const { revision } = await vault.trackApplePasswords(true, null);
+  await vault.appleHandoff("export", [id], revision);
+  const pull = (fields: object) => vault.importItems([{ ...login, source, ...fields }], { replacePasswords: true });
+  const stages = async () => (await vault.reopen().applePasswordsPreview()).items.map(row => row.stage);
+  await pull({ hints: "New note" });
+  assert.deepEqual(await stages(), ["prepared"]);
+  await pull({ password: "local", hints: "Revised note" });
+  assert.deepEqual(await stages(), ["prepared"]);
+  await pull({ password: "from source" });
+  assert.deepEqual(await stages(), []);
+  await pull({ hints: "Source note" });
+  assert.deepEqual(await stages(), []);
+  await vault.update(id, { password: "local replacement" });
+  assert.deepEqual(await stages(), ["pending"]);
+  const linked = await vault.create({ ...login, username: "linked", password: "from source", source });
+  await vault.update(linked.id, { password: "another replacement" });
+  assert.deepEqual(await stages(), ["pending"]);
+});
