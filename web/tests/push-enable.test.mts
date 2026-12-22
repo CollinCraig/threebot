@@ -31,7 +31,7 @@ function fakeNotification(permission: NotificationPermission, answer: Notificati
   return { permission, requestPermission: async () => answer };
 }
 
-const { disablePushNotifications, enablePushNotifications, ensurePushSubscription, pushDeviceStatus, pushSubscriptionActive, pushTurnedOff } = await import("../src/lib/push.ts");
+const { disablePushNotifications, enablePushNotifications, ensurePushSubscription, pushDeviceStatus, pushSubscriptionActive, pushTurnedOff, sendTestPush } = await import("../src/lib/push.ts");
 
 test("granted permission counts as enabled when the Push API is missing", async () => {
   globals.window = {};
@@ -133,4 +133,24 @@ test("a subscription the browser rotates while push is turned off is removed too
   browser.log.length = 0;
   assert.equal((await disablePushNotifications()).ok, true);
   assert.deepEqual(browser.log, ["gateway /api/push/unsubscribe", "browser unsubscribe", "gateway /api/push/unsubscribe", "browser unsubscribe rotated"]);
+});
+
+test("the Settings test says why a push was not sent", async () => {
+  const sent: unknown[] = [];
+  const answer = async (body: unknown, status = 200) => {
+    define("fetch", async (url: string, init: RequestInit) => { sent.push([url, JSON.parse(String(init.body))]); return Response.json(body, { status }); });
+    return await sendTestPush("https://web.push.apple.com/device");
+  };
+  assert.deepEqual(await answer({ sent: 1, removed: 0, watching: 0 }), { ok: true });
+  assert.deepEqual(sent, [["/api/push/test", { endpoint: "https://web.push.apple.com/device" }]], "only this device is named");
+  assert.deepEqual(await answer({ sent: 0, removed: 0, watching: 0, error: "HTTP 403 (BadJwtToken)" }), { ok: false, reason: "The test was not sent: HTTP 403 (BadJwtToken)" });
+  const gone = await answer({ sent: 0, removed: 1, watching: 0 });
+  assert.equal(gone.removed, true, "only then does the pane read the switch again");
+  assert.match(gone.reason ?? "", /removed its subscription/u);
+  assert.deepEqual(await answer({ sent: 0, removed: 0, watching: 0 }), { ok: false, reason: "This device did not accept the test." });
+  assert.deepEqual(await answer({ error: "This device has no push subscription." }, 400), { ok: false, reason: "This device has no push subscription." });
+  define("fetch", async () => new Response("Bad gateway", { status: 502 }));
+  assert.deepEqual(await sendTestPush("https://web.push.apple.com/device"), { ok: false, reason: "The gateway answered 502." });
+  define("fetch", async () => { throw new TypeError("Load failed"); });
+  assert.deepEqual(await sendTestPush("https://web.push.apple.com/device"), { ok: false, reason: "TypeError: Load failed" });
 });
