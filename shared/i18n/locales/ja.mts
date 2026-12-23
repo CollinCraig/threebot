@@ -321,6 +321,7 @@ export const catalog: MessageCatalog = {
   // ── chat ────────────────────────────────────────────────────────────────────
   "chat.composer.placeholder": "{bot} にメッセージを送る",
   "chat.composer.sidePlaceholder": "サイドチャットで質問",
+  "chat.composer.useSuggestion": "提案を使う",
   "chat.composer.actionsAria": "入力欄のアクション",
   "chat.composer.attachFiles": "ファイルを添付",
   "chat.composer.chooseFile": "ファイルを選択",

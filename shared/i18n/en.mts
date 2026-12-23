@@ -321,6 +321,7 @@ export const en = {
   // ── chat ────────────────────────────────────────────────────────────────────
   "chat.composer.placeholder": "Ask {bot}",
   "chat.composer.sidePlaceholder": "Ask on the side",
+  "chat.composer.useSuggestion": "Use suggestion",
   "chat.composer.actionsAria": "Composer actions",
   "chat.composer.attachFiles": "Attach files",
   "chat.composer.chooseFile": "Choose File",

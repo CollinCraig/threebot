@@ -321,6 +321,7 @@ export const catalog: MessageCatalog = {
   // ── chat ────────────────────────────────────────────────────────────────────
   "chat.composer.placeholder": "向 {bot} 提问",
   "chat.composer.sidePlaceholder": "在旁聊中提问",
+  "chat.composer.useSuggestion": "使用建议",
   "chat.composer.actionsAria": "输入框操作",
   "chat.composer.attachFiles": "添加附件",
   "chat.composer.chooseFile": "选择文件",

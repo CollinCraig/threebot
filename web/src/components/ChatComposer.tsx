@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
-import { ArrowUp, AudioLines, Eraser, GraduationCap, MessageCircle, Mic, TriangleAlert, X } from "lucide-react";
+import { ArrowUp, AudioLines, Eraser, GraduationCap, MessageCircle, Mic, Sparkles, TriangleAlert, X } from "lucide-react";
 import { ChatLimits } from "./ChatLimits";
 import { workspaceEnvironment } from "../lib/workspaceTransport";
 import { PendingAttachments } from "./ChatAttachments";
@@ -20,7 +20,7 @@ import { Outbox } from "./Outbox";
 import { chatModelFrom } from "../lib/routineBasics";
 import { evaluateVisionGuard } from "../lib/visionGuard";
 import { canStartSideChat, parseSideCommand } from "../lib/sideChats";
-import type { Bot } from "../lib/types";
+import type { Bot, Run } from "../lib/types";
 import { composerFocusBehavior, isClearCommand, listNewline, replaceText } from "../lib/chatBehavior";
 import { useMobileChat } from "../lib/useMobileChat";
 import { chatDraft } from "../lib/chatDrafts";
@@ -31,13 +31,14 @@ import { StopAllButton, useThreadRunning } from "./RunControls";
 import { WorkFeedback } from "./QueuedWork";
 import { MentionMenu } from "./MentionMenu";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
+import { matchingPromptSuggestion, watchPromptSuggestion, type PromptSuggestion } from "../lib/promptSuggestion";
 import "../mobile-chat.css";
 import { useT } from "../i18n";
 
 const IDLE_QUESTION_SUBSCRIBE = () => () => {};
 const NO_QUESTION = () => false;
 
-export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots, suppressEntryFocus }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[]; suppressEntryFocus?: () => boolean }) {
+export function ChatComposer({ bot, threadId, latestRun, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots, suppressEntryFocus }: { bot: Bot; threadId: string | null; latestRun?: Pick<Run, "id" | "status"> | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[]; suppressEntryFocus?: () => boolean }) {
   const t = useT();
   const draft = chatDraft(bot, threadId);
   const { text, attachments: atts, sending, failed, replyTo, fresh } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
@@ -303,6 +304,52 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
       el.style.height = Math.min(el.scrollHeight, 120) + "px";
     }
   }, [text, draft]);
+
+  // T3 Code's suggested next message. Nothing subscribes unless T3's own setting is on.
+  const promptSuggestionsOn = useApp((s) => s.promptSuggestions && !embedded && !offline);
+  const threadRuns = useApp((s) => (latestRun === undefined && threadId ? s.threadData[threadId]?.runs : undefined));
+  const effectiveLatestRun = useMemo<Pick<Run, "id" | "status"> | null>(() => {
+    if (latestRun !== undefined) return latestRun;
+    if (!threadRuns) return null;
+    let latest: Run | undefined;
+    for (const run of Object.values(threadRuns)) {
+      if (!latest || run.ordinal > latest.ordinal) latest = run;
+    }
+    return latest ?? null;
+  }, [latestRun, threadRuns]);
+  const [suggestionState, setSuggestionState] = useState<{ threadId: string; suggestion: PromptSuggestion } | null>(null);
+  useEffect(() => {
+    if (!threadId || !promptSuggestionsOn) {
+      setSuggestionState(null);
+      return;
+    }
+    // One stream for the open thread; the switch to another thread cancels it and clears the old value.
+    const stop = watchPromptSuggestion(threadId, (next) => {
+      setSuggestionState(next ? { threadId, suggestion: next } : null);
+    });
+    return () => {
+      stop();
+      setSuggestionState(null);
+    };
+  }, [threadId, promptSuggestionsOn]);
+  useEffect(() => {
+    // A run that just started already has its next step: a suggestion from the turn before it is stale.
+    if (working) setSuggestionState(null);
+  }, [working]);
+  const suggestion = suggestionState && suggestionState.threadId === threadId ? suggestionState.suggestion : null;
+  /** Empty, idle, not answering a question, not starting fresh, and not dictating or sending: the only state where a suggestion fits. */
+  const shownSuggestion = !text && !atts.length && !sending && !working && !replyTo && !fresh && !question
+    && !listening && !pendingStart && !transcribing && !inVoiceChat
+    ? matchingPromptSuggestion(suggestion, effectiveLatestRun)
+    : null;
+  const acceptSuggestion = () => {
+    const value = shownSuggestion;
+    if (!value) return;
+    setText(value);
+    const el = ta.current;
+    // Phones keep the keyboard down until the user taps, as everywhere else in the composer.
+    if (el && !mobile) requestAnimationFrame(() => { if (composerBlocked(el)) return; el.focus({ preventScroll: true }); el.setSelectionRange(el.value.length, el.value.length); });
+  };
 
   const t3Voice = useApp((s) => s.runtimeFeatures.voiceTranscription);
   useEffect(() => {
@@ -659,6 +706,13 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
               {canQueue && <button type="button" className="min-h-8 font-medium text-fg underline" onClick={() => draft.submit({ asMessage: true })}>{t("chat.outbox.queue")}</button>}
             </div>
           )}
+          {/* Phones have no Tab, so the suggestion itself is the button. */}
+          {mobile && shownSuggestion && (
+            <button type="button" className="composer-suggestion" aria-label={`${t("chat.composer.useSuggestion")}: ${shownSuggestion}`} title={t("chat.composer.useSuggestion")} onClick={acceptSuggestion}>
+              <Sparkles size={14} aria-hidden="true" />
+              <span>{shownSuggestion}</span>
+            </button>
+          )}
           <div className="composer-controls flex items-end gap-1.5 p-1.5" data-expanded={replying}>
             <ComposerActions mobile={mobile} onFiles={addFiles} actions={composerActions} resetKey={`${bot.slug}:${threadId ?? ""}`} />
             <textarea
@@ -740,6 +794,13 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
                     return;
                   }
                 }
+                // Unmodified Tab fills in T3 Code's suggestion without sending, as Tab does in T3 Code itself.
+                // The @ menu above keeps Tab while it is open, since picking a Bot comes first.
+                if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && shownSuggestion) {
+                  e.preventDefault();
+                  acceptSuggestion();
+                  return;
+                }
                 // A new line in a list item continues the list: Shift+Enter on desktop, Enter on mobile.
                 if (e.key === "Enter" && (mobile || e.shiftKey)) {
                   const el = e.currentTarget;
@@ -755,7 +816,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
                   submit();
                 }
               }}
-              placeholder={question && !atts.length && !replyTo && !fresh ? t("cards.question.yourAnswer") : embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name })}
+              placeholder={question && !atts.length && !replyTo && !fresh ? t("cards.question.yourAnswer") : !mobile && shownSuggestion ? shownSuggestion : embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name })}
               className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none placeholder:text-faint"
             />
             {!inVoiceChat && <IconButton onClick={dictate} aria-pressed={listening || pendingStart} aria-busy={transcribing} disabled={transcribing} className={clsx("composer-dictate size-9", listening ? "bg-danger text-white hover:bg-danger hover:text-white animate-pulse" : "bg-hover text-muted")} title={transcribing ? t("chat.voice.transcribing") : t("chat.voice.startInput")} aria-label={transcribing ? "Transcribing" : t("chat.voice.startInputWithLang", { lang: voiceLang(settings) })}>
