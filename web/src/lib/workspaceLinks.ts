@@ -185,6 +185,20 @@ export function workspaceFileKind(path: string): "image" | "video" | "audio" | "
   return "file";
 }
 
+/**
+ * The image file a tool names: workspace-relative inside the workspace, else by absolute or `~/` path for
+ * T3's media-file grant, as a Markdown image is. Null when it isn't an image or no such path.
+ * Literal filesystem paths preserve `#`, `?`, and `%`; only actual `file:` URLs go through URL link parsing.
+ */
+export function imageFile(path: string, workspaceRoot: string): { kind: "workspace" | "host"; path: string } | null {
+  const normalized = path.trim();
+  if (!normalized) return null;
+  const url = /^file:/i.test(normalized);
+  const rel = isHomePath(normalized) ? null : url ? workspaceLinkPath(normalized, workspaceRoot) : hostWorkspacePath(normalized, workspaceRoot);
+  const file = rel ?? (url ? localMediaPath(normalized) : hostMediaPath(normalized));
+  return file && workspaceFileKind(file) === "image" ? { kind: rel ? "workspace" : "host", path: file } : null;
+}
+
 export type WorkspaceResource = { _tag: "workspace-file"; threadId: string; path: string };
 /** Media on the host outside the workspace, by absolute or home path (see `localMediaPath`). */
 export type MediaFileResource = { _tag: "media-file"; threadId: string; path: string };

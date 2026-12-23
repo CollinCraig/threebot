@@ -462,6 +462,14 @@ export async function readAsset<T>(key: string, usable: (value: unknown) => valu
   return readRecord(`asset:${key}`, usable);
 }
 
+/** Which of these assets this device keeps, by its index alone: no bytes are read. */
+export async function keptAssets(keys: string[]): Promise<Set<string>> {
+  const mine = stopped || !keys.length ? null : await tabGeneration().catch(() => null);
+  if (!mine) return new Set();
+  const index = await storage().transact("readonly", async (store) => await store.get(GENERATION) === mine ? readIndex(store) : null).catch(() => null);
+  return new Set(index && !stopped ? keys.filter((key) => fresh(index[`asset:${key}`]?.savedAt)) : []);
+}
+
 export async function writeAsset(key: string, value: unknown, owner?: string): Promise<boolean> {
   // A Blob is not JSON: its bytes are not in the record's serialized length, so the index needs them.
   const size = (value as { bytes?: unknown })?.bytes;

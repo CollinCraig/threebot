@@ -9,7 +9,7 @@ import { parseCsv } from "../lib/vaultCsv";
 import { useVisualViewport } from "../lib/useVisualViewport";
 import { useApp } from "../store";
 import { IconButton, Modal } from "./ui";
-import { ResourceComposer, WorkspaceFileContext, type ResourceViewerProps } from "./WorkspaceResource";
+import { ResourceComposer, WorkspaceFileContext, useCanSign, type ResourceViewerProps } from "./WorkspaceResource";
 import { useHtmlRenderLinks } from "./HtmlRenderLinkPrompt";
 import PdfDocument from "./PdfDocument";
 import OfficeDocument from "./OfficeDocument";
@@ -31,7 +31,7 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
   const sidebarWidth = useApp(s => s.sidebarCompact ? 72 : s.sidebarWidth);
   const workspaceContext = useContext(WorkspaceFileContext);
   const ownerThreadId = scopeThreadId ?? workspaceContext?.threadId ?? null;
-  const canSign = workspaceContext?.canSign !== false;
+  const canSign = useCanSign(resource?._tag === "attachment" ? ownerThreadId : resource?.threadId);
   /** Read after each await of a load: the machine may have stopped signing since it began. */
   const canSignRef = useRef(canSign);
   canSignRef.current = canSign;

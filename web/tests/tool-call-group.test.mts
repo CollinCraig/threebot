@@ -16,7 +16,7 @@ globalThis.MessageChannel = class extends MessageChannel {
   }
 };
 const window = domWindow(new Window({ url: "https://tool-call-group.test" }));
-for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "requestAnimationFrame", "cancelAnimationFrame"]) {
+for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "MouseEvent", "KeyboardEvent", "localStorage", "requestAnimationFrame", "cancelAnimationFrame"]) {
   Object.defineProperty(globalThis, key, { configurable: true, value: window[key] });
 }
 Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
