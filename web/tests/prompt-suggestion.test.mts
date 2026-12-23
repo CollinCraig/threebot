@@ -64,7 +64,7 @@ const bundle = await buildOnce({
     load: (id) =>
       id === "\0prompt-suggestion"
         ? `
-      export { createElement, act } from "react";
+      export { createElement, StrictMode, act } from "react";
       export { createRoot } from "react-dom/client";
       export { ChatComposer as Composer } from ${JSON.stringify(`${src}components/ChatComposer.tsx`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
@@ -172,6 +172,56 @@ const keyDown = async (key: string, init: any = {}) => {
 /** Deliver one frame on a recorded stream, as T3 would. */
 const emit = async (call: StreamCall, frame: any) => {
   await runtime.act(async () => { call.onItem(frame); });
+};
+
+/** A transport that is still opening: what a linked machine, or a page load, hands a first subscriber. */
+class FakeSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  url: string;
+  readyState = 0;
+  sent: string[] = [];
+  onopen?: () => void;
+  onmessage?: (event: { data: string }) => void;
+  onclose?: () => void;
+  constructor(url: string) { this.url = url; }
+  send(text: string) { this.sent.push(text); }
+  close() { this.readyState = FakeSocket.CLOSED; }
+  open() { this.readyState = FakeSocket.OPEN; this.onopen?.(); }
+  requests(tag: string) {
+    return this.sent.map((text) => JSON.parse(text)).filter((message) => message._tag === "Request" && message.tag === tag);
+  }
+}
+
+/** Run the real transport against fake sockets, so a subscription made before the socket opens is visible. */
+function fakeTransport() {
+  const sockets: FakeSocket[] = [];
+  const globals = globalThis as any;
+  const previous = { WebSocket: globals.WebSocket, fetch: globals.fetch, location: globals.location, setInterval: window.setInterval };
+  class Socket extends FakeSocket {
+    constructor(url: string) { super(url); sockets.push(this); }
+  }
+  globals.WebSocket = Socket;
+  globals.fetch = async () => ({ ok: true, text: async () => "{}", json: async () => ({}) });
+  globals.location = window.location;
+  // The transport pings on an interval and a fake socket never answers; leave no timer behind.
+  window.setInterval = (() => 0) as unknown as typeof window.setInterval;
+  return {
+    sockets,
+    restore() {
+      globals.WebSocket = previous.WebSocket;
+      globals.fetch = previous.fetch;
+      globals.location = previous.location;
+      window.setInterval = previous.setInterval;
+    },
+  };
+}
+
+const tick = async () => {
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+  await new Promise((done) => setTimeout(done, 0));
 };
 
 const DEFAULT_PLACEHOLDER = "Ask CurrentBot";
@@ -289,4 +339,63 @@ test("one stream serves every composer on a thread, and the last one leaving can
   assert.equal(suggestionStreams()[0].cancelled, 1, "unmounting the last reader cancels the stream");
   root = runtime.createRoot(host);
   other.remove();
+});
+
+test("a linked machine's thread subscribes on that machine with its raw thread id", async () => {
+  const transport = fakeTransport();
+  try {
+    // Threads on another machine carry the environment in their store key; T3 only knows the raw id.
+    const key = `environment:env-9:${THREAD()}`;
+    await render(key);
+    await runtime.act(async () => { await tick(); });
+    assert.equal(suggestionStreams().length, 0, "the local transport is not the one asked");
+    assert.equal(transport.sockets.length, 1, "the subscription went to the linked machine");
+    assert.equal(transport.sockets[0].url, "ws://prompt-suggestion.test/t3/environments/env-9/ws");
+
+    await runtime.act(async () => { transport.sockets[0].open(); await tick(); });
+    const requests = transport.sockets[0].requests("orchestration.subscribePromptSuggestion");
+    assert.deepEqual(requests[0]?.payload, { threadId: THREAD() }, "the machine gets its own thread id, not the store key");
+    assert.equal(requests.length, 1, "one subscription on the linked machine");
+  } finally {
+    transport.restore();
+  }
+});
+
+test("a socket that opens after the composer asked gets one subscription, not two", async () => {
+  const transport = fakeTransport();
+  try {
+    delete (runtime.t3 as any).stream;  // the real transport, so the request waits for the socket
+    await render();
+    assert.equal(transport.sockets.length, 0, "an idle local transport opens no socket until it is asked to");
+
+    await runtime.act(async () => { runtime.t3.connect(); await tick(); });
+    assert.equal(transport.sockets.length, 1);
+    await runtime.act(async () => { transport.sockets[0].open(); await tick(); });
+
+    const requests = transport.sockets[0].requests("orchestration.subscribePromptSuggestion");
+    assert.equal(requests.length, 1, "the queued request is this socket's subscription; the reconnect hook must not add a second");
+  } finally {
+    transport.restore();
+  }
+});
+
+test("Strict Mode's double mount leaves one live stream, and a dead one that drops its frames", async () => {
+  const strictHost = document.createElement("main");
+  document.body.append(strictHost);
+  const strictRoot = runtime.createRoot(strictHost);
+  await runtime.act(async () => {
+    strictRoot.render(runtime.createElement(runtime.StrictMode, null, element()));
+  });
+
+  const opened = suggestionStreams();
+  assert.deepEqual(opened.map((call) => call.cancelled), [1, 0], "the discarded mount's stream is cancelled, the kept one is not");
+  await emit(opened[0]!, { runId: "run-0", text: "A suggestion from the discarded mount" });
+  assert.equal((strictHost.querySelector("textarea") as HTMLTextAreaElement).placeholder, DEFAULT_PLACEHOLDER);
+
+  await emit(opened[1]!, { runId: "run-1", text: "The kept stream's suggestion" });
+  assert.equal((strictHost.querySelector("textarea") as HTMLTextAreaElement).placeholder, "The kept stream's suggestion");
+
+  await runtime.act(async () => { strictRoot.unmount(); });
+  assert.equal(opened[1]!.cancelled, 1, "unmounting the last composer cancels the live stream");
+  strictHost.remove();
 });

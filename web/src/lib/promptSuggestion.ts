@@ -1,3 +1,5 @@
+import { createStreamHub, type StreamLease } from "./streamHub";
+import { threadTarget } from "./t3";
 import { workspaceClient } from "./workspaceTransport";
 
 export type PromptSuggestion = { runId: string; text: string };
@@ -20,73 +22,57 @@ export function readPromptSuggestion(value: unknown): PromptSuggestion | null {
 }
 
 type Listener = (suggestion: PromptSuggestion | null) => void;
-type Client = ReturnType<typeof workspaceClient>;
 
-type Entry = {
-  client: Client;
-  threadId: string;
+type SuggestionState = {
   listeners: Set<Listener>;
-  handle?: ReturnType<Client["stream"]>;
-  unsubscribeReconnect: () => void;
-  /** Bumped on every open and stop, so a frame from a cancelled stream is dropped. */
-  generation: number;
   latest: PromptSuggestion | null;
+  /** Bumped on every open, so a frame from a stream this entry has already replaced is dropped. */
+  generation: number;
 };
 
 /** One stream per open thread, however many composers watch it; the last release cancels it. */
-const entries = new Map<string, Entry>();
-
-function open(entry: Entry) {
-  const generation = ++entry.generation;
-  entry.latest = null;
-  entry.handle = entry.client.stream("orchestration.subscribePromptSuggestion", { threadId: entry.threadId }, (frame: unknown) => {
-    // A late frame from a stream whose thread was left is nobody's suggestion.
-    if (generation !== entry.generation) return;
-    const next = readPromptSuggestion(frame);
-    entry.latest = next;
-    for (const listener of entry.listeners) listener(next);
-  });
-  // An older T3 rejects the unknown tag: no suggestion, quietly, and never an error in the UI.
-  void entry.handle.done.catch(() => {});
-}
-
-function stop(entry: Entry) {
-  entry.generation++;
-  entry.unsubscribeReconnect();
-  entry.handle?.cancel();
-  entry.handle = undefined;
-}
+const streams = createStreamHub<SuggestionState>();
 
 /**
  * The suggestion T3 suggests for an empty composer in this thread, or null. Subscribes once for the
  * thread, restores the stream after a reconnect, and cancels it when the last listener goes.
  */
 export function watchPromptSuggestion(threadId: string, listener: Listener) {
-  let entry = entries.get(threadId);
-  if (!entry) {
-    try {
-      const created: Entry = {
-        client: workspaceClient(threadId),
-        threadId,
-        listeners: new Set(),
-        unsubscribeReconnect: () => {},
-        generation: 0,
-        latest: null,
-      };
-      entries.set(threadId, created);
-      created.unsubscribeReconnect = created.client.onReconnect(() => open(created));
-      open(created);
-      entry = created;
-    } catch {
-      return () => {};
-    }
+  let lease: StreamLease<SuggestionState>;
+  try {
+    const client = workspaceClient(threadId);
+    // A thread on another machine is stored under a key that carries its environment, and that
+    // machine answers to its own thread id.
+    const target = threadTarget(threadId).threadId;
+    lease = streams.retain(threadId, {
+      client,
+      data: { listeners: new Set(), latest: null, generation: 0 },
+      open: (entry) => {
+        const generation = ++entry.data.generation;
+        entry.data.latest = null;
+        const handle = client.stream("orchestration.subscribePromptSuggestion", { threadId: target }, (frame: unknown) => {
+          // A late frame from a stream this entry has already replaced is nobody's suggestion.
+          if (generation !== entry.data.generation) return;
+          const next = readPromptSuggestion(frame);
+          entry.data.latest = next;
+          for (const listener of entry.data.listeners) listener(next);
+        });
+        // An older T3 rejects the unknown tag: no suggestion, quietly, and never an error in the UI.
+        void handle.done.catch(() => {});
+        return handle;
+      },
+    });
+  } catch {
+    return () => {};
   }
-  const owner = entry;
-  owner.listeners.add(listener);
-  if (owner.latest) listener(owner.latest);
+  const state = lease.entry.data;
+  state.listeners.add(listener);
+  if (state.latest) listener(state.latest);
+  let watching = true;
   return () => {
-    if (!owner.listeners.delete(listener) || owner.listeners.size) return;
-    entries.delete(threadId);
-    stop(owner);
+    if (!watching) return;
+    watching = false;
+    state.listeners.delete(listener);
+    lease.release();
   };
 }
