@@ -14,6 +14,7 @@ import { Group } from "./SettingsParts";
 import { SkillsView } from "./SkillsView";
 import { UsagePanel } from "./UsagePanel";
 import { useUsageLowestRemaining } from "./useUsagePeak";
+import { ChatLimitsSetting } from "./ChatLimitsSetting";
 import { lowestUsageDetailTitle, percentLeftText } from "../lib/usageLabels";
 import { VaultPane } from "./Vault";
 import { ProviderUsageLimits } from "./ProviderUsageLimits";
@@ -166,7 +167,7 @@ export function SettingsDialog() {
                 {pane === "access" && <RemoteAccessPane />}
                 {pane === "updates" && <UpdatesPane t3={<T3Version />} />}
                 {pane === "beta" && <BetaPane s={settings} />}
-                {pane === "usage" && <UsagePanel />}
+                {pane === "usage" && <><ChatLimitsSetting /><UsagePanel /></>}
                 {pane === "appearance" && <AppearancePane s={settings} />}
               </fieldset>}
             </div>

@@ -10,7 +10,7 @@ import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Pill, Spinner } from "./components/ui";
-import { boot, botMainThreadKey, botStatus, invalidatingExchange, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
+import { boot, botMainThreadKey, botStatus, invalidatingExchange, leavingThread, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
 import { localEnvironment, t3 } from "./lib/t3";
 import { appendPrompt } from "./lib/chatDrafts";
 import { firstRunDone, rememberFirstRunDone } from "./lib/firstRun";
@@ -436,7 +436,8 @@ function useNavigationHistory(narrow: boolean) {
       }
       restoring = true;
       const s = useApp.getState();
-      const restored = restoreNavigation(route, { ...s.historicalBots, ...s.bots }, localEnvironment());
+      // Docked beside the chat, Details is not a step of its own: Back leaves it as it is.
+      const restored = { ...restoreNavigation(route, { ...s.historicalBots, ...s.bots }, localEnvironment()), ...(narrowRef.current ? {} : { detailsOpen: s.detailsOpen }) };
       // A Projects entry from before the board was switched off in Labs shows the chat instead. The entry
       // is rewritten in place: pushing a new one would bring Back here again, and again.
       const gone = route.view === "projects" && s.settingsConfirmed && !projectsEnabled(s);
@@ -462,7 +463,7 @@ function useNavigationHistory(narrow: boolean) {
           useApp.setState({ detailsOpen: false });
           restoring = false;
         }
-        pushNavigation(navigationFor(useApp.getState(), narrow));
+        (leavingThread() ? replaceNavigation : pushNavigation)(navigationFor(useApp.getState(), narrow));
         return;
       }
       if (s.exchangeBotSlug !== prev.exchangeBotSlug) {

@@ -30,6 +30,7 @@ const bundle = await buildOnce({
       export { createRoot } from "react-dom/client";
       export * from ${JSON.stringify(`${src}components/SideChat.tsx`)};
       export * from ${JSON.stringify(`${src}components/SideChatPanels.tsx`)};
+      export * from ${JSON.stringify(`${src}components/AnchoredPopover.tsx`)};
       export { sideChatSignals, sideChatState } from ${JSON.stringify(`${src}lib/sideChats.ts`)};
       export { I18nProvider } from ${JSON.stringify(`${src}i18n/index.tsx`)};
       export { closeSideChat, useApp } from ${JSON.stringify(`${src}store.ts`)};

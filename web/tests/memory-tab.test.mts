@@ -293,6 +293,101 @@ test("the tidy model row keeps its own conversation and shows the chosen model",
   assert.match(host.textContent ?? "", /tidy-model/u);
 });
 
+test("picking the tidy model already shown saves it when the routine still stores another account", async () => {
+  const running = { instanceId: "account-2", model: "big", options: [] };
+  const task = {
+    id: "task-9", title: "Tidy memory", prompt: "Tidy.", projectId: "p-alpha", enabled: true, threadId: "t-tidy", threadMode: "fresh_session",
+    schedule: { type: "fixed_time", timeOfDay: "03:30" }, workspaceStrategy: { type: "root" }, runtimeMode: "full-access", interactionMode: "default", runCount: 0,
+    modelSelection: { instanceId: "account-1", model: "big", options: [] },
+  };
+  const providers = ["account-1", "account-2"].map((instanceId) => ({ instanceId, driver: "claudeAgent", displayName: instanceId, enabled: true, status: "ready", models: [{ slug: "big", name: "Big" }] }));
+  const sent: Array<[string, Record<string, unknown>]> = [];
+  const saved = { call: t3.call, dispatch: t3.dispatch };
+  t3.call = (async (tag: string, payload: Record<string, unknown> = {}) => { sent.push([tag, payload]); return { task: { ...task, ...payload } }; }) as typeof t3.call;
+  t3.dispatch = (async (command: Record<string, unknown>) => { sent.push(["dispatch", command]); return { sequence: 1 }; }) as typeof t3.dispatch;
+  try {
+    await act(async () => useApp.setState({ tasks: [task], threads: {}, providers, toast: null }));
+    await act(async () => root.render(h(MemoryTab, { bot: { ...bot, projectId: "p-alpha" } })));
+    await settle();
+    assert.equal(host.querySelector("#tidy-saved-model"), null, "nothing to compare until the conversation has loaded");
+    await act(async () => useApp.setState({ threads: { "t-tidy": { modelSelection: running } } }));
+    assert.equal(host.querySelector("#tidy-saved-model")?.textContent, "Saved model: Big (1). Pick Big (2) again to update it.");
+    await click(host.querySelector(".model-trigger") ?? undefined);
+    await click([...document.querySelectorAll(".model-row")].find((row) => row.getAttribute("aria-checked") === "true"));
+    await settle();
+    const writes = sent.filter(([tag]) => tag === "scheduledTasks.upsert" || tag === "dispatch");
+    assert.deepEqual(writes.map(([tag]) => tag), ["scheduledTasks.upsert"], "the conversation already runs it");
+    assert.deepEqual(writes[0][1].modelSelection, running);
+    assert.equal(writes[0][1].threadId, "t-tidy");
+    assert.equal(host.querySelector("#tidy-saved-model"), null, "nothing extra once both agree");
+  } finally { Object.assign(t3, saved); }
+});
+
+test("an option picked before the tidy conversation has loaded still reaches that conversation", async () => {
+  const stored = { instanceId: "account-1", model: "big", options: [{ id: "effort", value: "high" }] };
+  const task = {
+    id: "task-9", title: "Tidy memory", prompt: "Tidy.", projectId: "p-alpha", enabled: true, threadId: "t-tidy", threadMode: "fresh_session",
+    schedule: { type: "fixed_time", timeOfDay: "03:30" }, workspaceStrategy: { type: "root" }, runtimeMode: "full-access", interactionMode: "default", runCount: 0, modelSelection: stored,
+  };
+  const optionDescriptors = [{ id: "effort", type: "select", label: "Effort", options: [{ id: "low", label: "Low" }, { id: "high", label: "High" }] }];
+  const providers = [{ instanceId: "account-1", driver: "claudeAgent", displayName: "account-1", enabled: true, status: "ready", models: [{ slug: "big", name: "Big", capabilities: { optionDescriptors } }] }];
+  const writes: string[] = [];
+  const saved = { call: t3.call, dispatch: t3.dispatch };
+  t3.call = (async (tag: string, payload: Record<string, unknown> = {}) => { if (tag === "scheduledTasks.upsert") writes.push(tag); return { task: { ...task, ...payload } }; }) as typeof t3.call;
+  t3.dispatch = (async (command: { type: string }) => { writes.push(command.type); return { sequence: 1 }; }) as typeof t3.dispatch;
+  try {
+    await act(async () => useApp.setState({ tasks: [task], threads: {}, providers, toast: null }));
+    await act(async () => root.render(h(MemoryTab, { bot: { ...bot, projectId: "p-alpha" } })));
+    await settle();
+    await click(host.querySelector(".model-trigger") ?? undefined);
+    await click([...document.querySelectorAll('.mp-seg [role="radio"]')].find((option) => option.textContent === "High"));
+    await settle();
+    assert.deepEqual(writes, ["thread.model-selection.set", "scheduledTasks.upsert"]);
+  } finally { Object.assign(t3, saved); }
+});
+
+test("option buttons on a disabled or signed-out tidy account never write to the routine", async () => {
+  const optionDescriptors = [
+    { id: "effort", type: "select", label: "Effort", options: [{ id: "low", label: "Low" }, { id: "high", label: "High" }] },
+    { id: "fastMode", type: "boolean", label: "Fast" },
+  ];
+  const running = { instanceId: "account-2", model: "big", options: [{ id: "effort", value: "high" }] };
+  const task = {
+    id: "task-9", title: "Tidy memory", prompt: "Tidy.", projectId: "p-alpha", enabled: true, threadId: "t-tidy", threadMode: "fresh_session",
+    schedule: { type: "fixed_time", timeOfDay: "03:30" }, workspaceStrategy: { type: "root" }, runtimeMode: "full-access", interactionMode: "default", runCount: 0,
+    modelSelection: { instanceId: "account-1", model: "big", options: [{ id: "effort", value: "low" }] },
+  };
+  const unavailable = [
+    { label: "disabled", provider: { instanceId: "account-2", driver: "claudeAgent", displayName: "account-2", enabled: false, status: "ready", models: [{ slug: "big", name: "Big", capabilities: { optionDescriptors } }] } },
+    { label: "signed-out", provider: { instanceId: "account-2", driver: "claudeAgent", displayName: "account-2", enabled: true, status: "unavailable", auth: { status: "unauthenticated" }, models: [{ slug: "big", name: "Big", capabilities: { optionDescriptors } }] } },
+  ];
+  const writes: string[] = [];
+  const saved = { call: t3.call, dispatch: t3.dispatch };
+  t3.call = (async (tag: string, payload: Record<string, unknown> = {}) => { if (tag === "scheduledTasks.upsert") writes.push(tag); return { task: { ...task, ...payload } }; }) as typeof t3.call;
+  t3.dispatch = (async (command: { type: string }) => { writes.push(command.type); return { sequence: 1 }; }) as typeof t3.dispatch;
+  try {
+    for (const { label, provider } of unavailable) {
+      const providers = [
+        { instanceId: "account-1", driver: "claudeAgent", displayName: "account-1", enabled: true, status: "ready", models: [{ slug: "big", name: "Big", capabilities: { optionDescriptors } }] },
+        provider,
+      ];
+      await act(async () => useApp.setState({ tasks: [task], threads: { "t-tidy": { modelSelection: running } }, providers, toast: null }));
+      await act(async () => root.render(h(MemoryTab, { bot: { ...bot, projectId: "p-alpha" } })));
+      await settle();
+      await click(host.querySelector(".model-trigger") ?? undefined);
+      const radio = [...document.querySelectorAll('.mp-seg [role="radio"]')].find((option) => option.textContent === "High") as HTMLButtonElement | undefined;
+      const toggle = document.querySelector('.mp-flag[role="switch"]') as HTMLButtonElement | undefined;
+      assert.ok(radio && toggle, label);
+      assert.equal(radio.disabled, true, `${label} radio is disabled`);
+      assert.equal(toggle.disabled, true, `${label} switch is disabled`);
+      await click(radio);
+      await click(toggle);
+      await settle();
+      assert.deepEqual(writes, [], `${label} account must not write on option click`);
+    }
+  } finally { Object.assign(t3, saved); }
+});
+
 test("a linked machine's tidy routine: the picker lists that machine's accounts only, and the change is written there", async () => {
   // End to end through a real caller: Memory tab -> ModelPicker -> provider data -> setRoutineModel.
   const opus = { slug: "claude-opus-5-5", name: "Claude Opus 5.5" };

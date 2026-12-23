@@ -47,12 +47,12 @@ export function navigationUrl(route: Navigation, pathname: string) {
  * back swipe can show what Back returns to beneath the screen it drags away (lib/useEdgeSwipe.ts).
  */
 export function pushNavigation(route: Navigation) {
-  history.pushState({ ...route, under: viewOf(history.state) }, "", navigationUrl(route, location.pathname));
+  history.pushState({ ...route, under: viewOf(history.state), underChat: chatOf(history.state) }, "", navigationUrl(route, location.pathname));
 }
 
 /** Rewrite the current entry; what it was opened over stays. */
 export function replaceNavigation(route: Navigation) {
-  history.replaceState({ ...route, under: viewBelow(history.state) }, "", navigationUrl(route, location.pathname));
+  history.replaceState({ ...route, under: viewBelow(history.state), underChat: chatBelow(history.state) }, "", navigationUrl(route, location.pathname));
 }
 
 const VIEWS: readonly Navigation["view"][] = ["list", "chat", "exchange", "projects", "map", "work", "room", "overlay"];
@@ -64,6 +64,17 @@ function viewOf(state: unknown): Navigation["view"] | null {
 /** The view this history entry was opened over, as pushNavigation noted it; null when unknown. */
 export function viewBelow(state: unknown): Navigation["view"] | null {
   return typeof state === "object" && state !== null && "under" in state ? viewOf({ view: state.under }) : null;
+}
+
+type ChatRef = { slug: string; threadId: string | null };
+function chatOf(state: unknown): ChatRef | null {
+  const route = readNavigation(state);
+  return route?.view === "chat" ? { slug: route.slug, threadId: route.threadId } : null;
+}
+
+/** The chat this history entry was opened over, or null when it was opened over something else. */
+export function chatBelow(state: unknown): ChatRef | null {
+  return typeof state === "object" && state !== null && "underChat" in state && typeof state.underChat === "object" && state.underChat !== null ? chatOf({ view: "chat", ...state.underChat }) : null;
 }
 
 function isDialog(value: unknown): value is Dialog {

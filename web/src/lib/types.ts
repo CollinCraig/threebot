@@ -122,6 +122,7 @@ export type Settings = {
   githubFeedback?: GithubFeedbackMode;
   /** Settings → Appearance: show grouped tool/command activity rows in Bot chats (default false). */
   showToolActivity?: boolean;
+  showChatLimits?: boolean;
   /** Settings → Appearance: `apple-mobile-web-app-status-bar-style` for the iPhone Home Screen app. */
   iosStatusBarStyle?: IosStatusBarStyle;
 };
@@ -174,6 +175,9 @@ export type ThreadShell = {
   handoff?: unknown;
   latestVisibleMessage: { id: string; role: string; text: string; updatedAt: string } | null;
   latestUserMessageAt: string | null;
+  /** The last message a person wrote, not a routine or another agent; explicit null when nobody has. */
+  latestUserAuthoredMessageAt?: string | null;
+  createdBy?: "user" | "agent" | "system";
   lineage: { parentThreadId: string | null; relationshipToParent: string | null; rootThreadId: string; sideChat?: boolean; workflowStep?: boolean };
   delegatedFrom?: { environmentId: string; threadId: string };
   /** Set when the thread works in its own git worktree instead of the project's folder. */

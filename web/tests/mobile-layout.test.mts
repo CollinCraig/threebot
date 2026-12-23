@@ -71,6 +71,9 @@ const bundle = await buildOnce({
       export { createRoot } from "react-dom/client";
       export { Shell, useNarrow } from ${JSON.stringify(`${src}App.tsx`)};
       export { MOBILE_LAYOUT_QUERY } from ${JSON.stringify(`${src}lib/layout.ts`)};
+      export { Sidebar } from ${JSON.stringify(`${src}components/Sidebar.tsx`)};
+      export { ChatComposer } from ${JSON.stringify(`${src}components/ChatComposer.tsx`)};
+      export { ChatLimitsSetting } from ${JSON.stringify(`${src}components/ChatLimitsSetting.tsx`)};
       export { Details } from ${JSON.stringify(`${src}components/Details.tsx`)};
       export { useApp, dropInvalidExchange, openAppLink } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};` : undefined,
@@ -81,7 +84,7 @@ const bundle = await buildOnce({
 const directory = await mkdtemp(join(tmpdir(), "bot-mobile-layout-"));
 for (const output of bundle.output) { const file = join(directory, output.fileName); await mkdir(dirname(file), { recursive: true }); await writeFile(file, output.type === "chunk" ? output.code : output.source); }
 const filename = join(directory, "entry.mjs");
-const { createElement: h, act, createRoot, Shell, useNarrow, MOBILE_LAYOUT_QUERY, Details, useApp, dropInvalidExchange, openAppLink, t3 } = await import(pathToFileURL(filename).href);
+const { createElement: h, act, createRoot, Shell, useNarrow, MOBILE_LAYOUT_QUERY, Sidebar, ChatComposer, ChatLimitsSetting, Details, useApp, dropInvalidExchange, openAppLink, t3 } = await import(pathToFileURL(filename).href);
 const sheets = await Promise.all(["index.css", "mobile-chat.css", "mobile-settings.css"].map(async (name) => ({
   name, css: postcss.parse(await readBundledCss(join(src, name))),
 })));
@@ -328,6 +331,68 @@ test("bundled mobile cascade keeps sheets, file viewer, and search aligned with 
     document.documentElement.style.removeProperty("--app-height");
     style.remove();
   }
+});
+
+test("mobile quota follows the active model without rereading provider data", async () => {
+  const model = (instanceId: string) => ({ instanceId, model: "example" });
+  const providers = ["default", "bot", "project", "thread"].map((instanceId, index) => ({
+    instanceId, displayName: instanceId, driver: "codex", models: [],
+    usageLimits: { windows: [{ id: "weekly", usedPercent: 10 + index }] },
+  }));
+  let reads = 0;
+  const call = t3.call;
+  t3.call = async method => {
+    if (method !== "server.getConfig") return call(method);
+    reads++;
+    return { providers };
+  };
+  useApp.setState({ providers, settings: { ...useApp.getState().settings, defaultModel: model("default") } });
+  await act(async () => root.render(h(Sidebar, { wide: true })));
+  const reading = () => host.querySelector("[data-chat-limits]")?.textContent;
+  assert.equal(reading(), undefined, "hidden by default until opted in");
+  assert.equal(reads, 0, "does not read provider data while opted out");
+  await act(async () => useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: true } }));
+  assert.match(reading(), /default.*90%/);
+  await act(async () => useApp.setState({ bots: { example: { ...bot, primary: true, projectId: "p", model: model("bot") } } }));
+  assert.match(reading(), /bot.*89%/);
+  await act(async () => useApp.setState({ projects: { p: { id: "p", defaultModelSelection: model("project") } } }));
+  assert.match(reading(), /project.*88%/);
+  await act(async () => useApp.setState({ threads: { main: { id: "main", modelSelection: model("thread") } } }));
+  assert.match(reading(), /thread.*87%/);
+  assert.equal(reads, 1);
+  await act(async () => useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: false } }));
+  assert.equal(reading(), undefined, "Settings → Usage can turn it back off");
+});
+
+test("chat limits strip and settings toggle default off and show when opted in", async () => {
+  const model = { instanceId: "codex", model: "example" };
+  const providers = [{
+    instanceId: "codex", displayName: "Codex", driver: "codex", models: [],
+    usageLimits: { windows: [{ id: "weekly", usedPercent: 25 }] },
+  }];
+  const call = t3.call;
+  t3.call = async (method) => method === "server.getConfig" ? { providers } : call(method);
+  const composerBot = { ...bot, model };
+  useApp.setState({ providers, bots: { example: composerBot }, settings: { ...useApp.getState().settings } });
+
+  await act(async () => root.render(h(ChatLimitsSetting)));
+  const toggle = () => host.querySelector('button[role="switch"]');
+  assert.equal(toggle()?.getAttribute("aria-checked"), "false", "switch is off when showChatLimits is omitted");
+  await act(async () => useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: true } }));
+  assert.equal(toggle()?.getAttribute("aria-checked"), "true", "switch is on when showChatLimits is true");
+  await act(async () => useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: false } }));
+  assert.equal(toggle()?.getAttribute("aria-checked"), "false", "switch is off when showChatLimits is false");
+
+  useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: undefined } });
+  await act(async () => root.render(h(ChatComposer, {
+    bot: composerBot, threadId: "main", working: false, embedded: false, offline: false, inVoiceChat: false, onVoiceChat: () => {},
+  })));
+  const reading = () => host.querySelector("[data-chat-limits]")?.textContent;
+  assert.equal(reading(), undefined, "composer limits strip is hidden by default when unset");
+  await act(async () => useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: true } }));
+  assert.match(reading(), /Codex.*75%/, "composer limits strip renders when opted in");
+  await act(async () => useApp.setState({ settings: { ...useApp.getState().settings, showChatLimits: false } }));
+  assert.equal(reading(), undefined, "composer limits strip hides when turned off");
 });
 
 test("#555: an exchange opened straight from a link closes to its chat in place, never back out of the app", async () => {

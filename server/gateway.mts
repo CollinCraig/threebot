@@ -40,6 +40,7 @@ import { agentLabel, safeFileName, validateSkillFiles } from "./importers.mts";
 import { INSTRUCTION_LIMITS, sanitizeInstructions, saveInstructions } from "./instructions.mts";
 import { pairedRoutesFile, readRoutes } from "./machines.mts";
 import { readConfigWithHubLimits, HUB_SOURCE_FAILED_NOTE } from "./hub-usage.mts";
+import { createOpencodeLimitsReader, mergeOpencodeLimits } from "./opencode-usage.mts";
 import { createMcpIcons } from "./mcp-icons.mts";
 import { createMcpServers } from "./mcp-servers.mts";
 import { aliasLocalEnvironment } from "./t3-project-settings.mts";
@@ -114,6 +115,7 @@ import { createSharedT3Client, T3Client } from "./t3rpc.mts";
 import { createThreadLinkResolver } from "./thread-link.mts";
 import { createThreadMeta, createThreadPreviews } from "./thread-meta.mts";
 import { withTimeout } from "./timeout.mts";
+import { createUsageLimitsExtraTools } from "./usage-limits-mcp.mts";
 import { createVault } from "./vault.mts";
 import { startLogRotation } from "./log-rotate.mts";
 import { handleMcpHttp } from "./vault-mcp.mts";
@@ -425,6 +427,8 @@ const vault = {
   ...vaultStore,
   create: wrapVaultWrite(vaultStore.create), update: wrapVaultWrite(vaultStore.update),
   remove: wrapVaultWrite(vaultStore.remove), importItems: wrapVaultWrite(vaultStore.importItems), saveLogin: wrapVaultWrite(vaultStore.saveLogin),
+  generateLogin: wrapVaultWrite(vaultStore.generateLogin), commitPull: wrapVaultWrite(vaultStore.commitPull),
+  setApple: syncAfter(vaultStore.setApple), clearApple: syncAfter(vaultStore.clearApple),
 };
 
 const revealStore = createServerRevealStore();
@@ -571,13 +575,43 @@ const actions = createReviewedActions({
 });
 const reviewRoutes = createReviewRoutes({ actions, send, readBody, requireJson });
 
+// Provider limits, read by the Usage dashboard and the Bots' usage_limits tool.
+// One quiet line per ten minutes: a broken hub must not fill the log on every read.
+let hubSourceNoteAt = 0;
+const noteHubSourceFailure = () => {
+  if (Date.now() - hubSourceNoteAt < 10 * 60_000) return;
+  hubSourceNoteAt = Date.now();
+  console.log(HUB_SOURCE_FAILED_NOTE);
+};
+// New T3 versions expose live windows separately. Config also carries provider
+// metadata and is the source of limits on versions without that RPC.
+const readProviderUsageLimits = async () => remoteOnly || !localToken ? null : t3Ext.usageLimits();
+// OpenCode Go's allowance comes from the local OpenCode server, cached; null when it can't answer.
+const readOpencodeLimits = createOpencodeLimitsReader();
+// Config plus T3's own hub account limits (read from the opt-in config stream, never polled here)
+// and OpenCode Go's allowance (its own server, cached and bounded, never allowed to fail either reader).
+const readProviderConfig = async () => {
+  if (remoteOnly || !localToken) return null;
+  const client = await withTimeout(t3rpc(), 5_000, "T3 timed out");
+  // In parallel and bounded: the OpenCode read must never eat the caller's timeout for the config.
+  const [config, opencodeRow] = await Promise.all([
+    readConfigWithHubLimits(client, { onSourceFailed: noteHubSourceFailure }),
+    readOpencodeLimits().catch(() => null),
+  ]);
+  return mergeOpencodeLimits(config, opencodeRow);
+};
+const usageTimeZone = async () => (await settingsStore.settingsOrDefaults()).timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone;
+const usageLimitsTools = createUsageLimitsExtraTools({
+  readProviderUsageLimits, readProviderConfig, maskText: secretMasker.maskText, getTimeZone: usageTimeZone, log: (line) => console.log(line),
+});
+
 const { docsRegistry, botTools, executorProxyRoutes } = createGatewayMcpServices({
   appDir, openTasksDir, routineHandoffs, environmentPool, localEnvironmentId,
   listRoutines: () => botEnvs.usageRoutines("local", { timeoutMs: 5_000 }),
   routineRecords: () => routinePrefs.all(),
   knownSecret: (text) => secretMasker.maskText(text) !== text,
   appUrl, version, t3SecretsDir: cfg.t3SecretsDir, vaultKeyFile: cfg.vaultKeyFile, vault, projects,
-  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, threadLineage, feedbackTools, draftTools: reviewTools(actions), recordAudit,
+  settingsStore, botWorkspace, executorConfig, mcpTokenBroker, listServerTabs, typeIntoTab, threadLineage, feedbackTools, draftTools: reviewTools(actions), usageLimitsTools, recordAudit,
 });
 
 const iosStatusBarStyle = async () => normalizeIosStatusBarStyle((await settingsStore.settingsOrDefaults()).iosStatusBarStyle);
@@ -770,33 +804,18 @@ const importRoutes = createImportRoutes({
   },
   send, readBody, requireJson,
 });
-// One quiet line per ten minutes: a broken hub must not fill the log on every cached dashboard read.
-let hubSourceNoteAt = 0;
-const noteHubSourceFailure = () => {
-  if (Date.now() - hubSourceNoteAt < 10 * 60_000) return;
-  hubSourceNoteAt = Date.now();
-  console.log(HUB_SOURCE_FAILED_NOTE);
-};
 const usageDashboardRoutes = createUsageDashboardRoutes({
   readUsageRows: (opts) => monitors.usagePass.rows(opts),
   refreshUsage: () => monitors.usagePass.refresh(),
   getLastUsagePassAt: () => monitors.usagePass.lastPassAt,
   listBots: () => botWorkspace.mainBots.list(),
-  // New T3 versions expose live windows separately. Config also carries provider
-  // metadata and is the source of limits on versions without that RPC.
-  readProviderUsageLimits: async () => remoteOnly || !localToken ? null : t3Ext.usageLimits(),
-  // Config plus T3's own hub account limits (read from the opt-in config stream, never polled here).
-  readProviderConfig: async () => {
-    if (remoteOnly || !localToken) return null;
-    const client = await withTimeout(t3rpc(), 5_000, "T3 timed out");
-    return readConfigWithHubLimits(client, { onSourceFailed: noteHubSourceFailure });
-  },
+  readProviderUsageLimits, readProviderConfig,
   readUsageSummary: async (params) => {
     if (remoteOnly || !localToken) return null;
     const client = await withTimeout(t3rpc(), 5_000, "T3 timed out");
     return withTimeout(client.call("server.getUsageSummary", params, 5_000), 5_000, "T3 timed out") as Promise<{ buckets?: unknown } | null>;
   },
-  getTimeZone: async () => (await settingsStore.settingsOrDefaults()).timezone?.trim() || Intl.DateTimeFormat().resolvedOptions().timeZone,
+  getTimeZone: usageTimeZone,
   send,
 });
 const projectRoutes = createProjectRoutes({
@@ -995,6 +1014,7 @@ function activateLocalT3(nextToken: string) {
   localIdentity = null;
   t3Ext.cache.clear();
   usageDashboardRoutes.clearCache();
+  usageLimitsTools.clearCache();
   settingsRoutes.clearUsageAccounts();
   secretMasker.addSecret(trimmed);
   if (!remoteOnly) { provisioner?.stop(); provisioner = createLocalProvisioner(); }

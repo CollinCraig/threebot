@@ -1,7 +1,7 @@
 import { automatedMessage, type AutomatedMessage } from "./automatedMessage";
 import { REASONING_SELECT_DESCRIPTOR_IDS } from "./modelTraits";
 import type { Bot, ModelSelection, Run, RuntimeRequest, ScheduledTask, TurnItem } from "./types";
-import { botDelivery, selfSent, sendsToSelf, shortToolName } from "./botMessages";
+import { botDelivery, isExchangePeer, selfSent, sendsToSelf, shortToolName } from "./botMessages";
 import { findRequest, questionAnswerMessageId, requestStatus } from "./runtimeRequests";
 import { parseReply, type ReplyQuote } from "./reply";
 import { startsDay } from "./messageTime";
@@ -290,7 +290,7 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         const linked = linkedSender(i);
         const fromAgent = i.createdBy === "agent" || i.senderThreadId || linked;
         if (fromAgent) {
-          if (peer) {
+          if (peer && isExchangePeer(ctx.bot, peer, ctx.localEnvironmentId)) {
             addPeer(peer, `peer-h-${i.id}`, i.messageId || i.id, "received", i.runId, at);
             break;
           }
@@ -466,9 +466,9 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
         const name = shortTool(toolName(i));
         const input = parseInput(i);
         // Never surface vault or secret-handling tool payloads in grouped tool rows.
-        if (/vault_(?:save|fill)_|request_secret/i.test(name)) {
+        if (/vault_(?:save|generate|fill)_|request_secret/i.test(name)) {
           if (i.status === "failed") break;
-          if (/vault_save_(login|contact)$/.test(name)) {
+          if (/vault_(?:save_(?:login|contact)|generate_login)$/.test(name)) {
             const out_ = outputText(i);
             if (i.status !== "completed" || !/"saved"\s*:\s*true/.test(out_)) break;
             const strong = name.endsWith("contact") ? "contact info" : (/"title"\s*:\s*"([^"]{1,200})"/.exec(out_)?.[1] ?? /"site"\s*:\s*"([^"]{1,200})"/.exec(out_)?.[1] ?? "a login");
@@ -505,6 +505,10 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
           // Only a send on this machine can name a Bot here: `botsByThread` holds this machine's Bots.
           const delivery = botDelivery(i, senderEnvironmentId);
           const target = delivery && ctx.botsByThread.get(delivery.recipientThreadId);
+          if (target && !isExchangePeer(ctx.bot, target, ctx.localEnvironmentId)) {
+            addToolCall(i);
+            break;
+          }
           if (target) {
             addPeer(target, i.id, delivery.id, "sent", i.runId, delivery.at);
             break;
@@ -699,7 +703,7 @@ const TOOL_KEYS: [RegExp, MessageKey][] = [
   [/schedule_task|scheduled_task/, "chat.activity.routine"],
   [/delegate_task|t3_thread_launch|t3_thread_send|task_status/, "chat.activity.otherBot"],
   [/request_secret/, "chat.activity.input"],
-  [/vault_save/, "chat.activity.vault"],
+  [/vault_(?:save|generate)/, "chat.activity.vault"],
   [/vault_fill/, "chat.activity.signIn"],
   [/^executor|mcp/, CONNECTED_APP],
   [/read|file/, "chat.activity.file"],

@@ -307,6 +307,7 @@ test("default LOCALE_LOADERS map wires all 7 non-English locales as separate laz
   for (const locale of SUPPORTED_LOCALES) {
     const catalog = await loadLocaleCatalog(locale);
     assert.equal(typeof catalog, "object");
+    assert.deepEqual(validateCatalog(locale, catalog).issues, [], `${locale} has every key and placeholder`);
   }
 });
 

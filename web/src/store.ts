@@ -30,6 +30,7 @@ export {
   refreshRoutineAlerts,
   refreshBots,
   refreshPreviews,
+  loadRoutineOrigins,
   subscribeTasks,
   syncRemoteTasks,
   setTaskEnabled,
@@ -81,6 +82,7 @@ export {
   conversationStatus,
   botThreadStatus,
   selectThread,
+  switchThread,
   markThreadRead,
   markVisibleThreadRead,
   markThreadUnread,
@@ -112,6 +114,8 @@ export {
   threadKey,
   threadTarget,
   selectEnvironmentThread,
+  backToThread,
+  leavingThread,
   setThreadDone,
   setThreadAutoSettle,
   snoozeThread,
@@ -128,6 +132,7 @@ export {
   deleteSideChat,
   navigateSearchHit,
 } from "./store/threadsSlice";
+export { topicsOf } from "./store/topics";
 
 export {
   stopRoomPoll,

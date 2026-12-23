@@ -56,6 +56,8 @@ export type GatewaySettings = {
   updateChannel: ReleaseChannel;
   budgets: BotBudgetConfig | null;
   showToolActivity: boolean;
+  /** Settings → Usage: limits above main chats and on mobile Home. */
+  showChatLimits: boolean;
   /** Settings → Appearance: `apple-mobile-web-app-status-bar-style` served to iPhone Home Screen apps. */
   iosStatusBarStyle: IosStatusBarStyle;
   /** Opt-in external memory retain; `provider: "none"` is off, which is the default. */
@@ -159,6 +161,7 @@ export function createSettingsStore({
     updateChannel: defaultUpdateChannel,
     budgets: null,
     showToolActivity: false,
+    showChatLimits: false,
     iosStatusBarStyle: DEFAULT_IOS_STATUS_BAR_STYLE,
     externalMemory: { ...EXTERNAL_MEMORY_DEFAULTS },
   };
@@ -191,6 +194,7 @@ export function createSettingsStore({
       iosStatusBarStyle: normalizeIosStatusBarStyle(raw.iosStatusBarStyle),
       themePreferences: normalizeThemePreferences(raw.themePreferences),
       updateChannel: channel,
+      showChatLimits: raw.showChatLimits === true,
       budgets: raw.budgets && typeof raw.budgets === "object" && !Array.isArray(raw.budgets)
         ? (raw.budgets as BotBudgetConfig)
         : null,
@@ -471,6 +475,7 @@ export function createSettingsRoutes({
       if ("chatPermissions" in patch && typeof patch.chatPermissions !== "boolean") return send(res, 400, { error: "chatPermissions must be true or false" });
       if ("starReminderDismissed" in patch && typeof patch.starReminderDismissed !== "boolean") return send(res, 400, { error: "starReminderDismissed must be true or false" });
       if ("showToolActivity" in patch && typeof patch.showToolActivity !== "boolean") return send(res, 400, { error: "showToolActivity must be true or false" });
+      if ("showChatLimits" in patch && typeof patch.showChatLimits !== "boolean") return send(res, 400, { error: "showChatLimits must be true or false" });
       if ("iosStatusBarStyle" in patch && !isIosStatusBarStyle(patch.iosStatusBarStyle)) return send(res, 400, { error: "iosStatusBarStyle must be default, black, or black-translucent" });
       if ("githubFeedback" in patch && !isGithubFeedbackMode(patch.githubFeedback)) return send(res, 400, { error: "githubFeedback must be ask, background, or off" });
       await writeJson(settingsStore.settingsPath, next);

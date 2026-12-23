@@ -85,6 +85,8 @@ function summaryPatch(room: RoomView, existing: RoomSummary): RoomSummary {
     lastText: lastTurn?.text.slice(0, 80) ?? room.description,
     queued: room.turns.filter((turn) => turn.status === "queued").length,
     running: room.turns.some((turn) => turn.status === "running"),
+    // The gateway's list also has threads reserved for a launch still to confirm, which a room's members don't show.
+    threadIds: [...new Set([...(existing.threadIds ?? []), ...[...room.members, ...(room.formerMembers ?? [])].flatMap((member) => (member.threadId ? [member.threadId] : []))])],
   };
 }
 

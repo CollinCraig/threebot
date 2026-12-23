@@ -4,7 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { generateVAPIDKeys, WebPushError } from "web-push";
-import { createPushNotifier, createPushStore, pushTopic, usableSubject, type PushPreview } from "./push.mts";
+import { createPushNotifier, createPushStore, pushFailureReason, pushTopic, usableSubject, webPushTopic, type PushPreview } from "./push.mts";
 import { isSilentRoutinePass } from "../shared/routine-pass.mts";
 import type { ReviewedAction } from "../shared/reviewed-actions.mts";
 import { latestPreview } from "./thread-meta.mts";
@@ -46,7 +46,43 @@ test("push subscriptions dedupe, unsubscribe and remove a gone endpoint", async 
   assert.equal(await gone.devices(), 0);
 });
 
-test("each push carries an RFC 8030 topic: the tag when it fits, a hash otherwise", async () => {
+test("a refused push reports the push service's status and its reason", async () => {
+  const file = path.join(await mkdtemp(path.join(tmpdir(), "threebot-push-")), "push.json");
+  const refused = (body: string) => new WebPushError("Received unexpected response code", 403, {}, body, subscription.endpoint);
+  const logged: string[] = [];
+  const realError = console.error;
+  console.error = (...args) => { logged.push(args.map(String).join(" ")); };
+  try {
+    const store = createPushStore({ file, generateKeys: () => keys, sender: async () => { throw refused('{"reason":"BadJwtToken"}'); } });
+    await store.subscribe(subscription);
+    const result = await store.send({ title: "Threebot", body: "Test notification", tag: "test:notification", url: "/" }, { endpoint: subscription.endpoint });
+    assert.deepEqual({ sent: result.sent, error: result.error }, { sent: 0, error: "HTTP 403 (BadJwtToken)" });
+    assert.deepEqual(logged, ["push: send failed HTTP 403 (BadJwtToken)"]);
+    assert.equal(await store.devices(), 1, "a refusal is not a gone device: the subscription stays");
+  } finally {
+    console.error = realError;
+  }
+  assert.equal(pushFailureReason(refused('{"code":401,"errno":109,"message":"Request did not validate"}')), "HTTP 403 (Request did not validate)");
+  assert.equal(pushFailureReason(refused("invalid JWT provided\n")), "HTTP 403 (invalid JWT provided)");
+  // Another site's answer: markup, an empty body and JSON without a reason add nothing to the status.
+  for (const body of ["<html><title>Forbidden</title></html>", "", "{}", "null", '{"reason":"<b>no</b>"}', '{"reason":42}']) {
+    assert.equal(pushFailureReason(refused(body)), "HTTP 403", body);
+  }
+  assert.equal(pushFailureReason(refused(JSON.stringify({ reason: "x ".repeat(200) }))).length, "HTTP 403 ()".length + 120);
+  assert.equal(pushFailureReason(refused("x".repeat(5000))), "HTTP 403", "an oversized answer is not read");
+  // Nothing that could forge a log line or leak a subscription: control characters, links and token-like runs go.
+  assert.equal(pushFailureReason(refused(JSON.stringify({ reason: "line\none\u0085two\u2028three\u2029four\u202Efive" }))), "HTTP 403 (line one two three four five)");
+  assert.equal(pushFailureReason(refused(`No such subscription: ${subscription.endpoint}?token=abc`)), "HTTP 403 (No such subscription: [link])");
+  assert.equal(pushFailureReason(refused(JSON.stringify({ message: `bad token ${"A1b2".repeat(10)}` }))), "HTTP 403 (bad token [hidden])");
+  assert.equal(pushFailureReason(new Error("connect ETIMEDOUT")), "connect ETIMEDOUT");
+
+  // A gone subscription is removed, not reported: the body of its answer changes nothing.
+  const gone = createPushStore({ file, generateKeys: () => keys, sender: async () => { throw new WebPushError("gone", 410, {}, '{"reason":"Unregistered"}', subscription.endpoint); } });
+  const removed = await gone.send({ title: "Threebot", body: "Test notification", tag: "test:notification", url: "/" }, { endpoint: subscription.endpoint });
+  assert.deepEqual(removed, { sent: 0, removed: 1, watching: 0 });
+});
+
+test("each push carries an RFC 8030 topic every push service takes: a hash of its tag", async () => {
   const file = path.join(await mkdtemp(path.join(tmpdir(), "threebot-push-")), "push.json");
   const topics: Array<string | undefined> = [];
   const store = createPushStore({
@@ -57,11 +93,14 @@ test("each push carries an RFC 8030 topic: the tag when it fits, a hash otherwis
   assert.equal((await store.subscribe(subscription)).ok, true);
   await store.send({ title: "Bot", body: "Finished", tag: "alpha", url: "/?bot=alpha", bot: "alpha" });
   await store.send({ title: "Bot", body: "Waiting", tag: "waiting:alpha:thread-1", url: "/?bot=alpha&thread=thread-1", bot: "alpha" });
-  assert.equal(topics[0], "alpha");
-  assert.equal(topics[1], pushTopic("waiting:alpha:thread-1"));
-  assert.match(topics[1]!, /^[A-Za-z0-9_-]{32}$/u);
+  await store.send({ title: "Bot", body: "Waiting", tag: "waiting:alpha:thread-1", url: "/?bot=alpha&thread=thread-1", bot: "alpha", kind: "resolved" });
+  assert.deepEqual(topics, [webPushTopic("alpha"), webPushTopic("waiting:alpha:thread-1"), webPushTopic("waiting:alpha:thread-1")]);
+  assert.notEqual(topics[0], topics[1]);
+  // Apple answers 400 BadWebPushTopic to a topic that can't be base64url, as "alpha" itself (4n + 1 characters) can't.
+  for (const tag of ["a", "ab", "bot", "beta", "alpha", "canonical", "a".repeat(40)]) assert.match(webPushTopic(tag), /^[A-Za-z0-9_-]{32}$/u, tag);
+  // The native app matches a resolution to its notice by the short tag, which stays as it was.
+  assert.equal(pushTopic("alpha"), "alpha");
   assert.equal(pushTopic("a".repeat(40)).length, 32);
-  assert.equal(pushTopic("a".repeat(40)), pushTopic("a".repeat(40)));
 });
 
 test("a targeted send reaches only the endpoint that asked", async () => {
@@ -148,8 +187,8 @@ test("a resolved push skips Safari, and asks Firefox to leave a quiet notice", a
   delivered.length = 0;
   assert.equal((await store.send({ title: "Alpha", body: "Answered", tag, url: "/", bot: "alpha", kind: "resolved" })).sent, 2);
   assert.deepEqual(delivered, [
-    { endpoint: subscription.endpoint, urgency: "normal", topic: pushTopic(tag), show: undefined },
-    { endpoint: mozilla.endpoint, urgency: "normal", topic: pushTopic(tag), show: true },
+    { endpoint: subscription.endpoint, urgency: "normal", topic: webPushTopic(tag), show: undefined },
+    { endpoint: mozilla.endpoint, urgency: "normal", topic: webPushTopic(tag), show: true },
   ]);
   assert.equal(await store.devices(), 3, "skipped devices keep their subscription");
 });
@@ -277,8 +316,9 @@ test("pushes are signed with a contact Apple accepts", async () => {
     file: path.join(await mkdtemp(path.join(tmpdir(), "threebot-push-")), "push.json"),
     generateKeys: () => keys,
     sender: async (_target, _payload, sendOptions) => { subjects.push(sendOptions?.vapidDetails?.subject); },
-    subject: undefined,
-    appUrl: undefined,
+    // Empty, not undefined: undefined would take VAPID_SUBJECT and APP_URL from whoever runs the tests.
+    subject: "",
+    appUrl: "",
     ...options,
   });
 
@@ -288,7 +328,9 @@ test("pushes are signed with a contact Apple accepts", async () => {
   await learned.send(payload("alpha"));
   await learned.subscribe(subscription, "https://bot.example.com");
   await learned.send(payload("alpha"));
-  assert.deepEqual(subjects.splice(0), ["mailto:threebot@localhost", "https://bot.example.com"]);
+  // A local address is no contact, so the last resort signs: one Apple takes, unlike the localhost one it answers 403 BadJwtToken to.
+  assert.ok(usableSubject(subjects[0]));
+  assert.deepEqual(subjects.splice(0), ["https://threebot.dev", "https://bot.example.com"]);
 
   const withAppUrl = await make({ appUrl: "https://app.example.com/" });
   await withAppUrl.subscribe(subscription, "https://bot.example.com");

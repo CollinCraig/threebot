@@ -345,7 +345,9 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
   const selection = pending ? answers[q.id] : resolved ? answered[q.id] : undefined;
   const checklist = pending && q.multiSelect === true;
   const chosen = (value: string) => Array.isArray(selection) ? selection.includes(value) : !checklist && selection === value;
-  const values = resolved ? Array.isArray(selection) ? selection : typeof selection === "string" ? [selection] : [] : [];
+  const values = resolved || (responseState === "submitted" && !showCustom)
+    ? Array.isArray(selection) ? selection : typeof selection === "string" ? [selection] : []
+    : [];
   const customValues = values.filter((value) => !q.options.some((option) => (option.value ?? option.label) === value));
   const customAnswer = showCustom ? customQuestionAnswer(q, custom) : null;
   const currentAnswer = customAnswer ?? (Array.isArray(selection) ? selection.length ? selection : null : typeof selection === "string" && selection.length ? selection : null);
@@ -385,7 +387,7 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
       {pending && <RequestSeal kind="question" status={statusLabel} className="mb-2" />}
       <div className="question-card-header">
         <h3 className="question-card-title">{q.question}</h3>
-        {dismissible && <button type="button" disabled={response.disabled} onClick={() => response.send(() => dismissQuestion(threadId, request.id), true)} className="question-dismiss" aria-label={t("common.dismiss")}><X size={18} /></button>}
+        {dismissible && <button type="button" disabled={response.disabled} onClick={() => response.send(() => dismissQuestion(threadId, request.id), { discard: true })} className="question-dismiss" aria-label={t("common.dismiss")}><X size={18} /></button>}
       </div>
       {resolved && <span className="sr-only">{t("cards.status.answered")}</span>}
       {!pending && !resolved && <p className="question-terminal-status">{statusLabel}</p>}
@@ -429,7 +431,7 @@ function QuestionRequestCard({ entry, threadId }: QuestionProps) {
 
   if (resolved) {
     return (
-      <RequestReceipt kind="question" receipt={questionReceiptFromItem(item, request)} statusLabel={statusLabel} ariaLabel={t("cards.question.answeredLabel")}>
+      <RequestReceipt kind="question" fullAnswer={!multiple && typeof selection === "string" ? customValues[0] : undefined} receipt={questionReceiptFromItem(item, request)} statusLabel={statusLabel} ariaLabel={t("cards.question.answeredLabel")}>
         {card}
       </RequestReceipt>
     );

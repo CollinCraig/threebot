@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import clsx from "clsx";
 import { ArrowUp, AudioLines, Eraser, GraduationCap, MessageCircle, Mic, Sparkles, TriangleAlert, X } from "lucide-react";
+import { ChatLimits } from "./ChatLimits";
+import { workspaceEnvironment } from "../lib/workspaceTransport";
 import { PendingAttachments } from "./ChatAttachments";
 import { ComposerActions, type ComposerAction } from "./ComposerActions";
 import { ComposerFileDrop, composerBlocked } from "./ComposerFileDrop";
@@ -33,10 +35,20 @@ import { matchingPromptSuggestion, watchPromptSuggestion, type PromptSuggestion 
 import "../mobile-chat.css";
 import { useT } from "../i18n";
 
+const IDLE_QUESTION_SUBSCRIBE = () => () => {};
+const NO_QUESTION = () => false;
+
 export function ChatComposer({ bot, threadId, latestRun, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots, suppressEntryFocus }: { bot: Bot; threadId: string | null; latestRun?: Pick<Run, "id" | "status"> | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[]; suppressEntryFocus?: () => boolean }) {
   const t = useT();
   const draft = chatDraft(bot, threadId);
   const { text, attachments: atts, sending, failed, replyTo, fresh } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
+  const data = useApp((s) => threadId ? s.threadData[threadId] : undefined);
+  const questionOwner = useMemo(() => draft.pendingQuestionDraft(data), [draft, data]);
+  const question = useSyncExternalStore(
+    questionOwner ? questionOwner.subscribe : IDLE_QUESTION_SUBSCRIBE,
+    questionOwner ? questionOwner.getEditable : NO_QUESTION,
+    questionOwner ? questionOwner.getEditable : NO_QUESTION,
+  );
   const { setText, setReply, setFresh } = draft;
   // A native picker may finish after the original draft has left the idle cache.
   const addFiles = (files: FileList | File[]) => chatDraft(bot, threadId).addFiles(files);
@@ -76,6 +88,8 @@ export function ChatComposer({ bot, threadId, latestRun, citeTo, restoreTo, work
   const currentModel = mainThread
     ? chatModelFrom(bot, shell, project)
     : shell?.modelSelection ?? project?.defaultModelSelection ?? null;
+  const showChatLimits = useApp((s) => s.settings?.showChatLimits === true);
+  const usageProvider = providers.find(p => p.instanceId === currentModel?.instanceId);
   const visionGuard = useMemo(
     () => evaluateVisionGuard({ selection: currentModel, providers, attachments: atts }),
     [currentModel, providers, atts],
@@ -323,8 +337,8 @@ export function ChatComposer({ bot, threadId, latestRun, citeTo, restoreTo, work
     if (working) setSuggestionState(null);
   }, [working]);
   const suggestion = suggestionState && suggestionState.threadId === threadId ? suggestionState.suggestion : null;
-  /** Empty, idle, not starting fresh, and not dictating or sending: the only state where a suggestion fits. */
-  const shownSuggestion = !text && !atts.length && !sending && !working && !replyTo && !fresh
+  /** Empty, idle, not answering a question, not starting fresh, and not dictating or sending: the only state where a suggestion fits. */
+  const shownSuggestion = !text && !atts.length && !sending && !working && !replyTo && !fresh && !question
     && !listening && !pendingStart && !transcribing && !inVoiceChat
     ? matchingPromptSuggestion(suggestion, effectiveLatestRun)
     : null;
@@ -620,6 +634,9 @@ export function ChatComposer({ bot, threadId, latestRun, citeTo, restoreTo, work
       {!archived && <ComposerFileDrop textarea={ta} onFiles={addFiles} activate={focus.onPointerDown}
         target={!embedded && threadId === botMainThreadKey(bot) ? `bot:${bot.slug}` : undefined} />}
       <div className="composer-content mx-auto w-full max-w-[820px]">
+        {showChatLimits && mainThread && !embedded && !offline && !archived && !workspaceEnvironment(threadId) && usageProvider && (
+          <ChatLimits instanceId={usageProvider.instanceId} />
+        )}
         <div ref={shellRef} className="composer-shell relative rounded-[22px] border border-line bg-elevated focus-within:border-line-strong">
           {mention && !archived && suggestions.length > 0 && (
             <MentionMenu
@@ -799,7 +816,7 @@ export function ChatComposer({ bot, threadId, latestRun, citeTo, restoreTo, work
                   submit();
                 }
               }}
-              placeholder={!mobile && shownSuggestion ? shownSuggestion : embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name })}
+              placeholder={question && !atts.length && !replyTo && !fresh ? t("cards.question.yourAnswer") : !mobile && shownSuggestion ? shownSuggestion : embedded ? t("chat.composer.sidePlaceholder") : t("chat.composer.placeholder", { bot: bot.name })}
               className="scroll-thin max-h-[120px] min-h-9 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-[7px] text-[14px] leading-[22px] outline-none placeholder:text-faint"
             />
             {!inVoiceChat && <IconButton onClick={dictate} aria-pressed={listening || pendingStart} aria-busy={transcribing} disabled={transcribing} className={clsx("composer-dictate size-9", listening ? "bg-danger text-white hover:bg-danger hover:text-white animate-pulse" : "bg-hover text-muted")} title={transcribing ? t("chat.voice.transcribing") : t("chat.voice.startInput")} aria-label={transcribing ? "Transcribing" : t("chat.voice.startInputWithLang", { lang: voiceLang(settings) })}>

@@ -23,7 +23,9 @@ const MAX_ENDPOINT = 2_048;
 // A device that is looking at a Bot says so every few seconds; the claim lapses on its own if the
 // page goes away without saying goodbye.
 const WATCHING_MS = 30_000;
-const FALLBACK_SUBJECT = "mailto:threebot@localhost";
+// The contact that signs a push when no address of this install is known, as on a page opened at
+// http://localhost. Apple refuses a localhost one (403 BadJwtToken), so it is the project's site.
+const FALLBACK_SUBJECT = "https://threebot.dev";
 
 export type PushSubscriptionRecord = {
   endpoint: string;
@@ -143,6 +145,38 @@ function apnsRecord(value: unknown): ApnsDeviceRecord | null {
 const apnsKey = (token: string) => `apns:${token}`;
 
 /**
+ * Why a push was not delivered: the push service's status and, when its answer names one, its
+ * reason, such as Apple's `{"reason":"BadJwtToken"}`. Goes to the log and to the Settings test.
+ */
+export function pushFailureReason(failure: unknown): string {
+  if (!(failure instanceof WebPushError)) return failure instanceof Error ? failure.message : String(failure);
+  const reason = serviceReason(failure.body);
+  return reason ? `HTTP ${failure.statusCode} (${reason})` : `HTTP ${failure.statusCode}`;
+}
+
+/**
+ * The `reason` or `message` of a JSON answer, or a plain-text answer. Another site's words on their
+ * way to the log and the app: no markup, links, long token-like runs or control characters (a push
+ * service must not be able to echo a subscription URL there, RFC 8030 section 8.5), and one short line.
+ */
+function serviceReason(body: unknown): string {
+  if (typeof body !== "string" || body.length > 4096) return "";
+  let text: unknown = body;
+  try {
+    const parsed = JSON.parse(body) as { reason?: unknown; message?: unknown } | null;
+    text = parsed?.reason ?? parsed?.message;
+  } catch { /* not JSON: the body itself */ }
+  if (typeof text !== "string" || text.includes("<")) return "";
+  return text
+    .replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/https?:\/\/\S+/giu, "[link]")
+    .replace(/[A-Za-z0-9._~+/=-]{32,}/gu, "[hidden]")
+    .replace(/\s{2,}/gu, " ")
+    .trim()
+    .slice(0, 120);
+}
+
+/**
  * A contact a push service will accept: a mailto: or https: address on a real domain. Apple answers
  * 403 BadJwtToken to localhost, .local and bare host names, so those are not usable.
  */
@@ -164,11 +198,6 @@ export function usableSubject(value: unknown): string | null {
   return /^mailto:/iu.test(text) ? text : new URL(text).origin;
 }
 
-/**
- * RFC 8030 Topic: while a device is offline, its push service keeps only the latest message with
- * this topic, so it wakes up with one notice instead of a burst. The notification tag is the same
- * identifier; a value that does not fit the 32-character base64url limit is hashed.
- */
 // Push services take about 4 KB of payload; encryption adds about 100 bytes. The small embedded
 // images go first when a message would not fit (the full-size URLs remain).
 const MAX_PAYLOAD = 3_500;
@@ -185,8 +214,21 @@ export function fitPayload(payload: PushPayload): PushPayload {
   return fits(fitted) ? fitted : { ...fitted, title: clipText(fitted.title, 24), body: clipText(fitted.body, 24) };
 }
 
+const hashedTag = (tag: string) => createHash("sha256").update(tag).digest("base64url").slice(0, 32);
+
+/** The tag in the short form APNs collapses on and the native app matches: itself when it fits, else its hash. */
 export function pushTopic(tag: string): string {
-  return /^[A-Za-z0-9_-]{1,32}$/.test(tag) ? tag : createHash("sha256").update(tag).digest("base64url").slice(0, 32);
+  return /^[A-Za-z0-9_-]{1,32}$/.test(tag) ? tag : hashedTag(tag);
+}
+
+/**
+ * RFC 8030 Topic: while a device is offline, its push service keeps only the latest message with
+ * this topic, so it wakes up with one notice instead of a burst. Always the tag's hash: Apple takes
+ * only a topic that decodes as base64url and answers 400 BadWebPushTopic to the rest, such as any
+ * text of 4n + 1 characters, so a Bot with a five or nine letter slug never notified Safari.
+ */
+export function webPushTopic(tag: string): string {
+  return hashedTag(tag);
 }
 
 /**
@@ -209,7 +251,7 @@ const APNS_TTL_S = 3_600;
 
 /**
  * The APNs request for a push. A notice is an alert that replaces the earlier one with the same
- * tag (apns-collapse-id, the Web Push topic). "resolved" has nothing to show: iOS can't take back a
+ * tag (apns-collapse-id). "resolved" has nothing to show: iOS can't take back a
  * delivered notice from an alert push, and an empty alert would show a blank banner. So it goes as a
  * background push that wakes the app, which then removes the notice with that tag. iOS may delay or
  * drop background pushes (and never delivers them after a force quit), so a stale notice can stay
@@ -315,7 +357,7 @@ export function createPushStore({
   apns = null,
 }: {
   file: string;
-  /** VAPID_SUBJECT. Used as given when set; otherwise the app's own address signs the push. */
+  /** VAPID_SUBJECT. Used as given when set; otherwise the app's own address signs the push, or the project's site when that is local. */
   subject?: string;
   appUrl?: string;
   sender?: Sender;
@@ -565,7 +607,7 @@ export function createPushStore({
 
   async function sendWeb(current: PushState, payload: PushPayload, onlyEndpoint?: string): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
     if (!current.subscriptions.length) return { sent: 0, removed: 0, watching: 0 };
-    // The app's own address when nothing is configured: Apple refuses a localhost contact.
+    // The app's own address when nothing is configured, or the project's when even that is local.
     const vapidDetails = { subject: subject?.trim() || usableSubject(appUrl) || current.origin || FALLBACK_SUBJECT, publicKey: current.vapid.publicKey, privateKey: current.vapid.privateKey };
     let sent = 0;
     let skipped = 0;
@@ -587,15 +629,16 @@ export function createPushStore({
       }
       try {
         // The same topic as the "waiting" push it answers: a device that was offline gets only this one.
-        await sender(subscription as unknown as PushSubscription, JSON.stringify(payload.kind === "resolved" && mustShow(subscription.endpoint) ? { ...payload, show: true } : payload), { TTL: 3_600, urgency: payload.kind === "resolved" ? "normal" : "high", vapidDetails, topic: pushTopic(payload.tag) });
+        await sender(subscription as unknown as PushSubscription, JSON.stringify(payload.kind === "resolved" && mustShow(subscription.endpoint) ? { ...payload, show: true } : payload), { TTL: 3_600, urgency: payload.kind === "resolved" ? "normal" : "high", vapidDetails, topic: webPushTopic(payload.tag) });
         sent += 1;
       } catch (failure) {
         const status = failure instanceof WebPushError ? failure.statusCode : 0;
         if (status === 404 || status === 410) {
           gone.add(subscription);
         } else {
-          error ??= status ? `HTTP ${status}` : (failure as Error).message;
-          console.error("push: send failed", status || (failure as Error).message);
+          const reason = pushFailureReason(failure);
+          error ??= reason;
+          console.error("push: send failed", reason);
         }
       }
     }

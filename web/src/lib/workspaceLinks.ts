@@ -108,17 +108,38 @@ export function workspaceLinkPath(href: string, workspaceRoot: string, fromPath?
 /** Control characters (C0, DEL, C1), line separators and bidirectional overrides: never in a path we show or sign. */
 const UNSAFE_PATH_CHARACTERS = /[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff]/;
 
+/** A path in the home folder: `~/…` or `~\…` (`~%5C` as Markdown encodes it). Never another user's (`~name/…`). */
+export function isHomePath(path: string): boolean {
+  return /^~(?:[\\/]|%5c)/i.test(path);
+}
+
 /**
- * The host file a Markdown image names by absolute path: `/…`, `C:\…`, `C:/…` or a local `file:///…`
- * URL, as T3 Code draws it. Pictures only, and only for an image's `src`: never a link's `href`, so a
- * message can't turn a host path into something to click.
+ * The picture, video or sound a literal host path names, as a tool reports it: `/…`, `C:\…`, `C:/…` or
+ * `~/…`, already decoded, so `%`, `#` and `?` are filename characters. A home path keeps its `~`: only
+ * the T3 that signs the file knows its machine's home folder. That machine may run Windows, so a home
+ * path takes either separator and follows the Windows name rules, and `..` may not climb out of it.
+ */
+export function hostMediaPath(path: string): string | null {
+  if (UNSAFE_PATH_CHARACTERS.test(path)) return null;
+  let host: string | null;
+  if (isHomePath(path)) {
+    const parts = /^~[\\/](?![\\/])/.test(path) ? hostSegments(path.slice(2), true) : null;
+    host = parts?.length ? `~/${parts.join("/")}` : null;
+  } else host = canonicalHostPath(path);
+  return host && ["image", "video", "audio"].includes(workspaceFileKind(host)) ? host : null;
+}
+
+/**
+ * The host file a Markdown image names by absolute or home path: `/…`, `C:\…`, `C:/…`, `~/…` or a local
+ * `file:///…` URL, as T3 Code draws it. Pictures, videos and sounds only, and only for an image's `src`:
+ * never a link's `href`, so a message can't turn a host path into something to click.
  *
  * Markdown percent-encodes what it can't put in a URL (a space, a backslash), so the path is decoded
- * once; a fragment is dropped. A query, a `file://` URL for another host, a `~` path, a control
- * character, a double encoding or a name that isn't a picture are refused. T3 checks the file again
+ * once; a fragment is dropped. A query, a `file://` URL for another host, another user's `~name` path, a
+ * control character, a double encoding or a name that isn't media are refused. T3 checks the file again
  * before it signs a URL for it.
  */
-export function localImagePath(src: string): string | null {
+export function localMediaPath(src: string): string | null {
   if (typeof src !== "string" || UNSAFE_PATH_CHARACTERS.test(src)) return null;
   let source = src;
   if (/^file:/i.test(source)) {
@@ -132,7 +153,7 @@ export function localImagePath(src: string): string | null {
     if (/^\/[a-z]:/i.test(source)) source = source.slice(1);
   } else {
     // Absolute as written: an encoded slash or drive (`%2Ftmp`, `C%3A`) is not a way in.
-    if (!/^(\/|[a-z]:)/i.test(source)) return null;
+    if (!/^(\/|[a-z]:)/i.test(source) && !isHomePath(source)) return null;
     source = source.split("#", 1)[0];
     if (source.includes("?")) return null;
   }
@@ -140,20 +161,20 @@ export function localImagePath(src: string): string | null {
   source = source.replace(/(?:%[\da-f]{2})+/gi, (run) => { try { return decodeURIComponent(run); } catch { return run; } });
   if (UNSAFE_PATH_CHARACTERS.test(source) || /[?#]/.test(source) || /%[\da-f]{2}/i.test(source)) return null;
   // Windows takes either separator; a colon past the drive names an alternate data stream, not a file.
-  const path = canonicalHostPath(source);
-  return path && workspaceFileKind(path) === "image" ? path : null;
+  return hostMediaPath(source);
 }
 
 /**
  * Whether react-markdown's `urlTransform` should keep `url` as written: only an image's `src` naming a
- * host picture. `key` and `tagName` are the attribute and element react-markdown passes in.
+ * host file to draw. `key` and `tagName` are the attribute and element react-markdown passes in.
  */
 export function keepsLocalImageSrc(url: string, key: string, tagName: string | undefined): boolean {
-  return key === "src" && tagName === "img" && localImagePath(url) !== null;
+  return key === "src" && tagName === "img" && localMediaPath(url) !== null;
 }
 
+/** What a file's name says it is. The pictures are T3's own list, so a picture it previews is never taken for another file. */
 export function workspaceFileKind(path: string): "image" | "video" | "audio" | "html" | "pdf" | "sheet" | "doc" | "text" | "file" {
-  if (/\.(png|jpe?g|gif|webp|svg|avif|bmp|ico|heic|tiff?)$/i.test(path)) return "image";
+  if (/\.(a?png|jpe?g|jfif|gif|webp|svg|avif|bmp|ico|hei[cf]|tiff?)$/i.test(path)) return "image";
   if (/\.(mp4|webm|mov|m4v|ogv)$/i.test(path)) return "video";
   if (/\.(mp3|wav|ogg|oga|m4a|aac|flac|opus)$/i.test(path)) return "audio";
   if (/\.html?$/i.test(path)) return "html";
@@ -165,6 +186,6 @@ export function workspaceFileKind(path: string): "image" | "video" | "audio" | "
 }
 
 export type WorkspaceResource = { _tag: "workspace-file"; threadId: string; path: string };
-/** A picture on the host outside the workspace, by absolute path (see `localImagePath`). */
+/** Media on the host outside the workspace, by absolute or home path (see `localMediaPath`). */
 export type MediaFileResource = { _tag: "media-file"; threadId: string; path: string };
 export type LibraryResource = WorkspaceResource | MediaFileResource | { _tag: "attachment"; attachmentId: string; disposition?: "inline" | "attachment" };
