@@ -811,7 +811,7 @@ function ReadImageTile({ image, threadId, load, resolveImage, hidden, onExpand, 
   threadId: string;
   load: boolean;
   resolveImage: ToolImageResolver;
-  /** Pictures folded under this tile, its own included; 0 opens the picture. */
+  /** Pictures the folded strip leaves out, counted on its last tile; 0 opens the picture. */
   hidden: number;
   onExpand: () => void;
   onFail: (key: string) => void;
@@ -904,7 +904,7 @@ function ReadImageGrid({ images, threadId, folded, onExpand, onFail, onDraw }: {
             threadId={threadId}
             load={seen}
             resolveImage={resolveImage}
-            hidden={folded && index === STRIP_TILES - 1 ? images.length - index : 0}
+            hidden={folded && index === STRIP_TILES - 1 ? images.length - STRIP_TILES : 0}
             onExpand={onExpand}
             onFail={onFail}
             onDraw={onDraw}

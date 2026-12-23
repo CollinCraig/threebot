@@ -56,7 +56,7 @@ export function hostPathKey(path: string): string {
  * (`C:\...` or `C:/...`) either separator works, and the drive and names match case-insensitively.
  */
 export function hostWorkspacePath(path: string, workspaceRoot: string): string | null {
-  if (/[\x00-\x1f\x7f]/.test(path)) return null;
+  if (UNSAFE_PATH_CHARACTERS.test(path)) return null;
   const windows = WINDOWS_DRIVE.test(workspaceRoot);
   let parts: string[] | null;
   if (path.startsWith("/") || /^[a-z]:/i.test(path) || (windows && path.startsWith("\\"))) {

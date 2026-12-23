@@ -132,8 +132,8 @@ test("tool activity off: pictures read inside, outside and under `~/` show, and 
 
 test("eight pictures fold into one row; the last tile shows the rest", async () => {
   await open([user(), ...eight("/srv/app/shots").map((path) => read(path)), says("All eight look right.")]);
-  assert.deepEqual(labels(), ["Open image: shot-1.png", "Open image: shot-2.png", "Open image: shot-3.png", "Show 5 more images"]);
-  assert.equal(tiles()[3].textContent, "+5");
+  assert.deepEqual(labels(), ["Open image: shot-1.png", "Open image: shot-2.png", "Open image: shot-3.png", "Show 4 more images"]);
+  assert.equal(tiles()[3].textContent, "+4");
   assert.equal(signed.length, 4, "the folded pictures are not signed yet");
   const last = tiles()[3];
   await click(last);
@@ -141,6 +141,13 @@ test("eight pictures fold into one row; the last tile shows the rest", async () 
   assert.equal(tiles()[3], last, "the tile in focus stays put");
   assert.equal(signed.length, 8);
   assert.equal(document.querySelectorAll(".image-viewer").length, 0, "unfolding opens no picture");
+});
+
+test("a workspace picture whose name hides or reorders text shows no tile and signs nothing", async () => {
+  const spoofed = [`a.png\u202e.png`, `charts/a.png\u202e.png`, `${ROOT}/a.png\u202e.png`, `file://${ROOT}/a.png%E2%80%AE.png`, `a\u200b.png`, `${ROOT}/a\u2066.png`];
+  await open([user(), ...spoofed.map((path) => read(path)), says("Done.")]);
+  assert.deepEqual(labels(), []);
+  assert.deepEqual([signed, fetched], [[], []]);
 });
 
 test("a tile opens the image viewer, which steps through the strip and signs the original afresh", async () => {
@@ -676,7 +683,7 @@ test("while its machine can't sign, a strip counts and folds only the copies thi
     assert.equal(tiles().length, count);
     resetAssetCopies(); signed = []; fetched = [];
   };
-  for (const [count, shown, last] of [[4, 4, "Open image: kept-4.png"], [5, 4, "Show 2 more images"]] as const) for (const before of [1, count]) {
+  for (const [count, shown, last] of [[4, 4, "Open image: kept-4.png"], [5, 4, "Show 1 more image"]] as const) for (const before of [1, count]) {
     // The one never seen is in the first row, where it would take a tile, or folded, where it would only be counted.
     const folder = `fold-${count}-${before}`;
     await keep(folder, count);
@@ -687,13 +694,13 @@ test("while its machine can't sign, a strip counts and folds only the copies thi
     assert.equal(tiles().every((tile) => tile.querySelector("img")), true, "every tile has its picture");
     assert.deepEqual([signed, fetched], [[], []]);
     if (count === 5) {
-      assert.equal(tiles()[3].textContent, "+2");
+      assert.equal(tiles()[3].textContent, "+1");
       await click(tiles()[3]);
       assert.deepEqual(labels(), [1, 2, 3, 4, 5].map((index) => `Open image: kept-${index}.png`), "as many as it said");
       assert.deepEqual(signed, []);
     }
     await route(DIRECT);
-    if (count === 4) { assert.equal(labels().at(-1), "Show 2 more images", "all of them count again"); await click(tiles()[3]); }
+    if (count === 4) { assert.equal(labels().at(-1), "Show 1 more image", "all of them count again"); await click(tiles()[3]); }
     assert.deepEqual(paths(), [`/srv/${folder}/unseen.png`], "only the missing one is signed");
     assert.ok(labels().includes("Open image: unseen.png"));
     assert.equal(tiles().filter((tile) => tile.querySelector("img")).length, count + 1);
@@ -937,7 +944,7 @@ test("the tiles are named in the app's language", async () => {
     const catalog = await loadLocaleCatalog(locale);
     await act(async () => { setUp([user(), ...eight("/srv").map((path) => read(path)), says("Done.")]); root.render(h(I18nProvider, { key: locale, initialLocale: locale, persist: false, syncDocument: false }, h(Chat, { bot, threadId: "main" }))); await flush(); });
     assert.equal(labels()[0], catalog["chat.media.image.open"].replace("{name}", "shot-1.png"), locale);
-    assert.match(labels()[3], /5/, locale);
+    assert.match(labels()[3], /4/, locale);
     assert.doesNotMatch(labels()[3], /[{}#]/, locale);
     if (locale !== "en") for (const key of ["chat.media.image.open", "chat.media.image.showMore"]) assert.notEqual(catalog[key], english[key], `${locale} ${key}`);
   }
