@@ -136,6 +136,32 @@ async function startReadAloud(
   }
 }
 
+/**
+ * Wait for the browser's voices, then `read` with `controller`. It holds `raAbort` meanwhile, so stop, unmount and
+ * Listen on any reply drop it. So does anything `controller` starts meanwhile, even if it stops again before the
+ * voices come.
+ */
+async function readWithVoices(replyId: string, controller: TtsController, read: () => void) {
+  const abort = new AbortController();
+  raAbort = abort;
+  // Straight from the controller: React would miss a read that starts and stops between two renders.
+  const unsubscribe = controller.subscribe(() => {
+    if (raAbort === abort && controller.getSnapshot().activeId) stopReadAloud();
+  });
+  abort.signal.addEventListener("abort", unsubscribe);
+  emitReadAloud({ activeId: replyId, status: "loading", engine: null, highlight: null });
+  try {
+    const { voicesLoaded } = await import("../lib/readAloud");
+    await voicesLoaded(window.speechSynthesis, abort.signal);
+  } catch {
+    /* Read it anyway, in the browser's own voice. */
+  }
+  if (raAbort !== abort) return;
+  // No `await` from here on: a read the controller started in between would be paused or replaced.
+  stopReadAloud();
+  read();
+}
+
 function browserSpeechAvailable(): boolean {
   return typeof window !== "undefined" && "speechSynthesis" in window && typeof SpeechSynthesisUtterance === "function";
 }
@@ -152,9 +178,11 @@ function ControlledListenButton({
 }: Required<Pick<ListenButtonProps, "replyId" | "text" | "controller">> & Pick<ListenButtonProps, "lang" | "rate" | "compact" | "showUnsupported" | "className">) {
   const t = useT();
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+  const waiting = useSyncExternalStore(subscribeReadAloud, getReadAloudSnapshot, getReadAloudSnapshot);
   const speakable = useMemo(() => stripMarkdownForSpeech(text), [text]);
 
   useEffect(() => () => {
+    stopReadAloud(replyId);
     controller.stop(replyId);
   }, [controller, replyId]);
 
@@ -183,31 +211,43 @@ function ControlledListenButton({
   const isActive = snapshot.activeId === replyId;
   const isPlaying = isActive && snapshot.status === "playing";
   const isPaused = isActive && snapshot.status === "paused";
-  const primaryLabel = isPlaying ? t("chat.voice.pause") : isPaused ? t("chat.voice.resume") : t("chat.voice.listen");
+  const isLoading = !isActive && waiting.activeId === replyId && waiting.status === "loading";
+  const primaryLabel = isLoading ? t("chat.voice.loadingAudio") : isPlaying ? t("chat.voice.pause") : isPaused ? t("chat.voice.resume") : t("chat.voice.listen");
   const toggle = () => {
+    // Drops whatever was waiting or being read, this reply included.
+    stopReadAloud();
+    if (isLoading) return;
     const { browserVoice, ...speak } = speakWith({ lang, rate });
-    controller.toggle(replyId, text, {
+    const read = () => controller.toggle(replyId, text, {
       ...speak,
       voice: browserSpeechAvailable() ? pickVoice(window.speechSynthesis.getVoices(), browserVoice, speak.lang) : null,
     });
+    if (!isActive && browserVoice && browserSpeechAvailable() && !window.speechSynthesis.getVoices().length) {
+      controller.stop();
+      void readWithVoices(replyId, controller, read);
+    } else {
+      read();
+    }
   };
 
   return (
-    <span className={clsx("inline-flex items-center gap-1", className)} data-listen-state={isActive ? snapshot.status : "idle"}>
+    <span className={clsx("inline-flex items-center gap-1", className)} data-listen-state={isActive ? snapshot.status : isLoading ? "loading" : "idle"}>
       <button
         type="button"
         onClick={toggle}
         aria-label={primaryLabel}
-        aria-pressed={isActive}
+        aria-pressed={isActive || isLoading}
         title={primaryLabel}
         className={clsx(
           "inline-flex h-7 items-center gap-1 rounded-full px-2 text-[12px] transition-colors focus-visible:outline-2 focus-visible:outline-accent",
-          isActive
+          isActive || isLoading
             ? "bg-active text-fg hover:bg-hover"
             : "text-muted hover:bg-hover hover:text-fg",
         )}
       >
-        {isPlaying ? (
+        {isLoading ? (
+          <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+        ) : isPlaying ? (
           <Pause size={13} aria-hidden="true" />
         ) : isPaused ? (
           <Play size={13} aria-hidden="true" />

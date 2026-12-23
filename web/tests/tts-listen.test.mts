@@ -483,6 +483,20 @@ test("100,000 hostile characters are cleaned and split in linear time", () => {
   }
 });
 
+test("a speed that makes no sense still splits the text, and never hangs", () => {
+  const long = "word ".repeat(100).trim();
+  const dense = String.fromCodePoint(0x4f60).repeat(200);
+  for (const rate of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0.001]) {
+    assert.deepEqual(utterancesOf({ text: "Hello world.", offset: 3 }, rate), [{ text: "Hello world.", offset: 3 }], `${rate}`);
+    for (const [text, most] of [[long, 180], [dense, 60]] as const) {
+      const parts = utterancesOf({ text, offset: 0 }, rate);
+      assert.ok(parts.length > 1 && parts.every((part) => part.text.length > 0 && part.text.length <= most), `${rate}: short enough`);
+      assert.equal(parts.map((part) => part.text).join("").replace(/\s/g, ""), text.replace(/\s/g, ""), `${rate}: nothing is lost`);
+    }
+  }
+  assert.deepEqual(utterancesOf({ text: long, offset: 0 }, 0.1), utterancesOf({ text: long, offset: 0 }, 0.5), "no slower than readAloud goes");
+});
+
 test("T3's audio follows the saved speed, matches paragraphs by position and is released however it ends", async () => {
   const text = "One.\n\nTwo.\n\nThree.";
   const paragraphs = [{ start: 0, end: 1, text: "One. Two.", offset: 0 }, { start: 1, end: 2, text: "Three.", offset: 12 }];
@@ -574,6 +588,27 @@ test("the saved voice is used even when the browser lists its voices late", asyn
   fake.speech.dispatchEvent(new NativeEvent("voiceschanged"));
   (await pending).stop();
   assert.equal(fake.spoken[0].voice.voiceURI, "uk");
+});
+
+test("the saved voice is used without a language too, and the browser's own when it is gone", async () => {
+  const voices = [{ voiceURI: "us", lang: "en-US", default: true }, { voiceURI: "uk", lang: "en-GB", default: false }];
+  const read = async (browserVoice: string | null, late: boolean) => {
+    const fake = fakeSpeech(late ? [] : voices);
+    const pending = readAloud("Hello.", { browserVoice }, { ...fake, fetch: (async () => useBrowser()) as typeof fetch });
+    if (late) {
+      await settled();
+      assert.equal(fake.spoken.length, 0, "waits for the voices");
+      fake.speech.voices = voices;
+      fake.speech.dispatchEvent(new NativeEvent("voiceschanged"));
+    }
+    (await pending).stop();
+    assert.equal(fake.spoken.length, 1);
+    return [fake.spoken[0].voice?.voiceURI, fake.spoken[0].lang];
+  };
+  assert.deepEqual(await read("uk", false), ["uk", undefined]);
+  assert.deepEqual(await read("uk", true), ["uk", undefined]);
+  assert.deepEqual(await read("gone", false), [undefined, undefined]);
+  assert.deepEqual(await read(null, false), [undefined, undefined]);
 });
 
 // ---------- The Listen button in a real reply ----------
@@ -739,6 +774,136 @@ test("a controlled ListenButton uses the saved Voice settings as well", async (t
   const { voice, rate, lang } = fake.spoken[0]!;
   assert.deepEqual([voice?.voiceURI, rate, lang], ["uk", 1.5, "en-GB"]);
 });
+
+/** Two controlled replies in a browser that has not listed its voices yet, with a British one saved. */
+async function coldControlled(t: Parameters<typeof fakePage>[0]) {
+  const page = fakePage(t);
+  let listeners = 0;
+  const { addEventListener, removeEventListener } = page.speech;
+  page.speech.addEventListener = (...args: unknown[]) => { listeners++; addEventListener(...args); };
+  page.speech.removeEventListener = (...args: unknown[]) => { listeners--; removeEventListener(...args); };
+  window.localStorage.setItem("bot.voice", JSON.stringify({ voice: "uk", rate: 1, lang: "en-GB", t3: false }));
+  const fake = makeFakeSynth();
+  const controller = createBundledTts({ speechSynthesis: fake.synth, createUtterance: fake.createUtterance });
+  const button = (replyId: string, props = {}) => h(ListenButton, { key: replyId, replyId, text: `This is ${replyId}.`, controller, ...props });
+  await step(() => root.render(h("div", null, button("r1"), button("r2"))));
+  const loadVoices = (then = () => {}) => step(() => {
+    page.speech.voices = [{ voiceURI: "us", lang: "en-US", default: true }, { voiceURI: "uk", lang: "en-GB", default: false }];
+    page.speech.dispatchEvent(new NativeEvent("voiceschanged"));
+    then();
+  });
+  return { controller, button, loadVoices, listening: () => listeners, spoken: () => fake.spoken.map(({ text, voice }) => [text, voice?.voiceURI]) };
+}
+
+test("a controlled ListenButton waits for voices the browser lists late", async (t) => {
+  const { controller, loadVoices, listening, spoken } = await coldControlled(t);
+  await step(() => listenButton(0).click());
+  assert.deepEqual(spoken(), [], "waits for the voices");
+  assert.deepEqual(listenState(), ["loading", "idle"]);
+  assert.equal(listenButton(0).getAttribute("aria-label"), "Loading audio\u2026");
+  await loadVoices();
+  assert.deepEqual(spoken(), [["This is r1.", "uk"]]);
+  assert.deepEqual(listenState(), ["playing", "idle"]);
+  assert.equal(listening(), 0);
+  await step(() => listenButton(0).click());
+  assert.equal(controller.getSnapshot().status, "paused", "the next click is an ordinary pause");
+});
+
+test("a controlled ListenButton reads anyway when no voices ever come", async (t) => {
+  const { listening, spoken } = await coldControlled(t);
+  await step(() => listenButton(0).click());
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1_100)); });
+  assert.deepEqual(spoken(), [["This is r1.", undefined]]);
+  assert.deepEqual(listenState(), ["playing", "idle"]);
+  assert.equal(listening(), 0);
+});
+
+test("stopping a controlled read that waits for voices drops it", async (t) => {
+  const { loadVoices, listening, spoken } = await coldControlled(t);
+  await step(() => listenButton(0).click());
+  assert.equal(listening(), 1);
+  await step(() => listenButton(0).click());
+  assert.deepEqual(listenState(), ["idle", "idle"]);
+  assert.equal(listening(), 0, "the wait itself is dropped");
+  await loadVoices();
+  assert.deepEqual(spoken(), []);
+});
+
+test("another controlled Listen replaces the one that waits for voices", async (t) => {
+  const { loadVoices, listening, spoken } = await coldControlled(t);
+  await step(() => listenButton(0).click());
+  await step(() => listenButton(1).click());
+  assert.deepEqual(listenState(), ["idle", "loading"]);
+  assert.equal(listening(), 1);
+  await loadVoices();
+  assert.deepEqual(spoken(), [["This is r2.", "uk"]], "only the last one asked for");
+});
+
+test("unmounting drops a controlled read that waits for voices", async (t) => {
+  const { button, loadVoices, listening, spoken } = await coldControlled(t);
+  await step(() => listenButton(0).click());
+  await step(() => root.render(h("div", null, button("r2"))));
+  assert.equal(listening(), 0);
+  await loadVoices();
+  assert.deepEqual(spoken(), []);
+  assert.deepEqual(listenState(), ["idle"]);
+});
+
+test("a read the controller started meanwhile keeps the floor", async (t) => {
+  const { controller, loadVoices, spoken } = await coldControlled(t);
+  await step(() => listenButton(0).click());
+  await step(() => controller.play("r2", "This is r2."));
+  await loadVoices();
+  assert.deepEqual(spoken(), [["This is r2.", undefined]]);
+  assert.deepEqual(listenState(), ["idle", "playing"]);
+});
+
+test("a read the controller started and stopped meanwhile drops the one that waits for voices", async (t) => {
+  const { controller, loadVoices, listening, spoken } = await coldControlled(t);
+  for (const replyId of ["r1", "r2"]) {
+    const before = spoken().length;
+    await step(() => listenButton(0).click());
+    assert.equal(listening(), 1);
+    await step(() => controller.play(replyId, "Something else."));
+    assert.equal(listening(), 0, `${replyId}: the wait is dropped at once`);
+    await step(() => controller.stop());
+    assert.deepEqual(listenState(), ["idle", "idle"]);
+    assert.equal(spoken().length, before + 1, `${replyId}: only the controller's own read`);
+  }
+  // Both in one tick: React never renders the read in between.
+  await step(() => listenButton(0).click());
+  await step(() => { controller.play("r2", "Something else."); controller.stop(); });
+  assert.equal(listening(), 0, "one tick is enough");
+  assert.deepEqual(listenState(), ["idle", "idle"]);
+  await loadVoices();
+  assert.deepEqual(spoken(), Array(3).fill(["Something else.", undefined]), "the stale read never starts");
+  assert.equal(controller.getSnapshot().status, "idle");
+});
+
+// The wait ends a few microtasks after `voiceschanged`. Whichever one the controller starts in, its own read wins.
+for (const { name, replyId, stops } of [
+  { name: "of the same reply", replyId: "r1", stops: false },
+  { name: "of another reply", replyId: "r2", stops: false },
+  { name: "of the same reply, stopped at once,", replyId: "r1", stops: true },
+  { name: "of another reply, stopped at once,", replyId: "r2", stops: true },
+]) {
+  for (let microtasks = 0; microtasks <= 6; microtasks++) {
+    test(`a controller read ${name} ${microtasks} microtasks after the voices come has the last word`, async (t) => {
+      const { controller, loadVoices, listening, spoken } = await coldControlled(t);
+      await step(() => listenButton(0).click());
+      const playAfter = (left: number) => {
+        if (left) return queueMicrotask(() => playAfter(left - 1));
+        controller.play(replyId, "Something else.");
+        if (stops) controller.stop();
+      };
+      await loadVoices(() => playAfter(microtasks));
+      assert.deepEqual(spoken().at(-1), ["Something else.", undefined], "the waiting read never starts after it");
+      const { status, activeId } = controller.getSnapshot();
+      assert.deepEqual([status, activeId], stops ? ["idle", null] : ["playing", replyId]);
+      assert.equal(listening(), 0);
+    });
+  }
+}
 
 test("stopping, switching reply and unmounting drop the request, and its late answer stays silent", async (t) => {
   const page = fakePage(t);

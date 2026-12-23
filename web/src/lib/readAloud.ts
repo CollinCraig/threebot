@@ -60,6 +60,9 @@ export async function requestReadAloud(text: string, options: { voice?: string; 
   }
 }
 
+/** Speaking speed, 0.5 to 2, for either engine. Normal when it is missing, 0 or NaN. */
+const clampRate = (rate?: number) => Math.min(2, Math.max(0.5, rate || 1));
+
 // About 13 seconds of speech at normal speed: Chrome goes silent some 15 seconds into an utterance and
 // never reports its end. Han, kana and Hangul take around three times as long per character.
 const UTTERANCE_CHARS = 180;
@@ -70,7 +73,8 @@ const UTTERANCE_BREAKS = [/[.!?…]["'”’)\]]*(?=\s)|[。！？]/g, /\S(?=\n)
 /** One paragraph as utterances short enough for the browser, each with where it starts in the whole text. */
 export function utterancesOf(paragraph: Paragraph, rate = 1): Paragraph[] {
   const { text } = paragraph;
-  const limit = Math.round(UTTERANCE_CHARS * Math.min(1, rate) / (DENSE_SCRIPT.test(text) ? 3 : 1));
+  // At least one character each, or the loop below would never move on.
+  const limit = Math.max(1, Math.round(UTTERANCE_CHARS * Math.min(1, clampRate(rate)) / (DENSE_SCRIPT.test(text) ? 3 : 1)));
   const out: Paragraph[] = [];
   let start = 0;
   while (text.length - start > limit) {
@@ -128,9 +132,9 @@ function browserHost(): Required<Pick<ReadAloudHost, "speech" | "createUtterance
 }
 
 const VOICES_WAIT_MS = 1_000;
-/** Chrome lists its voices only some time after the first ask. Wait for them briefly, so the saved voice is found. */
-async function voicesLoaded(speech: Speech, signal?: AbortSignal) {
-  if (speech.getVoices?.().length !== 0 || !speech.addEventListener) return;
+/** Chrome lists its voices only some time after the first ask. Wait for them briefly, or until aborted, so the saved voice is found. */
+export async function voicesLoaded(speech: Speech, signal?: AbortSignal) {
+  if (signal?.aborted || speech.getVoices?.().length !== 0 || !speech.addEventListener) return;
   await new Promise<void>((resolve) => {
     const ready = () => {
       clearTimeout(timer);
@@ -147,14 +151,14 @@ async function voicesLoaded(speech: Speech, signal?: AbortSignal) {
 /** Read `text` aloud, highlighting as it goes. Resolves `done` when it ends, is stopped or is aborted. */
 export async function readAloud(text: string, options: ReadAloudOptions = {}, host: ReadAloudHost = {}): Promise<ReadAloudPlayback> {
   const { signal } = options;
-  const rate = Math.min(2, Math.max(0.5, options.rate || 1));
+  const rate = clampRate(options.rate);
   const paragraphs = paragraphsOf(text);
   const silent: ReadAloudPlayback = { engine: "none", done: Promise.resolve(), stop: () => {} };
   if (signal?.aborted) return silent;
   const browser = host.speech !== undefined && host.createUtterance ? { speech: host.speech, createUtterance: host.createUtterance } : browserHost();
   browser?.speech?.getVoices?.(); // The first ask starts loading them, while the request below runs.
   const answer = await requestReadAloud(text, { voice: options.voice, fetch: host.fetch, signal });
-  if (answer.engine === "browser" && browser?.speech && options.browserVoice && !signal?.aborted) await voicesLoaded(browser.speech, signal);
+  if (answer.engine === "browser" && browser?.speech && options.browserVoice) await voicesLoaded(browser.speech, signal);
   // An aborted request answers "use the browser" too. Speaking now would talk over whatever replaced it.
   if (signal?.aborted) return silent;
 
@@ -221,8 +225,10 @@ export async function readAloud(text: string, options: ReadAloudOptions = {}, ho
 
   if (!browser?.speech) { finish(); return silent; }
   const { speech, createUtterance } = browser;
-  const lang = options.lang;
-  const voice = lang ? pickVoice(speech.getVoices?.() ?? [], options.browserVoice ?? null, lang) : null;
+  const { lang, browserVoice } = options;
+  const voices = speech.getVoices?.() ?? [];
+  // Without a language only the saved voice will do. If it is gone, the browser uses its own.
+  const voice = lang ? pickVoice(voices, browserVoice ?? null, lang) : voices.find((item) => item.voiceURI === browserVoice) ?? null;
   const utterances = paragraphs.flatMap((paragraph, index) => utterancesOf(paragraph, rate).map((part) => ({ ...part, index })));
   // Held until it ends: Chrome may collect an utterance nothing refers to, and its `end` never comes.
   let speaking: SpeechSynthesisUtterance | null = null;
