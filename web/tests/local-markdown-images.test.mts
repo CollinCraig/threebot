@@ -10,7 +10,8 @@ import { buildOnce, domWindow, isModule } from "./support.mts";
 
 // Issue #517: a Bot's Markdown image naming a picture by absolute host path (`/tmp/x.png`,
 // `file:///tmp/x.png`, `C:\x.png`) draws through T3's signed media-file grant, as T3 Code does, while
-// links to host paths stay plain text. The real chat Markdown, image, gallery and viewer run in React DOM;
+// links to host paths stay plain text. Issue #586 adds videos and sounds, `~/` paths, and the images a
+// tool read outside the workspace, through the same grant. The real chat Markdown, image, gallery and viewer run in React DOM;
 // T3's signing RPC, the snapshot endpoint and the browser's downloads are the boundaries.
 const channels = [];
 globalThis.MessageChannel = class extends MessageChannel { constructor() { super(); channels.push(this); } };
@@ -28,18 +29,20 @@ const bundle = await buildOnce({
     load: (id) => id === "\0local-images" ? `
       export { createElement, act } from "react";
       export { createRoot } from "react-dom/client";
-      export { localImagePath, keepsLocalImageSrc, workspaceLinkPath } from ${JSON.stringify(src("lib/workspaceLinks.ts"))};
+      export { hostMediaPath, localMediaPath, keepsLocalImageSrc, workspaceLinkPath } from ${JSON.stringify(src("lib/workspaceLinks.ts"))};
       export { isPermanentAssetError, workspaceAssetUrl } from ${JSON.stringify(src("lib/workspaceAssets.ts"))};
       export { assetKey, resetAssetCopies } from ${JSON.stringify(src("lib/assetCopies.ts"))};
       export { resetFileSnapshots } from ${JSON.stringify(src("lib/fileSnapshots.ts"))};
       export { MessageImages } from ${JSON.stringify(src("components/ImageViewer.tsx"))};
       export { WorkspaceFileContext, WorkspaceMessageImage } from ${JSON.stringify(src("components/WorkspaceResource.tsx"))};
       export { RichMarkdown } from ${JSON.stringify(src("components/RichMarkdown.tsx"))};
-      export { RoomReplyMarkdown } from ${JSON.stringify(src("components/RoomView.tsx"))};
-      export { MessageContent, ReportScope } from ${JSON.stringify(chat)};
+      export { RoomReplyMarkdown, RoomView } from ${JSON.stringify(src("components/RoomView.tsx"))};
+      export { ChatToolCallGroup, MessageContent, ReportScope } from ${JSON.stringify(chat)};
+      export * as toolActivity from ${JSON.stringify(src("components/ToolCallGroup.tsx"))};
       export { useApp } from ${JSON.stringify(src("store.ts"))};
+      export { I18nProvider, SUPPORTED_LOCALES, loadLocaleCatalog } from ${JSON.stringify(src("i18n/index.tsx"))};
       export { t3, T3Client, T3RpcError, environmentT3, threadKey } from ${JSON.stringify(src("lib/t3.ts"))};` : undefined,
-    transform: (code, id) => isModule(id, chat) ? { code: code + "\nexport { MessageContent, ReportScope };", map: null } : undefined,
+    transform: (code, id) => isModule(id, chat) ? { code: code + "\nexport { ChatToolCallGroup, MessageContent, ReportScope };", map: null } : undefined,
   }],
   ssr: { noExternal: true }, build: { ssr: "virtual:local-images", write: false, rollupOptions: { output: { entryFileNames: "local-images.mjs", chunkFileNames: "[name]-[hash].mjs" } } },
 });
@@ -51,8 +54,8 @@ for (const output of bundle.output) {
 }
 const loaded = await import(pathToFileURL(join(directory, "local-images.mjs")).href);
 const {
-  createElement: h, act, createRoot, localImagePath, keepsLocalImageSrc, workspaceLinkPath, isPermanentAssetError, workspaceAssetUrl, assetKey, resetAssetCopies,
-  resetFileSnapshots, ReportScope, MessageImages, WorkspaceFileContext, WorkspaceMessageImage, RichMarkdown, RoomReplyMarkdown, MessageContent, useApp, t3, T3Client, T3RpcError, environmentT3, threadKey,
+  createElement: h, act, createRoot, hostMediaPath, ChatToolCallGroup, toolActivity, localMediaPath, keepsLocalImageSrc, workspaceLinkPath, isPermanentAssetError, workspaceAssetUrl, assetKey, resetAssetCopies,
+  resetFileSnapshots, ReportScope, MessageImages, WorkspaceFileContext, WorkspaceMessageImage, RichMarkdown, RoomReplyMarkdown, RoomView, I18nProvider, SUPPORTED_LOCALES, loadLocaleCatalog, MessageContent, useApp, t3, T3Client, T3RpcError, environmentT3, threadKey,
 } = loaded;
 after(async () => { for (const channel of channels) { channel.port1.close(); channel.port2.close(); } await window.happyDOM.close(); await rm(directory, { recursive: true }); });
 
@@ -90,7 +93,7 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); await flush(); document.body.replaceChildren(); mock.restoreAll(); });
 
-test("localImagePath reads absolute host pictures in every form T3 Code draws", () => {
+test("localMediaPath reads absolute and home host media in every form T3 Code draws", () => {
   for (const [source, expected] of [
     ["/tmp/overview.png", "/tmp/overview.png"],
     ["/tmp/report/Shot.JPG", "/tmp/report/Shot.JPG"],
@@ -110,14 +113,33 @@ test("localImagePath reads absolute host pictures in every form T3 Code draws", 
     ["/tmp/50%off.png", "/tmp/50%off.png"],
     ["/tmp/%broken.png", "/tmp/%broken.png"],
     ["/tmp/100%25.png", "/tmp/100%.png"],
-  ]) assert.equal(localImagePath(source), expected, source);
+    // Videos and sounds, which T3 previews through the same grant.
+    ["/tmp/clip.mp4", "/tmp/clip.mp4"],
+    ["file:///tmp/my%20clip.WEBM#t=3", "/tmp/my clip.WEBM"],
+    ["C:%5CClips%5Cdemo.mp4", "C:\\Clips\\demo.mp4"],
+    ["/tmp/voice.mp3", "/tmp/voice.mp3"],
+    // Every other picture name T3 previews: Chrome on Windows saves JPEGs as .jfif, phones shoot .heif.
+    ["/tmp/photo.jfif", "/tmp/photo.jfif"],
+    ["~/Pictures/IMG_1.HEIF", "~/Pictures/IMG_1.HEIF"],
+    ["C:%5CShots%5Cweb.JFIF", "C:\\Shots\\web.JFIF"],
+    ["file:///tmp/spinner.apng", "/tmp/spinner.apng"],
+    // The home folder stays `~`: the T3 that signs the file expands it, on its own machine.
+    ["~/shot.png", "~/shot.png"],
+    ["~/Downloads/my%20clip.mp4#t=3", "~/Downloads/my clip.mp4"],
+    ["~/a/../b/./shot.webp", "~/b/shot.webp"],
+    ["~%5CDownloads%5Cshot.png", "~/Downloads/shot.png"],
+    ["~\\Downloads/shot.png", "~/Downloads/shot.png"],
+  ]) assert.equal(localMediaPath(source), expected, source);
 });
 
-test("localImagePath refuses anything that isn't a local picture by absolute path", () => {
+test("localMediaPath refuses anything that isn't local media by absolute or home path", () => {
   for (const source of [
     // Not pictures, or not by absolute path.
-    "/etc/passwd", "/tmp/notes.txt", "/tmp/page.html", "/tmp/shot.png.exe", "/tmp/shot.svg.html", "/tmp/clip.mp4", "/tmp/", "/", "",
-    "shot.png", "./shot.png", "../shot.png", "charts/weekly.png", "~/shot.png", "~root/shot.png", "C:shot.png",
+    "/etc/passwd", "/tmp/notes.txt", "/tmp/page.html", "/tmp/shot.png.exe", "/tmp/shot.svg.html", "/tmp/clip.mp4.sh", "/tmp/", "/", "",
+    "shot.png", "./shot.png", "../shot.png", "charts/weekly.png", "C:shot.png",
+    // Another user's home, a climb out of this one (raw or encoded), a network path or data stream under it, not media.
+    "~root/shot.png", "~root%2Fshot.png", "~", "~/", "~shot.png", "~/../shot.png", "~/a/../../shot.png", "~/%2e%2e/shot.png", "~/a%2F..%2F..%2Fshot.png", "~%5C..%5Cshot.png",
+    "~//server/share/shot.png", "~%5C%5Cserver%5Cshot.png", "~/shot.png:stream.png", "~/.. /shot.png", "~/.ssh/id_rsa", "~/notes.txt", "~/clip.mp4?x=1", "~/sh%00ot.png", "~/a%252e.png", "%7E/shot.png", "~%2Fshot.png", "file:~/shot.png",
     // Other hosts and other schemes.
     "file://host/tmp/shot.png", "file://192.168.1.2/tmp/shot.png", "file://user@/tmp/shot.png", "//server/share/shot.png", "%2F%2Fserver/share/shot.png",
     "\\\\server\\share\\shot.png", "%5C%5Cserver%5Cshare%5Cshot.png", "https://example.com/shot.png", "http://example.com/shot.png", "data:image/png;base64,AAAA",
@@ -130,14 +152,16 @@ test("localImagePath refuses anything that isn't a local picture by absolute pat
     "/tmp/a\u0085b.png", "/tmp/%C2%85b.png", "/tmp/\u202Egnp.png", "/tmp/%E2%80%AEgnp.png", "/tmp/a\u2028b.png", "file:///tmp/%E2%81%A6x.png", "/tmp/a\u200bb.png", "/tmp/%E2%80%8Fx.png", "/tmp/\ufeffx.png",
     // Absolute only as written: not after decoding, and not a file URL relative to nothing.
     "%2Ftmp%2Fx.png", "C%3A%5Cx.png", "file:tmp/x.png", "file:C:/x.png",
-  ]) assert.equal(localImagePath(source), null, JSON.stringify(source));
+  ]) assert.equal(localMediaPath(source), null, JSON.stringify(source));
 });
 
 test("only an image's src keeps a host path: never a link's href", () => {
   assert.equal(keepsLocalImageSrc("/tmp/shot.png", "src", "img"), true);
   assert.equal(keepsLocalImageSrc("file:///tmp/shot.png", "src", "img"), true);
   assert.equal(keepsLocalImageSrc("C:%5Cshot.png", "src", "img"), true);
+  assert.equal(keepsLocalImageSrc("~/clip.mp4", "src", "img"), true);
   assert.equal(keepsLocalImageSrc("/tmp/shot.png", "href", "a"), false);
+  assert.equal(keepsLocalImageSrc("~/clip.mp4", "href", "a"), false);
   assert.equal(keepsLocalImageSrc("file:///tmp/shot.png", "href", "a"), false);
   assert.equal(keepsLocalImageSrc("/tmp/shot.png", "src", "video"), false);
   assert.equal(keepsLocalImageSrc("/etc/passwd", "src", "img"), false);
@@ -222,11 +246,10 @@ test("links to host paths stay plain text, pictures or not, and sign nothing", a
 });
 
 test("refused image sources show their alt text and never reach T3", async () => {
-  // (`~/shot.png` is not here: with an extension it is a workspace-relative reference, as it always was.)
-  await render(message("![Secrets](/etc/passwd) ![Other host](file://nas/tmp/shot.png) ![Control](/tmp/a%00b.png) ![Query](/tmp/shot.png?x=1) ![Escape](/../shot.png) ![Stream](C:\\x:y.png)"));
+  await render(message("![Secrets](/etc/passwd) ![Key](~/.ssh/id_rsa) ![Climb](~/../other/shot.png) ![Other host](file://nas/tmp/shot.png) ![Control](/tmp/a%00b.png) ![Query](/tmp/shot.png?x=1) ![Escape](/../shot.png) ![Stream](C:\\x:y.png)"));
   assert.equal(host.querySelectorAll("img").length, 0);
   assert.equal(calls.length, 0);
-  for (const alt of ["Secrets", "Other host", "Control", "Query", "Escape", "Stream"]) assert.ok([...host.querySelectorAll("span")].some((span) => span.textContent === alt), alt);
+  for (const alt of ["Secrets", "Key", "Climb", "Other host", "Control", "Query", "Escape", "Stream"]) assert.ok([...host.querySelectorAll("span")].some((span) => span.textContent === alt), alt);
 });
 
 test("an image inside the workspace keeps its message snapshot; one outside it signs live", async () => {
@@ -340,7 +363,7 @@ test("a report from another machine signs its pictures there and resolves no pat
   const remote = environmentT3("fixture-remote");
   const signed = [];
   mock.method(remote, "call", async (tag, payload) => { signed.push(payload.resource); return { relativeUrl: "/api/assets/remote" }; });
-  useApp.setState({ machines: [{ environmentId: "fixture-remote", route: "direct" }] });
+  await act(async () => { useApp.setState({ machines: [{ environmentId: "fixture-remote", route: "direct" }] }); });
   let opened = null;
   await render(h(WorkspaceFileContext, { value: { workspaceRoot: rootPath, threadId: "main", openFile: (path) => { opened = path; } } },
     h(ReportScope, { sender: { threadId: "worker", environmentId: "fixture-remote" } }, h(MessageImages, null, h(MessageContent, { text: `![Shot](/tmp/shot.png) [Notes](${rootPath}/notes.md)` })))));
@@ -362,7 +385,7 @@ test("on a Windows host, a picture inside the workspace keeps its message snapsh
 
 test("a report from a machine reached only through T3's link shows its pictures as alt text", async () => {
   for (const route of ["linked", "none", undefined]) {
-    useApp.setState({ machines: route ? [{ environmentId: "fixture-linked", route }] : null });
+    await act(async () => { useApp.setState({ machines: route ? [{ environmentId: "fixture-linked", route }] : null }); });
     await render(h(WorkspaceFileContext, { value: { workspaceRoot: rootPath, threadId: "main", openFile() {} } },
       h(ReportScope, { sender: { threadId: "worker", environmentId: "fixture-linked" } }, h(MessageImages, null, h(MessageContent, { text: "![Shot](/tmp/shot.png)" })))));
     assert.equal(host.querySelectorAll("img").length, 0, String(route));
@@ -378,4 +401,473 @@ test("a report from this machine keeps the conversation's workspace scope", asyn
   assert.deepEqual(signings(), [{ _tag: "media-file", threadId: "main", path: "/tmp/shot.png" }]);
   await click(buttonByText("Notes"));
   assert.equal(opened, "notes.md");
+});
+
+test("a literal host path keeps the characters Markdown would decode, under the same rules", () => {
+  assert.equal(hostMediaPath("/tmp/my#shot%20?.png"), "/tmp/my#shot%20?.png");
+  assert.equal(hostMediaPath("~/my#shot%20.png"), "~/my#shot%20.png");
+  assert.equal(hostMediaPath("c:/Shots/a.png"), "C:\\Shots\\a.png");
+  // T3's WORKSPACE_IMAGE_PREVIEW_EXTENSIONS, whole: it serves the file for a viewed image of any of them.
+  for (const extension of ["apng", "avif", "bmp", "gif", "ico", "heic", "heif", "jfif", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp"]) assert.equal(hostMediaPath(`/tmp/a.${extension}`), `/tmp/a.${extension}`, extension);
+  for (const path of ["~root/a.png", "~/../a.png", "~%5Ca.png", "/../a.png", "//server/a.png", "\\\\server\\a.png", "/tmp/a\u0000.png", "/tmp/\u202Egnp.png", "a.png", "../a.png", "/etc/passwd", "~/.ssh/id_rsa"]) assert.equal(hostMediaPath(path), null, JSON.stringify(path));
+});
+
+test("a home picture is signed as `~/`, even in a workspace, and links to the home folder are not", async () => {
+  await render(message("![One](~/shots/one.png) and ![Two](~\\shots\\two.png)\n\n[key](~/.ssh/id_rsa)", { itemId: "reply-1" }));
+  assert.deepEqual(signings(), [{ _tag: "media-file", threadId: "main", path: "~/shots/one.png" }, { _tag: "media-file", threadId: "main", path: "~/shots/two.png" }]);
+  assert.equal(fetches.some((entry) => entry.url === "/api/file-snapshots"), false, "never looked up as a workspace file");
+  for (const alt of ["One", "Two"]) assert.ok(buttonByLabel(`Open image: ${alt}`), alt);
+});
+
+test("videos and sounds draw a player that streams the signed URL, outside the workspace or home", async () => {
+  await render(message("![Demo](/tmp/demo.mp4)\n\n![Screen](~/Movies/screen.webm)\n\n![Voice](file:///tmp/voice.mp3)\n\n![Shot](/tmp/shot.png)"));
+  assert.deepEqual(signings().map((resource) => [resource._tag, resource.path]).sort(), [["media-file", "/tmp/demo.mp4"], ["media-file", "/tmp/shot.png"], ["media-file", "/tmp/voice.mp3"], ["media-file", "~/Movies/screen.webm"]]);
+  const videos = [...host.querySelectorAll("video")];
+  assert.deepEqual(videos.map((video) => video.getAttribute("aria-label")), ["Demo", "Screen"]);
+  for (const video of videos) {
+    assert.match(video.getAttribute("src"), /^\/t3\/assets\/signed-\d$/);
+    assert.ok(video.hasAttribute("controls") && video.hasAttribute("playsinline"));
+    assert.equal(video.getAttribute("preload"), "metadata");
+    assert.ok(!video.hasAttribute("autoplay"));
+  }
+  assert.equal(host.querySelectorAll("audio[controls]").length, 1);
+  assert.equal(fetches.length, 1, "only the picture is fetched to keep; a player asks for the ranges it needs");
+  // The picture viewer moves between pictures only.
+  await click(buttonByLabel("Open image: Shot"));
+  assert.equal(viewer().querySelector(".image-viewer-count").textContent, "");
+});
+
+test("a workspace video plays its message snapshot, or the media-file grant without one", async () => {
+  snapshotResponse = () => new Response(JSON.stringify({ snapshot: { id: "s1", name: "demo.mp4", size: 3, mimeType: "video/mp4", sha256: "x", url: "/api/file-snapshots/s1" } }), { status: 200 });
+  await render(message("![Demo](library/demo.mp4)", { itemId: "reply-1" }));
+  assert.equal(host.querySelector("video")?.getAttribute("src"), "/api/file-snapshots/s1");
+  assert.equal(calls.length, 0);
+  await render(message("![Demo](library/demo.mp4)"));
+  assert.deepEqual(signings(), [{ _tag: "media-file", threadId: "main", path: "library/demo.mp4" }]);
+});
+
+test("a video whose signed URL expired offers Retry with a fresh one; one T3 refuses says so", async () => {
+  await render(message("![Demo](/tmp/demo.mp4)"));
+  await act(async () => { host.querySelector("video").dispatchEvent(new window.Event("error")); await flush(); });
+  assert.match(host.textContent, /Couldn't load video/);
+  await click(buttonByText("Retry"));
+  assert.equal(host.querySelector("video").getAttribute("src"), "/t3/assets/signed-2");
+  rpc = async () => { throw notFound(); };
+  await render(message("![Gone](~/gone.webm)"));
+  assert.equal(host.querySelector('[role="status"]').textContent, "Video unavailable: Gone");
+  assert.ok(!buttonByText("Retry"));
+});
+
+test("another machine's `~/` is expanded there, never here; a linked thread asks for nothing", async () => {
+  mock.method(T3Client.prototype, "connect", () => {});
+  const remote = environmentT3("fixture-remote");
+  const signed = [];
+  mock.method(remote, "call", async (tag, payload) => { signed.push(payload.resource); return { relativeUrl: "/api/assets/remote" }; });
+  const report = async (route: string) => {
+    await act(async () => { useApp.setState({ machines: [{ environmentId: "fixture-remote", route }] }); });
+    return render(h(WorkspaceFileContext, { value: { workspaceRoot: rootPath, threadId: "main", openFile() {} } },
+      h(ReportScope, { sender: { threadId: "worker", environmentId: "fixture-remote" } }, h(MessageImages, null, h(MessageContent, { text: "![Demo](~/demo.mp4)" })))));
+  };
+  await report("direct");
+  assert.deepEqual(signed, [{ _tag: "media-file", threadId: "worker", path: "~/demo.mp4" }]);
+  assert.equal(host.querySelector("video").getAttribute("src"), "/t3/environments/fixture-remote/api/assets/remote");
+  await report("linked");
+  assert.equal(host.querySelectorAll("video").length, 0);
+  assert.equal(host.textContent, "Demo");
+  assert.equal(signed.length, 1);
+  assert.equal(calls.length, 0, "never this machine");
+});
+
+test("a room reply plays its member's home video", async () => {
+  const member = { slug: "example", name: "Example", label: "", color: "teal", shape: "blob", avatarImage: null, threadId: "room-thread", status: "ready", model: null, runtimeMode: "full-access", lastTurnAt: null };
+  await render(h(RoomReplyMarkdown, { roomId: "room-1", member, bots: [] }, "![Demo](~%5Cdemo.webm)"));
+  assert.deepEqual(signings(), [{ _tag: "media-file", threadId: "room-thread", path: "~/demo.webm" }]);
+  assert.ok(host.querySelector("video"));
+});
+
+test("images a tool read outside the workspace draw through media-file, on the thread's own machine", async () => {
+  const png = () => new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { "content-type": "image/png" } });
+  mock.method(globalThis, "fetch", async (url) => { fetches.push({ url: String(url) }); return png(); });
+  mock.method(T3Client.prototype, "connect", () => {});
+  const remote = environmentT3("fixture-remote");
+  const signed = [];
+  mock.method(remote, "call", async (tag, payload) => { signed.push(payload.resource); return { relativeUrl: "/api/assets/remote/a.png" }; });
+  // T3's `read` item: it names the file it viewed and serves no output image for it.
+  const read = (id: string, path: string) => toolActivity.toToolCallSummary({ id, type: "dynamic_tool", status: "completed", ordinal: 1, runId: "run", toolName: "Read", viewedImagePath: path, input: { path }, output: { content: [{ type: "image", mimeType: "image/png" }] } }, rootPath);
+  const row = async (threadId: string, call) => {
+    await render(h(ChatToolCallGroup, { key: call.id, view: toolActivity, threadId, onOpenFile() {}, entry: { kind: "tool-group", id: `group-${call.id}`, runId: "run", calls: [call] } }));
+    await click(host.querySelector(".tool-group-trigger"));
+    const trigger = host.querySelector(".tool-row-trigger");
+    if (trigger.getAttribute("aria-expanded") !== "true") await click(trigger);
+    await act(async () => { await flush(); await flush(); });
+  };
+  await row("main", read("a", "/other-repo/shots/a.png"));
+  assert.deepEqual(signings(), [{ _tag: "media-file", threadId: "main", path: "/other-repo/shots/a.png" }]);
+  assert.equal(host.querySelectorAll(".tool-image-thumb-img").length, 1, "drawn");
+  assert.equal(host.querySelectorAll(".tool-image-chip").length, 0, "with no dead placeholder for an output image T3 does not serve");
+
+  await row(threadKey({ environmentId: "fixture-remote", threadId: "same-id" }), read("b", "~/shots/b.png"));
+  assert.deepEqual(signed, [{ _tag: "media-file", threadId: "same-id", path: "~/shots/b.png" }]);
+  assert.equal(signings().length, 1, "never this machine");
+
+  // Pi drops the `@` of a path it was given: the input must not sign the file the viewed path was refused for.
+  const before = signings().length;
+  const refused = toolActivity.toToolCallSummary({ id: "d", type: "dynamic_tool", status: "completed", ordinal: 1, runId: "run", toolName: "Read", viewedImagePath: "../other/a.png", input: { path: "@../other/a.png" }, output: { content: [{ type: "image", mimeType: "image/png" }] } }, rootPath);
+  await row("main", refused);
+  assert.equal(host.querySelectorAll(".tool-image-thumb-img, .tool-image-chip").length, 0, "a refused path has no thumbnail");
+  assert.equal(signings().length, before, "and signs nothing");
+
+  rpc = async () => { throw notFound(); };
+  await row("main", read("c", "/other-repo/gone.png"));
+  assert.equal(host.querySelectorAll(".tool-image-thumb-img").length, 0);
+  assert.equal(host.querySelector(".tool-image-chip").tagName, "SPAN", "a file outside the workspace has no sheet to open");
+});
+
+test("a room's saved replies ask no linked-only or unavailable machine to sign, and sign once it is direct", async () => {
+  mock.method(T3Client.prototype, "connect", () => {});
+  const remote = environmentT3("fixture-remote");
+  const signed = [];
+  mock.method(remote, "call", async (tag, payload) => { if (tag === "assets.createUrl") signed.push(payload.resource); return { relativeUrl: "/api/assets/remote" }; });
+  mock.method(remote, "stream", () => ({ cancel() {}, done: Promise.resolve(), live: () => false }));
+  const at = "2026-01-01T00:00:00Z";
+  const text = `![Host](/tmp/host.png) ![Home](~/photo.jfif) ![Clip](/tmp/clip.mp4) ![Inside](${rootPath}/charts/inside.png)`;
+  const member = { slug: "example", name: "Example", label: "", color: "teal", shape: "blob", avatarImage: null, threadId: "room-thread", status: "ready", model: null, runtimeMode: "full-access", lastTurnAt: at };
+  const room = {
+    id: "room-1", name: "Review", description: "", guidance: "", section: null, pinned: false, createdAt: at, members: [member], formerMembers: [],
+    settings: { mode: "panel", defaultResponder: "lead", lead: "example", model: "inherit", mentionPolicy: "anywhere", allowCrossMentions: true, maxWaves: 3, maxReplies: 10, memberTimeoutMin: 10, turnDeadlineMin: 20, notifications: true },
+    turns: [{ id: "turn-1", at, text: "Look", mentions: ["example"], replyTo: null, status: "done", runs: [{ slug: "example", runId: "run-1", replyItemId: "reply-1", status: "replied", at }] }],
+  };
+  // The member's thread as this device saved it: `roomLines` draws its reply whether or not the machine answers.
+  const open = async (label: string, machines, environmentId?: string) => {
+    const key = environmentId ? threadKey({ environmentId, threadId: "room-thread" }) : "room-thread";
+    const reply = { id: "reply-1", threadId: "room-thread", runId: "run-1", type: "assistant_message", status: "completed", text, ordinal: 2, updatedAt: at };
+    // Close the room before: the new state is for the next one to open with.
+    await render(null);
+    useApp.setState({
+      bots: { example: { ...bot, ...(environmentId ? { environmentId } : {}) } }, machines, selectedRoom: "room-1", roomView: room, roomStale: true,
+      threadData: { [key]: { stale: true, items: { "reply-1": reply }, runs: {}, requests: {}, subagents: {} } },
+    });
+    await render(h(RoomView, { key: label, roomId: "room-1" }));
+    assert.match(host.textContent, /Look/, `${label}: the room is open`);
+  };
+  for (const [label, machines] of [
+    ["linked", [{ environmentId: "fixture-remote", route: "linked" }]], ["none", [{ environmentId: "fixture-remote", route: "none" }]], ["not listed", []], ["not loaded", null],
+  ] as const) {
+    await open(label, machines, "fixture-remote");
+    assert.equal(signed.length + signings().length, 0, `${label}: zero signing calls`);
+    assert.equal(host.querySelectorAll("video, .chat-inline-image, [aria-label^='Open image']").length, 0, label);
+    for (const alt of ["Host", "Home", "Clip", "Inside"]) assert.ok([...host.querySelectorAll("span")].some((span) => span.textContent === alt), `${label}: ${alt} is its alt text`);
+  }
+  // Paired directly while the room is open: the same reply now draws, from that machine only.
+  await act(async () => { useApp.setState({ machines: [{ environmentId: "fixture-remote", route: "direct" }] }); await flush(); });
+  assert.deepEqual(signed.map((resource) => [resource._tag, resource.threadId, resource.path]).sort((a, b) => a[2].localeCompare(b[2])), [
+    ["media-file", "room-thread", "/tmp/clip.mp4"], ["media-file", "room-thread", "/tmp/host.png"], ["media-file", "room-thread", "~/photo.jfif"], ["workspace-file", "room-thread", "charts/inside.png"],
+  ].sort((a, b) => a[2].localeCompare(b[2])));
+  assert.equal(signings().length, 0, "never this machine");
+  // A member on this machine needs no machine list.
+  await open("local", null);
+  assert.equal(signings().length, 4);
+  assert.equal(signed.length, 4);
+});
+
+test("a room draws the pictures this device kept while its member's machine can't sign, and asks for nothing", async () => {
+  mock.method(globalThis, "fetch", async () => new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { "content-type": "image/png" } }));
+  mock.method(T3Client.prototype, "connect", () => {});
+  const remote = environmentT3("fixture-remote");
+  const signed = [];
+  mock.method(remote, "call", async (tag, payload) => { if (tag === "assets.createUrl") signed.push(payload.resource); return { relativeUrl: "/api/assets/remote" }; });
+  const member = { slug: "example", name: "Example", label: "", color: "teal", shape: "blob", avatarImage: null, threadId: threadKey({ environmentId: "fixture-remote", threadId: "kept-thread" }), status: "ready", model: null, runtimeMode: "full-access", lastTurnAt: null };
+  const kept = `![Host](/tmp/kept.png) ![Inside](${rootPath}/charts/kept.png)`;
+  const reply = async (label: string, machines, text: string) => {
+    await act(async () => { useApp.setState({ machines }); });
+    await render(h(RoomReplyMarkdown, { key: label, roomId: "room-kept", member, bots: [] }, text));
+    await act(async () => { await flush(); });
+  };
+  const source = (alt: string) => buttonByLabel(`Open image: ${alt}`)?.querySelector("img").getAttribute("src");
+  const direct = [{ environmentId: "fixture-remote", route: "direct" }];
+  await reply("seen", direct, kept);
+  assert.equal(signed.length, 2, "both were signed and kept while the machine was paired directly");
+
+  // A fresh page: the bytes are on this device, the object URLs are not.
+  for (const [label, machines] of [
+    ["not loaded", null], ["not listed", []], ["none", [{ environmentId: "fixture-remote", route: "none" }]], ["linked", [{ environmentId: "fixture-remote", route: "linked" }]],
+  ] as const) {
+    resetAssetCopies();
+    await reply(label, machines, `${kept} ![New](/tmp/never-seen.png) ![Clip](/tmp/clip.mp4)`);
+    for (const alt of ["Host", "Inside"]) assert.match(source(alt) ?? "", /^blob:/, `${label}: ${alt} draws from this device`);
+    for (const alt of ["New", "Clip"]) assert.ok([...host.querySelectorAll("span")].some((span) => span.textContent === alt), `${label}: ${alt} was never kept, so it is its alt text`);
+    assert.equal(host.querySelectorAll('[role="status"], video').length, 0, `${label}: nothing loads or offers a retry`);
+    assert.equal(signed.length + signings().length, 2, `${label}: zero signing calls`);
+  }
+
+  // The viewer opens the kept copy, and its original can't be had until the machine signs again.
+  await click(buttonByLabel("Open image: Host"));
+  assert.match(viewer().querySelector("img").getAttribute("src"), /^blob:/);
+  await click(buttonByLabel("Download"));
+  assert.match(viewer().querySelector(".image-viewer-caption").textContent, /Couldn't get the original/);
+  assert.deepEqual(downloads, []);
+  assert.equal(signed.length + signings().length, 2, "the viewer signs nothing either");
+
+  // Paired directly again, with the room and its viewer still open.
+  await act(async () => { useApp.setState({ machines: direct }); await flush(); });
+  assert.deepEqual(signed.slice(2).map((resource) => resource.path).sort(), ["/tmp/clip.mp4", "/tmp/kept.png", "/tmp/never-seen.png"], "what was missing is signed, and the open picture afresh");
+  assert.ok(signed.every((resource) => resource.threadId === "kept-thread"));
+  for (const alt of ["Host", "Inside", "New"]) assert.match(source(alt) ?? "", /^blob:/, alt);
+  assert.ok(host.querySelector("video"));
+  assert.equal(viewer().querySelector("img").getAttribute("src"), "/t3/environments/fixture-remote/api/assets/remote");
+  await click(buttonByLabel("Download"));
+  assert.equal(downloads.length, 1);
+  assert.equal(signings().length, 0, "never this machine");
+
+  // Kept bytes that no longer decode are its alt text, not a retry that can't pass.
+  await reply("broken", null, kept);
+  await act(async () => { buttonByLabel("Open image: Inside").querySelector("img").dispatchEvent(new window.Event("error")); await flush(); });
+  assert.equal(source("Inside"), undefined);
+  assert.ok(!buttonByText("Retry"));
+  assert.match(source("Host") ?? "", /^blob:/);
+});
+
+/** Holds the next answers of a boundary until `release` lets them through. */
+const gate = () => { let release; const open = new Promise<void>((resolve) => { release = resolve; }); return { open, release: () => act(async () => { release(); await flush(); }) }; };
+const busy = () => new Response("Busy", { status: 503 });
+
+test("inline media signs nothing when its machine stops signing during the snapshot lookup, on load or Retry", async () => {
+  for (const [file, player] of [["charts/late.png", false], ["clips/late.mp4", true]] as const) {
+    calls = [];
+    const show = (canSign: boolean) => render(h("div", { key: file }, message(`![Late](${rootPath}/${file})`, { itemId: "reply-1", canSign })));
+    const isAlt = () => [...host.querySelectorAll("span")].some((span) => span.textContent === "Late") && !host.querySelector('[role="status"]');
+    let lookup = gate();
+    snapshotResponse = () => lookup.open.then(busy);
+    await show(true);
+    await show(false);
+    await lookup.release();
+    assert.equal(signings().length, 0, `${file}: zero signing calls on load`);
+    assert.ok(isAlt(), `${file}: its alt text`);
+
+    // The machine signs again but the file fails; its Retry is caught by the same change.
+    rpc = async () => { throw new T3RpcError("connection lost"); };
+    await show(true);
+    assert.equal(signings().length, 1, file);
+    lookup = gate();
+    await click(buttonByText("Retry"));
+    await show(false);
+    await lookup.release();
+    assert.equal(signings().length, 1, `${file}: zero signing calls on Retry`);
+    assert.ok(isAlt(), file);
+
+    // Back for good: it draws, and stays on screen when the machine stops signing after that.
+    rpc = async () => ({ relativeUrl: "/assets/late" });
+    await show(true);
+    const source = () => host.querySelector(player ? "video" : "img")?.getAttribute("src");
+    assert.equal(source(), "/t3/assets/late");
+    await show(false);
+    assert.equal(source(), "/t3/assets/late", `${file}: what is on screen stays`);
+    assert.equal(signings().length, 2, file);
+
+    // Removed from the page during the lookup: nobody is left to sign for.
+    lookup = gate();
+    await render(null);
+    await show(true);
+    await render(null);
+    await lookup.release();
+    assert.equal(signings().length, 2, `${file}: zero signing calls once gone`);
+  }
+});
+
+test("an inline picture signed too late is never fetched, on load, Retry or once gone", async () => {
+  const signedFetches = () => fetches.filter(({ url }) => url !== "/api/file-snapshots").map(({ url }) => url);
+  for (const [label, source, scope] of [["workspace", `${rootPath}/charts/late.png`, { itemId: "reply-1" }], ["host", "/tmp/late.png", {}]] as const) {
+    calls = []; fetches = [];
+    const show = (canSign: boolean) => render(h("div", { key: label }, message(`![Late](${source})`, { ...scope, canSign })));
+    const isAlt = () => [...host.querySelectorAll("span")].some((span) => span.textContent === "Late") && !host.querySelector('[role="status"]');
+    const holdSigning = () => { const held = gate(); rpc = async () => { await held.open; return { relativeUrl: "/assets/late" }; }; return held; };
+
+    let signing = holdSigning();
+    await show(true);
+    assert.equal(signings().length, 1, `${label}: signing began on load`);
+    await show(false);
+    await signing.release();
+    assert.deepEqual(signedFetches(), [], `${label}: zero fetches on load`);
+    assert.ok(isAlt(), `${label}: its alt text, not an error`);
+
+    rpc = async () => { throw new T3RpcError("connection lost"); };
+    await show(true);
+    signing = holdSigning();
+    await click(buttonByText("Retry"));
+    assert.equal(signings().length, 3, `${label}: signing began on Retry`);
+    await show(false);
+    await signing.release();
+    assert.deepEqual(signedFetches(), [], `${label}: zero fetches on Retry`);
+    assert.ok(isAlt(), `${label}: its alt text after Retry`);
+
+    // Replaced by a newer load while signing: only the newer one fetches.
+    signing = holdSigning();
+    await show(true);
+    await show(false);
+    rpc = async () => ({ relativeUrl: "/assets/new" });
+    await show(true);
+    await signing.release();
+    assert.deepEqual(signedFetches(), ["/t3/assets/new"], `${label}: the replaced load fetches nothing`);
+    assert.equal(host.querySelector("img").getAttribute("src"), "/t3/assets/new");
+
+    fetches = [];
+    await render(null);
+    signing = holdSigning();
+    await show(true);
+    assert.equal(signings().length, 6, `${label}: signing began before it went`);
+    await render(null);
+    await signing.release();
+    assert.deepEqual(signedFetches(), [], `${label}: zero fetches once gone`);
+  }
+});
+
+test("Open original closes its blank tab at once when nobody waits for a stalled lookup any more", async () => {
+  const show = (canSign: boolean) => render(message(`![Late](${rootPath}/charts/late.png) ![Next](/tmp/next.png)`, { itemId: "reply-1", canSign }));
+  let tabs = [];
+  let blocked = false;
+  mock.method(window, "open", (url) => {
+    const tab = { url, opener: window, location: { href: "" }, closed: false, close() { this.closed = true; } };
+    tabs.push(tab);
+    return blocked ? null : tab;
+  });
+  const state = () => tabs.map((tab) => [tab.closed, tab.location.href]);
+  const saved = () => new Response(JSON.stringify({ snapshot: { id: "s", name: "late.png", size: 1, mimeType: "image/png", sha256: "0", url: "/api/file-snapshots/s" } }), { status: 200 });
+  const ways = {
+    "closing the viewer": () => click(buttonByLabel("Close")),
+    "leaving the page": () => render(null),
+    "the next picture": () => click(buttonByLabel("Next image")),
+    "the machine ceasing to sign": () => show(false),
+  };
+  for (const during of ["lookup", "signing"]) for (const [way, leave] of Object.entries(ways)) for (blocked of [false, true]) {
+    const label = `${way} during ${during}${blocked ? ", tab blocked" : ""}`;
+    tabs = []; resetFileSnapshots();
+    snapshotResponse = busy;
+    rpc = async () => ({ relativeUrl: "/assets/late" });
+    await render(null);
+    await show(true);
+    await click(buttonByLabel("Open image: Late"));
+    const held = gate();
+    if (during === "lookup") snapshotResponse = () => held.open.then(saved);
+    else rpc = async () => { await held.open; return { relativeUrl: "/assets/late" }; };
+    await click(buttonByLabel("Open original"));
+    assert.deepEqual(state(), [[false, ""]], `${label}: a blank tab waits`);
+
+    await leave();
+    // The lookup is still stalled here.
+    if (!blocked) assert.deepEqual(state(), [[true, ""]], `${label}: closed at once`);
+    const caption = viewer()?.querySelector(".image-viewer-caption").textContent;
+    if (way === "the machine ceasing to sign") assert.match(caption, /Couldn't get the original/, label);
+    if (way === "the next picture") assert.equal(caption, "Next", label);
+
+    // Even a good answer opens nothing by then.
+    await held.release();
+    assert.deepEqual(state(), [[!blocked, ""]], `${label}: nothing opens later`);
+    assert.equal(viewer()?.querySelector(".image-viewer-caption").textContent, caption, label);
+  }
+
+  // A tab that got its picture is the user's: closing the viewer leaves it open.
+  tabs = []; blocked = false;
+  rpc = async () => ({ relativeUrl: "/assets/late" });
+  snapshotResponse = busy;
+  await render(null);
+  await show(true);
+  await click(buttonByLabel("Open image: Late"));
+  await click(buttonByLabel("Open original"));
+  await render(null);
+  assert.deepEqual(state(), [[false, "/t3/assets/late"]]);
+});
+
+test("the viewer signs and downloads nothing when its machine stops signing during a lookup", async () => {
+  const show = (canSign: boolean) => render(message(`![Late](${rootPath}/charts/late.png) ![Next](/tmp/next.png)`, { itemId: "reply-1", canSign }));
+  const tabs = [];
+  mock.method(window, "open", () => { const tab = { opener: window, location: { href: "" }, closed: false, close() { this.closed = true; } }; tabs.push(tab); return tab; });
+  const caption = () => viewer().querySelector(".image-viewer-caption").textContent;
+  snapshotResponse = busy;
+  await show(true);
+  assert.equal(signings().length, 2, "both thumbnails");
+
+  // Opening it, and its Retry.
+  let lookup = gate();
+  snapshotResponse = () => lookup.open.then(busy);
+  await click(buttonByLabel("Open image: Late"));
+  await show(false);
+  await lookup.release();
+  assert.equal(signings().length, 2, "zero signing calls on open");
+  assert.match(viewer().querySelector('[role="alert"]').textContent, /Couldn't open this image/);
+  rpc = async () => { throw new T3RpcError("connection lost"); };
+  snapshotResponse = busy;
+  await show(true);
+  let signed = signings().length;
+  lookup = gate();
+  snapshotResponse = () => lookup.open.then(busy);
+  await act(async () => { viewer().querySelector<HTMLElement>(".image-viewer-retry").click(); await flush(); });
+  await show(false);
+  await lookup.release();
+  assert.equal(signings().length, signed, "zero signing calls on Retry");
+
+  // With the picture on screen: Download and Open original, during the snapshot lookup and during the signing itself.
+  rpc = async () => ({ relativeUrl: "/assets/late" });
+  snapshotResponse = busy;
+  for (const label of ["Download", "Open original"]) for (const during of ["lookup", "signing"]) {
+    await show(true);
+    signed = signings().length;
+    const held = gate();
+    if (during === "lookup") snapshotResponse = () => held.open.then(busy);
+    else rpc = async () => { await held.open; return { relativeUrl: "/assets/late" }; };
+    await click(buttonByLabel(label));
+    await show(false);
+    await held.release();
+    assert.equal(signings().length - signed, during === "lookup" ? 0 : 1, `${label} during ${during}`);
+    assert.deepEqual(downloads, [], `${label} during ${during}: nothing downloads`);
+    assert.match(caption(), /Couldn't get the original/);
+    assert.equal(viewer().querySelector("img").getAttribute("src"), "/t3/assets/late", "the picture stays on screen");
+    snapshotResponse = busy;
+    rpc = async () => ({ relativeUrl: "/assets/late" });
+  }
+  assert.deepEqual(tabs.map((tab) => [tab.closed, tab.location.href]), [[true, ""], [true, ""]], "the tabs opened for it close empty");
+
+  // A failure that lands after moving on isn't the next picture's caption.
+  await show(true);
+  lookup = gate();
+  snapshotResponse = () => lookup.open.then(busy);
+  await click(buttonByLabel("Download"));
+  await click(buttonByLabel("Next image"));
+  await show(false);
+  await lookup.release();
+  assert.equal(caption(), "Next");
+
+  // Closed during the lookup: a machine nobody watches any more is asked for nothing.
+  await show(true);
+  await click(buttonByLabel("Previous image"));
+  signed = signings().length;
+  lookup = gate();
+  await click(buttonByLabel("Download"));
+  await render(null);
+  await lookup.release();
+  assert.equal(signings().length, signed, "zero signing calls once closed");
+  assert.deepEqual(downloads, []);
+});
+
+test("a picture, video or sound says it is loading, failed, refused or gone in the app's language", async () => {
+  const kinds = [["image", "a.png"], ["video", "b.mp4"], ["audio", "c.mp3"]];
+  const text = kinds.map(([, file]) => `![](library/${file})`).join("\n\n");
+  const hostText = kinds.map(([, file]) => `![](/tmp/${file})`).join("\n\n");
+  const english = await loadLocaleCatalog("en");
+  for (const locale of SUPPORTED_LOCALES) {
+    const catalog = await loadLocaleCatalog(locale);
+    const shows = async (state: string, body: string, scope = {}, params = (value: string, _file: string) => value) => {
+      await render(h(I18nProvider, { key: `${locale}-${state}`, initialLocale: locale, persist: false, syncDocument: false }, message(body, scope)));
+      await act(async () => { await flush(); });
+      assert.deepEqual([...host.querySelectorAll('[role="status"]')].map((status) => status.textContent), kinds.map(([kind, file]) => params(catalog[`chat.media.${kind}.${state}`], file)), `${locale} ${state}`);
+      if (locale !== "en") for (const [kind] of kinds) assert.notEqual(catalog[`chat.media.${kind}.${state}`], english[`chat.media.${kind}.${state}`], `${locale} ${kind} ${state} is translated`);
+    };
+    rpc = () => new Promise(() => {});
+    await shows("loading", hostText);
+    rpc = async () => { throw new T3RpcError("connection lost"); };
+    await shows("loadError", hostText, {}, (value) => `${value} ${catalog["common.retry"]}`);
+    rpc = async () => { throw notFound(); };
+    await shows("unavailable", hostText, {}, (value, file) => value.replace("{name}", file));
+    snapshotResponse = () => new Response("{}", { status: 410 });
+    await shows("snapshotUnavailable", text, { itemId: "reply-1" });
+  }
 });

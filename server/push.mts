@@ -23,7 +23,9 @@ const MAX_ENDPOINT = 2_048;
 // A device that is looking at a Bot says so every few seconds; the claim lapses on its own if the
 // page goes away without saying goodbye.
 const WATCHING_MS = 30_000;
-const FALLBACK_SUBJECT = "mailto:threebot@localhost";
+// The contact that signs a push when no address of this install is known, as on a page opened at
+// http://localhost. Apple refuses a localhost one (403 BadJwtToken), so it is the project's site.
+const FALLBACK_SUBJECT = "https://threebot.dev";
 
 export type PushSubscriptionRecord = {
   endpoint: string;
@@ -141,6 +143,38 @@ function apnsRecord(value: unknown): ApnsDeviceRecord | null {
 
 /** Presence and the send loop key every device the same way: a Web Push endpoint, or `apns:<token>`. */
 const apnsKey = (token: string) => `apns:${token}`;
+
+/**
+ * Why a push was not delivered: the push service's status and, when its answer names one, its
+ * reason, such as Apple's `{"reason":"BadJwtToken"}`. Goes to the log and to the Settings test.
+ */
+export function pushFailureReason(failure: unknown): string {
+  if (!(failure instanceof WebPushError)) return failure instanceof Error ? failure.message : String(failure);
+  const reason = serviceReason(failure.body);
+  return reason ? `HTTP ${failure.statusCode} (${reason})` : `HTTP ${failure.statusCode}`;
+}
+
+/**
+ * The `reason` or `message` of a JSON answer, or a plain-text answer. Another site's words on their
+ * way to the log and the app: no markup, links, long token-like runs or control characters (a push
+ * service must not be able to echo a subscription URL there, RFC 8030 section 8.5), and one short line.
+ */
+function serviceReason(body: unknown): string {
+  if (typeof body !== "string" || body.length > 4096) return "";
+  let text: unknown = body;
+  try {
+    const parsed = JSON.parse(body) as { reason?: unknown; message?: unknown } | null;
+    text = parsed?.reason ?? parsed?.message;
+  } catch { /* not JSON: the body itself */ }
+  if (typeof text !== "string" || text.includes("<")) return "";
+  return text
+    .replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/https?:\/\/\S+/giu, "[link]")
+    .replace(/[A-Za-z0-9._~+/=-]{32,}/gu, "[hidden]")
+    .replace(/\s{2,}/gu, " ")
+    .trim()
+    .slice(0, 120);
+}
 
 /**
  * A contact a push service will accept: a mailto: or https: address on a real domain. Apple answers
@@ -323,7 +357,7 @@ export function createPushStore({
   apns = null,
 }: {
   file: string;
-  /** VAPID_SUBJECT. Used as given when set; otherwise the app's own address signs the push. */
+  /** VAPID_SUBJECT. Used as given when set; otherwise the app's own address signs the push, or the project's site when that is local. */
   subject?: string;
   appUrl?: string;
   sender?: Sender;
@@ -573,7 +607,7 @@ export function createPushStore({
 
   async function sendWeb(current: PushState, payload: PushPayload, onlyEndpoint?: string): Promise<{ sent: number; removed: number; watching: number; error?: string }> {
     if (!current.subscriptions.length) return { sent: 0, removed: 0, watching: 0 };
-    // The app's own address when nothing is configured: Apple refuses a localhost contact.
+    // The app's own address when nothing is configured, or the project's when even that is local.
     const vapidDetails = { subject: subject?.trim() || usableSubject(appUrl) || current.origin || FALLBACK_SUBJECT, publicKey: current.vapid.publicKey, privateKey: current.vapid.privateKey };
     let sent = 0;
     let skipped = 0;
@@ -602,8 +636,9 @@ export function createPushStore({
         if (status === 404 || status === 410) {
           gone.add(subscription);
         } else {
-          error ??= status ? `HTTP ${status}` : (failure as Error).message;
-          console.error("push: send failed", status || (failure as Error).message);
+          const reason = pushFailureReason(failure);
+          error ??= reason;
+          console.error("push: send failed", reason);
         }
       }
     }

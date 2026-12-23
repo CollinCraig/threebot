@@ -1,27 +1,42 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, ImageOff } from "lucide-react";
 import { isPermanentAssetError, workspaceAssetUrl } from "../lib/workspaceAssets";
-import { assetKey, assetSource, dropAsset, isAssetSource } from "../lib/assetCopies";
+import { assetKey, assetSource, dropAsset, isAssetSource, localAssetUrl, promptly } from "../lib/assetCopies";
 import { workspaceFileSnapshot, type WorkspaceSnapshotResult } from "../lib/fileSnapshots";
-import { localImagePath, workspaceFileKind, workspaceLinkPath, type LibraryResource, type MediaFileResource, type WorkspaceResource } from "../lib/workspaceLinks";
+import { isHomePath, localMediaPath, workspaceFileKind, workspaceLinkPath, type LibraryResource, type MediaFileResource, type WorkspaceResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
 import { IconButton, Modal } from "./ui";
 import { optionalView } from "./optionalView";
+import { useT } from "../i18n";
 import { ImageViewer, useOpenImage, type ViewerImage } from "./ImageViewer";
 import "./PageCard.css";
 
-/** `assetOwner`: whose deletion takes the pictures this scope keeps (default: the conversation, `view:<thread>`). */
-export const WorkspaceFileContext = createContext<{ workspaceRoot: string; threadId: string | null; itemId?: string; fromPath?: string; assetOwner?: string; openFile: (path: string, options?: { itemId?: string }) => void } | null>(null);
+/**
+ * `assetOwner`: whose deletion takes the pictures this scope keeps (default: the conversation, `view:<thread>`).
+ * `canSign`: false while the thread's machine can't sign files, so Markdown media and the picture viewer draw
+ * only the copies this device kept, the file sheet only a message's snapshot, and none ask for more (default: true).
+ * What is already on screen stays when it turns false.
+ */
+export const WorkspaceFileContext = createContext<{ workspaceRoot: string; threadId: string | null; itemId?: string; fromPath?: string; assetOwner?: string; canSign?: boolean; openFile: (path: string, options?: { itemId?: string }) => void } | null>(null);
 
+/** A Markdown image: a picture, or a video or sound with its player. */
 export function WorkspaceMessageImage({ src, alt }: { src?: string | Blob; alt?: string }) {
+  const t = useT();
   const workspace = useContext(WorkspaceFileContext);
-  const path = typeof src === "string" && workspace ? workspaceLinkPath(src, workspace.workspaceRoot, workspace.fromPath) : null;
+  const path = typeof src === "string" && workspace && !isHomePath(src) ? workspaceLinkPath(src, workspace.workspaceRoot, workspace.fromPath) : null;
   const threadId = workspace?.threadId;
   const itemId = workspace?.itemId;
   const assetOwner = workspace?.assetOwner;
-  // A picture elsewhere on the host (a screenshot in /tmp, say) is read through T3's media-file grant,
-  // as T3 Code draws it. It has no message snapshot: T3 only keeps those for workspace files.
-  const hostPath = !path && typeof src === "string" && threadId ? localImagePath(src) : null;
+  const canSign = workspace?.canSign ?? true;
+  /** Read after each await of a load: the machine may have stopped signing since it began. */
+  const canSignRef = useRef(canSign);
+  canSignRef.current = canSign;
+  // A file elsewhere on the host (a screenshot in /tmp or ~/Downloads, say) is read through T3's media-file
+  // grant, as T3 Code draws it. It has no message snapshot: those are only kept for workspace files.
+  const hostPath = !path && typeof src === "string" && threadId ? localMediaPath(src) : null;
+  const kind = workspaceFileKind(path ?? hostPath ?? "");
+  const player = kind === "video" || kind === "audio" ? kind : null;
+  const media = player ?? "image";
   const resource: WorkspaceResource | MediaFileResource | null = !threadId ? null
     : path ? { _tag: "workspace-file", threadId, path }
     : hostPath ? { _tag: "media-file", threadId, path: hostPath } : null;
@@ -31,15 +46,27 @@ export function WorkspaceMessageImage({ src, alt }: { src?: string | Blob; alt?:
   const [attempt, setAttempt] = useState(0);
   const snapshot = path && workspace && threadId && itemId && !threadId.startsWith("environment:") ? { workspaceRoot: workspace.workspaceRoot, threadId, itemId } : undefined;
   const name = (path ?? hostPath)?.split(/[\\/]/).at(-1);
-  const viewerImage: ViewerImage | null = path && resource ? { key: `workspace:${itemId ?? "live"}:${path}`, alt: alt ?? "", name, resource, snapshot }
+  const viewerImage: ViewerImage | null = player ? null
+    : path && resource ? { key: `workspace:${itemId ?? "live"}:${path}`, alt: alt ?? "", name, resource, snapshot }
     : hostPath && resource ? { key: `media:${hostPath}`, alt: alt ?? "", name, resource }
     : remote ? { key: `remote:${remote}`, alt: alt ?? "", src: remote } : null;
   const { ref, open, viewer } = useOpenImage(viewerImage);
+  const loadKey = JSON.stringify([path, hostPath, threadId, itemId, workspace?.workspaceRoot, assetOwner, attempt]);
+  /** The signed load on screen, if it succeeded: the machine ceasing to sign leaves it as it is. */
+  const loaded = useRef<string | null>(null);
   useEffect(() => {
+    if (!canSign && loaded.current === loadKey) return;
+    loaded.current = null;
     setUrl(null); setError(false);
     if (!path && !hostPath) return;
     if (!threadId) { setError("error"); return; }
     let live = true;
+    if (!canSign) {
+      // A player's file is never kept, so only a picture can have a copy.
+      const key = resource && !player ? assetKey(resource, threadId) : null;
+      if (key) void localAssetUrl(key).then((copy) => { if (live) setUrl(copy); }).catch(() => {});
+      return () => { live = false; };
+    }
     let signFailure: unknown;
     Promise.resolve().then(async () => {
       if (path && snapshot) {
@@ -47,38 +74,58 @@ export function WorkspaceMessageImage({ src, alt }: { src?: string | Blob; alt?:
         if (result.kind === "ready") return result.snapshot.url;
         if (result.kind === "missing" || result.kind === "unavailable") throw Object.assign(new Error("unavailable"), { unavailable: true });
       }
+      // Gone, or no longer signing, since the snapshot was asked for: the load that replaced this one decides.
+      const checkLive = () => { if (!live || !canSignRef.current) throw new Error("This machine can't sign files now"); };
+      checkLive();
       workspaceClient(threadId);
       // An inline picture is kept on sight: one request, and it is there on the next cold start.
       const resource = path ? { _tag: "workspace-file" as const, threadId, path } : { _tag: "media-file" as const, threadId, path: hostPath! };
-      const sign = () => workspaceAssetUrl(resource).catch((err: unknown) => { signFailure = err; throw err; });
+      const sign = async () => {
+        const signed = await workspaceAssetUrl(resource).catch((err: unknown) => { signFailure = err; throw err; });
+        // Signed too late: `assetSource` must not fetch it for a load that is over.
+        checkLive();
+        return signed;
+      };
+      // A player streams its file by range from the signed URL: never fetched whole, never kept.
+      if (player) return promptly(sign);
       return assetSource(sign, assetKey(resource, threadId), { owner: assetOwner ?? `view:${threadId}` });
     }).then((source) => {
       if (!isAssetSource(source)) throw new Error("Invalid asset response");
-      if (live) setUrl(source);
+      if (live) { loaded.current = loadKey; setUrl(source); }
     }).catch((err: unknown) => {
       if (!live) return;
-      // A host file T3 refused for good (gone, not a picture) says so instead of offering a retry that can't pass.
+      // A host file T3 refused for good (gone, not a type it previews) says so instead of offering a retry that can't pass.
       setError((err as { unavailable?: boolean })?.unavailable ? "unavailable" : hostPath && isPermanentAssetError(signFailure) ? "missing" : "error");
     });
     return () => { live = false; };
-  }, [path, hostPath, threadId, itemId, workspace?.workspaceRoot, assetOwner, attempt]);
+  }, [loadKey, canSign]);
   if ((!path && !hostPath) || !workspace) {
     if (!remote) return <span>{alt ?? "Image unavailable"}</span>;
     return <InlineImage buttonRef={ref} src={remote} alt={alt} onOpen={open} viewer={viewer} />;
   }
-  if (error === "unavailable") return (
-    <span role="status" className="inline-flex w-[280px] max-w-full items-center gap-3 rounded-xl border border-dashed border-fg/30 bg-fg/[0.025] px-3 py-2 align-top text-[13px] leading-[18px] text-muted">
-      <ImageOff size={22} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />
-      <span className="min-w-0">
-        <span className="block truncate font-medium text-fg/85" title={name}>{name}</span>
-        <span>Saved image unavailable</span>
-        {alt && alt !== name && <span className="sr-only">: {alt}</span>}
+  // No copy, or one that won't decode: a retry can't pass until the machine signs again, which redraws this.
+  if (!canSign && (!url || error)) return <span>{alt ?? "Image unavailable"}</span>;
+  if (error === "unavailable") {
+    if (player) return <span role="status">{t(`chat.media.${media}.snapshotUnavailable`)}</span>;
+    return (
+      <span role="status" className="inline-flex w-[280px] max-w-full items-center gap-3 rounded-xl border border-dashed border-fg/30 bg-fg/[0.025] px-3 py-2 align-top text-[13px] leading-[18px] text-muted">
+        <ImageOff size={22} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />
+        <span className="min-w-0">
+          <span className="block truncate font-medium text-fg/85" title={name}>{name}</span>
+          <span>Saved image unavailable</span>
+          {alt && alt !== name && <span className="sr-only">: {alt}</span>}
+        </span>
       </span>
-    </span>
-  );
-  if (error === "missing") return <span role="status" title={hostPath ?? undefined}>{alt ? `Image unavailable: ${alt}` : `Image unavailable: ${name ?? "file not found"}`}</span>;
-  if (error) return <span role="status">Couldn't load image. <button className="underline" onClick={() => setAttempt((value) => value + 1)}>Retry</button></span>;
-  if (!url) return <span role="status">Loading image…</span>;
+    );
+  }
+  if (error === "missing") return <span role="status" title={hostPath ?? undefined}>{t(`chat.media.${media}.unavailable`, { name: alt || name || "" })}</span>;
+  if (error) return <span role="status">{t(`chat.media.${media}.loadError`)} <button className="underline" onClick={() => setAttempt((value) => value + 1)}>{t("common.retry")}</button></span>;
+  if (!url) return <span role="status">{t(`chat.media.${media}.loading`)}</span>;
+  if (player) {
+    const Player = player;
+    // A signed URL expires, so a failure offers Retry, which signs a fresh one.
+    return <Player src={url} controls preload="metadata" playsInline={player === "video" || undefined} aria-label={alt || name} title={alt || undefined} className={player === "video" ? "inline-block max-h-80 max-w-full rounded-xl align-top" : "inline-block w-[355px] max-w-full align-top"} onError={() => setError("error")} />;
+  }
   return <InlineImage buttonRef={ref} src={url} alt={alt} onOpen={open} viewer={viewer} onError={() => { const key = resource ? assetKey(resource, threadId ?? undefined) : null; if (key) void dropAsset(key); setError("error"); }} />;
 }
 

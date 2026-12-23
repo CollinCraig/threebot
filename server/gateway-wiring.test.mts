@@ -12,6 +12,7 @@ import path from "node:path";
 import { describe, it, after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
+import { tokenForBot } from "./bot-token.mts";
 import { createPushStore } from "./push.mts";
 import { createGatewaySecretMasker } from "./secret-mask.mts";
 
@@ -107,6 +108,27 @@ async function startGateway(env: Record<string, string>) {
       }
     },
   };
+}
+
+/** The raw usage_limits answer of a running gateway for one bearer. */
+async function usageLimitsResult(url: string, token: string, args: Record<string, unknown> = {}) {
+  const res = await fetch(`${url}/mcp/bot`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "usage_limits", arguments: args } }),
+  });
+  assert.equal(res.status, 200);
+  return ((await res.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } }).result;
+}
+
+/** What a Bot gets from usage_limits with its own bearer; the gateway's shared one is refused. */
+async function callUsageLimits(url: string, sharedToken: string, slug: string, args: Record<string, unknown> = {}) {
+  const refused = await usageLimitsResult(url, sharedToken, args);
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0]!.text, /Bot's own MCP credentials/u);
+  const result = await usageLimitsResult(url, tokenForBot(sharedToken, slug), args);
+  assert.ok(!result.isError, result.content[0]!.text);
+  return JSON.parse(result.content[0]!.text);
 }
 
 describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => {
@@ -366,6 +388,7 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     assert.equal(mcpList.status, 200);
     const mcpListJson = (await mcpList.json()) as { result: { tools: Array<{ name: string }> } };
     assert.ok(mcpListJson.result.tools.some((t) => t.name === "threebot_docs"), "threebot_docs tool must be exposed on /mcp/bot");
+    assert.ok(mcpListJson.result.tools.some((t) => t.name === "usage_limits"), "usage_limits tool must be exposed on /mcp/bot");
     assert.ok(mcpListJson.result.tools.some((t) => t.name === "open_tasks_list"), "open_tasks_list tool must be exposed on /mcp/bot");
     assert.ok(mcpListJson.result.tools.some((t) => t.name === "open_tasks_save"), "open_tasks_save tool must be exposed on /mcp/bot");
     for (const name of ["routine_handoff_send", "routine_handoff_list", "routine_handoff_reply"]) {
@@ -587,6 +610,10 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     await fs.mkdir(staticDir, { recursive: true });
     await fs.writeFile(path.join(staticDir, "index.html"), "<!doctype html><title>Threebot</title>");
 
+    // A Bot that is already there when the gateway starts, to call its tools with its own bearer.
+    await fs.mkdir(path.join(localBotsRoot, "scout", ".bot"), { recursive: true });
+    await fs.writeFile(path.join(localBotsRoot, "scout", ".bot", "bot.json"), JSON.stringify({ name: "Scout" }));
+
     const T3_TOKEN = "mock_t3_old_token_123456";
     let synthHits = 0;
 
@@ -647,6 +674,13 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
                     { id: "weekly", label: "Weekly", usedPercent: 36, resetsAt: new Date(Date.now() + 3 * 86_400_000).toISOString() },
                   ],
                 },
+              },
+              {
+                instanceId: "codex-main",
+                driver: "codex",
+                displayName: `Codex ${T3_TOKEN}`,
+                enabled: true,
+                usageLimits: { windows: [{ id: "weekly", label: "Weekly", usedPercent: 5 }], externalUsage: { url: "https://usage.example.test/" } },
               },
             ],
             settings: { mcpServers: {} },
@@ -753,6 +787,15 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
       assert.equal(dash.json.view.costUsd, 1.5);
       assert.equal(dash.json.providers?.[0]?.id, "claude-main");
       assert.equal(dash.json.providers?.[0]?.windows?.[0]?.usedPercent, 36);
+
+      // The Bots' usage_limits tool reads the same windows; a T3 without the live RPC is no reason to warn.
+      const limits = await callUsageLimits(gw.url, "old_t3_mcp_token_123456", "scout");
+      assert.deepEqual(limits.providers.map((p: any) => [p.id, p.name, p.windows[0].usedPercent, p.windows[0].remainingPercent]), [
+        ["claude-main", "Claude", 36, 64],
+        ["codex-main", "Codex [REDACTED]", 5, 95],
+      ]);
+      assert.equal(limits.warnings, undefined);
+      assert.doesNotMatch(JSON.stringify(limits), /https?:/);
     } finally {
       await gw.stop();
       for (const ws of wss.clients) ws.terminate();
@@ -1192,6 +1235,11 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
       assert.equal(dash.json.providers?.[0]?.id, "claude-work");
       assert.equal(dash.json.providers?.[0]?.windows?.[0]?.usedPercent, 45);
       assert.equal(dash.json.providers?.[0]?.resetCredits, 2);
+      const limits = await callUsageLimits(gw.url, "new_t3_mcp_token_123456", scoutSlug, { lab: "anthropic", refresh: true });
+      assert.equal(limits.providerCount, 1);
+      assert.equal(limits.providers[0].id, "claude-work");
+      assert.equal(limits.providers[0].windows[0].remainingPercent, 55);
+      assert.equal(limits.providers[0].resetCredits, 2);
     } finally {
       await gw.stop();
       for (const ws of wss.clients) ws.terminate();

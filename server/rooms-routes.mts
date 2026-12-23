@@ -106,6 +106,11 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
     };
   }
 
+  /** Every T3 thread the room owns: current members' and former members' (who keep theirs). */
+  function roomThreadIds(room: Room): string[] {
+    return [...new Set([...room.members, ...room.formerMembers].flatMap((member) => (member.threadId ? [member.threadId] : [])))];
+  }
+
   async function summary(room: Room, roster?: Map<string, RoomBotView>) {
     const full = await view(room, roster);
     const activity = [room.turns.at(-1)?.at ?? null, ...room.members.map((member) => member.lastTurnAt)]
@@ -127,6 +132,8 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
       lastText: room.turns.length > 0 ? maskedLastText.slice(0, 80) : maskedLastText,
       queued: room.turns.filter((turn) => turn.status === "queued").length,
       running: room.turns.some((turn) => turn.status === "running") || engine.isBusy(room.id),
+      // A thread reserved for a launch whose reply was lost already exists in T3, or may.
+      threadIds: [...new Set([...roomThreadIds(room), ...room.members.flatMap((member) => (member.pendingLaunch ? [member.pendingLaunch.threadId] : []))])],
     };
   }
 
@@ -152,7 +159,7 @@ export function createRoomRoutes<Req extends RoomsRequest, Res>({ rooms, engine,
 
   /** Deletes each member thread; a Stop has already run, so no run should be holding them. */
   async function deleteThreads(room: Room, target = rpc): Promise<{ deleted: number; failed: { threadId: string; error: string }[] }> {
-    const threadIds = [...new Set([...room.members, ...room.formerMembers].flatMap((member) => (member.threadId ? [member.threadId] : [])))];
+    const threadIds = roomThreadIds(room);
     const failed: { threadId: string; error: string }[] = [];
     let deleted = 0;
     await Promise.all(threadIds.map(async (threadId) => {
