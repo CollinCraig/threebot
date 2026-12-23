@@ -19,6 +19,25 @@ export function workspaceAssetUrl(resource: LibraryResource, scopeThreadId: stri
 }
 
 /**
+ * What a signed audio or video URL serves now: its file's type, or null when it doesn't answer with the file.
+ * A player reports a 403, a 404 or a dropped connection with the same error as a codec it lacks, so this asks
+ * again as a player does, for one byte. T3 and the snapshot store answer that with 206, or 416 for an empty
+ * file; a proxy that drops the range answers 200. Any other type is a page (a sign-in, say) in the file's place.
+ */
+export async function servedMedia(url: string, signal: AbortSignal): Promise<{ type: string; empty: boolean } | null> {
+  try {
+    const response = await fetch(url, { headers: { Range: "bytes=0-0" }, credentials: "same-origin", redirect: "error", cache: "no-store", signal });
+    void response.body?.cancel().catch(() => {});
+    const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    if (response.status === 416) return response.headers.get("content-range")?.trim() === "bytes */0" ? { type, empty: true } : null;
+    if (response.status !== 206 && response.status !== 200) return null;
+    return /^(audio|video)\/|^application\/(octet-stream|ogg|mp4)$/.test(type) ? { type, empty: false } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * T3's answers that signing this file will never succeed: it isn't there, isn't a type T3 previews,
  * or (an older T3 that only reads workspace files) its path was refused. Anything else (offline, a
  * timeout, a dropped socket) may pass on a retry.
