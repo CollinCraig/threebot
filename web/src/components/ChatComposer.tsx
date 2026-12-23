@@ -32,12 +32,20 @@ import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type
 import "../mobile-chat.css";
 import { useT } from "../i18n";
 
+const IDLE_QUESTION_SUBSCRIBE = () => () => {};
+const NO_QUESTION = () => false;
+
 export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots, suppressEntryFocus }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[]; suppressEntryFocus?: () => boolean }) {
   const t = useT();
   const draft = chatDraft(bot, threadId);
   const { text, attachments: atts, sending, failed, replyTo, fresh } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
   const data = useApp((s) => threadId ? s.threadData[threadId] : undefined);
-  const question = useMemo(() => draft.pendingQuestion(data), [draft, data]);
+  const questionOwner = useMemo(() => draft.pendingQuestionDraft(data), [draft, data]);
+  const question = useSyncExternalStore(
+    questionOwner ? questionOwner.subscribe : IDLE_QUESTION_SUBSCRIBE,
+    questionOwner ? questionOwner.getEditable : NO_QUESTION,
+    questionOwner ? questionOwner.getEditable : NO_QUESTION,
+  );
   const { setText, setReply, setFresh } = draft;
   // A native picker may finish after the original draft has left the idle cache.
   const addFiles = (files: FileList | File[]) => chatDraft(bot, threadId).addFiles(files);

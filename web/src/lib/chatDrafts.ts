@@ -134,11 +134,12 @@ class ChatDraft {
   retryAttachment = (id: string) => this.transfers.retry(id);
   addFiles = (files: FileList | File[]) => this.transfers.addFiles(files);
 
-  pendingQuestion(data: ThreadData | undefined) {
-    if (!data || data.stale) return false;
+  private pendingQuestionTarget(data: ThreadData | undefined) {
+    const threadId = this.threadId;
+    if (!threadId || !data || data.stale) return null;
 
     const items = Object.values(data.items);
-    if (!items.some((item) => item.type === "user_input_request")) return false;
+    if (!items.some((item) => item.type === "user_input_request")) return null;
     const claimed = new Set(items.flatMap((item) =>
       typeof item.requestId === "string" && item.requestId && data.requests[item.requestId] ? [item.requestId] : [],
     ));
@@ -147,14 +148,25 @@ class ChatDraft {
       const request = findRequest(data.requests, item.requestId, { item, claimed });
       return requestStatus(item, request) === "pending" ? [{ item, request }] : [];
     });
-    if (pending.length !== 1) return false;
+    if (pending.length !== 1) return null;
 
     const [{ item, request }] = pending;
     const requestId: unknown = item.requestId;
     const questions = requestQuestions(item.questions);
-    if (questions.length !== 1 || typeof requestId !== "string" || !requestId) return false;
+    if (questions.length !== 1 || typeof requestId !== "string" || !requestId) return null;
     const [question] = questions;
-    return question.allowCustomAnswer && { item, request, requestId, questions, question };
+    if (!question.allowCustomAnswer) return null;
+    const owner = questionDraft({ threadId, requestId, itemId: item.id }, questions);
+    return { item, request, requestId, questions, question, owner };
+  }
+
+  pendingQuestion(data: ThreadData | undefined) {
+    const pending = this.pendingQuestionTarget(data);
+    return pending?.owner.editable ? pending : false;
+  }
+
+  pendingQuestionDraft(data: ThreadData | undefined) {
+    return this.pendingQuestionTarget(data)?.owner ?? null;
   }
 
   private submitQuestion(text: string) {
@@ -162,12 +174,9 @@ class ChatDraft {
     if (!threadId) return false;
     const pending = this.pendingQuestion(useApp.getState().threadData[threadId]);
     if (!pending) return false;
-    const { item, request, requestId, questions, question } = pending;
+    const { request, requestId, question, owner } = pending;
     const answer = customQuestionAnswer(question, text);
     if (answer === null) return false;
-
-    const owner = questionDraft({ threadId, requestId, itemId: item.id }, questions);
-    if (!owner.editable) return true;
 
     const revision = this.revision;
     requestNotificationPermission();

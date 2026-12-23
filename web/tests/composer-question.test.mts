@@ -98,14 +98,18 @@ async function render(...questions: ReturnType<typeof ask>[]) {
   });
 }
 
-async function sendText(withAttachment = false) {
+async function typeText(value: string) {
   const text = host.querySelector("textarea");
   assert.ok(text);
   await act(async () => {
     text.focus();
-    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set.call(text, answer);
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set.call(text, value);
     text.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
+}
+
+async function sendText(withAttachment = false, value = answer, expectedSent = 1) {
+  await typeText(value);
   if (withAttachment) {
     const picker = host.querySelector<HTMLInputElement>('input[aria-label="Files"]');
     assert.ok(picker);
@@ -118,7 +122,7 @@ async function sendText(withAttachment = false) {
   assert.ok(send);
   assert.equal(send.disabled, false);
   await act(async () => send.click());
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, expectedSent);
 }
 
 test("composer text answers the single pending custom question", async () => {
@@ -136,6 +140,70 @@ test("composer text answers the single pending custom question", async () => {
   await render({ item: { ...pending.item, status: "completed" }, request: resolved });
   assert.ok(host.querySelector('[aria-label="Answered question"]')?.textContent?.includes(answer));
   assert.equal(host.querySelector("textarea")?.value, "");
+});
+
+test("composer reverts to normal messaging while a submitted answer awaits confirmation and restores on failure", async () => {
+  const pending = ask("delayed-confirm", [question]);
+  await render(pending);
+  assert.equal(host.querySelector("textarea")?.placeholder, "Your answer");
+
+  // First submission fails asynchronously: placeholder leaves "Your answer" while in flight,
+  // then returns to "Your answer" once failure makes the question editable again.
+  let rejectFirst!: (error: Error) => void;
+  t3.dispatch = (command: Record<string, unknown>) => {
+    sent.push(command);
+    return new Promise((_resolve, reject) => { rejectFirst = reject; });
+  };
+  await typeText(answer);
+  const sendBeforeFail = host.querySelector<HTMLButtonElement>('[title="Send"]');
+  assert.ok(sendBeforeFail);
+  await act(async () => sendBeforeFail.click());
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, "runtime-request.respond");
+  assert.equal(host.querySelector("textarea")?.placeholder, "Ask Example");
+  assert.equal(host.querySelector<HTMLButtonElement>('[title="Send"]')?.disabled, true);
+
+  await act(async () => {
+    rejectFirst(new Error("transport failed"));
+    await Promise.resolve();
+  });
+  assert.match(host.textContent ?? "", /Couldn't send your response\. Try again\./);
+  assert.equal(host.querySelector("textarea")?.placeholder, "Your answer");
+  assert.equal(host.querySelector("textarea")?.value, answer);
+  const retrySend = host.querySelector<HTMLButtonElement>('[title="Send"]');
+  assert.ok(retrySend);
+  assert.equal(retrySend.disabled, false);
+
+  // Retry succeeds, leaving the question pending on the server (delayed confirmation):
+  // placeholder reverts to normal composer prompt and a second send dispatches a normal message.
+  t3.dispatch = async (command: Record<string, unknown>) => { sent.push(command); return { sequence: 2 }; };
+  await act(async () => retrySend.click());
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].type, "runtime-request.respond");
+  assert.match(host.textContent ?? "", /Waiting for confirmation/);
+  assert.equal(host.querySelector("textarea")?.value, "");
+  assert.equal(host.querySelector("textarea")?.placeholder, "Ask Example");
+
+  const followUp = "Follow-up message while confirming";
+  await sendText(false, followUp, 3);
+  assert.equal(sent[2].type, "message.dispatch");
+  assert.equal(sent[2].threadId, bot.mainThreadId);
+  assert.equal(sent[2].text, followUp);
+  assert.equal(host.querySelector("textarea")?.value, "");
+});
+
+test("answering from the question card also updates the composer placeholder while confirming", async () => {
+  const pending = ask("card-confirm", [question]);
+  await render(pending);
+  assert.equal(host.querySelector("textarea")?.placeholder, "Your answer");
+
+  const option = Array.from(host.querySelectorAll<HTMLButtonElement>("button.question-option")).find((button) => button.textContent?.includes("First"));
+  assert.ok(option);
+  await act(async () => option.click());
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].type, "runtime-request.respond");
+  assert.match(host.textContent ?? "", /Waiting for confirmation/);
+  assert.equal(host.querySelector("textarea")?.placeholder, "Ask Example");
 });
 
 test("composer text answers a pending async message-mode question whose turn item is already completed", async () => {

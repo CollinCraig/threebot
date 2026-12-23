@@ -312,6 +312,7 @@ export function RequestReceipt({
           {receiptIcon(kind, resolvedTone)}
         </span>
         {fullAnswer && !expanded ? (
+          // Mirrors formatReceiptSummary's `Answered '...'` phrasing without truncating or collapsing newlines.
           <span className="min-w-0 flex-1 whitespace-pre-wrap text-sm text-fg [overflow-wrap:anywhere]">{statusLabel} '{fullAnswer}'</span>
         ) : (
           <span className="min-w-0 flex-1 truncate text-muted" title={resolvedSummary}>

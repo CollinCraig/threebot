@@ -32,6 +32,7 @@ class QuestionDraft {
   }
 
   getSnapshot = () => this.snapshot;
+  getEditable = () => this.editable;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
