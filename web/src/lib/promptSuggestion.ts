@@ -12,13 +12,23 @@ export function promptSuggestionsSetting(settings: unknown) {
   return !!settings && typeof settings === "object" && (settings as Record<string, unknown>).promptSuggestionsEnabled === true;
 }
 
-/** A frame is `{ runId, text }` or nothing; a suggestion with no visible text is nothing. */
+/** A frame is `{ runId, text }` or nothing; a suggestion without a run id or visible text is nothing. */
 export function readPromptSuggestion(value: unknown): PromptSuggestion | null {
   if (!value || typeof value !== "object") return null;
   const frame = value as Record<string, unknown>;
+  const runId = typeof frame.runId === "string" ? frame.runId.trim() : "";
   const text = typeof frame.text === "string" ? frame.text.trim() : "";
-  if (!text) return null;
-  return { runId: typeof frame.runId === "string" ? frame.runId : "", text };
+  if (!runId || !text) return null;
+  return { runId, text };
+}
+
+/** A suggestion belongs only to the thread's latest run, and only when that run completed. */
+export function matchingPromptSuggestion(
+  suggestion: PromptSuggestion | null,
+  latestRun: { id: string; status: string } | null | undefined,
+): string | null {
+  if (!suggestion || !latestRun) return null;
+  return latestRun.status === "completed" && suggestion.runId === latestRun.id ? suggestion.text : null;
 }
 
 type Listener = (suggestion: PromptSuggestion | null) => void;

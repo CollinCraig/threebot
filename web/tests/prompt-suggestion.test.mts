@@ -67,6 +67,8 @@ const bundle = await buildOnce({
       export { createElement, StrictMode, act } from "react";
       export { createRoot } from "react-dom/client";
       export { ChatComposer as Composer } from ${JSON.stringify(`${src}components/ChatComposer.tsx`)};
+      export { chatDraft } from ${JSON.stringify(`${src}lib/chatDrafts.ts`)};
+      export { readPromptSuggestion } from ${JSON.stringify(`${src}lib/promptSuggestion.ts`)};
       export { useApp } from ${JSON.stringify(`${src}store.ts`)};
       export { t3 } from ${JSON.stringify(`${src}lib/t3.ts`)};`
         : undefined,
@@ -89,6 +91,22 @@ const load = () => import(`${pathToFileURL(filename).href}?instance=${serial++}`
 
 const THREAD = () => bot.mainThreadId;
 const OTHER_THREAD = () => `${bot.mainThreadId}-other`;
+const makeRun = (id: string, ordinal: number, status = "completed") => ({
+  id,
+  ordinal,
+  status,
+  requestedAt: "2026-12-23T00:00:00Z",
+  startedAt: "2026-12-23T00:00:01Z",
+  completedAt: status === "completed" ? "2026-12-23T00:00:02Z" : null,
+  modelSelection: { instanceId: "p1", model: "m1" },
+});
+const threadEntry = (runs: Record<string, ReturnType<typeof makeRun>>) => ({
+  items: {},
+  runs,
+  requests: {},
+  subagents: {},
+  loaded: true,
+});
 
 beforeEach(async () => {
   localStorage.clear();
@@ -101,6 +119,10 @@ beforeEach(async () => {
   runtime.useApp.setState({
     bots: { [bot.slug]: bot },
     threads: { [bot.mainThreadId]: { id: bot.mainThreadId, status: "idle" } },
+    threadData: {
+      [bot.mainThreadId]: threadEntry({ "run-1": makeRun("run-1", 1, "completed") }),
+      [`${bot.mainThreadId}-other`]: threadEntry({ "run-2": makeRun("run-2", 1, "completed") }),
+    },
     projects: {},
     runtimeFeatures: { sideChats: false },
     promptSuggestions: true,
@@ -135,18 +157,28 @@ after(async () => {
   await rm(directory, { recursive: true });
 });
 
-const element = (threadId: string = THREAD(), working = false) =>
-  runtime.createElement(runtime.Composer, {
+type RenderOptions = {
+  working?: boolean;
+  latestRun?: { id: string; status: string } | null;
+  inVoiceChat?: boolean;
+};
+
+const element = (threadId: string = THREAD(), options: boolean | RenderOptions = false) => {
+  const opts: RenderOptions = typeof options === "boolean" ? { working: options } : options;
+  return runtime.createElement(runtime.Composer, {
     bot,
     threadId,
-    working,
+    ...(opts.latestRun !== undefined ? { latestRun: opts.latestRun } : {}),
+    working: opts.working ?? false,
     embedded: false,
-    inVoiceChat: false,
+    offline: false,
+    inVoiceChat: opts.inVoiceChat ?? false,
     onVoiceChat: () => {},
   });
+};
 
-const render = async (threadId: string = THREAD(), working = false) =>
-  runtime.act(async () => { root.render(element(threadId, working)); });
+const render = async (threadId: string = THREAD(), options: boolean | RenderOptions = false) =>
+  runtime.act(async () => { root.render(element(threadId, options)); });
 
 const textarea = () => host.querySelector("textarea") as HTMLTextAreaElement;
 const chip = () => host.querySelector(".composer-suggestion") as HTMLElement | null;
@@ -266,13 +298,15 @@ test("Tab accepts the suggestion and fills the draft without sending", async () 
   assert.equal(suggestionStreams().length, 1, "accepting reuses the thread's stream");
 });
 
-test("Shift+Tab leaves the keyboard's normal focus move alone", async () => {
+test("Shift+Tab and other modified Tab presses leave focus and browser shortcuts alone", async () => {
   await render();
   await emit(suggestionStreams()[0], { runId: "run-1", text: "Fix the failing gateway test" });
   await runtime.act(async () => { textarea().focus(); });
 
-  await keyDown("Tab", { shiftKey: true });
-  assert.equal(textarea().value, "");
+  for (const init of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+    await keyDown("Tab", init);
+    assert.equal(textarea().value, "", `Tab with ${JSON.stringify(init)} must not accept`);
+  }
 });
 
 test("a disabled setting opens no subscription at all", async () => {
@@ -317,6 +351,7 @@ test("a phone gets a tappable suggestion where Tab cannot exist", async () => {
   const button = chip();
   assert.ok(button, "the suggestion is a button on a phone");
   assert.equal(button!.textContent?.includes("Check the build log"), true);
+  assert.equal(button!.getAttribute("aria-label"), "Use suggestion: Check the build log");
   assert.equal(textarea().placeholder, DEFAULT_PLACEHOLDER, "the phone keeps its normal placeholder");
 
   await runtime.act(async () => { button!.click(); });
@@ -398,4 +433,81 @@ test("Strict Mode's double mount leaves one live stream, and a dead one that dro
   await runtime.act(async () => { strictRoot.unmount(); });
   assert.equal(opened[1]!.cancelled, 1, "unmounting the last composer cancels the live stream");
   strictHost.remove();
+});
+
+test("hides a stale suggestion whose runId does not match the latest completed run", async () => {
+  await render(THREAD(), { latestRun: { id: "run-2", status: "completed" } });
+  await emit(suggestionStreams()[0], { runId: "run-1", text: "Stale suggestion from earlier run" });
+  assert.equal(textarea().placeholder, DEFAULT_PLACEHOLDER, "mismatched runId is not shown");
+
+  await keyDown("Tab");
+  assert.equal(textarea().value, "", "Tab does not accept a stale suggestion");
+
+  // Also verified when latestRun comes from the store's threadData runs after a newer run finishes.
+  await render(THREAD());
+  await emit(suggestionStreams()[0], { runId: "run-1", text: "Fresh for run-1" });
+  assert.equal(textarea().placeholder, "Fresh for run-1");
+
+  await runtime.act(async () => {
+    runtime.useApp.setState((state: any) => ({
+      threadData: {
+        ...state.threadData,
+        [THREAD()]: threadEntry({
+          "run-1": makeRun("run-1", 1, "completed"),
+          "run-2": makeRun("run-2", 2, "completed"),
+        }),
+      },
+    }));
+  });
+  assert.equal(textarea().placeholder, DEFAULT_PLACEHOLDER, "completing a newer run invalidates the prior run's suggestion");
+});
+
+test("hides a suggestion when the latest run did not complete, even if runId matches", async () => {
+  for (const status of ["failed", "cancelled", "running", "interrupted"]) {
+    await render(THREAD(), { latestRun: { id: "run-1", status } });
+    await emit(suggestionStreams()[0], { runId: "run-1", text: `Suggestion during ${status}` });
+    assert.equal(textarea().placeholder, DEFAULT_PLACEHOLDER, `status=${status} must not show a suggestion`);
+  }
+
+  await render(THREAD(), { latestRun: null });
+  await emit(suggestionStreams()[0], { runId: "run-1", text: "Suggestion before any run" });
+  assert.equal(textarea().placeholder, DEFAULT_PLACEHOLDER, "no latestRun must not show a suggestion");
+});
+
+test("rejects frames with missing or whitespace-only runId", async () => {
+  assert.equal(runtime.readPromptSuggestion({ text: "Missing run id" }), null);
+  assert.equal(runtime.readPromptSuggestion({ runId: "", text: "Empty run id" }), null);
+  assert.equal(runtime.readPromptSuggestion({ runId: "   ", text: "Blank run id" }), null);
+  assert.deepEqual(runtime.readPromptSuggestion({ runId: " run-1 ", text: " Trim me " }), { runId: "run-1", text: "Trim me" });
+
+  await render();
+  await emit(suggestionStreams()[0], { text: "Missing run id" });
+  assert.equal(textarea().placeholder, DEFAULT_PLACEHOLDER);
+  await emit(suggestionStreams()[0], { runId: "   ", text: "Whitespace run id" });
+  assert.equal(textarea().placeholder, DEFAULT_PLACEHOLDER);
+});
+
+test("hides the suggestion while starting fresh or in voice chat", async () => {
+  await render();
+  await emit(suggestionStreams()[0], { runId: "run-1", text: "Follow up on the PR" });
+  assert.equal(textarea().placeholder, "Follow up on the PR");
+
+  await runtime.act(async () => { runtime.chatDraft(bot, THREAD()).setFresh(true); });
+  assert.equal(textarea().placeholder, DEFAULT_PLACEHOLDER, "/clear (fresh) hides the suggestion");
+
+  await runtime.act(async () => { runtime.chatDraft(bot, THREAD()).setFresh(false); });
+  assert.equal(textarea().placeholder, "Follow up on the PR");
+
+  await render(THREAD(), { inVoiceChat: true });
+  assert.equal(textarea().placeholder, DEFAULT_PLACEHOLDER, "voice chat hides the suggestion");
+});
+
+test("clears the previous thread's suggestion on an unkeyed threadId switch", async () => {
+  // Even if the next thread happens to share a completed run id, switching threads clears the old suggestion.
+  await render(THREAD(), { latestRun: { id: "run-1", status: "completed" } });
+  await emit(suggestionStreams()[0], { runId: "run-1", text: "Suggestion for thread one" });
+  assert.equal(textarea().placeholder, "Suggestion for thread one");
+
+  await render(OTHER_THREAD(), { latestRun: { id: "run-1", status: "completed" } });
+  assert.equal(textarea().placeholder, DEFAULT_PLACEHOLDER, "thread switch clears the previous thread's suggestion");
 });

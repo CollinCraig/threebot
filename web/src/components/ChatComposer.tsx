@@ -18,7 +18,7 @@ import { Outbox } from "./Outbox";
 import { chatModelFrom } from "../lib/routineBasics";
 import { evaluateVisionGuard } from "../lib/visionGuard";
 import { canStartSideChat, parseSideCommand } from "../lib/sideChats";
-import type { Bot } from "../lib/types";
+import type { Bot, Run } from "../lib/types";
 import { composerFocusBehavior, isClearCommand, listNewline, replaceText } from "../lib/chatBehavior";
 import { useMobileChat } from "../lib/useMobileChat";
 import { chatDraft } from "../lib/chatDrafts";
@@ -29,11 +29,11 @@ import { StopAllButton, useThreadRunning } from "./RunControls";
 import { WorkFeedback } from "./QueuedWork";
 import { MentionMenu } from "./MentionMenu";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
-import { watchPromptSuggestion, type PromptSuggestion } from "../lib/promptSuggestion";
+import { matchingPromptSuggestion, watchPromptSuggestion, type PromptSuggestion } from "../lib/promptSuggestion";
 import "../mobile-chat.css";
 import { useT } from "../i18n";
 
-export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots, suppressEntryFocus }: { bot: Bot; threadId: string | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[]; suppressEntryFocus?: () => boolean }) {
+export function ChatComposer({ bot, threadId, latestRun, citeTo, restoreTo, working, embedded, offline, inVoiceChat, onVoiceChat, availableBots, suppressEntryFocus }: { bot: Bot; threadId: string | null; latestRun?: Pick<Run, "id" | "status"> | null; citeTo?: { current: ((quote: string) => void) | null }; restoreTo?: { current: ((text: string) => boolean) | null }; working: boolean; embedded: boolean; offline: boolean; inVoiceChat: boolean; onVoiceChat: () => void; availableBots?: MentionBot[]; suppressEntryFocus?: () => boolean }) {
   const t = useT();
   const draft = chatDraft(bot, threadId);
   const { text, attachments: atts, sending, failed, replyTo, fresh } = useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
@@ -293,21 +293,41 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
 
   // T3 Code's suggested next message. Nothing subscribes unless T3's own setting is on.
   const promptSuggestionsOn = useApp((s) => s.promptSuggestions && !embedded && !offline);
-  const [suggestion, setSuggestion] = useState<PromptSuggestion | null>(null);
+  const threadRuns = useApp((s) => (latestRun === undefined && threadId ? s.threadData[threadId]?.runs : undefined));
+  const effectiveLatestRun = useMemo<Pick<Run, "id" | "status"> | null>(() => {
+    if (latestRun !== undefined) return latestRun;
+    if (!threadRuns) return null;
+    let latest: Run | undefined;
+    for (const run of Object.values(threadRuns)) {
+      if (!latest || run.ordinal > latest.ordinal) latest = run;
+    }
+    return latest ?? null;
+  }, [latestRun, threadRuns]);
+  const [suggestionState, setSuggestionState] = useState<{ threadId: string; suggestion: PromptSuggestion } | null>(null);
   useEffect(() => {
     if (!threadId || !promptSuggestionsOn) {
-      setSuggestion(null);
+      setSuggestionState(null);
       return;
     }
-    // One stream for the open thread; the switch to another thread cancels it.
-    return watchPromptSuggestion(threadId, setSuggestion);
+    // One stream for the open thread; the switch to another thread cancels it and clears the old value.
+    const stop = watchPromptSuggestion(threadId, (next) => {
+      setSuggestionState(next ? { threadId, suggestion: next } : null);
+    });
+    return () => {
+      stop();
+      setSuggestionState(null);
+    };
   }, [threadId, promptSuggestionsOn]);
   useEffect(() => {
     // A run that just started already has its next step: a suggestion from the turn before it is stale.
-    if (working) setSuggestion(null);
+    if (working) setSuggestionState(null);
   }, [working]);
-  /** Empty, idle and not mid-send: the only state where a suggestion has something to add. */
-  const shownSuggestion = !text && !atts.length && !sending && !working && !replyTo ? suggestion?.text ?? null : null;
+  const suggestion = suggestionState && suggestionState.threadId === threadId ? suggestionState.suggestion : null;
+  /** Empty, idle, not starting fresh, and not dictating or sending: the only state where a suggestion fits. */
+  const shownSuggestion = !text && !atts.length && !sending && !working && !replyTo && !fresh
+    && !listening && !pendingStart && !transcribing && !inVoiceChat
+    ? matchingPromptSuggestion(suggestion, effectiveLatestRun)
+    : null;
   const acceptSuggestion = () => {
     const value = shownSuggestion;
     if (!value) return;
@@ -671,7 +691,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
           )}
           {/* Phones have no Tab, so the suggestion itself is the button. */}
           {mobile && shownSuggestion && (
-            <button type="button" className="composer-suggestion" aria-label={t("chat.composer.useSuggestion")} title={t("chat.composer.useSuggestion")} onClick={acceptSuggestion}>
+            <button type="button" className="composer-suggestion" aria-label={`${t("chat.composer.useSuggestion")}: ${shownSuggestion}`} title={t("chat.composer.useSuggestion")} onClick={acceptSuggestion}>
               <Sparkles size={14} aria-hidden="true" />
               <span>{shownSuggestion}</span>
             </button>
@@ -757,9 +777,9 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
                     return;
                   }
                 }
-                // Tab fills in T3 Code's suggestion without sending, as Tab does in T3 Code itself.
+                // Unmodified Tab fills in T3 Code's suggestion without sending, as Tab does in T3 Code itself.
                 // The @ menu above keeps Tab while it is open, since picking a Bot comes first.
-                if (e.key === "Tab" && !e.shiftKey && shownSuggestion) {
+                if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && shownSuggestion) {
                   e.preventDefault();
                   acceptSuggestion();
                   return;
