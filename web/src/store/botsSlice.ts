@@ -1,6 +1,6 @@
 import { isCustomColor } from "../../../shared/avatar-color.mts";
 import { api } from "../lib/api";
-import { botMainThreadKey, botScopedKey } from "../lib/botThreads";
+import { botMainThreadKey, botScopedKey, isSettled } from "../lib/botThreads";
 import { pendingCardFor, withPendingCard } from "../lib/t3Cards";
 import { rememberColor } from "../lib/recentColors";
 import { availableSections } from "../lib/sections";
@@ -76,6 +76,25 @@ export async function previewForThread(thread: ThreadShell): Promise<ThreadPrevi
   return read;
 }
 
+const originReads = new Set<string>();
+/**
+ * Reads which of these threads a routine started, from the gateway's previews: T3's shell doesn't say. A thread's
+ * first run never changes, so each is read once; one the gateway couldn't tell is asked again on the next call.
+ */
+export async function loadRoutineOrigins(keys: readonly string[]) {
+  const wanted = keys.filter((key) => get().routineOrigins[key] == null && !originReads.has(key));
+  for (const key of wanted) originReads.add(key);
+  for (let start = 0; start < wanted.length; start += 50) {
+    const batch = wanted.slice(start, start + 50);
+    const previews = await api.threadPreviews(Object.fromEntries(batch.map((key) => [threadTarget(key).threadId, get().threads[key]?.updatedAt ?? ""]))).catch(() => null);
+    for (const key of batch) originReads.delete(key);
+    set((s) => ({ routineOrigins: { ...s.routineOrigins, ...Object.fromEntries(batch.map((key) => {
+      const preview = previews?.[threadTarget(key).threadId];
+      return [key, preview ? !!preview.routineOrigin : null];
+    })) } }));
+  }
+}
+
 let taskSub: StreamHandle | null = null;
 /** This machine's routines. The ones paired machines sent stay in the list (syncRemoteTasks keeps those). */
 export function subscribeTasks() {
@@ -141,7 +160,7 @@ export async function deleteTask(id: string) {
 
 // ---------- selectors ----------
 /** The active thread key for a Bot, scoped to its active environment when hosted on another machine. */
-export { botMainThreadKey };
+export { botMainThreadKey, isSettled };
 
 export function botProject(bot: Bot, s = get()) {
   return bot.projectId ? s.projects[botScopedKey(bot, bot.projectId)] : undefined;
@@ -159,7 +178,6 @@ export function botReferenceKey(bot: Bot) {
 }
 
 export function isSnoozed(thread: ThreadShell | undefined, now = Date.now()) { return !!thread?.snoozedUntil && Date.parse(thread.snoozedUntil) > now; }
-export function isSettled(thread: ThreadShell | undefined) { return thread?.settledOverride === "settled" || (thread?.settledOverride !== "active" && !!thread?.settledAt); }
 
 /**
  * A routine run that ended with a quiet (pass) must not paint the Bot unread. The notifier records

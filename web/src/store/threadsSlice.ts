@@ -23,7 +23,7 @@ import { createTurnItemBatcher } from "../lib/turnItemBatch";
 import type { Bot, Machine, ModelSelection, ProjectShell, Run, RuntimeRequest, Subagent, ThreadShell, TurnItem } from "../lib/types";
 import { get, set, storeShared, useApp, type Attachment, type ThreadData } from "./context";
 import { botMainThreadKey, botReferenceKey, schedulePreviews } from "./botsSlice";
-import { chatBelow } from "../lib/navigation";
+import { chatBelow, readNavigation } from "../lib/navigation";
 import { linkedOnly } from "./authSlice";
 import { toast } from "./uiSlice";
 import { emptyThread, formatOutgoingMessageText, mainThreadIds, normalizeThreadMeta, projectionItemsWithRetained, scopedShell } from "./threadHelpers";
@@ -595,7 +595,7 @@ export function selectThread(bot: Bot, threadId: string, fromSearch = false) {
 }
 
 let leaving = false;
-/** True while a thread's own Back opens its parent: the thread's history entry is replaced. */
+/** True while a thread's own Back opens its parent, or a pick takes the open conversation's place: its history entry is replaced. */
 export const leavingThread = () => leaving;
 /**
  * A thread's own Back. Goes back when the thread was opened over its parent, over another Bot's chat (a
@@ -612,6 +612,27 @@ export function backToThread(bot: Bot, parentId: string | null) {
   if (!target) return;
   leaving = true;
   try { selectThread(bot, target); } finally { leaving = false; }
+}
+
+/**
+ * Opens one of the Bot's conversations picked from a list of them. Going into one from the main chat is a
+ * step Back undoes; moving between them, or back up, takes the entry's place. Otherwise Back on a phone would
+ * lead from the main chat into the conversation just left, and never out to the list.
+ */
+export function switchThread(bot: Bot, threadId: string) {
+  const target = threadId === bot.mainThreadId || threadId === botMainThreadKey(bot) ? null : threadId;
+  const view = () => readNavigation(history.state)?.view;
+  const open = chatBelow(history.state);
+  // A window narrowed with the details open has no chat under them: then the pick takes their entry's place.
+  if (view() === "overlay" && open?.slug === botReferenceKey(bot) && open.threadId === get().selectedThreadId) {
+    // Picked in the details covering a phone's chat: close them first, then move as from the chat itself.
+    window.addEventListener("popstate", () => { if (view() === "chat") switchThread(bot, threadId); }, { once: true });
+    return history.back();
+  }
+  if (open?.slug === botReferenceKey(bot) && open.threadId === target) return history.back();
+  if (view() === "chat" && !get().selectedThreadId) return selectThread(bot, threadId);
+  leaving = true;
+  try { selectThread(bot, threadId); } finally { leaving = false; }
 }
 
 function chatIsOnScreen(bot: Bot, threadId: string): boolean {

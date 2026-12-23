@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ADOPT_REPO, createFixture, gatewayInvocation, smokeFixture } from './fixture.mts';
 import { FIXTURE_PAIRING_CODE, startFakeT3, type FixtureLink } from './fixture-t3.mts';
-import { APPROVAL_OPTIONS, DUMMY_SECRET, LATEST_T3_IDS, THREAD_GROUP, THREAD_GROUPS_OFF, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_ICON_PNG, MCP_ICON_SVG, MCP_SIGN_IN_URL, SECRET_FIELDS, fixtureReleases } from './fixture-scenarios.mts';
+import { APPROVAL_OPTIONS, DUMMY_SECRET, LATEST_T3_IDS, THREAD_GROUP, THREAD_GROUPS_OFF, INITIAL_ANSWER, INTERACTION_IDS, MCP_DUMMY_SECRET, MCP_ICON_PNG, MCP_ICON_SVG, MCP_SIGN_IN_URL, SECRET_FIELDS, TOPIC_TITLES, fixtureReleases } from './fixture-scenarios.mts';
 import { tokenForBot } from '../server/bot-token.mts';
 import { T3Client } from '../server/t3rpc.mts';
 import { EXECUTOR_FIXTURE_IDS, EXECUTOR_FIXTURE_TOKEN } from './fixture-executor.mts';
@@ -1649,4 +1649,33 @@ test('a Petdex avatar survives saving and reloading, and clearing removes it and
     const cleared = (await fixture.request('/api/bots')).body.bots.find((b: Json) => b.slug === bot);
     assert.deepEqual([cleared.avatarImage, cleared.avatarPetdex], [null, null]);
   } finally { await fixture.close(); }
+});
+
+test('topics scenario: Alpha lists its own conversations and nothing else from its project, with the gateway telling routine runs apart', { timeout: 30000 }, async () => {
+  const fixture = await createFixture({ scenario: 'topics' });
+  const rpc = new T3Client({ baseUrl: fixture.url + '/t3', token: 'fixture-only' });
+  try {
+    await bounded(rpc.connect());
+    const first = (tag: string) => bounded(new Promise<Json>((resolve) => { const handle = rpc.stream(tag, {}, (value) => { handle.cancel(); resolve(value); }); }));
+    const { threads } = (await first('orchestration.subscribeShell')).snapshot;
+    const { tasks } = await first('scheduledTasks.subscribe');
+    const alpha = (await fixture.request('/api/bots')).body.bots.find((bot: Json) => bot.slug === 'alpha');
+    const requireWeb = createRequire(new URL('../web/package.json', import.meta.url));
+    const { build } = await import(pathToFileURL(requireWeb.resolve('vite')).href);
+    const bundle = await build({ configFile: false, logLevel: 'silent', build: { ssr: fileURLToPath(new URL('../web/src/lib/topics.ts', import.meta.url)), write: false }, ssr: { noExternal: true } });
+    const { botTopics } = await import(`data:text/javascript;base64,${Buffer.from(bundle.output.find((output: Json) => output.type === 'chunk' && output.isEntry).code).toString('base64')}`);
+    const shells = Object.fromEntries(threads.map((thread: Json) => [thread.id, thread]));
+    const list = (origins: Record<string, boolean | null>) => botTopics(alpha, { threads: shells, tasks, rooms: {}, origins });
+    const { unchecked } = list({});
+    assert.deepEqual(unchecked.toSorted(), ['not-routine-replied', 'topic-brief'], 'named like the routine and written by the user: the gateway decides');
+    const previews = (await (await fetch(fixture.url + '/api/thread-previews', { method: 'POST', headers: { 'content-type': 'application/json', origin: fixture.url },
+      body: JSON.stringify({ stamps: Object.fromEntries(unchecked.map((id: string) => [id, 'a'])) }) })).json()).previews;
+    assert.ok(previews['not-routine-replied'].routineOrigin, 'a routine started it, though the user replied');
+    assert.equal(previews['topic-brief'].routineOrigin, undefined, 'the user started it');
+    const { topics } = list(Object.fromEntries(unchecked.map((id: string) => [id, !!previews[id]?.routineOrigin])));
+    assert.deepEqual(topics.map((topic: Json) => topic.thread.title), [...TOPIC_TITLES.open, ...TOPIC_TITLES.closed]);
+    assert.deepEqual(topics.filter((topic: Json) => topic.closed).map((topic: Json) => topic.thread.title), TOPIC_TITLES.closed);
+    const beta = (await fixture.request('/api/bots')).body.bots.find((bot: Json) => bot.slug === 'beta');
+    assert.deepEqual(botTopics(beta, { threads: shells, tasks, rooms: {}, origins: {} }).topics, [], 'Beta has none');
+  } finally { rpc.close(); await fixture.close(); }
 });

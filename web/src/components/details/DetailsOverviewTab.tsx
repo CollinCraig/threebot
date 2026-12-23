@@ -11,6 +11,7 @@ import { botScopedKey } from "../../lib/botThreads";
 import { useLegacyValidatorRevision } from "../Avatar";
 import { ThreadFamily } from "../ThreadFamily";
 import { SideChatList } from "../SideChatPanels";
+import { TopicList } from "../Topics";
 import { LinkedPRList } from "../TaskChanges";
 import { useRuntimeWork } from "../../lib/runtimeApi";
 import { DevServersRow, runningServers, useDevServers } from "../DevServers";
@@ -19,7 +20,7 @@ import { BotHandoffsActivity } from "../RoutineHandoffs";
 import { AvatarEditorDialog } from "../AvatarEditor";
 import { ShareTemplateModal } from "../TemplateStore";
 import { Pill, Switch } from "../ui";
-import { botMainThreadKey, botModelKey, dismissBotModelSync, openDialog, refreshBots, retryBotModelWrite, selectThread, setBotDefaultModel, setBotMainThreadModel, setBotModel, toast, updateBot, useApp } from "../../store";
+import { botMainThreadKey, botModelKey, dismissBotModelSync, openDialog, refreshBots, retryBotModelWrite, setBotDefaultModel, setBotMainThreadModel, setBotModel, switchThread, toast, topicsOf, updateBot, useApp } from "../../store";
 import { sharedObjects } from "../../lib/objectAvatars";
 import { useAvatarDrawing } from "../useAvatarDrawing";
 import type { Bot, ModelSelection, Provider, ScheduledTask } from "../../lib/types";
@@ -57,8 +58,10 @@ export function DetailsOverviewTab({
   onCreateRoutine: () => void;
 }) {
   const t = useT();
+  const topic = useApp((s) => !!threadId && topicsOf(bot, s).keys.has(threadId));
   return (
     <>
+      {!showRoutines && <TopicList bot={bot} threadId={threadId} />}
       {!showRoutines && (
         <div className="profile-actions mb-6 hidden overflow-hidden rounded-[20px] bg-card px-4">
           <ProfileAction icon={<Clock size={20} />} label={t("bots.routines.title")} detail={t("bots.routines.enabledCount", { count: tasks.filter((t) => t.enabled).length })} onClick={onOpenRoutines} />
@@ -90,8 +93,8 @@ export function DetailsOverviewTab({
       {!showRoutines && threadId && <DetailsPullRequests threadId={threadId} />}
       {!showRoutines && threadId && <ThreadFamily bot={bot} threadId={threadId} />}
       {!showRoutines && threadId && <SideChatList bot={bot} parentThreadId={threadId} archived={archived} />}
-      {threadId && threadId !== bot.mainThreadId && bot.mainThreadId && (
-        <Pill variant="soft" className="mb-4" onClick={() => bot.mainThreadId && selectThread(bot, bot.mainThreadId)}>
+      {threadId && !topic && threadId !== bot.mainThreadId && bot.mainThreadId && (
+        <Pill variant="soft" className="mb-4" onClick={() => bot.mainThreadId && switchThread(bot, bot.mainThreadId)}>
           {t("bots.details.backToBot", { name: bot.name })}
         </Pill>
       )}
@@ -116,6 +119,7 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
   const key = isMainView ? main : threadId;
   const shell = useApp((s) => (key ? s.threads[key] : undefined));
   const project = useApp((s) => (bot.projectId ? s.projects[botScopedKey(bot, bot.projectId)] : undefined));
+  const topic = useApp((s) => !!key && topicsOf(bot, s).keys.has(key));
   const sync = useApp((s) => s.botModelSync[botModelKey(bot)]);
   const environmentId = bot.activeEnvironmentId ?? bot.environmentId;
   const { providers } = useScopedModelLabelData({ threadId: key, environmentId });
@@ -171,6 +175,7 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
   };
 
   if (!isMainView) {
+    const scope = topic ? t("bots.details.thisTopic") : t("bots.details.thisThread");
     const ownSelection = shell?.modelSelection ?? null;
     const fallbackSelection = !ownSelection && project?.defaultModelSelection ? project.defaultModelSelection : null;
     const value = ownSelection ?? project?.defaultModelSelection ?? null;
@@ -181,12 +186,12 @@ export function ModelSection({ bot, threadId }: { bot: Bot; threadId: string | n
     };
     return <div className="details-model"><DetailsSection title={t("bots.details.modelTitle")}>
       <div className="min-w-0 rounded-2xl bg-card px-3.5 py-3">
-        <div className="text-[13px] font-medium">{t("bots.details.thisThread")}</div>
+        <div className="text-[13px] font-medium">{scope}</div>
         <p className="text-[12px] text-muted">{t("bots.details.thisThreadHelp")}</p>
         {fallbackSelection && <p className="text-[12px] text-muted">{t("bots.details.thisThreadUsingDefault")}</p>}
         <ModelPicker threadId={key} environmentId={environmentId} value={value} onChange={changeThread}
-          ariaLabel={`${t("bots.details.thisThread")}: ${fullModelLabel(value, providers, t("modelPicker.chooseModel"))}`}
-          title={t("bots.details.thisThread")} triggerClassName={`mt-2 ${triggerClass}`} />
+          ariaLabel={`${scope}: ${fullModelLabel(value, providers, t("modelPicker.chooseModel"))}`}
+          title={scope} triggerClassName={`mt-2 ${triggerClass}`} />
       </div>
     </DetailsSection></div>;
   }

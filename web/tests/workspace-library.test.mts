@@ -311,6 +311,98 @@ test('signing errors and media errors expose Retry; video uses native playback c
   assert.match(document.querySelector('[role="alert"]').textContent, /Couldn't open/);
 });
 
+test('a file sheet signs nothing while its machine cannot, then loads once it can and stays open after', async () => {
+  const diagnostics = [];
+  mock.method(console, 'error', (...args) => diagnostics.push(args));
+  const signings = () => calls.filter((call) => call.tag === 'assets.createUrl').length;
+  const sheet = (name, canSign, extra = {}) => mount(h(WorkspaceFileContext, { value: { ...workspace, canSign, openFile() {} } },
+    h(WorkspaceResourceViewer, { key: name, resource: { _tag: 'workspace-file', threadId: 'main', path: `library/${name}` }, title: name, onClose() {}, ...extra })));
+  for (const [name, selector] of [['notes.txt', 'pre'], ['report.html', 'iframe'], ['clip.mp4', 'video']]) {
+    calls = []; fetches = [];
+    await sheet(name, false);
+    assert.match(document.querySelector('[role="alert"]').textContent, /Couldn't open/, name);
+    assert.equal(!!button('Retry'), false, `${name}: no retry that can't pass`);
+    assert.equal(document.querySelectorAll('[aria-label="Download original file"]').length, 0, name);
+    assert.equal(signings() + fetches.length, 0, `${name}: zero signing calls`);
+
+    await sheet(name, true);
+    assert.equal(signings(), 1, `${name}: loads once the machine signs`);
+    assert.equal(document.querySelectorAll('[role="alert"]').length, 0, name);
+    const shown = document.querySelector(selector);
+    assert.ok(shown, name);
+
+    // Losing and regaining the machine leaves the open file alone.
+    for (const canSign of [false, true]) {
+      await sheet(name, canSign);
+      assert.equal(document.querySelector(selector) === shown, true, `${name}: the open file stays`);
+      assert.equal(signings(), 1, name);
+    }
+  }
+  assert.deepEqual(diagnostics, [], 'waiting for the machine is not a failure to report');
+
+  // A player that fails meanwhile offers no retry, and loads afresh once the machine signs again.
+  await sheet('clip.mp4', false);
+  await act(async () => { document.querySelector('video').dispatchEvent(new Event('error')); await flush(); });
+  assert.equal(!!button('Retry'), false);
+  assert.equal(signings(), 1);
+  await sheet('clip.mp4', true);
+  assert.equal(signings(), 2);
+  assert.ok(document.querySelector('video'));
+
+  // A message's snapshot needs no signature. Without one, its Retry asks the gateway again and still signs nothing.
+  calls = []; fetches = [];
+  fetchResponse = () => new Response('Busy', { status: 503 });
+  await sheet('memo.txt', false, { itemId: 'message' });
+  await click(button('Retry'));
+  assert.deepEqual(fetches, ['/api/file-snapshots', '/api/file-snapshots']);
+  fetchResponse = () => fetches.at(-1) === '/api/file-snapshots' ? Response.json({ snapshot: { url: '/api/file-snapshots/fixture/memo.txt' } }) : new Response('Saved words');
+  await click(button('Retry'));
+  assert.match(document.querySelector('pre').textContent, /Saved words/);
+  assert.equal(document.querySelector('[aria-label="Download original file"]').getAttribute('href'), '/api/file-snapshots/fixture/memo.txt');
+  assert.equal(signings(), 0);
+});
+
+test('a file sheet signs nothing when its machine stops signing during a lookup, on load or Retry', async () => {
+  mock.method(console, 'error', () => {});
+  const signings = () => calls.filter((call) => call.tag === 'assets.createUrl').length;
+  const busy = () => new Response('Busy', { status: 503 });
+  let release;
+  const hold = (answer) => { const open = new Promise<void>((resolve) => { release = () => act(async () => { resolve(); await flush(); await flush(); }); }); return () => open.then(answer); };
+  for (const [name, selector] of [['late.txt', 'pre'], ['late.mp4', 'video']]) {
+    calls = [];
+    const sheet = (canSign) => mount(h(WorkspaceFileContext, { value: { ...workspace, canSign, openFile() {} } },
+      h(WorkspaceResourceViewer, { key: name, resource: { _tag: 'workspace-file', threadId: 'main', path: `library/${name}` }, title: name, itemId: 'message', onClose() {} })));
+    for (const step of ['load', 'Retry']) {
+      if (step === 'Retry') {
+        // The machine signs again but the file fails, so the sheet offers Retry.
+        fetchResponse = busy;
+        rpc = async () => { throw new Error('connection lost'); };
+        await sheet(true);
+      }
+      const before = signings();
+      fetchResponse = hold(busy);
+      if (step === 'load') await sheet(true); else await click(button('Retry'));
+      await sheet(false);
+      await release();
+      assert.equal(signings(), before, `${name}: zero signing calls on ${step}`);
+      assert.match(document.querySelector('[role="alert"]').textContent, /Couldn't open/, `${name} ${step}`);
+    }
+
+    // Stopped while the signature itself was on its way: the file it names is not fetched.
+    fetchResponse = busy;
+    rpc = hold(() => ({ relativeUrl: '/assets/late' }));
+    const before = signings();
+    await sheet(true);
+    assert.equal(signings(), before + 1, name);
+    await sheet(false);
+    fetches = [];
+    await release();
+    assert.deepEqual(fetches, [], `${name}: a late signature fetches nothing`);
+    assert.equal(document.querySelectorAll(selector).length, 0, name);
+    rpc = async () => ({ relativeUrl: '/assets/late' });
+  }
+});
+
 test('Library failure is visible and retry loads deduplicated workspace media with signed playback', async () => {
   let listed = 0;
   rpc = async (tag) => {

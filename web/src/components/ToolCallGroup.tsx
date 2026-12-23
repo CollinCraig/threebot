@@ -25,7 +25,7 @@ import {
   type ToolCallSummary,
 } from "../lib/toolCalls";
 import { copyText } from "../lib/t3";
-import { workspaceFilePath } from "../lib/workspaceLinks";
+import { hostMediaPath, workspaceFilePath } from "../lib/workspaceLinks";
 import { useOpenImage, type ViewerImage } from "./ImageViewer";
 import "./ToolCallGroup.css";
 
@@ -182,10 +182,13 @@ function ToolMetadata({ call }: { call: ToolCallSummary }) {
   );
 }
 
+type FileImage = Extract<ToolCallImage, { path: string }>;
+const imageFilePath = (kind: FileImage["kind"], path: string) => (kind === "host" ? hostMediaPath(path) : workspaceFilePath(path));
+
 function isRenderableImage(image: ToolCallImage): boolean {
   if (image.kind === "url") return safeImageSrc(image.src) !== null;
-  if (image.kind === "workspace") return workspaceFilePath(image.path) !== null;
-  return Boolean(image.itemId);
+  if (image.kind === "tool-output") return Boolean(image.itemId);
+  return imageFilePath(image.kind, image.path) !== null;
 }
 
 function DirectImageThumb({ src, alt }: { src: string; alt: string }) {
@@ -213,7 +216,7 @@ function DirectImageThumb({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpeg|gif|webp|avif)$/;
+const RASTER_IMAGE_MIME_RE = /^image\/(?:a?png|jpeg|gif|webp|avif)$/;
 const MAX_RESOLVED_IMAGE_BYTES = 16 * 1024 * 1024;
 const CANONICAL_ASSET_URL_RE =
   /^(?:\/api\/file-snapshots\/[a-f0-9]{64}\/[^/?#\\]+|\/api\/workspace-file(?:\/[^?#\\]+)?|\/api\/bots\/[^/?#\\]+\/file(?:\/[^?#\\]+)?|\/t3(?:\/environments\/[^/?#\\]+)?\/(?:api\/assets|assets|attachments)\/[^?#\\]+)(?:\?[^#\\]*)?$/i;
@@ -305,36 +308,36 @@ function useSafeResolvedImage(
   return { url, failed, markFailed: () => setFailed(true) };
 }
 
-function WorkspaceImageThumb({
+/** An image file: in the workspace, or (`host`) elsewhere on the Bot's machine, which no file sheet opens. */
+function FileImageThumb({
+  kind,
   path,
   alt,
   onOpenFile,
   resolveImage,
-}: {
-  path: string;
-  alt: string;
+}: FileImage & {
   onOpenFile?: (path: string) => void;
   resolveImage?: ToolImageResolver;
 }) {
-  const safePath = workspaceFilePath(path);
+  const safePath = imageFilePath(kind, path);
   const { url, failed, markFailed } = useSafeResolvedImage(
     Boolean(safePath && resolveImage),
-    () => resolveImage!({ kind: "workspace", path: safePath!, alt }),
-    [safePath, alt, resolveImage],
+    () => resolveImage!({ kind, path: safePath!, alt }),
+    [kind, safePath, alt, resolveImage],
   );
 
   const viewerImage: ViewerImage | null = useMemo(
     () =>
       url && safePath
-        ? { key: `tool-workspace:${safePath}`, alt, name: safePath.split("/").at(-1) ?? alt, src: url }
+        ? { key: `tool-${kind}:${safePath}`, alt, name: safePath.split(/[\\/]/).at(-1) ?? alt, src: url }
         : null,
-    [safePath, alt, url],
+    [kind, safePath, alt, url],
   );
   const { ref, open, viewer } = useOpenImage(viewerImage);
 
   if (!safePath) return null;
   if (!url || failed) {
-    return onOpenFile ? (
+    return onOpenFile && kind === "workspace" ? (
       <button
         type="button"
         className="tool-image-chip"
@@ -431,10 +434,11 @@ function ToolImageGallery({
     <div className="tool-images" aria-label="Tool images">
       {valid.map((image, index) => {
         if (image.kind === "url") return <DirectImageThumb key={`url-${index}`} src={image.src} alt={image.alt} />;
-        if (image.kind === "workspace") {
+        if (image.kind !== "tool-output") {
           return (
-            <WorkspaceImageThumb
-              key={`ws-${image.path}`}
+            <FileImageThumb
+              key={`${image.kind}-${image.path}`}
+              kind={image.kind}
               path={image.path}
               alt={image.alt}
               onOpenFile={onOpenFile}
