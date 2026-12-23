@@ -1,6 +1,6 @@
 import { shortToolName } from "./botMessages";
 import type { TurnItem } from "./types";
-import { hostWorkspacePath, workspaceFileKind, workspaceLinkPath } from "./workspaceLinks";
+import { hostMediaPath, hostPathKey, hostWorkspacePath, isHomePath, localMediaPath, workspaceFileKind, workspaceLinkPath } from "./workspaceLinks";
 
 export type ToolCallCategory = "read" | "edit" | "command" | "search" | "tool";
 
@@ -9,11 +9,12 @@ export type ToolCallInputField = { name: string; value: string };
 
 /**
  * An image the tool looked at or produced. `url` is a raster `data:image/...;base64` source;
- * `workspace` is a workspace-relative image path; `tool-output` is the Nth image T3 keeps for the item.
+ * `workspace` is a workspace-relative image path; `host` is one elsewhere on the Bot's machine, by absolute
+ * or `~/` path; `tool-output` is the Nth image T3 keeps for the item.
  */
 export type ToolCallImage =
   | { kind: "url"; src: string; alt: string }
-  | { kind: "workspace"; path: string; alt: string }
+  | { kind: "workspace" | "host"; path: string; alt: string }
   | { kind: "tool-output"; itemId: string; index: number; alt: string };
 
 export type ToolCallSummary = {
@@ -935,14 +936,17 @@ export function safeImageSrc(value: unknown): string | null {
 }
 
 /**
- * Resolve a workspace-relative image path, or null when outside the workspace or not an image.
+ * The image file a tool names: workspace-relative inside the workspace, else by absolute or `~/` path for
+ * T3's media-file grant, as a Markdown image is. Null when it isn't an image or no such path.
  * Literal filesystem paths preserve `#`, `?`, and `%`; only actual `file:` URLs go through URL link parsing.
  */
-function workspaceImagePath(path: string, workspaceRoot: string): string | null {
+function imageFile(path: string, workspaceRoot: string): { kind: "workspace" | "host"; path: string } | null {
   const normalized = path.trim();
   if (!normalized) return null;
-  const rel = /^file:/i.test(normalized) ? workspaceLinkPath(normalized, workspaceRoot) : hostWorkspacePath(normalized, workspaceRoot);
-  return rel && workspaceFileKind(rel) === "image" ? rel : null;
+  const url = /^file:/i.test(normalized);
+  const rel = isHomePath(normalized) ? null : url ? workspaceLinkPath(normalized, workspaceRoot) : hostWorkspacePath(normalized, workspaceRoot);
+  const file = rel ?? (url ? localMediaPath(normalized) : hostMediaPath(normalized));
+  return file && workspaceFileKind(file) === "image" ? { kind: rel ? "workspace" : "host", path: file } : null;
 }
 
 function imageAlt(name: string, index: number, total: number): string {
@@ -950,15 +954,24 @@ function imageAlt(name: string, index: number, total: number): string {
 }
 
 function extractImages(item: TurnItem, workspaceRoot: string, readPath: string | undefined, name: string): ToolCallImage[] | undefined {
-  type Found = { kind: "url"; src: string } | { kind: "workspace"; path: string } | { kind: "tool-output"; index: number };
-  const found: Found[] = [];
+  type Found = { kind: "url"; src: string } | { kind: "workspace" | "host"; path: string } | { kind: "tool-output"; index: number };
+  // T3 serves the file itself for an image the tool viewed, and no output image for that item, even when its
+  // path is one we refuse (`../other/a.png`): a placeholder would wait for an image that never comes.
+  const viewedPath = typeof item.viewedImagePath === "string" ? item.viewedImagePath.trim() : "";
+  const viewed = imageFile(viewedPath, workspaceRoot);
+  const servesOutput = !viewed && workspaceFileKind(viewedPath) !== "image";
+  let found: Found[] = [];
   const seen = new Set<string>();
   const add = (image: Found) => {
-    if (found.length >= IMAGE_LIMIT) return;
-    const key = image.kind === "url" ? `u:${image.src.length}:${image.src.slice(0, 64)}:${image.src.slice(-64)}` : image.kind === "workspace" ? `w:${image.path}` : `t:${image.index}`;
+    if (found.length >= IMAGE_LIMIT || (image.kind === "tool-output" && !servesOutput)) return;
+    const key = image.kind === "url" ? `u:${image.src.length}:${image.src.slice(0, 64)}:${image.src.slice(-64)}` : image.kind === "tool-output" ? `t:${image.index}` : `f:${hostPathKey(image.kind === "workspace" ? `${workspaceRoot}/${image.path}` : image.path)}`;
     if (seen.has(key)) return;
     seen.add(key);
     found.push(image);
+  };
+  const addFile = (value: unknown) => {
+    const file = typeof value === "string" ? imageFile(value, workspaceRoot) : null;
+    if (file) add(file);
   };
   const addReference = (value: unknown) => {
     if (typeof value !== "string" || !value.trim()) return;
@@ -966,8 +979,7 @@ function extractImages(item: TurnItem, workspaceRoot: string, readPath: string |
     if (src) return add({ kind: "url", src });
     // A drive (`C:\`) is a Windows path, not a URL scheme.
     if (/^[a-z][a-z\d+.-]*:/i.test(value.trim()) && !/^(file:|[a-z]:[\\/])/i.test(value.trim())) return;
-    const path = workspaceImagePath(value, workspaceRoot);
-    if (path) add({ kind: "workspace", path });
+    addFile(value);
   };
   // An image block T3 keeps for the item: draw its bytes when present, else ask T3 for the Nth image.
   const addBlock = (value: unknown, index: number) => {
@@ -1006,7 +1018,9 @@ function extractImages(item: TurnItem, workspaceRoot: string, readPath: string |
   }
 
   const output = asRecord(item.output);
-  const input = asRecord(item.input);
+  // The input names the viewed image again, maybe in another spelling (`~/a.png` for `/home/me/a.png`, or Pi's
+  // `@../a.png` for `../a.png`), so it never stands in for a viewed path, least of all a refused one.
+  const input = viewedPath ? null : asRecord(item.input);
   for (const value of [
     item.imageUrl,
     item.image_url,
@@ -1030,9 +1044,7 @@ function extractImages(item: TurnItem, workspaceRoot: string, readPath: string |
     addReference(value);
   }
   for (const value of [output?.path, output?.filePath, output?.file_path, input?.path, input?.filePath, input?.file_path]) {
-    if (typeof value !== "string") continue;
-    const path = workspaceImagePath(value, workspaceRoot);
-    if (path) add({ kind: "workspace", path });
+    addFile(value);
   }
   for (const list of [item.attachments, output?.attachments, item.images, output?.images]) {
     if (!Array.isArray(list)) continue;
@@ -1050,21 +1062,17 @@ function extractImages(item: TurnItem, workspaceRoot: string, readPath: string |
     }
   }
 
-  if (typeof item.viewedImagePath === "string" && item.viewedImagePath) {
-    const path = workspaceImagePath(item.viewedImagePath, workspaceRoot);
-    add(path ? { kind: "workspace", path } : { kind: "tool-output", index: 0 });
-  }
-  if (readPath) {
-    const path = workspaceImagePath(readPath, workspaceRoot);
-    if (path) add({ kind: "workspace", path });
-  }
+  if (viewed) add(viewed);
+  else if (!viewedPath) addFile(readPath);
 
+  // The item's own picture already shows what a path elsewhere on the machine names.
+  if (found.some((image) => image.kind === "url" || image.kind === "tool-output")) found = found.filter((image) => image.kind !== "host");
   if (!found.length) return undefined;
   return found.map((image, index): ToolCallImage => {
     const alt = imageAlt(name, index, found.length);
     if (image.kind === "url") return { kind: "url", src: image.src, alt };
-    if (image.kind === "workspace") return { kind: "workspace", path: image.path, alt: image.path.split("/").at(-1) ?? alt };
-    return { kind: "tool-output", itemId: item.id, index: image.index, alt };
+    if (image.kind === "tool-output") return { kind: "tool-output", itemId: item.id, index: image.index, alt };
+    return { kind: image.kind, path: image.path, alt: image.path.split(/[\\/]/).at(-1) ?? alt };
   });
 }
 
