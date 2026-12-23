@@ -636,7 +636,15 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
     assert.deepEqual(read(`/repo/a.${extension}`), [{ kind: "workspace", path: `a.${extension}`, alt: `a.${extension}` }]);
   }
   assert.deepEqual(read("/repo/shots/a.png"), [{ kind: "workspace", path: "shots/a.png", alt: "a.png" }]);
-  for (const path of ["~root/../../a.png", "~/../a.png", "../a.png", "//server/a.png"]) assert.equal(read(path)?.some((image) => image.kind !== "tool-output"), false, path);
+  // A path this app refuses to sign (Pi records it as the model wrote it) leaves no placeholder waiting for one either.
+  for (const path of ["~root/../../a.png", "~/../a.png", "../a.png", "../other/a.png", "shots/../../other/a.png", "//server/a.png"]) assert.equal(read(path), undefined, path);
+  assert.deepEqual(read("./shots/a.png"), [{ kind: "workspace", path: "shots/a.png", alt: "a.png" }]);
+  assert.deepEqual(read("shots/a.png"), [{ kind: "workspace", path: "shots/a.png", alt: "a.png" }]);
+  // Pi keeps the `@` it dropped from the viewed path in the input, which would name a file in the workspace.
+  for (const input of [{ path: "@../other/a.png" }, { file_path: "@../other/a.png" }, { imagePath: "@../other/a.png" }]) assert.equal(read("../other/a.png", { input }), undefined, JSON.stringify(input));
+  assert.deepEqual(read("shots/a.png", { input: { path: "@shots/a.png" } }), [{ kind: "workspace", path: "shots/a.png", alt: "a.png" }]);
+  // The picture's own bytes still draw when its path is refused.
+  assert.deepEqual(read("../other/a.png", { input: { path: "@../other/a.png" }, output: { content: [{ type: "image", mimeType: "image/png", data: pngDataUrl.split(",")[1] }] } })?.map((image) => image.kind), ["url"]);
   assert.equal(read("/etc/passwd", { viewedImagePath: undefined, output: "root" }), undefined);
   // An item with a picture of its own draws that one, not the outside file its path names as well.
   assert.deepEqual(read("/tmp/shot.png", { viewedImagePath: undefined })?.map((image) => image.kind), ["tool-output"]);
@@ -799,6 +807,48 @@ test("image extraction renders safe raster data URIs and trusted workspace asset
     globalThis.fetch = originalFetch;
     URL.createObjectURL = originalCreateObjectURL;
     URL.revokeObjectURL = originalRevokeObjectURL;
+  }
+});
+
+test("a viewed image draws once, however the tool's input spells its path", () => {
+  // T3's ACP adapter records the resolved path next to the one the model wrote: one file, one thumbnail.
+  const viewedOnce = (viewedImagePath: string, input: Record<string, unknown>, root = "/repo") => toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: `viewed-${viewedImagePath}`, ordinal: 7, toolName: "Read", input, viewedImagePath }), root,
+  )?.images;
+  for (const input of [{ path: "~/a.png" }, { file_path: "~/a.png" }, { filePath: "/home/u/../u/a.png" }, { imagePath: "~/a.png" }, { AbsolutePath: "~/a.png" }]) {
+    assert.deepEqual(viewedOnce("/home/u/a.png", input), [{ kind: "host", path: "/home/u/a.png", alt: "a.png" }], JSON.stringify(input));
+  }
+  assert.deepEqual(viewedOnce("/repo/shots/a.png", { path: "~/repo/shots/a.png" }), [{ kind: "workspace", path: "shots/a.png", alt: "a.png" }]);
+  assert.deepEqual(viewedOnce("C:\\foo\\A.png", { path: "c:\\foo\\a.png" }, "C:\\bot"), [{ kind: "host", path: "C:\\foo\\A.png", alt: "A.png" }]);
+});
+
+test("the files a tool names draw once each, matching Windows names in any case", () => {
+  // Without a viewed path every file named draws, once each; Windows names match in any case, POSIX ones don't.
+  const named = (outputPath: string, inputPath: string, root: string) => toolCalls.toToolCallSummary(
+    makeItem("dynamic_tool", { id: `named-${outputPath}-${inputPath}`, ordinal: 8, toolName: "take_screenshot", output: { path: outputPath }, input: { path: inputPath } }), root,
+  )?.images?.map((image) => image.kind === "workspace" || image.kind === "host" ? `${image.kind}:${image.path}` : image.kind);
+  assert.deepEqual(named("C:\\foo\\A.png", "c:/foo/a.png", "C:\\bot"), ["host:C:\\foo\\A.png"]);
+  assert.deepEqual(named("C:\\bot\\shots\\A.png", "SHOTS/a.png", "c:\\bot"), ["workspace:shots/A.png"]);
+  assert.deepEqual(named("/tmp/A.png", "/tmp/a.png", "/repo"), ["host:/tmp/A.png", "host:/tmp/a.png"]);
+  assert.deepEqual(named("shots/A.png", "shots/a.png", "/repo"), ["workspace:shots/A.png", "workspace:shots/a.png"]);
+  assert.deepEqual(named("/tmp/after.png", "~/before.png", "/repo"), ["host:/tmp/after.png", "host:~/before.png"]);
+});
+
+test("an animated PNG served as image/apng draws as a thumbnail", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { "content-type": "image/apng" } })) as typeof fetch;
+  try {
+    await renderGroup({
+      kind: "tool-group" as const, id: "tg-apng", runId: "run-1",
+      calls: [{ id: "apng-call", category: "read" as const, name: "Read", label: "Read spinner.apng", status: "completed" as const, images: [{ kind: "workspace" as const, path: "spinner.apng", alt: "spinner.apng" }] }],
+    }, { threadId: "thread-1", resolveImage: async () => "/t3/assets/spinner.apng" });
+    await click(host.querySelector(".tool-group-trigger"));
+    if (!host.querySelector(".tool-images")) await click(host.querySelector(".tool-row-trigger"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+    assert.match(host.querySelector(".tool-image-thumb-img")?.getAttribute("src") ?? "", /^blob:/);
+    assert.equal(host.querySelectorAll(".tool-image-chip").length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 

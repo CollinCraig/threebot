@@ -216,7 +216,7 @@ function DirectImageThumb({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-const RASTER_IMAGE_MIME_RE = /^image\/(?:png|jpeg|gif|webp|avif)$/;
+const RASTER_IMAGE_MIME_RE = /^image\/(?:a?png|jpeg|gif|webp|avif)$/;
 const MAX_RESOLVED_IMAGE_BYTES = 16 * 1024 * 1024;
 const CANONICAL_ASSET_URL_RE =
   /^(?:\/api\/file-snapshots\/[a-f0-9]{64}\/[^/?#\\]+|\/api\/workspace-file(?:\/[^?#\\]+)?|\/api\/bots\/[^/?#\\]+\/file(?:\/[^?#\\]+)?|\/t3(?:\/environments\/[^/?#\\]+)?\/(?:api\/assets|assets|attachments)\/[^?#\\]+)(?:\?[^#\\]*)?$/i;
