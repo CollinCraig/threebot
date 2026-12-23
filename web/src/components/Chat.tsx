@@ -1103,7 +1103,7 @@ function BotReplyRow({
             onReply={onReply}
             onCite={onCite}
             streaming={entry.streaming}
-            activeParagraph={speechHighlight?.paragraph}
+            spokenBubble={speechHighlight?.bubble}
           />
         )}
         <div className="mt-0.5 flex items-center gap-1 px-1">
@@ -1115,14 +1115,14 @@ function BotReplyRow({
   );
 }
 
-export function BotBubble({ text, at, threadId, itemId, runId, onReply, onCite, streaming = false, activeParagraph }: { text: string; at?: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; streaming?: boolean; activeParagraph?: number }) {
+export function BotBubble({ text, at, threadId, itemId, runId, onReply, onCite, streaming = false, spokenBubble }: { text: string; at?: string; threadId?: string; itemId?: string; runId?: string | null; onReply?: (text: string, itemId?: string, partial?: boolean) => void; onCite?: (text: string) => void; streaming?: boolean; spokenBubble?: number }) {
   // Agents often write several short paragraphs; they read best as stacked bubbles.
   const workspace = useContext(WorkspaceFileContext);
   // Files linked here open as this message saw them. A message still streaming shows the live file: the Bot
   // may still be writing it, and the snapshot is taken once the message is complete.
   const bubbleWorkspace = useMemo(() => (workspace && itemId && !streaming ? { ...workspace, itemId } : workspace), [workspace, itemId, streaming]);
   // A bubble that is only a file link is drawn by the file stack below, with its card, player or thumbnail.
-  const parts = splitBubbles(text).filter((part) => !workspace || !soloMarkdownLink(part, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)));
+  const parts = splitBubbles(text).map((part, bubble) => ({ part, bubble })).filter(({ part }) => !workspace || !soloMarkdownLink(part, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)));
   const stackPaths = useMemo(() => workspace ? new Set(messageFileLinks(text, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)).map((link) => link.path)) : null, [text, workspace]);
   return (
     <ChatMessageActions text={text} at={at} threadId={threadId} itemId={itemId} runId={runId} onReply={onReply} onCite={onCite} side="bot">
@@ -1130,12 +1130,12 @@ export function BotBubble({ text, at, threadId, itemId, runId, onReply, onCite, 
         <MessageImages>
           <FileStackContext.Provider value={stackPaths}>
           <div data-message-body="markdown" className="stack-left flex flex-col items-start gap-1">
-            {parts.map((p, i) => {
+            {parts.map(({ part: p, bubble }, i) => {
               // Keep the same block split during and after streaming so tables, diagrams,
               // and highlighted code blocks stay mounted and preserve interactive state across completion.
               const blocks = parts.length === 1 ? markdownBlocks(p) : [p];
               const activeBubble = streaming && i === parts.length - 1;
-              const spoken = activeParagraph !== undefined && activeParagraph >= 0 && (parts.length === 1 || activeParagraph === i);
+              const spoken = spokenBubble === bubble;
               return (
                 <div
                   key={i}
