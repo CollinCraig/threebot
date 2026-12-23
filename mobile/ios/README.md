@@ -61,6 +61,7 @@ mobile/ios/
       BotLink.swift        /?bot= links, current Bot, threebot:// links
       BotDirectory.swift   GET /api/bots contract, order, search
       WebPolicy.swift      what loads in the app, what leaves it, camera/mic, dialogs
+      ScriptDialog.swift   a page dialog's answer, given exactly once
       GatewayCookies.swift the Cookie header the page would send
       GatewayClient.swift  /api/session, /api/bots, avatars, /api/push/apns/* (no cookies kept, no redirects followed)
       PushNotifications.swift  token hex, APNs environment, notification links, on-screen view, push status
