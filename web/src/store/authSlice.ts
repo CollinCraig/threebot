@@ -510,6 +510,17 @@ export function machineOf(threadId: string | null | undefined, machines = get().
   return environmentId ? machines?.find((machine) => machine.environmentId === environmentId) : undefined;
 }
 
+/** Whether a machine signs files: this one, or one paired directly. T3's link (or no route) signs none. */
+export function machineSigns(environmentId: string | undefined, machines = get().machines) {
+  const route = environmentId ? machines?.find((machine) => machine.environmentId === environmentId)?.route : "local";
+  return route === "local" || route === "direct";
+}
+
+/** Whether a thread's machine signs its files (see `machineSigns`). */
+export function signsFiles(threadId: string | null | undefined, machines = get().machines) {
+  return !!threadId && machineSigns(threadTarget(threadId).environmentId, machines);
+}
+
 export function linkedOnly(threadId: string | null | undefined) {
   const machine = machineOf(threadId);
   return machine?.route === "linked" || machine?.route === "none";

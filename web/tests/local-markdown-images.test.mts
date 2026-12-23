@@ -195,6 +195,7 @@ test("a host picture is signed by its own thread's machine, with the raw thread 
   const signed = [];
   mock.method(remote, "call", async (tag, payload) => { signed.push({ tag, payload }); return { relativeUrl: "/api/assets/fixture?token=a" }; });
   const threadId = threadKey({ environmentId: "fixture-remote", threadId: "same-id" });
+  useApp.setState({ machines: [{ environmentId: "fixture-remote", route: "direct" }] });
   assert.equal(await workspaceAssetUrl({ _tag: "media-file", threadId, path: "C:\\Shots\\a.png" }, "main"), "/t3/environments/fixture-remote/api/assets/fixture?token=a");
   assert.deepEqual(signed, [{ tag: "assets.createUrl", payload: { resource: { _tag: "media-file", threadId: "same-id", path: "C:\\Shots\\a.png" } } }]);
   assert.equal(calls.length, 0, "never the local T3");
@@ -394,6 +395,106 @@ test("a report from a machine reached only through T3's link shows its pictures 
   assert.equal(calls.length, 0);
 });
 
+test("an open report from another machine keeps its picture, sound and video when the route goes, and signs nothing until it is back", async () => {
+  mock.method(globalThis, "fetch", async () => new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { "content-type": "image/png" } }));
+  mock.method(T3Client.prototype, "connect", () => {});
+  const remote = environmentT3("fixture-remote");
+  let signed = [], refused = "/tmp/late.png";
+  mock.method(remote, "call", async (tag, payload) => {
+    if (tag !== "assets.createUrl") return {};
+    signed.push(payload.resource);
+    if (payload.resource.path === refused) throw new Error("Busy");
+    return { relativeUrl: `/api/assets${payload.resource.path}` };
+  });
+  const direct = [{ environmentId: "fixture-remote", route: "direct" }];
+  const route = (machines) => act(async () => { useApp.setState({ machines }); await flush(); });
+  const report = (key: string) => render(h(WorkspaceFileContext, { value: { workspaceRoot: rootPath, threadId: "main", openFile() {} } },
+    h(ReportScope, { key, sender: { threadId: "report-thread", environmentId: "fixture-remote" } }, h(MessageImages, null, h(MessageContent, { text: "![Shot](/tmp/report.png) ![Voice](/tmp/report.mp3) ![Clip](/tmp/report.mp4) ![Late](/tmp/late.png)" })))));
+  const media = () => [...host.querySelectorAll('.chat-inline-image img, audio, video')];
+  await route(direct);
+  await report("open");
+  const before = media(), addresses = before.map((element) => element.getAttribute("src"));
+  assert.deepEqual(before.map((element) => element.localName), ["img", "audio", "video"]);
+  assert.match(addresses[0], /^blob:/, "the picture is kept");
+  signed = []; refused = "";
+  for (const machines of [null, [], [{ environmentId: "fixture-remote", route: "none" }], [{ environmentId: "fixture-remote", route: "linked" }]]) {
+    await route(machines);
+    assert.ok(media().length === 3 && media().every((element, index) => element === before[index] && element.getAttribute("src") === addresses[index]), `the same elements: ${JSON.stringify(machines)}`);
+    assert.ok(!buttonByText("Retry"), "no retry that can't pass");
+    assert.deepEqual(signed, []);
+  }
+  // Opened again without the route, it draws the copy this device kept.
+  resetAssetCopies();
+  await report("again");
+  assert.deepEqual(media().map((element) => element.localName), ["img"]);
+  assert.match(media()[0].getAttribute("src"), /^blob:/);
+  for (const alt of ["Voice", "Clip", "Late"]) assert.ok([...host.querySelectorAll("span")].some((span) => span.textContent === alt), `${alt} is its alt text`);
+  assert.deepEqual(signed, []);
+  // What was missing arrives by itself once the machine signs again.
+  await route(direct);
+  assert.deepEqual(media().map((element) => element.localName), ["img", "audio", "video", "img"]);
+  assert.ok(["/tmp/report.mp3", "/tmp/report.mp4", "/tmp/late.png"].every((path) => signed.some((resource) => resource.path === path)));
+  assert.ok(signed.every((resource) => resource.threadId === "report-thread"));
+  assert.equal(calls.length, 0, "never this machine");
+});
+
+test("a picture, sound and video in a report or a room stay as they are when their machine signs again, and only what is missing loads", async () => {
+  mock.method(globalThis, "fetch", async () => new Response(new Uint8Array([137, 80, 78, 71]), { status: 200, headers: { "content-type": "image/png" } }));
+  mock.method(T3Client.prototype, "connect", () => {});
+  let signed = [], refused = "";
+  mock.method(environmentT3("fixture-remote"), "call", async (tag, payload) => {
+    if (tag !== "assets.createUrl") return {};
+    signed.push(payload.resource.path);
+    if (payload.resource.path === refused) throw new Error("Busy");
+    // A new address every time, so one signed again would show.
+    return { relativeUrl: `/api/assets/${signed.length}${payload.resource.path}` };
+  });
+  const route = (name: string) => act(async () => { useApp.setState({ machines: [{ environmentId: "fixture-remote", route: name }] }); await flush(); });
+  const media = () => [...host.querySelectorAll(".chat-inline-image img, audio, video")];
+  const member = { slug: "example", name: "Example", label: "", color: "teal", shape: "blob", avatarImage: null, threadId: threadKey({ environmentId: "fixture-remote", threadId: "stays" }), status: "ready", model: null, runtimeMode: "full-access", lastTurnAt: null };
+  for (const [place, show] of [
+    ["report", (key: string, text: string) => h(WorkspaceFileContext, { value: { workspaceRoot: rootPath, threadId: "main", openFile() {} } }, h(ReportScope, { key, sender: { threadId: "stays", environmentId: "fixture-remote" } }, h(MessageImages, null, h(MessageContent, { text }))))],
+    ["room", (key: string, text: string) => h(RoomReplyMarkdown, { key, roomId: "room-stays", member, bots: [] }, text)],
+  ] as const) {
+    const text = `![Shot](/tmp/${place}.png) ![Voice](/tmp/${place}.mp3) ![Clip](/tmp/${place}.mp4) ![Late](/tmp/${place}-late.png)`;
+    refused = `/tmp/${place}-late.png`;
+    await route("direct");
+    await render(show(place, text));
+    const before = media(), addresses = before.map((element) => element.getAttribute("src"));
+    assert.deepEqual(before.map((element) => element.localName), ["img", "audio", "video"], place);
+    const same = (message: string) => assert.ok(before.every((element, index) => element === media()[index] && element.getAttribute("src") === addresses[index]), `${place}: ${message}`);
+    signed = [];
+    await route("linked");
+    same("they stay when the route goes");
+    refused = "";
+    await route("direct");
+    same("and when it is back");
+    assert.deepEqual(signed, [`/tmp/${place}-late.png`], `${place}: only the missing one is signed`);
+    assert.deepEqual(media().map((element) => element.localName), ["img", "audio", "video", "img"], place);
+
+    // One that broke meanwhile is missing too.
+    signed = [];
+    await route("linked");
+    await act(async () => { before[1].dispatchEvent(new window.Event("error")); await flush(); });
+    assert.equal(media().length, 3, `${place}: the sound broke`);
+    await route("direct");
+    assert.deepEqual(signed, [`/tmp/${place}.mp3`], place);
+    assert.ok(media().length === 4 && media()[0] === before[0] && media()[2] === before[2], place);
+
+    // A copy this device kept, drawn while the machine couldn't sign, stays as well.
+    await route("linked");
+    resetAssetCopies();
+    await render(show(`${place} again`, text));
+    const copy = media()[0];
+    assert.match(copy.getAttribute("src"), /^blob:/);
+    signed = [];
+    await route("direct");
+    assert.ok(media()[0] === copy, place);
+    assert.deepEqual(signed.sort(), [`/tmp/${place}.mp3`, `/tmp/${place}.mp4`], place);
+  }
+  assert.equal(calls.length, 0, "never this machine");
+});
+
 test("a report from this machine keeps the conversation's workspace scope", async () => {
   let opened = null;
   await render(h(WorkspaceFileContext, { value: { workspaceRoot: rootPath, threadId: "main", openFile: (path) => { opened = path; } } },
@@ -466,7 +567,8 @@ test("another machine's `~/` is expanded there, never here; a linked thread asks
   const report = async (route: string) => {
     await act(async () => { useApp.setState({ machines: [{ environmentId: "fixture-remote", route }] }); });
     return render(h(WorkspaceFileContext, { value: { workspaceRoot: rootPath, threadId: "main", openFile() {} } },
-      h(ReportScope, { sender: { threadId: "worker", environmentId: "fixture-remote" } }, h(MessageImages, null, h(MessageContent, { text: "![Demo](~/demo.mp4)" })))));
+      // Opened anew each time: one already on screen keeps its player.
+      h(ReportScope, { key: route, sender: { threadId: "worker", environmentId: "fixture-remote" } }, h(MessageImages, null, h(MessageContent, { text: "![Demo](~/demo.mp4)" })))));
   };
   await report("direct");
   assert.deepEqual(signed, [{ _tag: "media-file", threadId: "worker", path: "~/demo.mp4" }]);
@@ -506,6 +608,7 @@ test("images a tool read outside the workspace draw through media-file, on the t
   assert.equal(host.querySelectorAll(".tool-image-thumb-img").length, 1, "drawn");
   assert.equal(host.querySelectorAll(".tool-image-chip").length, 0, "with no dead placeholder for an output image T3 does not serve");
 
+  await act(async () => useApp.setState({ machines: [{ environmentId: "fixture-remote", route: "direct" }] }));
   await row(threadKey({ environmentId: "fixture-remote", threadId: "same-id" }), read("b", "~/shots/b.png"));
   assert.deepEqual(signed, [{ _tag: "media-file", threadId: "same-id", path: "~/shots/b.png" }]);
   assert.equal(signings().length, 1, "never this machine");
@@ -609,12 +712,14 @@ test("a room draws the pictures this device kept while its member's machine can'
   assert.equal(signed.length + signings().length, 2, "the viewer signs nothing either");
 
   // Paired directly again, with the room and its viewer still open.
+  const opened = viewer().querySelector("img");
   await act(async () => { useApp.setState({ machines: direct }); await flush(); });
   assert.deepEqual(signed.slice(2).map((resource) => resource.path).sort(), ["/tmp/clip.mp4", "/tmp/kept.png", "/tmp/never-seen.png"], "what was missing is signed, and the open picture afresh");
   assert.ok(signed.every((resource) => resource.threadId === "kept-thread"));
   for (const alt of ["Host", "Inside", "New"]) assert.match(source(alt) ?? "", /^blob:/, alt);
   assert.ok(host.querySelector("video"));
   assert.equal(viewer().querySelector("img").getAttribute("src"), "/t3/environments/fixture-remote/api/assets/remote");
+  assert.ok(viewer().querySelector("img") === opened, "in place, with no loading note between");
   await click(buttonByLabel("Download"));
   assert.equal(downloads.length, 1);
   assert.equal(signings().length, 0, "never this machine");

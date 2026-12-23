@@ -133,7 +133,7 @@ test('searching and opening a file stay on its Bot machine even when thread IDs 
     return { relativeUrl: '/files/report.txt' };
   };
   const pending = { ...linked, slug: 'pending', mainThreadId: null, workspaceRoot: '/unplaced' };
-  useApp.setState({ bots: { sample: bot, quiet: linked, pending }, searchSession: { query: 'report', filter: 'Files', index: 0, scrollTop: 0 } });
+  useApp.setState({ machines: [{ environmentId: 'desk', route: 'direct' }], bots: { sample: bot, quiet: linked, pending }, searchSession: { query: 'report', filter: 'Files', index: 0, scrollTop: 0 } });
   await open();
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 270)); });
   assert.deepEqual(calls.filter(c => c.tag === 'projects.searchEntries').map(c => c.payload.cwd), ['/fixture']);

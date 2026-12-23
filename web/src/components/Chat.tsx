@@ -7,11 +7,7 @@ import { botTextColor, bubbleColors } from "../lib/character";
 import { BotMention, BotEvent, MENTION_FOCUS } from "./BotMention";
 import { WatchdogNotice } from "./WatchdogNotice";
 import { DateSep, ErrorLine, EventLine, FileCard, MessageTime, RetryableCard, RoutineReportLine, SubagentCard, ToolImage, useBotsByThread } from "./ChatRows";
-import { useToolActivity, type ToolActivity } from "../lib/toolActivity";
-import type { ToolImageResolver } from "./ToolCallGroup";
-import { assetKey, assetSource } from "../lib/assetCopies";
-import { workspaceAssetUrl } from "../lib/workspaceAssets";
-import { workspaceClient } from "../lib/workspaceTransport";
+import { loadToolActivity, useToolActivity, type ToolActivity } from "../lib/toolActivity";
 import { DevServerPill } from "./DevServers";
 import { ComputerReturnButton } from "./ComputerDock";
 import { WorkspaceFileContext, WorkspaceMessageImage, WorkspaceResourceViewer } from "./WorkspaceResource";
@@ -39,7 +35,7 @@ import { isExecutorUrl } from "../lib/executor";
 import { IconButton, Menu, Spinner, type MenuItem } from "./ui";
 import { copyText } from "../lib/t3";
 import { ActivityAvatar } from "./ActivityAvatar";
-import { assetUrl, botMainThreadKey, botReferenceKey, cancelSideChatOpen, canStartFresh, dropInvalidExchange, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, markVisibleThreadRead, backToThread, selectThread, sendMessage, setDetailsOpen, toast, topicsOf, useApp, useProjectsOn, watchThread } from "../store";
+import { botMainThreadKey, botReferenceKey, cancelSideChatOpen, canStartFresh, dropInvalidExchange, openDialog, openExchange, botStatus, conversationStatus, loadOlderMessages, loadThreadMeta, machineSigns, markVisibleThreadRead, backToThread, selectThread, sendMessage, setDetailsOpen, signsFiles, toast, topicsOf, useApp, useProjectsOn, watchThread } from "../store";
 import { localEnvironment, threadKey, threadTarget } from "../lib/t3";
 import { threadNewsAt } from "../lib/notificationDots";
 import { MachineBadge } from "./MachineBadge";
@@ -115,6 +111,7 @@ const WorkflowList = optionalView(() => loadWorkflows().then((module) => module.
 const loadTurnRecovery = () => import("./TurnRecovery");
 const EmptyTurnCard = optionalView(() => loadTurnRecovery().then((module) => module.EmptyTurnCard));
 const OutputVerificationBar = optionalView(() => loadTurnRecovery().then((module) => module.OutputVerificationBar));
+const ReadImageStrip = optionalView(() => loadToolActivity().then((module) => module.ReadImageStrip));
 const loadPlanMessage = () => import("./PlanMessage");
 const PlanMessage = optionalView(() => loadPlanMessage().then((module) => module.PlanMessage));
 const PlanItemMessage = optionalView(() => loadPlanMessage().then((module) => module.PlanItemMessage));
@@ -375,6 +372,9 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     return (id: string) => byId.get(id) ?? undefined;
   }, [senderIds, senderTitles]);
   const showToolActivity = settings?.showToolActivity === true;
+  // With tool activity off, the pictures a Bot read still show. Not before settings say so, or a chat with
+  // it on would flash them.
+  const readImages = !!settings && !showToolActivity;
   // Tool rows and their parser load on demand: most people never turn tool activity on.
   // When enabled with tool items in the thread, hold the first populated paint until the chunk settles
   // (or fails offline) so tool groups never flash in between already-painted messages.
@@ -408,6 +408,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
       bot, botsByThread, tasks, requests: data?.requests ?? {}, vaultSites, voiceCalls, modelSwitches: switches, routineReports, threadTitle, localEnvironmentId,
       ...(threadId ? threadTarget(threadId) : {}),
       toolCallSummary,
+      readImages,
       ...(pendingToolGroups ? { pendingToolGroups } : {}),
     });
     // Hold the brief first-paint window ONLY when the initial visible history window actually
@@ -419,7 +420,7 @@ export function Chat({ bot, threadId = botMainThreadKey(bot), onBack, embedded =
     const next = previous.calendar === calendar ? stableEntries(previous.entries, built) : built;
     previousEntries.current = { calendar, entries: next };
     return { entries: next, builtEntries: next, waitingForToolActivity: false };
-  }, [items, bot, botsByThread, threadTitle, localEnvironmentId, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, toolActivity.holdingPaint, toolActivity.loading, toolCallSummary]);
+  }, [items, bot, botsByThread, threadTitle, localEnvironmentId, tasks, data?.requests, vaultSites, voiceCalls, switches, routineReports, calendar, threadId, activeThreadKey, showToolActivity, readImages, toolActivity.holdingPaint, toolActivity.loading, toolCallSummary]);
   const transcriptLoaded = data?.loaded === true && !waitingForToolActivity;
   useLayoutEffect(() => {
     if (entries.length > 0) {
@@ -896,9 +897,10 @@ const openNoReportFile = () => {};
 function ReportScope({ sender, children }: { sender: { threadId: string; environmentId: string | null } | null; children: React.ReactNode }) {
   // What it keeps belongs to the conversation showing it, so deleting that takes the copies too.
   const viewer = useContext(WorkspaceFileContext)?.threadId;
-  // Only a machine paired directly signs files: through T3's link (or none) its pictures are alt text.
-  const signs = useApp((s) => !!sender?.environmentId && s.machines?.find((machine) => machine.environmentId === sender.environmentId)?.route === "direct");
-  const scope = useMemo(() => sender ? { workspaceRoot: "", threadId: signs ? threadKey({ threadId: sender.threadId, environmentId: sender.environmentId ?? undefined }) : null, ...(viewer ? { assetOwner: `view:${viewer}` } : {}), openFile: openNoReportFile } : null, [sender?.threadId, sender?.environmentId, viewer, signs]);
+  // Only a machine paired directly signs files: through T3's link (or none) its pictures are the copies this
+  // device kept, or alt text. The thread stays named, so what is on screen outlives the route.
+  const signs = useApp((s) => !!sender?.environmentId && machineSigns(sender.environmentId, s.machines));
+  const scope = useMemo(() => sender ? { workspaceRoot: "", threadId: sender.environmentId ? threadKey({ threadId: sender.threadId, environmentId: sender.environmentId }) : null, canSign: signs, ...(viewer ? { assetOwner: `view:${viewer}` } : {}), openFile: openNoReportFile } : null, [sender?.threadId, sender?.environmentId, viewer, signs]);
   return scope ? <WorkspaceFileContext value={scope}>{children}</WorkspaceFileContext> : <>{children}</>;
 }
 
@@ -1014,6 +1016,8 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
       return <UnknownItemLine entry={entry} threadId={threadId} />;
     case "tool-group":
       return toolActivity ? <ChatToolCallGroup view={toolActivity} entry={entry} threadId={threadId} onOpenFile={onOpenFile} hydrated={hydratedToolGroup} /> : null;
+    case "read-images":
+      return <ReadImageStrip images={entry.images} threadId={threadId} loading={<ReadImagesLoading threadId={threadId} />} />;
     case "tool-group-pending":
       return (
         <div
@@ -1029,6 +1033,11 @@ const EntryView = memo(function EntryView({ entry, prevKind, bot, threadId, onOp
   }
 });
 
+/** An empty square holds the row's height until the view loads, unless its machine can't sign: there may be nothing to show. */
+function ReadImagesLoading({ threadId }: { threadId: string }) {
+  return useApp((s) => signsFiles(threadId, s.machines)) ? <div className="my-1.5 grid w-full max-w-[440px] grid-cols-4 gap-1.5"><span className="aspect-square" /></div> : null;
+}
+
 const ChatToolCallGroup = memo(function ChatToolCallGroup({
   view,
   entry,
@@ -1042,34 +1051,7 @@ const ChatToolCallGroup = memo(function ChatToolCallGroup({
   onOpenFile: (path: string) => void;
   hydrated?: boolean;
 }) {
-  const resolveImage = useCallback<ToolImageResolver>(
-    async (image) => {
-      if (image.kind !== "tool-output") {
-        const resource = { _tag: image.kind === "host" ? "media-file" : "workspace-file", threadId, path: image.path } as const;
-        return assetSource(
-          async () => {
-            workspaceClient(threadId);
-            const signed = await workspaceAssetUrl(resource);
-            if (!view.isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
-            return signed;
-          },
-          assetKey(resource, threadId),
-          { owner: `view:${threadId}` },
-        );
-      }
-      const resource = { _tag: "tool-output-image", threadId, itemId: image.itemId, index: image.index } as const;
-      return assetSource(
-        async () => {
-          const signed = await assetUrl(resource);
-          if (!view.isCanonicalAssetUrl(signed)) throw new Error("Non-canonical asset URL rejected");
-          return signed;
-        },
-        assetKey(resource, threadId),
-        { owner: `view:${threadId}` },
-      );
-    },
-    [threadId, view],
-  );
+  const resolveImage = useMemo(() => view.toolImageResolver(threadId), [view, threadId]);
   return <view.ToolCallGroup entry={entry} threadId={threadId} onOpenFile={onOpenFile} resolveImage={resolveImage} hydrated={hydrated} />;
 });
 
@@ -1122,8 +1104,11 @@ export function BotBubble({ text, at, threadId, itemId, runId, onReply, onCite, 
   // may still be writing it, and the snapshot is taken once the message is complete.
   const bubbleWorkspace = useMemo(() => (workspace && itemId && !streaming ? { ...workspace, itemId } : workspace), [workspace, itemId, streaming]);
   // A bubble that is only a file link is drawn by the file stack below, with its card, player or thumbnail.
-  const parts = splitBubbles(text).map((part, bubble) => ({ part, bubble })).filter(({ part }) => !workspace || !soloMarkdownLink(part, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)));
-  const stackPaths = useMemo(() => workspace ? new Set(messageFileLinks(text, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath)).map((link) => link.path)) : null, [text, workspace]);
+  const stackPaths = useMemo(() => workspace ? new Set(messageFileLinks(text, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath), streaming).map((link) => link.path)) : null, [text, workspace, streaming]);
+  const parts = splitBubbles(text).map((part, bubble) => ({ part, bubble })).filter(({ part }) => {
+    const solo = workspace && soloMarkdownLink(part, (href) => workspaceLinkPath(href, workspace.workspaceRoot, workspace.fromPath));
+    return !solo || !stackPaths?.has(solo.path);
+  });
   return (
     <ChatMessageActions text={text} at={at} threadId={threadId} itemId={itemId} runId={runId} onReply={onReply} onCite={onCite} side="bot">
       <WorkspaceFileContext value={bubbleWorkspace}>
@@ -1148,7 +1133,7 @@ export function BotBubble({ text, at, threadId, itemId, runId, onReply, onCite, 
                 </div>
               );
             })}
-            <MessageFileStack text={text} />
+            <MessageFileStack text={text} streaming={streaming} />
           </div>
           </FileStackContext.Provider>
         </MessageImages>
