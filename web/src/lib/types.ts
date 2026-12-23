@@ -122,6 +122,7 @@ export type Settings = {
   githubFeedback?: GithubFeedbackMode;
   /** Settings → Appearance: show grouped tool/command activity rows in Bot chats (default false). */
   showToolActivity?: boolean;
+  showChatLimits?: boolean;
   /** Settings → Appearance: `apple-mobile-web-app-status-bar-style` for the iPhone Home Screen app. */
   iosStatusBarStyle?: IosStatusBarStyle;
 };

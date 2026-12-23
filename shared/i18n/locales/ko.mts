@@ -1974,6 +1974,8 @@ export const catalog: MessageCatalog = {
   "settings.usage.noLimitsReported": "사용 한도를 보고하지 않아요",
   "settings.usage.noWindows": "사용 기간을 보고하지 않아요",
   "settings.usage.updatedAt": "업데이트: {time}",
+  "settings.usage.showInChats": "채팅에 한도 표시",
+  "settings.usage.showInChatsDesc": "기본 채팅 위와 모바일 홈에 남은 사용량을 표시해요.",
   "settings.usage.noProviderLimits": "보고된 공급자 한도가 없어요.",
   "settings.usage.loadFailed": "사용량 데이터를 불러오지 못했어요.",
   "settings.usage.totalsUnavailable": "이 연결에서는 전체 사용량 합계를 볼 수 없어요.",

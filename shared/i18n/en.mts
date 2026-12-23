@@ -1974,6 +1974,8 @@ export const en = {
   "settings.usage.noLimitsReported": "doesn't report usage limits",
   "settings.usage.noWindows": "no usage windows reported",
   "settings.usage.updatedAt": "Updated {time}",
+  "settings.usage.showInChats": "Show limits in chats",
+  "settings.usage.showInChatsDesc": "Remaining usage above main chats and on mobile Home.",
   "settings.usage.noProviderLimits": "No provider limits reported.",
   "settings.usage.loadFailed": "Couldn't load usage data.",
   "settings.usage.totalsUnavailable": "Totals for all use aren't available on this connection.",

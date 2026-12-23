@@ -1974,6 +1974,8 @@ export const catalog: MessageCatalog = {
   "settings.usage.noLimitsReported": "meldet keine Nutzungslimits",
   "settings.usage.noWindows": "meldet keine Nutzungszeiträume",
   "settings.usage.updatedAt": "Aktualisiert: {time}",
+  "settings.usage.showInChats": "Limits in Chats anzeigen",
+  "settings.usage.showInChatsDesc": "Verbleibende Nutzung über Hauptchats und auf der mobilen Startseite.",
   "settings.usage.noProviderLimits": "Keine Anbieterlimits gemeldet.",
   "settings.usage.loadFailed": "Nutzungsdaten konnten nicht geladen werden.",
   "settings.usage.totalsUnavailable": "Gesamtwerte für die gesamte Nutzung sind über diese Verbindung nicht verfügbar.",

@@ -1974,6 +1974,8 @@ export const catalog: MessageCatalog = {
   "settings.usage.noLimitsReported": "未报告用量限额",
   "settings.usage.noWindows": "未报告用量周期",
   "settings.usage.updatedAt": "更新于 {time}",
+  "settings.usage.showInChats": "在聊天中显示限额",
+  "settings.usage.showInChatsDesc": "在主聊天上方和移动端主页显示剩余用量。",
   "settings.usage.noProviderLimits": "没有提供商报告限额。",
   "settings.usage.loadFailed": "无法加载用量数据。",
   "settings.usage.totalsUnavailable": "此连接无法提供全部用量的总计。",

@@ -1974,6 +1974,8 @@ export const catalog: MessageCatalog = {
   "settings.usage.noLimitsReported": "使用量の上限を報告していません",
   "settings.usage.noWindows": "使用期間を報告していません",
   "settings.usage.updatedAt": "更新: {time}",
+  "settings.usage.showInChats": "チャットに制限を表示",
+  "settings.usage.showInChatsDesc": "メインチャットの上とモバイルのホームに残りの使用量を表示します。",
   "settings.usage.noProviderLimits": "プロバイダーの上限は報告されていません。",
   "settings.usage.loadFailed": "使用量データを読み込めませんでした。",
   "settings.usage.totalsUnavailable": "この接続ではすべての使用量の合計を表示できません。",
