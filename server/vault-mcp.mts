@@ -49,12 +49,17 @@ export interface BotToolsDeps {
   secretFileTtlMs?: number;
   /** How often tokenDir is swept for expired files, besides each file's own timer. Default: a quarter of the TTL, 1–10 min. */
   sweepIntervalMs?: number;
+  /** Max logins one Bot may generate via vault_generate_login within generateLoginWindowMs. Default: 5 per rolling hour. */
+  generateLoginLimit?: number;
+  generateLoginWindowMs?: number;
   now?: () => number;
   extra?: ExtraTools | null | (() => ExtraTools | null | Promise<ExtraTools | null>);
 }
 
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SECRET_FILE_TTL_MS = 60 * 60 * 1000;
+export const GENERATE_LOGIN_LIMIT = 5;
+export const GENERATE_LOGIN_WINDOW_MS = 60 * 60 * 1000;
 /** A half-written token file older than this is debris from a crash. */
 const PARTIAL_FILE_MAX_AGE_MS = 60 * 1000;
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
@@ -198,8 +203,9 @@ function toolJson(value: unknown): ToolResult {
  * `extra` adds more tools to the same server (the Projects board): { tools, call(name, args, { botFor }) },
  * or a function returning that or null, asked on every request, so a switched-off feature's tools are neither listed nor callable.
  */
-export function createBotTools({ vault, findBotByThread, mainThreadOf, listTabs, typeIntoTab, threadLineage, secretsDir, tokenDir, log = () => {}, secretFileTtlMs = SECRET_FILE_TTL_MS, sweepIntervalMs, now = () => Date.now(), extra: extraTools = null }: BotToolsDeps) {
+export function createBotTools({ vault, findBotByThread, mainThreadOf, listTabs, typeIntoTab, threadLineage, secretsDir, tokenDir, log = () => {}, secretFileTtlMs = SECRET_FILE_TTL_MS, sweepIntervalMs, generateLoginLimit = GENERATE_LOGIN_LIMIT, generateLoginWindowMs = GENERATE_LOGIN_WINDOW_MS, now = () => Date.now(), extra: extraTools = null }: BotToolsDeps) {
   const timers = new Set<ReturnType<typeof setTimeout>>();
+  const generatedByBot = new Map<string, number[]>();
   const removeLater = (file: string, ms: number) => {
     const timer = setTimeout(() => { timers.delete(timer); void fs.rm(file, { force: true }).catch(() => {}); }, Math.max(0, ms));
     timer.unref?.();
@@ -406,7 +412,30 @@ export function createBotTools({ vault, findBotByThread, mainThreadOf, listTabs,
         case "vault_generate_login": {
           const { threadId, ...input } = args;
           const bot = await botFor(threadId, auth);
-          const item = await vault.generateLogin(input);
+          const key = auth.botSlug ?? bot.slug;
+          const at = now();
+          const cutoff = at - generateLoginWindowMs;
+          const recent = (generatedByBot.get(key) ?? []).filter((ts) => ts > cutoff);
+          if (recent.length >= generateLoginLimit) {
+            if (recent.length) generatedByBot.set(key, recent);
+            else generatedByBot.delete(key);
+            log(`vault: rate-limited login generation, bot ${bot.slug}`);
+            return toolError(`Rate limit reached: a Bot can generate at most ${generateLoginLimit} login${generateLoginLimit === 1 ? "" : "s"} per hour. Wait before generating another, or add it in Settings › Vault.`);
+          }
+          recent.push(at);
+          generatedByBot.set(key, recent);
+          let item;
+          try {
+            item = await vault.generateLogin(input);
+          } catch (error) {
+            const list = generatedByBot.get(key);
+            if (list) {
+              const idx = list.indexOf(at);
+              if (idx !== -1) list.splice(idx, 1);
+              if (list.length === 0) generatedByBot.delete(key);
+            }
+            throw error;
+          }
           log(`vault: generated login ${item.id}, bot ${bot.slug}`);
           return toolJson({ saved: true, loginId: item.id, site: item.domain });
         }

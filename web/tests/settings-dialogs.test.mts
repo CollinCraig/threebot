@@ -1878,23 +1878,39 @@ test("Settings Bots, New Bot and Settings search expose the agents importer dire
   useApp.setState({ dialog: null });
 });
 
-test("Vault collects new accounts for Apple Passwords and clears only the ones it downloaded", async () => {
+test("Vault collects new accounts for Apple Passwords, preserves confirmation across close, and guards post-download edits", async () => {
   useApp.setState({ settingsPane: "vault" });
+  window.sessionStorage.removeItem("bot.vault.apple.downloaded");
   let on = false;
-  let waiting = [{ id: "a", title: "Jobs", username: "me" }, { id: "t", title: "Key", username: "me", problem: "API token" }];
-  const done: string[][] = [];
+  let waiting: { id: string; title: string; username: string; updatedAt: string; problem?: string }[] = [
+    { id: "a", title: "Jobs", username: "me", updatedAt: "2026-12-23T10:00:00.000Z" },
+    { id: "b", title: "Bank", username: "me", updatedAt: "2026-12-23T10:00:00.000Z" },
+    { id: "t", title: "Key", username: "me", updatedAt: "2026-12-23T10:00:00.000Z", problem: "API token" },
+  ];
+  const donePayloads: { ids?: string[]; items?: { id: string; updatedAt?: string }[] }[] = [];
+  let staleAppleResponse = false;
   handleRequest = async (url, init) => {
     if (url === "/api/vault") return Response.json({ items: [] });
     if (url === "/api/vault/apple" && init?.method === "PUT") { on = JSON.parse(init.body).on; return Response.json({ ok: true }); }
-    if (url === "/api/vault/apple") return Response.json({ on, waiting: on ? waiting : [] });
+    if (url === "/api/vault/apple") {
+      if (staleAppleResponse) return Response.json({ ok: true });
+      return Response.json({ on, waiting: on ? waiting : [] });
+    }
     if (url === "/api/vault/apple/export") {
-      assert.deepEqual(JSON.parse(init.body).ids, ["a"]);
-      waiting = [...waiting, { id: "late", title: "Late", username: "me" }];
+      const payload = JSON.parse(init.body);
+      assert.deepEqual(payload.ids, ["a", "b"]);
+      assert.deepEqual(payload.items, [
+        { id: "a", updatedAt: "2026-12-23T10:00:00.000Z" },
+        { id: "b", updatedAt: "2026-12-23T10:00:00.000Z" },
+      ]);
+      waiting = [...waiting, { id: "late", title: "Late", username: "me", updatedAt: "2026-12-23T10:01:00.000Z" }];
       return new Response("csv", { headers: { "content-type": "text/csv" } });
     }
     if (url === "/api/vault/apple/done") {
-      const { ids } = JSON.parse(init.body);
-      done.push(ids); waiting = waiting.filter((x) => !ids.includes(x.id));
+      const payload = JSON.parse(init.body);
+      donePayloads.push(payload);
+      const targets: { id: string; updatedAt?: string }[] = payload.items ?? (payload.ids ?? []).map((id: string) => ({ id }));
+      waiting = waiting.filter((item) => !targets.some((target) => target.id === item.id && (target.updatedAt === undefined || target.updatedAt === item.updatedAt)));
       return Response.json({ ok: true });
     }
     throw new Error("Unexpected route " + url);
@@ -1905,13 +1921,35 @@ test("Vault collects new accounts for Apple Passwords and clears only the ones i
   try {
     await render();
     await click(document.querySelector('[role="switch"][aria-labelledby="apple-passwords"]'));
-    assert.match(document.body.textContent, /1 waiting/);
+    assert.match(document.body.textContent, /2 waiting/);
+    assert.match(document.body.textContent, /import them into Apple Passwords/i);
+    assert.doesNotMatch(document.body.textContent, /on your Mac/i);
     assert.match(document.body.textContent, /Key can’t be imported: API token/);
     assert.ok(!button("I imported them"), "nothing to confirm before a download");
+
     await click(button("Download"));
     assert.equal(file, "new-accounts-for-apple-passwords.csv");
+    assert.ok(button("I imported them"), "confirmation button appears after download");
+
+    // Simulate closing and reopening Settings after login "b" was edited post-download.
+    waiting = waiting.map((item) => item.id === "b" ? { ...item, updatedAt: "2026-12-23T10:02:00.000Z" } : item);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await render();
+    assert.ok(button("I imported them"), "I imported them survives closing and reopening Settings");
+
+    // Confirming clears only unchanged downloaded item "a"; edited "b" and newly added "late" stay waiting.
     await click(button("I imported them"));
-    assert.deepEqual(done, [["a"]]);
-    assert.match(document.body.textContent, /1 waiting/);
-  } finally { window.HTMLAnchorElement.prototype.click = original; }
+    assert.deepEqual(donePayloads, [{ ids: ["a"], items: [{ id: "a", updatedAt: "2026-12-23T10:00:00.000Z" }] }]);
+    assert.match(document.body.textContent, /2 waiting/);
+    assert.ok(!button("I imported them"), "confirmation resets once the downloaded snapshot is cleared");
+
+    // A malformed post-action refresh (older gateway) does not crash or corrupt the waiting list.
+    staleAppleResponse = true;
+    await click(button("Dismiss"));
+    assert.match(document.body.textContent, /2 waiting/);
+  } finally {
+    window.HTMLAnchorElement.prototype.click = original;
+    window.sessionStorage.removeItem("bot.vault.apple.downloaded");
+  }
 });

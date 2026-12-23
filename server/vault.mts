@@ -70,7 +70,8 @@ interface VaultSourceState { onepassword?: OnePasswordSource }
 export interface SourceSummary { id: "1password"; vaultId: string; vaultName: string; lastPullAt: string | null }
 /** New logins waiting to be imported into Apple Passwords. Only ids: the login itself stays in items. */
 interface AppleQueue { on: boolean; ids: string[] }
-export interface AppleWaiting { id: string; title: string; username: string; problem?: string }
+export interface AppleWaiting { id: string; title: string; username: string; updatedAt: string; problem?: string }
+export type AppleTarget = string | { id: string; updatedAt?: string };
 interface VaultPayload { items?: unknown; updatedAt?: string; sources?: unknown; apple?: unknown }
 type RepeatedField = "website" | "email" | "phone";
 /** An item as the app list and Bots see it; logins also carry where they fill and whether a password is saved. */
@@ -245,7 +246,11 @@ function normalize(input: VaultInput, existing: VaultItem | null = null): VaultI
     out.kind ??= "home";
     if (!out.title) out.title = out.label || out.name || out.email || "Contact info";
   }
-  out.updatedAt = new Date().toISOString();
+  const nowIso = new Date().toISOString();
+  const prevMs = existing?.updatedAt ? Date.parse(existing.updatedAt) : Number.NaN;
+  out.updatedAt = Number.isFinite(prevMs) && nowIso <= existing!.updatedAt!
+    ? new Date(prevMs + 1).toISOString()
+    : nowIso;
   return out;
 }
 
@@ -343,6 +348,23 @@ type Mutation<T> = { next: VaultItem[]; nextSources?: VaultSourceState; nextAppl
 function readApple(raw: unknown): AppleQueue {
   const apple = raw as Partial<AppleQueue> | null | undefined;
   return { on: apple?.on === true, ids: Array.isArray(apple?.ids) ? apple.ids.filter((id) => typeof id === "string") : [] };
+}
+
+function parseAppleTargets(targets: unknown): { id: string; updatedAt?: string }[] | null {
+  if (!Array.isArray(targets)) return null;
+  const parsed: { id: string; updatedAt?: string }[] = [];
+  for (const entry of targets) {
+    if (typeof entry === "string") {
+      parsed.push({ id: entry });
+    } else if (entry && typeof entry === "object" && typeof (entry as { id?: unknown }).id === "string") {
+      const updatedAt = (entry as { updatedAt?: unknown }).updatedAt;
+      if (updatedAt !== undefined && typeof updatedAt !== "string") return null;
+      parsed.push(updatedAt !== undefined ? { id: (entry as { id: string }).id, updatedAt } : { id: (entry as { id: string }).id });
+    } else {
+      return null;
+    }
+  }
+  return parsed;
 }
 
 /** Why Apple Passwords can't take this login, or undefined when it can. */
@@ -545,7 +567,8 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
       return mutate((all) => {
         const next = all.filter((x) => x.id !== id);
         if (next.length === all.length) throw httpError(404, "Not found");
-        return { next, result: { ok: true } };
+        const nextApple = apple.ids.includes(id) ? { ...apple, ids: apple.ids.filter((queued) => queued !== id) } : apple;
+        return { next, nextApple, result: { ok: true } };
       });
     },
     /**
@@ -600,7 +623,7 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
       const all = await load();
       const waiting = all.filter((x) => apple.ids.includes(x.id)).map((x) => {
         const problem = appleProblem(x);
-        return { id: x.id, title: x.title ?? "", username: x.username ?? "", ...(problem ? { problem } : {}) };
+        return { id: x.id, title: x.title ?? "", username: x.username ?? "", updatedAt: x.updatedAt ?? "", ...(problem ? { problem } : {}) };
       });
       return { on: apple.on, waiting };
     },
@@ -608,16 +631,40 @@ export function createVault({ file, keyFile }: { file: string; keyFile: string }
     setApple(on: boolean) {
       return mutate((all) => ({ next: all, nextApple: { ...apple, on }, result: { ok: true } }));
     },
-    /** Takes logins off the waiting list. One saved meanwhile isn't in `ids`, so it keeps waiting. */
-    clearApple(ids: unknown) {
-      if (!Array.isArray(ids)) throw httpError(400, "ids must be a list.");
-      return mutate((all) => ({ next: all, nextApple: { ...apple, ids: apple.ids.filter((id) => !ids.includes(id)) }, result: { ok: true } }));
+    /** Takes logins off the waiting list. One saved meanwhile isn't in `targets`, and one edited after download keeps waiting. */
+    clearApple(targets: unknown) {
+      const parsed = parseAppleTargets(targets);
+      if (!parsed) throw httpError(400, "ids must be a list.");
+      return mutate((all) => {
+        const byId = new Map(all.map((item) => [item.id, item]));
+        const clear = new Set<string>();
+        for (const target of parsed) {
+          if (target.updatedAt === undefined) {
+            clear.add(target.id);
+          } else {
+            const current = byId.get(target.id);
+            if (!current || (current.updatedAt ?? "") === target.updatedAt) clear.add(target.id);
+          }
+        }
+        return { next: all, nextApple: { ...apple, ids: apple.ids.filter((id) => !clear.has(id)) }, result: { ok: true } };
+      });
     },
     /** CSV with passwords, in Apple Passwords' format, of just the waiting logins asked for. */
-    async exportApple(ids: unknown) {
+    async exportApple(targets: unknown) {
+      const parsed = parseAppleTargets(targets);
+      if (!parsed || !parsed.length) throw httpError(409, "The waiting list changed. Try again.");
+      const requested = new Map<string, string | undefined>();
+      for (const target of parsed) {
+        if (requested.has(target.id)) throw httpError(409, "The waiting list changed. Try again.");
+        requested.set(target.id, target.updatedAt);
+      }
       const all = await load();
-      const picked = Array.isArray(ids) ? all.filter((x) => ids.includes(x.id) && apple.ids.includes(x.id) && !appleProblem(x)) : [];
-      if (!picked.length || picked.length !== (ids as unknown[]).length) throw httpError(409, "The waiting list changed. Try again.");
+      const picked = all.filter((x) => {
+        if (!requested.has(x.id) || !apple.ids.includes(x.id) || appleProblem(x)) return false;
+        const expectedUpdatedAt = requested.get(x.id);
+        return expectedUpdatedAt === undefined || (x.updatedAt ?? "") === expectedUpdatedAt;
+      });
+      if (picked.length !== requested.size) throw httpError(409, "The waiting list changed. Try again.");
       return toCsv([["Title", "URL", "Username", "Password", "Notes", "OTPAuth"], ...picked.map((x) => [x.title, x.website, x.username, x.password, "", ""])]);
     },
     /** CSV with passwords: logins in Chrome's format, or contact info in the Bot format. */

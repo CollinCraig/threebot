@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createVault, type Vault } from "./vault.mts";
+import { createVault, decrypt, loadOrCreateKey, type Vault } from "./vault.mts";
 import { createVaultRoutes, type OnePasswordSource } from "./routes/vault.mts";
 
 const TOKEN = "ops_SOURCETOKEN0123456789abcdefgh";
@@ -350,5 +350,69 @@ test("new logins queue for Apple Passwords once it's on, and only those are expo
   await call("POST", "/api/vault/apple/done", { ids: [made.id, saved.id, token.id] });
   await call("PUT", "/api/vault/apple", { on: false });
   await vault.create({ type: "login", website: "after.example", username: "me", password: "a" });
-  assert.deepEqual((await vault.reopen().appleQueue()), { on: false, waiting: [{ id: late.id, title: "late.example", username: "me" }] });
+  assert.deepEqual((await vault.reopen().appleQueue()), { on: false, waiting: [{ id: late.id, title: "late.example", username: "me", updatedAt: late.updatedAt }] });
+});
+
+test("vault.remove prunes deleted login IDs from the persisted Apple queue", async (t) => {
+  const vault = await tempVault(t);
+  await vault.setApple(true);
+  const first = await vault.create({ type: "login", website: "first.example", username: "me", password: "pw1" });
+  const second = await vault.create({ type: "login", website: "second.example", username: "me", password: "pw2" });
+
+  await vault.remove(first.id);
+  assert.deepEqual((await vault.reopen().appleQueue()).waiting.map((x) => x.id), [second.id]);
+
+  // Verify the encrypted vault file itself dropped first.id from apple.ids.
+  const key = await loadOrCreateKey(path.join(vault.dir, ".vault-key"), { create: false });
+  const payload = decrypt(key, JSON.parse(await readFile(path.join(vault.dir, "vault.enc"), "utf8")));
+  assert.deepEqual(payload.apple, { on: true, ids: [second.id] });
+
+  // Turning off and removing the last queued login omits apple from vault.enc altogether.
+  await vault.setApple(false);
+  await vault.remove(second.id);
+  const finalPayload = decrypt(key, JSON.parse(await readFile(path.join(vault.dir, "vault.enc"), "utf8")));
+  assert.equal(finalPayload.apple, undefined);
+});
+
+test("Apple export and done guard against post-download password edits via updatedAt snapshots", async (t) => {
+  const vault = await tempVault(t);
+  const call = harness(vault);
+  await call("PUT", "/api/vault/apple", { on: true });
+  const edited = await vault.generateLogin({ website: "https://edited.example", username: "me" });
+  const untouched = await vault.generateLogin({ website: "https://untouched.example", username: "me" });
+
+  const initial = (await call("GET", "/api/vault/apple")).body.waiting;
+  const snapshot = initial.map((x: { id: string; updatedAt: string }) => ({ id: x.id, updatedAt: x.updatedAt }));
+  assert.equal(snapshot.length, 2);
+
+  // Exporting with the matching snapshot succeeds.
+  const exported = await call("POST", "/api/vault/apple/export", { ids: snapshot.map((x: { id: string }) => x.id), items: snapshot });
+  assert.equal(exported.status, 200);
+  assert.match(exported.body, /^Title,URL,Username,Password,Notes,OTPAuth\r\n/);
+
+  // Password edited after CSV download advances updatedAt (even in the same millisecond).
+  const updated = await vault.update(edited.id, { password: "rotated-after-download" });
+  assert.notEqual(updated.updatedAt, edited.updatedAt);
+
+  // Exporting with the stale snapshot is rejected with 409 so the client reloads.
+  const staleExport = await call("POST", "/api/vault/apple/export", { items: snapshot });
+  assert.equal(staleExport.status, 409);
+
+  // Confirming import with the downloaded snapshot clears untouched, but keeps edited in the waiting list.
+  const done = await call("POST", "/api/vault/apple/done", { ids: snapshot.map((x: { id: string }) => x.id), items: snapshot });
+  assert.equal(done.status, 200);
+  assert.equal(done.headers["cache-control"], "no-store");
+  const afterDone = await vault.reopen().appleQueue();
+  assert.deepEqual(afterDone.waiting, [{ id: edited.id, title: "edited.example", username: "me", updatedAt: updated.updatedAt }]);
+
+  // Re-downloading and confirming with the updated snapshot clears edited too.
+  const freshSnapshot = [{ id: edited.id, updatedAt: updated.updatedAt }];
+  assert.equal((await call("POST", "/api/vault/apple/export", { items: freshSnapshot })).status, 200);
+  assert.equal((await call("POST", "/api/vault/apple/done", { items: freshSnapshot })).status, 200);
+  assert.deepEqual((await vault.reopen().appleQueue()).waiting, []);
+
+  // Malformed done payloads return 400 with no-store.
+  const badDone = await call("POST", "/api/vault/apple/done", { items: [{ id: 123 }] });
+  assert.equal(badDone.status, 400);
+  assert.equal(badDone.headers["cache-control"], "no-store");
 });

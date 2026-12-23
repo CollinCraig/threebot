@@ -83,6 +83,6 @@ A pull reads the vault item by item, and a service account has hourly and daily 
 
 Turn on **Collect new accounts for Apple Passwords** in **Settings › Vault**. From then on, each new login joins a waiting list, whether a Bot generated it, a Bot saved it from a secret card or you added it. Logins you already had, CSV imports and 1Password pulls don't join.
 
-To move them over, choose **Download**, then in Passwords on your Mac choose **File › Import Passwords from File**. Choose **I imported them** to clear the list, and delete the file: it holds those passwords in plain text. Anything saved in the meantime keeps waiting. API tokens and logins without a website, username or password are listed with the reason they can't be imported.
+To move them over, choose **Download**, then in Apple Passwords choose **File › Import Passwords from File** (available in the Passwords app on macOS). Choose **I imported them** to clear the list, and delete the file: it holds those passwords in plain text. Anything saved in the meantime keeps waiting. API tokens and logins without a website, username or password are listed with the reason they can't be imported.
 
-Nothing comes back from Apple Passwords. Apple offers Mac apps no way to save a password there directly, so the import stays manual. It also doesn't replace entries you already have, so change an existing password in Passwords yourself.
+Nothing comes back from Apple Passwords. Apple offers apps no way to save a password there directly, so the import stays manual. It also doesn't replace entries you already have, so change an existing password in Apple Passwords yourself.

@@ -6,7 +6,7 @@ import path from "node:path";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { createVault, matchesSite, siteDomain, redact, loadOrCreateKey, encrypt } from "./vault.mts";
-import { createBotTools, handleMcpHttp, MCP_MAX_BATCH, TOOLS, type BotToolsDeps, type BrowserTab, type ToolResult } from "./vault-mcp.mts";
+import { createBotTools, GENERATE_LOGIN_LIMIT, GENERATE_LOGIN_WINDOW_MS, handleMcpHttp, MCP_MAX_BATCH, TOOLS, type BotToolsDeps, type BrowserTab, type ToolResult } from "./vault-mcp.mts";
 
 type TempVault = Awaited<ReturnType<typeof tempVault>>;
 
@@ -296,6 +296,61 @@ test("generation respects site rules and rejects unsafe inputs before saving", a
   assert.ok(/^[A-Za-z0-9]{12}$/.test((await t.vault.get(short.id, { reveal: true }))!.password!));
   const value = (await t.vault.get(long.id, { reveal: true }))!.password!;
   assert.ok(/^[A-Za-z0-9!]{64}$/.test(value) && value.includes("!"));
+});
+
+test("vault_generate_login enforces a per-Bot rolling hourly rate cap without leaking secrets", async (ctx) => {
+  const t = await tempVault();
+  ctx.after(t.cleanup);
+  let clock = Date.parse("2026-12-23T10:00:00Z");
+  const tools = createBotTools({
+    vault: t.vault,
+    findBotByThread: async (id) => (id === "thread-1" ? { slug: "scout" } : id === "thread-2" ? { slug: "other" } : null),
+    listTabs: async () => [],
+    typeIntoTab: async () => {},
+    now: () => clock,
+  });
+  ctx.after(() => tools.stop());
+
+  const gen = (threadId: string, n: number, auth?: { botSlug: string | null; legacy: boolean }) =>
+    tools.callTool("vault_generate_login", { threadId, website: `https://site-${n}.example`, username: `user-${n}` }, auth);
+
+  // Invalid or colliding attempts do not consume quota.
+  assert.equal((await tools.callTool("vault_generate_login", { threadId: "thread-1", website: "http://insecure.example", username: "u" })).isError, true);
+
+  // First 2 logins at t=0, next 3 at t=30m hit the default rolling cap of 5/hour.
+  for (let i = 1; i <= 2; i++) {
+    const res = await gen("thread-1", i, { botSlug: "scout", legacy: false });
+    assert.equal(res.isError, undefined, `call ${i} should succeed`);
+  }
+  // Colliding duplicate does not burn quota either.
+  assert.equal((await gen("thread-1", 1, { botSlug: "scout", legacy: false })).isError, true);
+
+  clock += 30 * 60 * 1000;
+  for (let i = 3; i <= GENERATE_LOGIN_LIMIT; i++) {
+    const res = await gen("thread-1", i, { botSlug: "scout", legacy: false });
+    assert.equal(res.isError, undefined, `call ${i} should succeed`);
+  }
+
+  // 6th call within the rolling hour is refused with a clear, non-secret error message.
+  const blocked = await gen("thread-1", 6, { botSlug: "scout", legacy: false });
+  assert.equal(blocked.isError, true);
+  assert.match(textOf(blocked), /rate limit|at most 5/i);
+  assert.equal((await t.vault.list()).length, GENERATE_LOGIN_LIMIT);
+
+  // Another Bot has its own independent rolling window.
+  const otherBot = await gen("thread-2", 100, { botSlug: "other", legacy: false });
+  assert.equal(otherBot.isError, undefined, "per-Bot isolation lets other Bots generate");
+  assert.equal((await t.vault.list()).length, GENERATE_LOGIN_LIMIT + 1);
+
+  // At t=60m, the first 2 calls from t=0 expire, opening 2 slots while the 3 from t=30m remain active.
+  clock += 30 * 60 * 1000;
+  assert.equal((await gen("thread-1", 7, { botSlug: "scout", legacy: false })).isError, undefined);
+  assert.equal((await gen("thread-1", 8, { botSlug: "scout", legacy: false })).isError, undefined);
+  assert.equal((await gen("thread-1", 9, { botSlug: "scout", legacy: false })).isError, true, "still capped at 5 within rolling hour");
+
+  // After a full window passes, quota is completely clear again.
+  clock += GENERATE_LOGIN_WINDOW_MS;
+  assert.equal((await gen("thread-1", 10, { botSlug: "scout", legacy: false })).isError, undefined);
 });
 
 test("vault_save_login moves a request_secret file into the Vault", async () => {

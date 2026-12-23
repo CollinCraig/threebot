@@ -66,13 +66,24 @@ export const vaultApi = {
   import: (items: ImportItem[]) => req<{ added: number; updated: number; skipped: number }>("/api/vault/import", { method: "POST", body: JSON.stringify({ items }) }),
 };
 
-export type AppleQueue = { on: boolean; waiting: { id: string; title: string; username: string; problem?: string }[] };
+export type AppleWaiting = { id: string; title: string; username: string; updatedAt?: string; problem?: string };
+export type AppleSnapshot = { id: string; updatedAt?: string };
+export type AppleQueue = { on: boolean; waiting: AppleWaiting[] };
+
+function appleTargetsBody(targets: string[] | AppleSnapshot[]) {
+  if (targets.length > 0 && typeof targets[0] !== "string") {
+    const items = targets as AppleSnapshot[];
+    return { ids: items.map((item) => item.id), items };
+  }
+  return { ids: targets as string[] };
+}
+
 export const appleApi = {
   get: () => req<AppleQueue>("/api/vault/apple"),
   set: (on: boolean) => req("/api/vault/apple", { method: "PUT", body: JSON.stringify({ on }) }),
-  done: (ids: string[]) => req("/api/vault/apple/done", { method: "POST", body: JSON.stringify({ ids }) }),
-  csv: async (ids: string[]) => {
-    const response = await fetch("/api/vault/apple/export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }) });
+  done: (targets: string[] | AppleSnapshot[]) => req("/api/vault/apple/done", { method: "POST", body: JSON.stringify(appleTargetsBody(targets)) }),
+  csv: async (targets: string[] | AppleSnapshot[]) => {
+    const response = await fetch("/api/vault/apple/export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(appleTargetsBody(targets)) });
     if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? "Couldn't download the file.");
     return response.blob();
   },

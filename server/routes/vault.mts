@@ -109,14 +109,16 @@ export function createVaultRoutes({ vault, send, readBody, requireJson, onePassw
   });
   router.post("/api/vault/apple/export", guarded(async ({ req, res }) => {
     requireJson(req);
-    const csv = await vault.exportApple((await readBody(req)).ids);
+    const body = await readBody(req);
+    const csv = await vault.exportApple(body.items ?? body.ids);
     console.log("vault: exported new logins for Apple Passwords");
     return send(res, 200, csv, { ...NO_STORE, "content-type": "text/csv; charset=utf-8" });
   }));
-  router.post("/api/vault/apple/done", async ({ req, res }) => {
+  router.post("/api/vault/apple/done", guarded(async ({ req, res }) => {
     requireJson(req);
-    return send(res, 200, await vault.clearApple((await readBody(req)).ids), NO_STORE);
-  });
+    const body = await readBody(req);
+    return send(res, 200, await vault.clearApple(body.items ?? body.ids), NO_STORE);
+  }));
   router.post("/api/vault/import", async ({ req, res }) => {
     requireJson(req);
     const body = await readBody(req, 8 << 20);
