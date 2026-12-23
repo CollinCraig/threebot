@@ -67,6 +67,14 @@ test("the row fills the OpenCode provider's empty limits and never replaces T3's
   assert.deepEqual(mergeOpencodeLimits({ providers: [] }, null), { providers: [] });
 });
 
+test("a malformed config is passed through as it came, never turned into one that holds only the row", () => {
+  const row = opencodeUsageRow(payload)!;
+  for (const malformed of ["starting", 42, true, [], [{ instanceId: "codex" }], {}, { providers: null }, { providers: "none" }]) {
+    assert.equal(mergeOpencodeLimits(malformed as unknown as Record<string, unknown>, row), malformed, JSON.stringify(malformed));
+  }
+  assert.deepEqual(mergeOpencodeLimits({ providers: [] }, row), { providers: [row] }, "an empty provider list is a real answer");
+});
+
 test("the reader caches its answer, including a failure, and never throws", async () => {
   let runs = 0;
   const failing = createOpencodeLimitsReader({ runner: async () => { runs += 1; throw new Error("spawn opencode ENOENT"); } });
