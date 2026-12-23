@@ -4,6 +4,8 @@
 # Sensitive code and dependencies: any trusted reviewer.
 /.gitignore                         @n1stal @warhammered @cristianbdev
 /package.json                       @n1stal @warhammered @cristianbdev
+/web/*                              @n1stal @warhammered @cristianbdev
+**/npm-shrinkwrap.json              @n1stal @warhammered @cristianbdev
 /web/package.json                   @n1stal @warhammered @cristianbdev
 /web/package-lock.json              @n1stal @warhammered @cristianbdev
 /server/package.json                @n1stal @warhammered @cristianbdev
@@ -13,8 +15,6 @@
 /web/plugins/                       @n1stal @warhammered @cristianbdev
 /scripts/catalog-svg.mts            @n1stal @warhammered @cristianbdev
 /scripts/sync-docs.mts              @n1stal @warhammered @cristianbdev
-/server/cli.mjs                     @n1stal @warhammered @cristianbdev
-/server/cli.mts                     @n1stal @warhammered @cristianbdev
 /server/gateway.mjs                 @n1stal @warhammered @cristianbdev
 /server/gateway.mts                 @n1stal @warhammered @cristianbdev
 /server/vault.mts                   @n1stal @warhammered @cristianbdev
@@ -24,6 +24,15 @@
 /server/secret-mask.mts             @n1stal @warhammered @cristianbdev
 /shared/secret-mask.mts             @n1stal @warhammered @cristianbdev
 /shared/secret-text.mts             @n1stal @warhammered @cristianbdev
+/server/routes/settings.mts         @n1stal @warhammered @cristianbdev
+/server/node-sync.mts               @n1stal @warhammered @cristianbdev
+/server/machines.mts                @n1stal @warhammered @cristianbdev
+/server/routes/machines.mts         @n1stal @warhammered @cristianbdev
+/server/environment-routes.mts      @n1stal @warhammered @cristianbdev
+/server/peer-network.mts            @n1stal @warhammered @cristianbdev
+/server/external-fetch.mts          @n1stal @warhammered @cristianbdev
+/server/mcp-servers.mts             @n1stal @warhammered @cristianbdev
+/server/fs-safe.mts                 @n1stal @warhammered @cristianbdev
 /server/bot-policy.mts              @n1stal @warhammered @cristianbdev
 /server/chat-permissions.mts        @n1stal @warhammered @cristianbdev
 /server/auto-approve.mts            @n1stal @warhammered @cristianbdev
@@ -77,3 +86,16 @@
 /server/auto-update.mts             @n1stal
 /server/routes/updates.mts          @n1stal
 /server/service.mts                 @n1stal
+/server/cli.mjs                     @n1stal
+/server/cli.mts                     @n1stal
+/server/shipped-issues.mts          @n1stal
+/server/docs-registry.mts           @n1stal
+# Instructions and settings that coding agents load, including the daily releaser.
+AGENTS.md                           @n1stal
+AGENTS.override.md                  @n1stal
+CLAUDE.md                           @n1stal
+GEMINI.md                           @n1stal
+.mcp.json                           @n1stal
+.claude/                            @n1stal
+.codex/                             @n1stal
+.agents/                            @n1stal

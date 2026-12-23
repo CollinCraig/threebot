@@ -43,11 +43,11 @@ PRs that are ready for review (not drafts) are reviewed, tested and merged daily
 [`.github/CODEOWNERS`](.github/CODEOWNERS) is the exact list.
 - **Most changes:** any Write collaborator can approve and merge. If you would ship it, approve it and merge it, or turn on auto-merge. You don't need to wait for the repository owner.
 - **Sensitive code and dependencies:** vault, sign-in, Bot permissions, network access, `server/gateway.mts`, telemetry, dependency manifests, build config and hand-written `threebot.dev` pages need `@warhammered`, `@cristianbdev` or `@n1stal`.
-- **What builds, installs and updates Threebot:** `.github/`, the installers, `windows/`, the updater, the service and the release scripts need `@n1stal`. Stable installs update themselves, so a mistake here reaches everyone.
+- **What builds, installs and updates Threebot:** `.github/`, the installers, `windows/`, the updater, the service, the `threebot` command, the release scripts and agent instruction files need `@n1stal`. Stable installs update themselves, so a mistake here reaches everyone.
 
 ### Deciding on proposals
 A proposal goes ahead once two Write collaborators agree on it in the issue and none objects. Tag `@n1stal` only if you can't agree, or if it changes what Threebot is for.
 
 ### Release cadence
-- **Stable releases:** at most **1 stable release per day** (except urgent security fixes); they are cut automatically each morning (Europe/Madrid) from code that has already been in a nightly for at least 12 hours. The release is held if a check finds a serious security problem. Style issues and ordinary bugs don't hold it. Stable release tags (`v*`) are protected.
+- **Stable releases:** at most **1 stable release per day** (except urgent security fixes); they are cut automatically each morning (Europe/Madrid) from code that has already been in a nightly for at least 12 hours. A release is held for a serious security problem, likely data loss, a broken update or a failed check. Style issues and ordinary bugs don't hold it. Stable release tags (`v*`) and `release/v*` branches are protected.
 - **Nightly prereleases:** published automatically **every 4 hours** from `main` whenever new commits have landed since the last nightly, and pruned after 14 days.
