@@ -5,7 +5,7 @@ import { Switch } from "./ui";
 /** Settings → Usage: the limits strip above main chats and on mobile Home (ChatLimits.tsx). */
 export function ChatLimitsSetting() {
   const t = useT();
-  const on = useApp((s) => s.settings?.showChatLimits !== false);
+  const on = useApp((s) => s.settings?.showChatLimits === true);
   return (
     <div className="flex items-center gap-3 pt-4">
       <div className="min-w-0 flex-1">

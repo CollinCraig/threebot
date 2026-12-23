@@ -267,6 +267,26 @@ describe("Wave 1A gateway decomposition & Wave 3/4/5 full server wiring", () => 
     assert.equal(statusBar.status, 200);
     assert.equal(statusBar.json.iosStatusBarStyle, "black-translucent");
 
+    assert.equal((await api("/api/settings")).json.showChatLimits, false);
+    const badChatLimits = await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ showChatLimits: "yes" }),
+    });
+    assert.equal(badChatLimits.status, 400);
+    const enableChatLimits = await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ showChatLimits: true }),
+    });
+    assert.equal(enableChatLimits.status, 200);
+    assert.equal(enableChatLimits.json.showChatLimits, true);
+    assert.equal((await api("/api/settings")).json.showChatLimits, true);
+    const disableChatLimits = await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({ showChatLimits: false }),
+    });
+    assert.equal(disableChatLimits.status, 200);
+    assert.equal(disableChatLimits.json.showChatLimits, false);
+
     // Restore locale to "en"
     await api("/api/settings", { method: "PUT", body: JSON.stringify({ locale: "en" }) });
 

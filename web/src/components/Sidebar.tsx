@@ -60,7 +60,7 @@ export function Sidebar({ wide = false, quiet = false }: { wide?: boolean; quiet
   const fileDrop = useSidebarFileDrop();
   const bots = useApp((s) => s.bots);
   const homeInstanceId = useApp(s => {
-    if (!wide || quiet || s.settings?.showChatLimits === false) return null;
+    if (!wide || quiet || s.settings?.showChatLimits !== true) return null;
     const primary = Object.values(s.bots).find(bot => bot.primary && !bot.hidden && !archivedInT3(bot, s.projects));
     if (!primary) return defaultModel(s)?.instanceId;
     if (workspaceEnvironment(botMainThreadKey(primary))) return null;

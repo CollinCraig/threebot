@@ -161,7 +161,7 @@ export function createSettingsStore({
     updateChannel: defaultUpdateChannel,
     budgets: null,
     showToolActivity: false,
-    showChatLimits: true,
+    showChatLimits: false,
     iosStatusBarStyle: DEFAULT_IOS_STATUS_BAR_STYLE,
     externalMemory: { ...EXTERNAL_MEMORY_DEFAULTS },
   };
@@ -194,6 +194,7 @@ export function createSettingsStore({
       iosStatusBarStyle: normalizeIosStatusBarStyle(raw.iosStatusBarStyle),
       themePreferences: normalizeThemePreferences(raw.themePreferences),
       updateChannel: channel,
+      showChatLimits: raw.showChatLimits === true,
       budgets: raw.budgets && typeof raw.budgets === "object" && !Array.isArray(raw.budgets)
         ? (raw.budgets as BotBudgetConfig)
         : null,

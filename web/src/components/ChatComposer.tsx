@@ -77,7 +77,7 @@ export function ChatComposer({ bot, threadId, citeTo, restoreTo, working, embedd
   const currentModel = mainThread
     ? chatModelFrom(bot, shell, project)
     : shell?.modelSelection ?? project?.defaultModelSelection ?? null;
-  const showChatLimits = useApp((s) => s.settings?.showChatLimits !== false);
+  const showChatLimits = useApp((s) => s.settings?.showChatLimits === true);
   const usageProvider = providers.find(p => p.instanceId === currentModel?.instanceId);
   const visionGuard = useMemo(
     () => evaluateVisionGuard({ selection: currentModel, providers, attachments: atts }),
