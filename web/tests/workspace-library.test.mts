@@ -85,6 +85,13 @@ test('workspace asset signing keeps linked environment scope and raw thread iden
   const signed = [];
   mock.method(remote, 'call', async (tag, payload) => { signed.push({ tag, payload }); return { relativeUrl: '/api/assets/fixture?token=a%2Bb%2F' }; });
   const threadId = loaded.threadKey({ environmentId: 'fixture-remote', threadId: 'same-id' });
+  loaded.useApp.setState({ machines: [{ environmentId: 'fixture-remote', route: 'linked' }] });
+  await assert.rejects(loaded.workspaceAssetUrl({ _tag: 'workspace-file', threadId, path: 'library/notes.txt' }), /paired directly/);
+  assert.equal(signed.length, 0, 'a machine only linked is never asked');
+  loaded.useApp.setState({ machines: [{ environmentId: 'fixture-remote', route: 'local' }] });
+  await loaded.workspaceAssetUrl({ _tag: 'media-file', threadId, path: '/srv/a.png' });
+  assert.equal(signed.length, 1, 'this machine by its own id is');
+  loaded.useApp.setState({ machines: [{ environmentId: 'fixture-remote', route: 'direct' }] });
   for (const [name, disposition] of [['notes.txt', 'attachment'], ['audio.wav', undefined], ['budget.xlsx', 'attachment'], ['memo.docx', 'attachment']]) {
     const url = await loaded.workspaceAssetUrl({ _tag: 'workspace-file', threadId, path: 'library/' + name });
     assert.equal(url, '/t3/environments/fixture-remote/api/assets/fixture?token=a%2Bb%2F');
@@ -575,6 +582,34 @@ test('Library uses a fixed tab order, real transcript links, Image/Video thumbna
   assert.match(links[0].textContent, /example.com/);
   await act(async () => { useApp.setState({ threadData: { main: { loaded: true, items: {}, runs: {}, requests: {} } } }); await flush(); });
   assert.equal(document.querySelectorAll('.library-row').length, 0, 'no invented links when the transcript has none');
+});
+
+test('a Library thumbnail stays when its machine stops signing, and one that failed is signed again once it can', async () => {
+  const remote = loaded.environmentT3('fixture-remote');
+  const signed = [];
+  mock.method(remote, 'call', async (tag, payload) => {
+    if (tag !== 'assets.createUrl') return { entries: [{ path: 'library/plot.png', kind: 'file' }], truncated: false };
+    signed.push(payload.resource.path);
+    return { relativeUrl: '/assets/plot-' + signed.length };
+  });
+  const direct = [{ environmentId: 'fixture-remote', route: 'direct' }];
+  const route = (machines) => act(async () => { useApp.setState({ machines }); await flush(); });
+  useApp.setState({ machines: direct });
+  await mount(h(Library, { bot: { ...bot, environmentId: 'fixture-remote' } }));
+  const thumbnail = () => container.querySelector('img[src*="/assets/plot-"]');
+  const shown = thumbnail();
+  assert.ok(shown);
+  const before = signed.length;
+  for (const machines of [null, direct, null]) {
+    await route(machines);
+    assert.ok(thumbnail() === shown, 'the same thumbnail is still drawn');
+  }
+  assert.equal(signed.length, before);
+  await act(async () => { shown.dispatchEvent(new window.Event('error')); });
+  assert.ok(!thumbnail());
+  await route(direct);
+  assert.equal(signed.length, before + 1);
+  assert.ok(thumbnail());
 });
 
 test('Library filters move with arrow keys, Home and End as one tab stop', async () => {

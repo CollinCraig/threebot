@@ -21,9 +21,8 @@ import { ComposerFileDrop } from "./ComposerFileDrop";
 import { usePendingAttachments } from "../lib/pendingAttachments";
 import { metadata } from "../lib/attachmentMetadata";
 import { UserMessageText } from "./UserMessageText";
-import { ensureRoom, loadRoom, machineOf, resetRoom, sendRoomMessage, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
+import { ensureRoom, loadRoom, machineOf, resetRoom, sendRoomMessage, signsFiles, stopRoom, stopRoomPoll, toast, useApp, watchThread } from "../store";
 import { botScopedKey } from "../lib/botThreads";
-import { threadTarget } from "../lib/t3";
 import { activeMentionQuery, mentionCaret, mentionEdit, mentionSuggestions, type MentionBot } from "../lib/mentionMenu";
 import { composerFocusBehavior, replaceText, transcriptDismissBehavior } from "../lib/chatBehavior";
 import { botTextColor } from "../lib/character";
@@ -63,7 +62,7 @@ const openNoFile = () => {};
  */
 export function RoomReplyMarkdown({ roomId, member, bots, children }: { roomId: string; member: MemberView; bots: { slug: string; name: string }[]; children: string }) {
   const workspaceRoot = useApp((s) => (s.bots[member.slug] ?? Object.values(s.historicalBots).find((bot) => bot.slug === member.slug))?.workspaceRoot ?? "");
-  const signs = useApp((s) => !!member.threadId && (!threadTarget(member.threadId).environmentId || machineOf(member.threadId, s.machines)?.route === "direct"));
+  const signs = useApp((s) => signsFiles(member.threadId, s.machines));
   const workspace = useMemo(() => ({ workspaceRoot, threadId: member.threadId, assetOwner: `room:${roomId}`, canSign: signs, openFile: openNoFile }), [workspaceRoot, member.threadId, roomId, signs]);
   // Only an image's source is kept as written; links are drawn by RoomLink.
   const urlTransform = useCallback<UrlTransform>((url, key, node) =>
