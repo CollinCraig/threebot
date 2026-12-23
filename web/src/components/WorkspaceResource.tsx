@@ -112,7 +112,7 @@ export function WorkspaceMessageImage({ src, alt }: { src?: string | Blob; alt?:
         <ImageOff size={22} strokeWidth={1.6} className="shrink-0" aria-hidden="true" />
         <span className="min-w-0">
           <span className="block truncate font-medium text-fg/85" title={name}>{name}</span>
-          <span>Saved image unavailable</span>
+          <span>{t("chat.media.image.savedUnavailable")}</span>
           {alt && alt !== name && <span className="sr-only">: {alt}</span>}
         </span>
       </span>

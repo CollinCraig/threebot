@@ -626,6 +626,7 @@ export const en = {
   "chat.media.image.loadError": "Couldn't load image.",
   "chat.media.image.unavailable": "Image unavailable: {name}",
   "chat.media.image.snapshotUnavailable": "This image's saved snapshot is no longer available.",
+  "chat.media.image.savedUnavailable": "Saved image unavailable",
   "chat.media.video.loading": "Loading video…",
   "chat.media.video.loadError": "Couldn't load video.",
   "chat.media.video.unavailable": "Video unavailable: {name}",

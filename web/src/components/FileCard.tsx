@@ -4,6 +4,7 @@ import { FILE_CARD_COLORS, cachedFileSize, fileSizeFromHead, formatSize, type Fi
 import { workspaceFileSnapshot, type WorkspaceSnapshot } from "../lib/fileSnapshots";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { workspaceClient } from "../lib/workspaceTransport";
+import { useT } from "../i18n";
 import { WorkspaceFileContext } from "./WorkspaceResource";
 
 type Mark = readonly [x: number, y: number, width: number, height: number, radius: number];
@@ -156,13 +157,14 @@ export function FileCard({ name, detail, kind, onOpen, buttonRef, workspacePath,
   workspacePath?: string;
   children?: ReactNode;
 }) {
+  const t = useT();
   const root = useRef<HTMLDivElement>(null);
   const visible = useSeen(root);
   const asset = useWorkspaceAsset(visible ? workspacePath : undefined);
   const unavailable = asset.kind === "unavailable";
-  const subtitle = unavailable ? "Unavailable" : asset.size !== null ? formatSize(asset.size) ?? detail : detail;
+  const subtitle = unavailable ? t("cards.status.unavailable") : asset.size !== null ? formatSize(asset.size) ?? detail : detail;
   return (
-    <div ref={root} title={unavailable ? name : undefined} className={`flex h-[72px] w-[355px] min-w-0 max-w-full items-center gap-[10px] rounded-[18px] pr-3 pl-[15.5px] ${unavailable
+    <div ref={root} className={`flex h-[72px] w-[355px] min-w-0 max-w-full items-center gap-[10px] rounded-[18px] pr-3 pl-[15.5px] ${unavailable
       ? "cursor-default border border-dashed border-fg/30 bg-fg/[0.025] text-fg/85"
       : "border-[0.5px] border-file-card-border bg-file-card-bg"}`}>
       <button type="button" ref={buttonRef} disabled={unavailable} onClick={onOpen} aria-label={unavailable ? `${name}, ${subtitle}` : `Open ${name}`} title={name}

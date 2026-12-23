@@ -855,11 +855,17 @@ test("a picture, video or sound says it is loading, failed, refused or gone in t
   const english = await loadLocaleCatalog("en");
   for (const locale of SUPPORTED_LOCALES) {
     const catalog = await loadLocaleCatalog(locale);
-    const shows = async (state: string, body: string, scope = {}, params = (value: string, _file: string) => value) => {
+    const shows = async (
+      state: string,
+      body: string,
+      scope = {},
+      params = (value: string, _file: string, _kind: string) => value,
+      keyFor = (kind: string) => `chat.media.${kind}.${state}`,
+    ) => {
       await render(h(I18nProvider, { key: `${locale}-${state}`, initialLocale: locale, persist: false, syncDocument: false }, message(body, scope)));
       await act(async () => { await flush(); });
-      assert.deepEqual([...host.querySelectorAll('[role="status"]')].map((status) => status.textContent), kinds.map(([kind, file]) => params(catalog[`chat.media.${kind}.${state}`], file)), `${locale} ${state}`);
-      if (locale !== "en") for (const [kind] of kinds) assert.notEqual(catalog[`chat.media.${kind}.${state}`], english[`chat.media.${kind}.${state}`], `${locale} ${kind} ${state} is translated`);
+      assert.deepEqual([...host.querySelectorAll('[role="status"]')].map((status) => status.textContent), kinds.map(([kind, file]) => params(catalog[keyFor(kind)], file, kind)), `${locale} ${state}`);
+      if (locale !== "en") for (const [kind] of kinds) assert.notEqual(catalog[keyFor(kind)], english[keyFor(kind)], `${locale} ${kind} ${state} is translated`);
     };
     rpc = () => new Promise(() => {});
     await shows("loading", hostText);
@@ -868,6 +874,12 @@ test("a picture, video or sound says it is loading, failed, refused or gone in t
     rpc = async () => { throw notFound(); };
     await shows("unavailable", hostText, {}, (value, file) => value.replace("{name}", file));
     snapshotResponse = () => new Response("{}", { status: 410 });
-    await shows("snapshotUnavailable", text, { itemId: "reply-1" });
+    await shows(
+      "snapshotUnavailable",
+      text,
+      { itemId: "reply-1" },
+      (value, file, kind) => (kind === "image" ? `${file}${value}` : value),
+      (kind) => (kind === "image" ? "chat.media.image.savedUnavailable" : `chat.media.${kind}.snapshotUnavailable`),
+    );
   }
 });

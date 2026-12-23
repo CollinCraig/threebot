@@ -626,6 +626,7 @@ export const catalog: MessageCatalog = {
   "chat.media.image.loadError": "이미지를 불러오지 못했어요.",
   "chat.media.image.unavailable": "이미지를 사용할 수 없음: {name}",
   "chat.media.image.snapshotUnavailable": "이 이미지의 저장된 스냅샷을 더 이상 사용할 수 없어요.",
+  "chat.media.image.savedUnavailable": "저장된 이미지를 사용할 수 없음",
   "chat.media.video.loading": "동영상 불러오는 중…",
   "chat.media.video.loadError": "동영상을 불러오지 못했어요.",
   "chat.media.video.unavailable": "동영상을 사용할 수 없음: {name}",

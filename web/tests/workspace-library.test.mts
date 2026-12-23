@@ -231,6 +231,8 @@ test('a missing file snapshot disables Open and identifies the file and state to
   const card = document.querySelector('button');
   assert.ok(card?.disabled);
   assert.equal(card.getAttribute('aria-label'), 'sample.csv, Unavailable');
+  assert.equal(card.getAttribute('title'), 'sample.csv');
+  assert.equal(card.parentElement.getAttribute('title'), null);
   assert.match(card.textContent, /Unavailable/);
   assert.ok(card.parentElement.classList.contains('border-dashed'));
   await click(card);
