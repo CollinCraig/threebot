@@ -32,6 +32,7 @@ class QuestionDraft {
   }
 
   getSnapshot = () => this.snapshot;
+  getEditable = () => this.editable;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -72,7 +73,7 @@ class QuestionDraft {
     this.update({ step: this.snapshot.step - 1, ...(this.editors.get(previousQuestion.id) ?? editor(previousQuestion)) });
   };
 
-  send = async (action: () => Promise<void>, discard = false): Promise<boolean> => {
+  send = async (action: () => Promise<void>, { discard, answers }: { discard?: boolean; answers?: QuestionAnswers } = {}): Promise<boolean> => {
     if (!this.editable) return false;
     // Claim before invoking the transport, so another mounted card cannot send.
     this.update({ response: "submitting" });
@@ -80,7 +81,10 @@ class QuestionDraft {
       await action();
       if (this.active) {
         if (discard) this.editors.clear();
-        this.update({ response: "submitted", ...(discard ? { answers: {}, custom: "", showCustom: false } : {}) });
+        this.update({
+          response: "submitted",
+          ...(discard || answers ? { answers: answers ?? {}, custom: "", showCustom: false } : {}),
+        });
       }
       return true;
     } catch {
