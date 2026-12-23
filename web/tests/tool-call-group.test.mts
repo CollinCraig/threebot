@@ -103,6 +103,18 @@ const click = async (el: Element | null) => {
   });
 };
 
+test("Vault generation only displays a successful site's name in the transcript", () => {
+  const call = { toolName: "vault_generate_login", input: { username: "private-user", hints: "private-hints" } };
+  const entries = buildEntries([
+    makeItem("dynamic_tool", { ...call, ordinal: 1, output: JSON.stringify({ saved: true, loginId: "private-id", site: "example.test" }) }),
+    makeItem("dynamic_tool", { ...call, ordinal: 2, status: "failed", output: "private-error" }),
+  ], ctx).filter(entry => entry.kind !== "date");
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].kind, "event");
+  assert.equal(entries[0].strong, "example.test");
+  assert.doesNotMatch(JSON.stringify(entries), /private-/);
+});
+
 test("buildEntries groups consecutive completed tool calls into compact summary rows and preserves boundaries", () => {
   const reads = Array.from({ length: 6 }, (_, i) =>
     makeItem("dynamic_tool", {
