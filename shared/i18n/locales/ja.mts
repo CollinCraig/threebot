@@ -627,6 +627,7 @@ export const catalog: MessageCatalog = {
   "chat.media.image.loadError": "画像を読み込めませんでした。",
   "chat.media.image.unavailable": "画像を利用できません: {name}",
   "chat.media.image.snapshotUnavailable": "この画像の保存済みスナップショットは利用できなくなりました。",
+  "chat.media.image.savedUnavailable": "保存済みの画像を利用できません",
   "chat.media.video.loading": "動画を読み込み中…",
   "chat.media.video.loadError": "動画を読み込めませんでした。",
   "chat.media.video.unavailable": "動画を利用できません: {name}",

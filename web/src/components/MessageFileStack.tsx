@@ -3,6 +3,7 @@ import { Pause, Play } from "lucide-react";
 import { FileCard as DocumentCard, FileGlyph, useWorkspaceAsset } from "./FileCard";
 import { useOpenImage, type ViewerImage } from "./ImageViewer";
 import { WorkspaceFileContext } from "./WorkspaceResource";
+import { useT } from "../i18n";
 import { workspaceLinkPath } from "../lib/workspaceLinks";
 import "./AudioFileCard.css";
 import { workspaceFileSnapshot } from "../lib/fileSnapshots";
@@ -138,24 +139,29 @@ export function AudioFileCard({ link }: { link: MessageFileLink }) {
 
 /** `onExpand` turns the last tile, under its "+N", into the way to the rest of the row. */
 function MediaTile({ file, overlay, onExpand }: { file: MessageFileLink; overlay: number | null; onExpand?: () => void }) {
+  const t = useT();
   const workspace = useContext(WorkspaceFileContext);
   const name = linkName(file);
   const image = mediaFileKind(file.path) === "image";
   const asset = useWorkspaceAsset(file.path);
   const url = asset.url;
   const unavailable = asset.kind === "unavailable";
+  const tileUnavailable = !onExpand && unavailable;
+  const unavailableLabel = t("cards.status.unavailable");
   const [duration, setDuration] = useState<number | null>(null);
   const snapshot = workspace?.threadId && workspace.itemId && !workspace.threadId.startsWith("environment:")
     ? { workspaceRoot: workspace.workspaceRoot, threadId: workspace.threadId, itemId: workspace.itemId }
     : undefined;
-  const viewerImage: ViewerImage | null = image && workspace?.threadId
+  const viewerImage: ViewerImage | null = image && workspace?.threadId && !unavailable
     ? { key: `workspace:${workspace.itemId ?? "live"}:${file.path}`, alt: name, name, snapshot, resource: { _tag: "workspace-file", threadId: workspace.threadId, path: file.path } }
     : null;
   const { ref, open, viewer } = useOpenImage(viewerImage);
   return (
     <>
-      <button type="button" ref={ref} onClick={() => (onExpand ? onExpand() : image ? open() : workspace?.openFile(file.path, { itemId: workspace.itemId }))} aria-label={onExpand ? `Show ${overlay} more files` : `Open ${name}`} title={onExpand ? undefined : name}
-        className={`relative h-[102px] overflow-hidden rounded-[12px] bg-card ${image ? "w-[204px]" : "w-[136px]"}`}>
+      <button type="button" ref={ref} disabled={tileUnavailable} onClick={() => (onExpand ? onExpand() : image ? open() : workspace?.openFile(file.path, { itemId: workspace.itemId }))}
+        aria-label={onExpand ? `Show ${overlay} more files` : tileUnavailable ? `${name}, ${unavailableLabel}` : `Open ${name}`}
+        title={onExpand ? undefined : name}
+        className={`relative h-[102px] overflow-hidden rounded-[12px] bg-card ${image ? "w-[204px]" : "w-[136px]"} ${tileUnavailable ? "cursor-default border border-dashed border-fg/30 disabled:pointer-events-none" : ""}`}>
         {image
           ? url && <img src={url} alt={name} draggable={false} className="h-full w-full object-cover" />
           : url ? <>
@@ -166,7 +172,7 @@ function MediaTile({ file, overlay, onExpand }: { file: MessageFileLink; overlay
             </span>
             {duration !== null && <span className="absolute right-2 bottom-2 rounded-full bg-black/60 px-1.5 py-0.5 text-[12px] text-white tabular-nums">{mediaDuration(duration)}</span>}
           </> : null}
-        {unavailable && <span className="absolute inset-0 grid place-items-center bg-black/45 px-2 text-center text-[12px] text-white">Unavailable</span>}
+        {tileUnavailable && <span className="absolute inset-0 grid place-items-center bg-black/45 px-2 text-center text-[12px] text-white">{unavailableLabel}</span>}
         {overlay !== null && <span className="absolute inset-0 grid place-items-center bg-black/45 text-[32px] font-semibold text-white">+{overlay}</span>}
       </button>
       {viewer}

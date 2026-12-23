@@ -627,6 +627,7 @@ export const catalog: MessageCatalog = {
   "chat.media.image.loadError": "无法加载图片。",
   "chat.media.image.unavailable": "图片不可用：{name}",
   "chat.media.image.snapshotUnavailable": "此图片保存的快照已不再可用。",
+  "chat.media.image.savedUnavailable": "已保存的图片不可用",
   "chat.media.video.loading": "正在加载视频…",
   "chat.media.video.loadError": "无法加载视频。",
   "chat.media.video.unavailable": "视频不可用：{name}",

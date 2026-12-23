@@ -262,6 +262,18 @@ test("an image inside the workspace keeps its message snapshot; one outside it s
   assert.equal(viewer().querySelector("img").getAttribute("src"), "/api/file-snapshots/s1", "the viewer shows the snapshot the message linked");
 });
 
+test("an expired image snapshot identifies the missing picture without offering Open or Retry", async () => {
+  snapshotResponse = () => new Response(null, { status: 410 });
+  await render(message("![Weekly chart](charts/weekly.png)", { itemId: "gone" }));
+  const status = host.querySelector('[role="status"]');
+  assert.match(status.textContent, /weekly\.png/);
+  assert.match(status.textContent, /Saved image unavailable/);
+  assert.ok(status.querySelector('svg[aria-hidden="true"]'));
+  assert.match(status.textContent, /Weekly chart/);
+  assert.ok(!host.querySelector("button, img"));
+  assert.deepEqual(signings(), [], "never substitute the live image");
+});
+
 test("a workspace image without a message scope still signs workspace-file, as before", async () => {
   await render(message(`![Weekly](file://${rootPath}/charts/weekly.png)`));
   assert.deepEqual(signings(), [{ _tag: "workspace-file", threadId: "main", path: "charts/weekly.png" }]);
@@ -843,11 +855,17 @@ test("a picture, video or sound says it is loading, failed, refused or gone in t
   const english = await loadLocaleCatalog("en");
   for (const locale of SUPPORTED_LOCALES) {
     const catalog = await loadLocaleCatalog(locale);
-    const shows = async (state: string, body: string, scope = {}, params = (value: string, _file: string) => value) => {
+    const shows = async (
+      state: string,
+      body: string,
+      scope = {},
+      params = (value: string, _file: string, _kind: string) => value,
+      keyFor = (kind: string) => `chat.media.${kind}.${state}`,
+    ) => {
       await render(h(I18nProvider, { key: `${locale}-${state}`, initialLocale: locale, persist: false, syncDocument: false }, message(body, scope)));
       await act(async () => { await flush(); });
-      assert.deepEqual([...host.querySelectorAll('[role="status"]')].map((status) => status.textContent), kinds.map(([kind, file]) => params(catalog[`chat.media.${kind}.${state}`], file)), `${locale} ${state}`);
-      if (locale !== "en") for (const [kind] of kinds) assert.notEqual(catalog[`chat.media.${kind}.${state}`], english[`chat.media.${kind}.${state}`], `${locale} ${kind} ${state} is translated`);
+      assert.deepEqual([...host.querySelectorAll('[role="status"]')].map((status) => status.textContent), kinds.map(([kind, file]) => params(catalog[keyFor(kind)], file, kind)), `${locale} ${state}`);
+      if (locale !== "en") for (const [kind] of kinds) assert.notEqual(catalog[keyFor(kind)], english[keyFor(kind)], `${locale} ${kind} ${state} is translated`);
     };
     rpc = () => new Promise(() => {});
     await shows("loading", hostText);
@@ -856,6 +874,12 @@ test("a picture, video or sound says it is loading, failed, refused or gone in t
     rpc = async () => { throw notFound(); };
     await shows("unavailable", hostText, {}, (value, file) => value.replace("{name}", file));
     snapshotResponse = () => new Response("{}", { status: 410 });
-    await shows("snapshotUnavailable", text, { itemId: "reply-1" });
+    await shows(
+      "snapshotUnavailable",
+      text,
+      { itemId: "reply-1" },
+      (value, file, kind) => (kind === "image" ? `${file}${value}` : value),
+      (kind) => (kind === "image" ? "chat.media.image.savedUnavailable" : `chat.media.${kind}.snapshotUnavailable`),
+    );
   }
 });

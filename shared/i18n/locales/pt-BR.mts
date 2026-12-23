@@ -627,6 +627,7 @@ export const catalog: MessageCatalog = {
   "chat.media.image.loadError": "Não foi possível carregar a imagem.",
   "chat.media.image.unavailable": "Imagem indisponível: {name}",
   "chat.media.image.snapshotUnavailable": "A cópia salva desta imagem não está mais disponível.",
+  "chat.media.image.savedUnavailable": "Imagem salva indisponível",
   "chat.media.video.loading": "Carregando vídeo…",
   "chat.media.video.loadError": "Não foi possível carregar o vídeo.",
   "chat.media.video.unavailable": "Vídeo indisponível: {name}",
