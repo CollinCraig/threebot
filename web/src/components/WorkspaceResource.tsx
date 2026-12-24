@@ -140,8 +140,14 @@ export function WorkspaceMessageImage({ src, alt }: { src?: string | Blob; alt?:
       if (!reloaded.current) { reloaded.current = true; player.load(); return; }
       // Final for an empty file, bytes that don't decode (MEDIA_ERR_DECODE) and a type the browser rules out.
       // An MP4 may hold a codec it lacks, or have been cut off twice, so that one keeps its Retry. So does a
-      // QuickTime file: Chrome rules out the type, yet plays a .mov that holds H.264.
-      const ruledOut = served.empty || code === 3 || (/^(audio|video)\/(?!quicktime$)/.test(served.type) && !player.canPlayType(served.type));
+      // QuickTime file: Chrome rules out the type, yet plays a .mov that holds H.264. The codecs served with the
+      // type are asked about too, and no other parameter. An Ogg video served without any is taken for Theora, as
+      // Chrome says "maybe" to the container without decoding it; an Ogg sound may well be Vorbis or Opus. Codecs
+      // that can't be read (null) say nothing either way, so only the type is asked about.
+      const { type, codecs } = served;
+      const refuses = (named?: string | null) => !player.canPlayType(named ? `${type}; codecs="${named}"` : type);
+      const ruledOut = served.empty || code === 3
+        || (/^(audio|video)\/(?!quicktime$)/.test(type) && (refuses(codecs) || (type === "video/ogg" && codecs === undefined && refuses("theora"))));
       setError(ruledOut ? "unsupported" : "unplayed");
     });
     return () => { live = false; window.clearTimeout(timer); controller.abort(); };

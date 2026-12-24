@@ -560,15 +560,28 @@ test("a video whose signed URL expired offers Retry with a fresh one; one T3 ref
 });
 
 /**
+ * A browser's `canPlayType`: Chrome's own answers, where its HEVC decoder is missing (that depends on the machine),
+ * with `differs` for another browser. Any other type or parameter gets "", so a parameter passed on by mistake shows.
+ */
+const browser = (differs: Record<string, string> = {}) => (type: string) => ({
+  "video/ogg": "maybe", "video/ogg; codecs=theora": "", "video/ogg; codecs=theora, vorbis": "", "video/ogg; codecs=opus": "probably",
+  "audio/ogg": "maybe", "audio/ogg; codecs=opus": "probably", "audio/ogg; codecs=speex": "",
+  "video/mp4": "maybe", "video/mp4; codecs=avc1.42E01E, mp4a.40.2": "probably", "video/mp4; codecs=hev1.1.6.L93.B0": "",
+  "video/quicktime": "", "video/quicktime; codecs=avc1.42E01E": "", ...differs,
+} as Record<string, string>)[type.replaceAll('"', "")] ?? "";
+const chrome = browser();
+const playsTheora = browser({ "video/ogg; codecs=theora": "probably", "video/ogg; codecs=theora, vorbis": "probably" });
+const playsNoOgg = browser({ "video/ogg": "", "video/ogg; codecs=opus": "", "audio/ogg": "", "audio/ogg; codecs=opus": "" });
+/**
  * A player failing as browsers report it. MEDIA_ERR_SRC_NOT_SUPPORTED (4) covers a codec the browser lacks and
  * also a 403, 404 or 5xx, so `answer` is what the file's URL answers when it is asked again: a status with no
- * file, or a response. `canPlay` is what the browser says of the file's type.
+ * file, or a response. `canPlay` is what the browser says of a type.
  */
-const playerFails = async (code: number, answer?: number | (() => Response | Promise<Response>), canPlay = "maybe") => {
+const playerFails = async (code: number, answer?: number | (() => Response | Promise<Response>), canPlay = chrome) => {
   const player = host.querySelector("video, audio");
   const reloads = mock.method(player, "load", () => {});
   Object.defineProperty(player, "error", { configurable: true, value: { code } });
-  mock.method(player, "canPlayType", () => canPlay);
+  mock.method(player, "canPlayType", canPlay);
   if (answer !== undefined) mock.method(globalThis, "fetch", async (url, init) => {
     fetches.push({ url: String(url), range: new Headers(init?.headers).get("range"), signal: init?.signal });
     return typeof answer === "function" ? answer() : new Response("{}", { status: answer, headers: { "content-type": "application/json" } });
@@ -583,14 +596,38 @@ const servesEmpty = (type: string, size = 0) => () => new Response(null, { statu
 
 test("a file this browser can't play says so, with no Retry and nothing signed again", async () => {
   for (const [file, code, answer, canPlay, says] of [
-    ["clip.ogv", 4, serves("video/ogg"), "", "video"],
-    ["voice.opus", 4, serves("audio/ogg; codecs=opus"), "", "audio"],
+    // Chrome's "maybe" to video/ogg is for the container: it has no Theora.
+    ["clip.ogv", 4, serves("video/ogg"), chrome, "video"],
+    ["named.ogv", 4, serves('video/ogg; codecs="theora, vorbis"'), chrome, "video"],
     // A proxy that drops the range still sends the file.
-    ["whole.ogv", 4, serves("video/ogg", 200), "", "video"],
+    ["whole.ogv", 4, serves("video/ogg", 200), chrome, "video"],
+    // A codec named with a type the browser otherwise plays, among other parameters and in any case.
+    ["speex.ogg", 4, serves("audio/ogg; codecs=speex"), chrome, "audio"],
+    ["hevc.mp4", 4, serves('video/mp4; codecs="hev1.1.6.L93.B0"'), chrome, "video"],
+    ["odd.mp4", 4, serves('Video/MP4;name="a \\"b\\"; codecs=avc1.42E01E, mp4a.40.2" ;CODECS="hev1.1.6.L93.B0"; charset=binary'), chrome, "video"],
+    // Spaces and tabs around the "=", and a usable name after one that isn't.
+    ["spaced.ogg", 4, serves("audio/ogg; CoDeCs = speex"), chrome, "audio"],
+    ["tabbed.mp4", 4, serves('video/mp4; name = "a; b"; codecs\t=\t"hev1.1.6.L93.B0"'), chrome, "video"],
+    ["second.mp4", 4, serves('video/mp4; codecs="avc1\\"bad"; codecs=hev1.1.6.L93.B0'), chrome, "video"],
+    // Spaces or tabs after a value aren't part of it, nor are spaces inside its quotes.
+    ["padded.ogg", 4, serves("audio/ogg; codecs=speex ; foo=bar"), chrome, "audio"],
+    ["padded-tab.ogg", 4, serves("audio/ogg; codecs=speex\t; foo=bar"), chrome, "audio"],
+    ["padded-quotes.ogg", 4, serves('audio/ogg; codecs=" speex " \t; foo=bar'), chrome, "audio"],
+    ["after-junk.ogg", 4, serves('audio/ogg; codecs="opus"junk; codecs=speex'), chrome, "audio"],
+    // Punctuation is no codec, so the name after it is the one asked about.
+    ["after-comma.ogg", 4, serves("audio/ogg; codecs=,; codecs=speex"), chrome, "audio"],
+    ["after-equals.ogg", 4, serves("audio/ogg; codecs==opus; codecs=speex"), chrome, "audio"],
+    ["after-quoted-comma.ogg", 4, serves('audio/ogg; codecs=","; codecs=speex'), chrome, "audio"],
+    ["after-list.ogg", 4, serves("audio/ogg; codecs=opus,vorbis; codecs=speex"), chrome, "audio"],
+    // A browser without Ogg says so of the bare type, also when the codecs can't be read.
+    ["unread.ogv", 4, serves('video/ogg; codecs="bad\\"val"'), playsNoOgg, "video"],
+    ["none.ogv", 4, serves("video/ogg"), playsNoOgg, "video"],
+    ["bare.opus", 4, serves("audio/ogg"), playsNoOgg, "audio"],
+    ["voice.opus", 4, serves("audio/ogg; codecs=opus"), playsNoOgg, "audio"],
     // Bytes that don't decode, and a file with none, whatever the browser says of the type.
-    ["broken.mp4", 3, serves("video/mp4"), "maybe", "video"],
-    ["broken.mov", 3, serves("video/quicktime"), "", "video"],
-    ["empty.mp4", 4, servesEmpty("video/mp4"), "maybe", "video"],
+    ["broken.mp4", 3, serves("video/mp4"), chrome, "video"],
+    ["broken.mov", 3, serves("video/quicktime"), chrome, "video"],
+    ["empty.mp4", 4, servesEmpty("video/mp4"), chrome, "video"],
   ] as const) {
     calls = []; fetches = [];
     await render(h("div", { key: file }, message(`![Demo](/tmp/${file})`)));
@@ -606,23 +643,76 @@ test("a file this browser can't play says so, with no Retry and nothing signed a
 });
 
 test("a file this browser may be able to play says it didn't and keeps Retry, as its connection may have dropped twice", async () => {
-  for (const [file, answer, canPlay] of [
-    ["demo.mp4", serves("video/mp4"), "maybe"],
-    ["whole.mp4", serves("video/mp4", 200), "probably"],
+  for (const [file, answer, canPlay = chrome, says = "video"] of [
+    ["demo.mp4", serves("video/mp4")],
+    ["whole.mp4", serves("video/mp4", 200)],
+    ["named.mp4", serves('video/mp4; codecs="avc1.42E01E, mp4a.40.2"')],
+    // Only codecs are asked about: a browser may refuse a type for a parameter it doesn't know.
+    ["charset.mp4", serves("video/mp4; charset=binary")],
+    ["name.mp4", serves('video/mp4; name="clip.mp4"')],
+    ["quoted.mp4", serves('video/mp4; name="a; codecs=hev1.1.6.L93.B0"')],
+    ["blank.mp4", serves('video/mp4; codecs=""')],
+    // Text in another parameter's quotes is never a codec, whatever its spacing, escapes or name.
+    ["spaced-name.mp4", serves('video/mp4; name= "a; codecs=bar"')],
+    ["tabbed-name.mp4", serves('video/mp4; name\t=\t"a; codecs=bar"')],
+    ["escaped-name.mp4", serves('video/mp4; name="a\\"; codecs=bar"')],
+    ["odd-name.mp4", serves('video/mp4; file name="a; codecs=bar; b"')],
+    // A malformed name is skipped, not repaired into one to ask about.
+    ["escaped.mp4", serves('video/mp4; codecs="avc1\\"bad"')],
+    ["stray.mp4", serves('video/mp4; codecs=avc1"bad')],
+    ["unclosed.mp4", serves('video/mp4; codecs="hev1')],
+    ["tab.mp4", serves('video/mp4; codecs="hev1.1.6.L93.B0,\tmp4a.40.2"')],
+    ["semicolon.mp4", serves('video/mp4; codecs="hev1; mp4a.40.2"')],
+    // Codecs that can't be read don't make an Ogg video Theora: only one served without any is taken for it.
+    ["escaped.ogv", serves('video/ogg; codecs="bad\\"val"')],
+    ["blank.ogv", serves('video/ogg; codecs=""')],
+    ["spaces.ogv", serves('video/ogg; codecs="  "')],
+    ["no-value.ogv", serves("video/ogg; codecs=")],
+    ["no-equals.ogv", serves("video/ogg; codecs; foo=bar")],
+    ["junk.ogv", serves('video/ogg; codecs="theora"junk')],
+    // Text after the closing quote, or a tab or other odd character inside, makes a value malformed.
+    ["junk.ogg", serves('audio/ogg; codecs="speex"junk'), chrome, "audio"],
+    ["junk-spaced.ogg", serves('audio/ogg; codecs="speex" junk; foo=bar'), chrome, "audio"],
+    ["tabs.ogg", serves('audio/ogg; codecs="\tspeex\t"'), chrome, "audio"],
+    ["nbsp.ogg", serves('audio/ogg; codecs="\xa0speex\xa0"'), chrome, "audio"],
+    // So does a space or tab within an unquoted one.
+    ["words.ogg", serves("audio/ogg; codecs=speex junk"), chrome, "audio"],
+    ["words-tab.ogg", serves("audio/ogg; codecs=speex\tjunk; foo=bar"), chrome, "audio"],
+    // Punctuation is no codec, nor is a list that isn't quoted or has an entry missing.
+    ["comma.ogg", serves("audio/ogg; codecs=,; codecs=opus"), chrome, "audio"],
+    ["equals.ogg", serves("audio/ogg; codecs==opus; codecs=opus"), chrome, "audio"],
+    ["quoted-comma.ogg", serves('audio/ogg; codecs=","; codecs=opus'), chrome, "audio"],
+    ["bare-list.ogv", serves("video/ogg; codecs=avc1,mp4a")],
+    ["comma-last.ogg", serves('audio/ogg; codecs="opus,"'), chrome, "audio"],
+    ["comma-first.ogg", serves('audio/ogg; codecs=",opus"'), chrome, "audio"],
+    ["comma-twice.ogg", serves('audio/ogg; codecs="opus,,vorbis"'), chrome, "audio"],
+    ["quoted-equals.ogg", serves('audio/ogg; codecs="=opus"'), chrome, "audio"],
+    ["comma.ogv", serves('video/ogg; codecs=","')],
+    // The first of two counts.
+    ["twice.mp4", serves('video/mp4; codecs="avc1.42E01E, mp4a.40.2"; codecs=hev1.1.6.L93.B0')],
+    // Theora in a browser that decodes it, and an Ogg video that names a codec Chrome has.
+    ["clip.ogv", serves("video/ogg"), playsTheora],
+    ["named.ogv", serves('video/ogg; codecs="theora, vorbis"'), playsTheora],
+    ["opus.ogv", serves("video/ogg; codecs=opus")],
+    ["spaced.ogv", serves('video/ogg; codecs = "opus"')],
+    // An Ogg sound may be one Chrome plays.
+    ["bare.opus", serves("audio/ogg"), chrome, "audio"],
+    ["voice.opus", serves("audio/ogg; codecs=opus"), chrome, "audio"],
     // Chrome's empty answer for QuickTime, which it gives for the .mov files it plays too.
-    ["clip.mov", serves("video/quicktime"), ""],
-    ["whole.mov", serves("video/quicktime", 200), ""],
+    ["clip.mov", serves("video/quicktime")],
+    ["whole.mov", serves("video/quicktime", 200)],
+    ["named.mov", serves('video/quicktime; codecs="avc1.42E01E"')],
     // No media type, so the browser's empty answer says nothing about the file.
-    ["untyped.mp4", serves("application/octet-stream"), ""],
-  ] as const) {
+    ["untyped.mp4", serves("application/octet-stream")],
+  ] as [string, () => Response, typeof chrome?, string?][]) {
     calls = []; fetches = [];
     await render(h("div", { key: file }, message(`![Demo](/tmp/${file})`)));
     assert.equal(await playerFails(4, answer, canPlay), 1, file);
     assert.equal(await playerFails(4, answer, canPlay), 0, file);
-    assert.equal(host.querySelector('[role="status"]')?.textContent, "This browser can't play this video: Demo Retry", file);
+    assert.equal(host.querySelector('[role="status"]')?.textContent, `This browser can't play this ${says}: Demo Retry`, file);
     assert.equal(signings().length, 1, `${file}: nothing is signed until asked`);
     await click(buttonByText("Retry"));
-    assert.equal(host.querySelector("video")?.getAttribute("src"), "/t3/assets/signed-2", `${file}: a fresh URL recovers it`);
+    assert.equal(host.querySelector("video, audio")?.getAttribute("src"), "/t3/assets/signed-2", `${file}: a fresh URL recovers it`);
     assert.equal(host.querySelectorAll('[role="status"]').length, 0, file);
   }
 });
@@ -639,7 +729,7 @@ test("a player that failed because its file wasn't served offers Retry, and play
   ] as const) {
     calls = []; fetches = [];
     await render(h("div", { key: label }, message("![Demo](/tmp/demo.mp4)")));
-    assert.equal(await playerFails(code, answer, ""), 0, label);
+    assert.equal(await playerFails(code, answer), 0, label);
     assert.match(host.querySelector('[role="status"]').textContent, /^Couldn't load video\. Retry$/, label);
     assert.equal(fetches.length, answer === undefined ? 0 : 1, label);
     await click(buttonByText("Retry"));
@@ -696,17 +786,18 @@ test("a file this browser can't play stays called that while its machine can't s
   const show = (file: string) => render(h(WorkspaceFileContext, { value: { workspaceRoot: rootPath, threadId: "main", openFile() {} } },
     h(ReportScope, { sender: { threadId: "worker", environmentId: "fixture-remote" } }, h(MessageImages, null, h(MessageContent, { text: `![Demo](/tmp/${file})` })))));
   const status = () => host.querySelector('[role="status"]')?.textContent;
-  for (const [file, type, canPlay, kind, retry] of [
-    ["clip.ogv", "video/ogg", "", "video", ""],
-    ["voice.opus", "audio/ogg", "", "audio", ""],
+  for (const [file, type, kind, retry] of [
+    ["clip.ogv", "video/ogg", "video", ""],
+    ["speex.ogg", "audio/ogg; codecs=speex", "audio", ""],
+    ["hevc.mp4", 'video/mp4; codecs="hev1.1.6.L93.B0"', "video", ""],
     // This one may play on a second try, which can't pass while its machine doesn't sign.
-    ["demo.mp4", "video/mp4", "maybe", "video", " Retry"],
+    ["demo.mp4", "video/mp4", "video", " Retry"],
   ] as const) {
     await route("direct");
     signed = [];
     await show(file);
-    await playerFails(4, serves(type), canPlay);
-    await playerFails(4, serves(type), canPlay);
+    await playerFails(4, serves(type));
+    await playerFails(4, serves(type));
     const says = `This browser can't play this ${kind}: Demo`;
     assert.equal(status(), says + retry, file);
     const asked = fetches.length;
@@ -743,7 +834,7 @@ test("a player's check stops with its machine's route: a late answer loads and d
 
   // The route goes while the one-byte request is out, and its answer comes after.
   let answer;
-  await playerFails(4, () => new Promise<Response>((resolve) => { answer = resolve; }), "");
+  await playerFails(4, () => new Promise<Response>((resolve) => { answer = resolve; }));
   const reloads = mock.method(host.querySelector("video"), "load", () => {});
   assert.equal(fetches.at(-1).signal.aborted, false);
   await route("linked");
@@ -760,7 +851,7 @@ test("a player's check stops with its machine's route: a late answer loads and d
     const response = serves("video/ogg")(), type = response.headers.get("content-type");
     mock.method(response.headers, "get", () => { queueMicrotask(() => machines("linked")); return type; });
     return response;
-  }, ""), 0, "not loaded again");
+  }), 0, "not loaded again");
   assert.equal(host.textContent, "Demo");
   await route("direct");
   assert.equal(source(), "/t3/environments/fixture-remote/api/assets/3");
@@ -768,7 +859,7 @@ test("a player's check stops with its machine's route: a late answer loads and d
   // One that fails while its machine can't sign isn't checked at all.
   await route("linked");
   const asked = fetches.length;
-  assert.equal(await playerFails(4, serves("video/ogg"), ""), 0);
+  assert.equal(await playerFails(4, serves("video/ogg")), 0);
   assert.equal(fetches.length, asked);
   assert.equal(host.textContent, "Demo");
   await route("direct");
