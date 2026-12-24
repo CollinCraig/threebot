@@ -51,7 +51,7 @@ browser (web/)  ──HTTP + WS──>  gateway (server/)  ──WS + HTTP, bear
 ## Chat rendering rules
 
 - User and assistant messages become bubbles. Consecutive Bot messages are separate bubbles.
-- Tool calls are hidden unless tool activity details are turned on in Settings. While a run is active, one factual activity line (`web/src/components/ChatActivity.tsx`, `describeActivity` in `web/src/lib/transcript.ts`) shows the Bot's current step (instead of rotating placeholder phrases) and expands to recent steps with repeats folded, elapsed time, live helpers, and runtime background work (reusing the existing runtime work stream). Offline or stale views report `offline` or `catching-up` instead of claiming live progress.
+- Tool calls are hidden unless tool activity details are turned on in Settings. With **Show tool activity** off, the images a Bot reads with `read_file` still show as inline previews, unless its reply already draws them. While a run is active, one factual activity line (`web/src/components/ChatActivity.tsx`, `describeActivity` in `web/src/lib/transcript.ts`) shows the Bot's current step (instead of rotating placeholder phrases) and expands to recent steps with repeats folded, elapsed time, live helpers, and runtime background work (reusing the existing runtime work stream). Offline or stale views report `offline` or `catching-up` instead of claiming live progress.
 - Bot exchanges use the recipient’s loaded thread on the same machine to identify a reply, failure or stopped run. A ten-minute reminder applies only to exchanges expecting a reply. Owner-approved handoffs stay **Sent** until there is evidence of another outcome. This opens no extra streams.
 - Approvals, questions, secret requests, reviewed drafts, subagents and errors become cards.
 - Only the events listed in the mapping above become centered system lines.
@@ -70,6 +70,18 @@ T3 Code's MCP servers are the default way to connect apps. Executor is opt-in, f
 - **The switch** (`server/beta.mts`): the **Hosted apps (Executor)** switch at the end of Settings → Apps → Browse (shown only when Executor is configured, `/api/config`'s `executorConfigured`) saves `beta.executor` in `settings.json` (the key stays `beta` for older settings). It is settled once: an install that already had Executor configured (`EXECUTOR_URL`, or `EXECUTOR_CLOUD_ORG` for Cloud) starts with it on, so existing users keep their apps; every other install starts with it off. Configuring Executor later doesn't switch it on by itself.
 - **Off:** no Bot gets the `executor` MCP server (it is removed from each Bot's `.mcp.json`, `.pi/mcp.json`, `.codex/config.toml` and T3 project override when the switch changes), AGENTS.md says nothing about Executor, `/api/config` has no `executorUrl` (so Executor links in chat stay ordinary links and Details has no app approval switch), `GET /api/executor` answers not configured, every other `/api/executor/*` route answers 404, and Settings → Apps shows MCP servers only (plus that one switch).
 - **On:** everything below works as it did before Labs. If settings.json can't be read, the gateway keeps Executor as configured rather than dropping it for a passing error.
+
+## My Browser (Labs)
+
+Lets a Bot work in the user's own browser, with their sign-ins, through the Threebot extension. **The extension isn't published yet**, so there is no switch for it in Labs: the gateway and the screens are in place, off behind `beta.myBrowser` in `settings.json`.
+
+- **Flow:** the Bot calls a `browser_*` tool on the `my-browser` MCP server ([MCP servers](mcp.md#my-browser-server-labs)). `server/browser-mcp.mts` turns it into a command, `server/browser-bridge.mts` decides whether it may run, and the paired extension runs it over its own WebSocket. Every answer is checked again before the Bot sees it. Commands, frames and the address policy are in `shared/browser-protocol.mts`.
+- **Pairing:** **Settings → Machines → My Browser** shows this gateway's address and a single-use code that lasts ten minutes. The extension trades it for its own token; the gateway keeps only the token's hash, in `browser-devices.json` (owner-readable only).
+- **Permission:** per Bot and per browser, off until the user turns it on in the Bot's details, under **Computer**. A new browser, or a new Bot with an old name, starts with none. Taking it away ends that Bot's tab groups at once.
+- **What a Bot can't do:** open or read Threebot, T3 Code or a site the user blocked (and its subdomains), or keep acting while the user has control.
+- **Routes:** `GET /api/browser-bridge` (browsers, blocked sites, pairing expiry and each allowed Bot's tools state), `POST …/pairing-code`, `DELETE …/devices/:id`, `PUT …/devices/:id/bots/:slug` (`{ allowed }`), `PUT …/blocked-hosts` (`{ hosts }`, the whole list) and the extension's `WS …/ws`. All but the socket need the app's session; all answer 404 while Labs is off. A change sends a `browser` event on `/api/events`, with no data.
+- **Audit:** pairing, revoking, permissions, the number of blocked sites and each command are recorded with the site's host only, never page text, typed text or tokens. Reading status isn't recorded.
+- **Limit:** a Bot on this machine runs as your user, so it can edit `browser-devices.json`. The permission keeps Bots to what you chose; it is not a sandbox.
 
 ## Security
 

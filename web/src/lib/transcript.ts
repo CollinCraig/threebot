@@ -10,6 +10,7 @@ import { KNOWN_ITEM_TYPES, askedHere, cardState, compactionLine, isUnknownReques
 import { stableEntries } from "./sameEntry";
 import type { ToolCallSummary } from "./toolCalls";
 import { canonicalHostPath, hostPathKey } from "./workspaceLinks";
+import { readImage, readImageStrips, type ReadImage } from "./readImages";
 import type { WorkflowView } from "./t3Extensions";
 import type { MessageKey } from "../../../shared/i18n/types.mts";
 
@@ -50,6 +51,8 @@ export type Entry =
   | { kind: "model-switch"; id: string; at: string; text: string }
   | { kind: "automated"; id: string; at: string; fromBot: Bot | null; message: AutomatedMessage }
   | { kind: "tool-group"; id: string; at?: string; runId: string | null; calls: ToolCallSummary[] }
+  /** Pictures the Bot read from files, on their own while the rest of its tool activity stays hidden. */
+  | { kind: "read-images"; id: string; at?: string; runId: string | null; images: ReadImage[] }
   | { kind: "tool-group-pending"; id: string; at?: string; runId: string | null; count: number };
 
 export type TimelineIcon = "thread" | "fork" | "handoff" | "compaction" | "notice";
@@ -88,6 +91,8 @@ type Ctx = {
    * placeholder slots and defer any new tool groups until the chunk loads.
    */
   pendingToolGroups?: boolean | ReadonlySet<string>;
+  /** Show the pictures `read_file` calls opened, for a chat that hides its tool activity (rows show their own). */
+  readImages?: boolean;
 };
 
 const isTerminalToolStatus = (status: unknown) => status === "completed" || status === "failed" || status === "error";
@@ -201,7 +206,7 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   function addPeer(peer: Bot, id: string, messageId: string, direction: "sent" | "received", runId: string | null, at?: string) {
     // Adjacent peer rows merge even when tool calls sit between them in the projection.
     let prevIndex = out.length - 1;
-    while (prevIndex >= 0 && (out[prevIndex].kind === "tool-group" || out[prevIndex].kind === "tool-group-pending")) prevIndex--;
+    while (prevIndex >= 0 && ["tool-group", "tool-group-pending", "read-images"].includes(out[prevIndex].kind)) prevIndex--;
     const prev = prevIndex >= 0 ? out[prevIndex] : undefined;
     if (prev?.kind === "bot-event" && prev.bots[0].slug === peer.slug && (!at || !startsDay(at, prev.at))) {
       peerIds.add(messageId);
@@ -537,7 +542,9 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
           addToolCall(i);
           break;
         }
-        addToolCall(i);
+        const image = ctx.readImages ? readImage(i, name, input, hasImage(i), ctx.bot.workspaceRoot) : null;
+        if (image) out.push({ kind: "read-images", id: `read-images-${i.id}`, at: i.completedAt ?? i.startedAt ?? i.updatedAt, runId: i.runId ?? null, images: [image] });
+        else addToolCall(i);
         break;
       }
       case "command_execution":
@@ -567,11 +574,11 @@ export function buildEntries(items: TurnItem[], ctx: Ctx): Entry[] {
   // A run that showed a page inline doesn't also need a card for the copy it saved to the Library.
   // Also drop earlier-turn todo_list checklists once a newer user message started a subsequent turn.
   const lastUserIndex = out.findLastIndex((e) => e.kind === "user");
-  const entries = out.filter((e, index) => {
+  const entries = readImageStrips(out.filter((e, index) => {
     if (e.kind === "file" && e.path.endsWith(".html") && !!e.item.runId && pageRuns.has(e.item.runId)) return false;
     if (e.kind === "plan" && e.item.type === "todo_list" && lastUserIndex >= 0 && index < lastUserIndex) return false;
     return true;
-  });
+  }), sorted, ctx.bot.workspaceRoot);
   // Keep T3's ordinal order and merge the separately recorded events by instant.
   const events: Extract<Entry, { kind: "voice-call" | "routine-report" }>[] = [
     ...(ctx.voiceCalls ?? []).map((call) => ({ kind: "voice-call" as const, id: `voice-${call.at}`, ...call })),
