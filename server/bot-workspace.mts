@@ -1344,9 +1344,12 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
       debounceTimer.unref?.();
     };
 
+    let watching = false;
     // On Windows a recursive watch holds directory handles, so moving a Bot to trash can fail.
     if (process.platform !== "win32") {
       try {
+        // Out of inotify instances (Linux allows 128 per user by default), a plain watch throws but a recursive one says nothing.
+        watch(botsRoot, () => {}).close();
         const rootWatcher = watch(botsRoot, { recursive: true }, (_event, filename) => {
           const normalized = filename ? String(filename).replace(/\\/g, "/") : "";
           // The roster cache checks file stamps on every read anyway; this just drops it sooner.
@@ -1358,15 +1361,23 @@ export function createBotWorkspace(deps: BotWorkspaceDeps) {
             schedule();
           }
         });
-        rootWatcher.on("error", () => rootWatcher.close());
+        rootWatcher.on("error", () => {
+          watching = false;
+          rootWatcher.close();
+        });
         rootWatcher.unref();
+        watching = true;
       } catch {
         // Recursive notifications are unavailable on some filesystems.
       }
     }
 
     // Reconcile adopted projects outside botsRoot or missed notifications. Startup already refreshes every Bot.
-    const fallback = setInterval(() => void reconcile(), process.platform === "win32" ? 3_000 : 60_000);
+    // Once a minute while watching, every 3 s while not.
+    let ticks = 0;
+    const fallback = setInterval(() => {
+      if (!watching || ++ticks % 20 === 0) void reconcile();
+    }, 3_000);
     fallback.unref();
   }
 
