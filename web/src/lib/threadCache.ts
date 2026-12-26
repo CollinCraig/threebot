@@ -436,14 +436,47 @@ export async function readView(key: string): Promise<CachedView | null> {
   return readRecord(`view:${key}`, isView(key));
 }
 
+// For an oversized conversation, try the same quarter cuts from the newest end.
+// Measure each batch once so a large reply is not serialized at every cut.
+function shorterHistory(view: CachedView, limit: number, fullSize: number) {
+  const count = view.items.length;
+  // A malformed row may be among the discarded ones. Take the original
+  // cut without probing newer replies until serialization succeeds.
+  if (fullSize === Number.MAX_SAFE_INTEGER) return view.items.slice(Math.ceil(count / 4));
+  const cuts: number[] = [];
+  let start = 0;
+  do {
+    start += Math.ceil((count - start) / 4);
+    cuts.push(start);
+  } while (count - start > 20);
+  if (cuts.length === 1) return view.items.slice(start);
+
+  let size = bytesOf({ ...view, items: view.items.slice(start) });
+  for (let i = cuts.length - 2; i >= 0 && size <= limit; i--) {
+    const earlier = cuts[i]!;
+    // The batch replaces the empty array contents and adds one separator.
+    const extra = bytesOf({ items: view.items.slice(earlier, start) });
+    if (extra === Number.MAX_SAFE_INTEGER) return view.items.slice(cuts[0]);
+    size += extra - '{"items":[]}'.length + 1;
+    if (size <= limit) start = earlier;
+  }
+  // An unmeasurable tail gives no size. Retry one cut on the original path.
+  return view.items.slice(size === Number.MAX_SAFE_INTEGER ? cuts[0] : start);
+}
+
 /** `owner`: the room a member conversation belongs to, so deleting the room takes this copy too. */
 export async function writeView(view: CachedView, limit = VIEW_BYTES, owner?: string): Promise<void> {
   // Keep the newest rows when one conversation outgrows its budget: a cold start wants the tail, not the head.
   const trimmed: CachedView = { ...view, requests: view.requests.slice(0, 40), subagents: view.subagents.slice(0, 200) };
-  while (bytesOf(trimmed) > limit && trimmed.items.length > 20) trimmed.items = trimmed.items.slice(Math.ceil(trimmed.items.length / 4));
-  if (bytesOf(trimmed) > limit) trimmed.runs = trimmed.runs.slice(-40);
-  // A few rows too big to fit are not kept at all: an over-budget record would never be evicted fairly.
-  if (bytesOf(trimmed) > limit) return;
+  for (let size = bytesOf(trimmed); size > limit; size = bytesOf(trimmed)) {
+    if (trimmed.items.length > 20) {
+      trimmed.items = shorterHistory(trimmed, limit, size);
+      continue;
+    }
+    // With only the newest rows left, try the last 40 runs once before giving up.
+    if (trimmed.runs.length <= 40) return;
+    trimmed.runs = trimmed.runs.slice(-40);
+  }
   await writeQuietly(`view:${view.key}`, trimmed, undefined, owner);
 }
 
