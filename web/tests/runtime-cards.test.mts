@@ -1019,6 +1019,21 @@ test("primary and secondary keycaps have a visible gap and AA contrast in every 
   }
 });
 
+test("the Rules menu stays anchored to the end of the approval row and never outgrows a phone", async t => {
+  await loadCardStyles(t);
+  const value = fixtures.approval();
+  value.item.options = [{ decision: "accept", label: "Allow" }, { decision: "decline", label: "Deny" }];
+  await render("approval", value);
+  const rules = document.querySelector<HTMLElement>("[data-approval-actions] > .rule-action-menu");
+  assert.ok(rules, "Rules is part of the action row");
+  // The 240px menu opens leftward from its trigger, so a trigger at the start of the row pushes it off-screen.
+  assert.equal(getComputedStyle(rules).marginInlineStart, "auto");
+  await click(rules.querySelector("button"));
+  const menu = rules.querySelector('[role="menu"]');
+  assert.ok(menu.classList.contains("right-0"));
+  assert.ok(menu.classList.contains("max-w-[calc(100vw-32px)]"));
+});
+
 test("multi-select option subtitles stay inside their buttons, including expired follow-ups", async t => {
   await loadCardStyles(t);
   const value = fixtures.question();

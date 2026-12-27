@@ -88,7 +88,7 @@ export function useRequestResponse(pending: boolean) {
 export function ResponseFeedback({ pending, state }: { pending: boolean; state: ResponseState }) {
   const t = useT();
   if (!pending || state === "idle") return null;
-  return <div role={state === "error" ? "alert" : "status"} className={clsx("px-2.5 pt-2 pb-1 text-[12.5px]", state === "error" ? "text-danger" : "text-muted")}>
+  return <div role={state === "error" ? "alert" : "status"} className={clsx("px-2.5 pt-2 pb-1 text-[12.5px]", state === "error" ? "text-danger-text" : "text-muted")}>
     {state === "error" ? t("cards.response.error") : state === "submitting" ? t("cards.response.sending") : t("cards.response.sentWaiting")}
   </div>;
 }
@@ -281,7 +281,7 @@ function ExpiredQuestionCard({ entry, threadId }: QuestionProps) {
           {q.multiSelect && <Pill className="question-navigation" aria-describedby={noteId} disabled={locked || !picked.length} onClick={confirmStep}>{last ? t("cards.question.sendAnswer") : t("common.next")}</Pill>}
         </div>
       </div>}
-      {followUp.state !== "idle" && <p role={followUp.state === "error" ? "alert" : "status"} className={clsx("question-followup-status", followUp.state === "error" && "text-danger")}>
+      {followUp.state !== "idle" && <p role={followUp.state === "error" ? "alert" : "status"} className={clsx("question-followup-status", followUp.state === "error" && "text-danger-text")}>
         {followUp.state === "error"
           ? <>{t("cards.question.sendAnswerError")} <button type="button" className="underline" onClick={followUp.retry}>{t("common.retry")}</button></>
           : followUp.state === "sending" ? t("cards.question.sendingAnswer") : t("cards.question.sentAsNewMessage")}

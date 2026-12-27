@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import clsx from "clsx";
 import { RefreshCw, X } from "lucide-react";
 import { useT } from "../i18n";
 import { t3 } from "../lib/t3";
@@ -132,12 +133,12 @@ export function T3HealthBanner({ suppressed = false, graceMs = T3_HEALTH_GRACE_M
       className="t3-health-banner notice-strip flex w-full shrink-0 flex-wrap items-center gap-x-2 border-b border-line bg-sidebar px-3 py-1 text-[12.5px] leading-4 text-fg sm:justify-center"
     >
       <span className="notice-dot size-1.5 shrink-0 rounded-full" aria-hidden="true" />
-      <p className="min-w-0 flex-1 truncate py-2 sm:flex-initial" title={`${problem?.title ?? t("common.reconnecting")}. ${detail}`}>
+      {/* Wraps instead of truncating: on a phone the detail can be the only place that says what to do on the host. */}
+      <p className={clsx("min-w-0 flex-1 py-2 wrap-anywhere sm:flex-initial", problem?.action && "max-sm:basis-[calc(100%-14px)]")}>
         <span className="font-medium">{problem ? `${problem.title}.` : t("common.reconnecting")}</span>{" "}
-        {/* On a phone the detail stays available to screen readers and as the line's tooltip. */}
-        <span className={message ? undefined : "max-sm:sr-only"}>{detail}</span>
+        <span>{detail}</span>
       </p>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="ml-auto flex shrink-0 items-center gap-1 sm:ml-0">
         {problem ? <>
           {problem.action && (
             <button type="button" onClick={() => void fix()} disabled={fixing}

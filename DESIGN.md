@@ -39,7 +39,8 @@ for Working, `--danger` for Failed, `--success` for Completed and `--fg-muted`
 for Idle. Check the final composited colors in both modes of each palette.
 Require WCAG contrast of at least **4.5:1 for text** and **3:1 for meaningful
 UI indicators and focus rings** against adjacent colors. When a status color
-falls short, keep the label in primary ink and use the tint decoratively.
+falls short, keep the label in primary ink and use the tint decoratively. Set error
+copy in `--danger-text`, not `--danger`, which is too light for small text.
 
 ## Interaction
 
@@ -73,5 +74,6 @@ Every string goes through [shared/i18n](shared/i18n/en.mts) and exists in all
 eight locales.
 
 Run [design-system.test.mts](web/tests/design-system.test.mts) for palette,
-documentation and skin checks. The contrast tests cover primary ink on app,
-card and elevated surfaces plus primary pills. Check rendered states separately.
+documentation and skin checks. The contrast tests cover primary ink, muted text,
+error text, primary pills and focus rings in both modes of every palette, with
+desktop overrides. Check rendered states separately.

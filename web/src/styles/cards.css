@@ -247,6 +247,8 @@
 @media (pointer: coarse) {
   .request-card, .request-receipt { --request-target: 44px; }
 }
+/* The menu opens leftward from its trigger, so keep the trigger at the end of its row. */
+.request-card .rule-action-menu { margin-inline-start: auto; }
 .request-card [data-pill],
 .request-card .rule-action-menu > button,
 .request-card .secret-visibility,

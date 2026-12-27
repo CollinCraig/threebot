@@ -176,6 +176,10 @@ test("the banner explains a turned-away token, stays quiet while connected, and 
   assert.equal(banner?.getAttribute("data-t3-health"), "token-rejected");
   assert.match(banner!.textContent ?? "", /threebot up/);
   assert.equal(button("Reconnect"), undefined, "no fix this device can't run");
+  // A phone is often that remote device, so the instructions can't be hidden or cut off there.
+  const steps = [...banner!.querySelectorAll("p, p *")];
+  assert.ok(steps.some((el) => /threebot up/.test(el.textContent ?? "")));
+  for (const el of steps) assert.doesNotMatch(el.className, /sr-only|hidden|truncate|line-clamp/);
   await act(async () => useApp.setState({ connection: "open" }));
   assert.equal(shown("[data-t3-health]"), false, "the connection came back on its own");
   // A gateway that doesn't answer is the app's offline state, not a T3 problem.

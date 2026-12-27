@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { convert, utils } from "@asamuzakjp/css-color";
 import postcss, { type Rule } from "postcss";
+import { compositeOver, contrastRatio, type Rgba } from "../src/lib/color.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const tokens = postcss.parse(read("../src/styles/tokens.css"));
@@ -23,37 +24,42 @@ tokens.walkRules((rule) => {
 });
 rules.sort((a, b) => Number(a.dark && !!a.palette) - Number(b.dark && !!b.palette));
 
-function colors(palette: string, dark: boolean, desktop: boolean) {
-  const values = new Map<string, string>();
+function colors(palette: string, dark: boolean, desktop: boolean, extra: Record<string, string> = {}) {
+  const values = new Map<string, string>(Object.entries(extra));
   for (const entry of rules) {
     if (entry.palette && entry.palette !== palette) continue;
     if ((entry.dark && !dark) || (entry.media && !desktop)) continue;
     entry.rule.walkDecls((decl) => { values.set(decl.prop, decl.value); });
   }
-  return (name: string) => {
-    const seen = new Set<string>();
-    while (true) {
-      assert.ok(!seen.has(name), `Circular reference to ${name}`);
-      seen.add(name);
-      const value = values.get(name);
-      assert.ok(value, `Missing ${name}`);
-      const alias = /^var\((--[\w-]+)\)$/.exec(value);
-      if (!alias) {
-        assert.ok(utils.isColor(value), `${name} is not a color: ${value}`);
-        return convert.colorToRgb(value);
-      }
-      name = alias[1];
-    }
+  // Follow aliases and the variables inside color-mix().
+  const resolve = (name: string, seen: string[] = []): string => {
+    assert.ok(!seen.includes(name), `Circular reference to ${name}`);
+    const value = values.get(name);
+    assert.ok(value, `Missing ${name}`);
+    return value.replace(/var\((--[\w-]+)\)/g, (_, ref) => resolve(ref, [...seen, name]));
+  };
+  return (name: string): Rgba => {
+    const value = resolve(name);
+    assert.ok(utils.isColor(value), `${name} is not a color: ${value}`);
+    return convert.colorToRgb(value);
   };
 }
 
-// Composite translucent cards in sRGB before linearizing for WCAG luminance.
-function luminance([r, g, b, alpha]: number[], base: number[]) {
-  const [red, green, blue] = [r, g, b].map((channel, i) => {
-    const c = (channel * alpha + base[i] * (1 - alpha)) / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+const SURFACES = ["app", "chat", "sidebar", "details", "elevated", "card", "card-inner"];
+
+// Every opaque background these roles land on. Translucent cards and bubbles are composited over each canvas
+// that can hold them.
+function backgrounds(color: (name: string) => Rgba) {
+  const app = color("--bg-app");
+  const found = new Map<string, Rgba>();
+  for (const name of [...SURFACES.map((surface) => `--bg-${surface}`), "--bubble-bot"]) {
+    const value = color(name);
+    if (value[3] === 1) { found.set(name, value); continue; }
+    for (const canvas of ["app", "chat", "details", "elevated"]) {
+      found.set(`${name} over --bg-${canvas}`, compositeOver(value, compositeOver(color(`--bg-${canvas}`), app)));
+    }
+  }
+  return found;
 }
 
 test("both base modes supply the core palette", () => {
@@ -82,15 +88,47 @@ for (const palette of palettes) {
         }
         for (const bg of ["--bg-app", "--bg-card", "--bg-elevated", "--pill"]) {
           const fg = bg === "--pill" ? "--pill-fg" : "--fg";
-          const a = luminance(color(fg), app);
-          const b = luminance(color(bg), app);
-          const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+          const ratio = contrastRatio(color(fg), compositeOver(color(bg), app));
           assert.ok(ratio >= 4.5, `${fg} on ${bg} (desktop=${desktop}): ${ratio}:1`);
         }
       }
     });
   }
 }
+
+// Tokens that focus rings are drawn with. --control-focus is mixed per component, so it's read from its rule.
+const controlFocus = /--control-focus:\s*([^;]+);/.exec(read("../src/styles/layout.css"))?.[1];
+
+for (const palette of palettes) {
+  for (const dark of [false, true]) {
+    test(`${palette} ${dark ? "dark" : "light"} error text, muted text and focus rings`, () => {
+      assert.ok(controlFocus, "Missing --control-focus");
+      for (const desktop of [false, true]) {
+        const color = colors(palette, dark, desktop, { "--control-focus": controlFocus });
+        for (const [where, bg] of backgrounds(color)) {
+          for (const [name, minimum] of [
+            ["--danger-text", 4.5], ["--fg-muted", 4.5],
+            ["--accent", 3], ["--pill", 3], ["--fg", 3], ["--control-focus", 3],
+            ...(palette === "grokbot" ? [["--sand-border-focus", 3]] as const : []),
+          ] as const) {
+            const ratio = contrastRatio(color(name), bg);
+            assert.ok(ratio >= minimum, `${name} on ${where} (desktop=${desktop}): ${ratio.toFixed(2)}:1, needs ${minimum}:1`);
+          }
+        }
+      }
+    });
+  }
+}
+
+test("request error copy uses the readable danger token", () => {
+  for (const file of ["Cards", "RequestReceipt", "T3Cards"]) {
+    const source = read(`../src/components/${file}.tsx`);
+    for (const [alert] of source.matchAll(/<(?:p|div) role=(?:"alert"|\{[^}]*"alert"[^}]*\})[^\n]*/g)) {
+      assert.doesNotMatch(alert, /text-danger(?!-text)/, `${file}: ${alert}`);
+    }
+  }
+  assert.match(read("../src/components/Cards.tsx"), /state === "error" \? "text-danger-text" : "text-muted"/);
+});
 
 test("Square corners can override every skin radius", () => {
   skin.walkDecls(/^border-radius$/i, (decl) => { assert.ok(!decl.important, decl.toString()); });

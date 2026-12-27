@@ -96,7 +96,7 @@
 [data-work-row] .text-muted,
 [data-work-row] > svg:last-child { color: var(--work-secondary); }
 [data-work-row]:is(:hover, :focus-visible) > svg:last-child { color: var(--fg); }
-[data-work-row] .work-failure { color: color-mix(in srgb, var(--danger) 45%, var(--fg)); }
+[data-work-row] .work-failure { color: var(--danger-text); }
 
 .work-status {
   display: flex;
