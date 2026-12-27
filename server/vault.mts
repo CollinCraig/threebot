@@ -155,11 +155,14 @@ export function parseSite(input: unknown): URL | null {
   }
 }
 
+/** A URL's hostname without trailing dots. The lookbehind tries each run of dots once, so a host full of them stays fast. */
+const hostName = (url: URL) => url.hostname.toLowerCase().replace(/(?<!\.)\.+$/, "");
+
 /** The domain a login fills on: the website's hostname without a leading "www.". */
 export function siteDomain(website: unknown): string {
   const u = parseSite(website);
   if (!u) return "";
-  return u.hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+  return hostName(u).replace(/^www\./, "");
 }
 
 /** Second-level names registries hand out to the public under a country code (co.uk, gov.uk, com.au). */
@@ -203,7 +206,7 @@ export function matchesSite(pageUrl: unknown, website: unknown): boolean {
   }
   if (page.protocol !== "https:" && page.protocol !== "http:") return false;
   if (page.protocol === "http:" && !/^http:\/\//i.test(String(website).trim())) return false;
-  const host = page.hostname.toLowerCase().replace(/\.$/, "");
+  const host = hostName(page);
   if (host === domain || host === `www.${domain}`) return true;
   return !sharedSuffix(domain) && host.endsWith(`.${domain}`);
 }

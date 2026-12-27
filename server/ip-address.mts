@@ -1,4 +1,5 @@
 import net from "node:net";
+import { embeddedIpv4 as decodeIpv4 } from "../shared/embedded-ipv4.mts";
 
 export const subnets = (type: "ipv4" | "ipv6", ranges: [string, number][]) => {
   const list = new net.BlockList();
@@ -11,18 +12,21 @@ const PRIVATE_V4 = subnets("ipv4", [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.
 const GLOBAL_V6 = subnets("ipv6", [["2000::", 3]]);
 const SPECIAL_V6 = subnets("ipv6", [["2001::", 32], ["2001:db8::", 32], ["2002::", 16]]);
 
+const embedded = (address: string) => {
+  const bare = address.replace(/%.*$/u, "");
+  return net.isIPv6(bare) ? decodeIpv4(new URL(`http://[${bare}]`).hostname.slice(1, -1)) : null;
+};
+
 /**
  * The IPv4 address an IPv6 address stands for: mapped (`::ffff:a9fe:a9fe`), compatible (`::a9fe:a9fe`),
  * NAT64 (`64:ff9b::`) or 6to4 (`2002:`), however it is spelled. Null for any other address.
  */
-export function embeddedIpv4(address: string): string | null {
-  const bare = address.replace(/%.*$/u, "");
-  if (!net.isIPv6(bare)) return null;
-  const canonical = new URL(`http://[${bare}]`).hostname.slice(1, -1);
-  const groups = /^(?:::ffff:|64:ff9b::|::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/u.exec(canonical) ?? /^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4}):/u.exec(canonical);
-  if (!groups) return null;
-  const [high, low] = [parseInt(groups[1], 16), parseInt(groups[2], 16)];
-  return [high >> 8, high & 255, low >> 8, low & 255].join(".");
+export const embeddedIpv4 = (address: string): string | null => embedded(address)?.address ?? null;
+
+/** The IPv4 address a compatible, NAT64 or 6to4 address leads to. Null for a mapped one, which is just that IPv4 address. */
+export function tunnelledIpv4(address: string): string | null {
+  const found = embedded(address);
+  return found && !found.mapped ? found.address : null;
 }
 
 /** Is the address globally routable, excluding private and special-use ranges? */

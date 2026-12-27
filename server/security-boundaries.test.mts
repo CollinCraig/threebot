@@ -18,7 +18,7 @@ import { embeddedIpv4, isPublicAddress } from "./ip-address.mts";
 import { createPreviewBroker } from "./preview-broker.mts";
 import { createSiteIcons, pinnedFetch as iconFetch } from "./site-icons.mts";
 import { createBotTools, handleMcpHttp, parseMcpAllowedIps, type BotToolsDeps, type ToolResult } from "./vault-mcp.mts";
-import { createVault, fillScope, matchesSite, sharedSuffix } from "./vault.mts";
+import { createVault, fillScope, matchesSite, sharedSuffix, siteDomain } from "./vault.mts";
 
 const textOf = (result: ToolResult) => result.content.map((part) => part.text).join("\n");
 
@@ -49,6 +49,38 @@ test("external memory: a name that resolves to this machine or a private network
     assert.equal(blockedResolvedAddress(address), true, address);
   }
   for (const address of ["1.1.1.1", "2606:4700::1111", "::ffff:1.1.1.1", "172.32.0.1"]) assert.equal(blockedResolvedAddress(address), false, address);
+});
+
+test("external memory: an IPv4 address inside an IPv6 one is found when its zero half is folded into `::`", async () => {
+  for (const [address, ipv4] of [
+    ["2002:a9fe::1", "169.254.0.0"], ["2002:7f00::1", "127.0.0.0"], ["2002:a00::1", "10.0.0.0"], ["2002:c0a8::1", "192.168.0.0"], ["2002::1", "0.0.0.0"],
+    ["64:ff9b::", "0.0.0.0"], ["64:ff9b::1", "0.0.0.1"], ["::2", "0.0.0.2"], ["::0.0.169.254", "0.0.169.254"],
+    // The same wrappers with nothing folded, or folded elsewhere.
+    ["2002:7f00:1::", "127.0.0.1"], ["2002:a00:1:2:3:4:5:6", "10.0.0.1"], ["2002:0:a9fe::", "0.0.169.254"], ["64:ff9b::a00:1", "10.0.0.1"], ["64:ff9b::a9fe:0", "169.254.0.0"],
+    ["::7f00:1", "127.0.0.1"], ["2002:ac10::1", "172.16.0.0"],
+  ] as const) {
+    const url = `https://[${address}]/`;
+    assert.equal(embeddedIpv4(address), ipv4, address);
+    assert.match(endpointProblem(url) ?? "", /link-local or metadata/u, `settings accept ${address}`);
+    assert.equal(blockedAddress(new URL(url).hostname), true, `the socket guard accepts ${address}`);
+    assert.equal(blockedResolvedAddress(address), true, `a name may resolve to ${address}`);
+    assert.equal(isPublicAddress(address), false, `${address} counts as public`);
+    await assert.rejects(() => pinnedFetch(url), /link-local/u, address);
+  }
+  // `::` and `::1` are addresses of their own, and a public address isn't mistaken for a wrapper.
+  for (const address of ["::", "::1", "64:ff9c::1", "1::2"]) assert.equal(embeddedIpv4(address), null, address);
+  for (const address of ["2606:4700:4700::1111", "2001:4860:4860::8888", "2a00:1450:4001:80b::200e", "2003::1"]) {
+    assert.equal(embeddedIpv4(address), null, address);
+    assert.equal(endpointProblem(`https://[${address}]/`), null, address);
+    assert.equal(blockedAddress(address), false, address);
+    assert.equal(blockedResolvedAddress(address), false, address);
+    assert.equal(isPublicAddress(address), true, address);
+  }
+  // NAT64 to a public IPv4 host is how an IPv6-only network reaches it, and a mapped address is that IPv4 address.
+  for (const address of ["64:ff9b::101:101", "::ffff:10.0.0.5"]) {
+    assert.equal(endpointProblem(`https://[${address}]/`), null, address);
+    assert.equal(blockedAddress(address), false, address);
+  }
 });
 
 test("external memory: plain http to a name that only starts like loopback is refused", async () => {
@@ -140,6 +172,25 @@ test("ordinary text about passwords and links is left alone", () => {
   ]) assert.deepEqual(redactSecrets(text), { text, redacted: false });
 });
 
+test("a reference to a secret stays as written under every name, and masking twice changes nothing", () => {
+  for (const text of [
+    "password: $DB_PASSWORD", 'password: "$DB_PASSWORD"', "PASSWORD=$DB_PASSWORD", "password: ${BOT_PASSWORD:?Set it first}", "password: ${DB_PASSWORD}", "password: $(gh auth token)", "Password: {{ vault.password }}",
+    "api_key: process.env.API_KEY", "client_secret: import.meta.env.CLIENT_SECRET", "password: os.environ['PW']", 'password = os.getenv("DB_PW")', "set `password: $DB_PASSWORD`, then restart",
+    "PASSWORD=${PASSWORD:?required}", "BOT_PASSWORD=${BOT_PASSWORD:?required}", "password: ${PASSWORD:-$(cat /run/secret)}", "password: ${DB_PASSWORD:-${PASSWORD}}",
+    'password: "[REDACTED]"', "password: '[REDACTED]'", "password: [REDACTED]", "password: `[REDACTED]`", "password: “[REDACTED]”",
+  ]) assert.deepEqual(redactSecrets(text), { text, redacted: false });
+  // What only looks like a reference, or carries a secret of its own, still goes, and goes once.
+  for (const [text, secret] of [
+    ["password=${DB_PASSWORD:-hunter2pass}", "hunter2pass"], ["password: ${DB_PASSWORD:-hunterpass}", "hunterpass"], ["password: $ecretpass", "ecretpass"], ["password: $DB_PASSWORD!x9", "!x9"],
+    ["password: [REDACTED]hunterpass", "hunterpass"], ["password: [REDACTED]`hunterpass", "hunterpass"], ["password: $ABC`hunterpass", "hunterpass"], ["PassWord: hunterpass", "hunterpass"],
+    ["password: ${DB_USER}hunterpass", "hunterpass"], ["password=${A:-${B:-hunterpass}}", "hunterpass"], ["${PASSWORD:-hunterpass}", "hunterpass"],
+  ] as const) {
+    const once = redactSecrets(text);
+    assert.ok(once.redacted && !once.text.includes(secret), `${text} leaked as ${once.text}`);
+    assert.deepEqual(redactSecrets(once.text), { text: once.text, redacted: false }, `masked twice: ${once.text}`);
+  }
+});
+
 test("nothing the plain password rule masks gets past the finer rules before it", () => {
   // Those rules once stopped at `&` or skipped a value that held a password. Generated, but the same on every run.
   const symbols = "!@#$%^&*()-_=+[]{};:,.<>/?|~`\\", letters = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -163,7 +214,10 @@ test("an invisible character can't hide a secret from the masking, and emoji and
 
 test("masking stays fast on hostile input", () => {
   const started = performance.now();
-  for (const text of ['password:"'.repeat(20_000), "a://".repeat(50_000), "-----BEGIN ".repeat(20_000), `password=${"\\".repeat(200_000)}`, "eyJ".repeat(60_000), "eyJ-".repeat(50_000), "eyJabcdefgh.".repeat(20_000), "-----BEGIN PRIVATE KEY-----\nabcdefgh ".repeat(5_000), "password=a&".repeat(20_000), "_token".repeat(30_000), "a".repeat(200_000)]) redactSecrets(text);
+  for (const text of ['password:"'.repeat(20_000), "a://".repeat(50_000), "-----BEGIN ".repeat(20_000), `password=${"\\".repeat(200_000)}`, "eyJ".repeat(60_000), "eyJ-".repeat(50_000), "eyJabcdefgh.".repeat(20_000), "-----BEGIN PRIVATE KEY-----\nabcdefgh ".repeat(5_000), "password=a&".repeat(20_000), "_token".repeat(30_000), "a".repeat(200_000),
+    `password=$${"A".repeat(200_000)}`, "password=$A`".repeat(20_000), `password=$A${"`".repeat(200_000)}`, "password=${A".repeat(20_000), "password=$(".repeat(20_000), 'password="$A'.repeat(20_000),
+    `password:${" ".repeat(200_000)}$A`, "password: [REDACTED]`".repeat(10_000), `password="${"a".repeat(200_000)}`,
+    `\${${"A".repeat(200_000)}`, `\${${"PASSWORD".repeat(25_000)}`, "${PASSWORD:-${A".repeat(15_000)]) redactSecrets(text);
   assert.ok(performance.now() - started < 5_000, `took ${Math.round(performance.now() - started)} ms`);
 });
 
@@ -174,6 +228,7 @@ test("a login saved for a shared suffix never fills on someone else's subdomain"
     ["https://evil.com/", "https://www.com"], ["https://evil.com/", "com"], ["https://council.gov.uk/", "https://www.gov.uk"], ["https://evil.co.uk/", "co.uk"],
     ["https://evil.github.io/", "https://github.io"], ["https://evil.vercel.app/", "https://www.vercel.app"], ["https://evil.pages.dev/", "pages.dev"],
     ["https://evil.webflow.io/", "webflow.io"], ["https://evil.s3.amazonaws.com/", "s3.amazonaws.com"], ["https://evil.me.uk/", "me.uk"],
+    ["https://evil.github.io/", "https://github.io.."], ["https://evil.github.io../", "https://github.io.."],
   ];
   for (const [page, site] of spoofs) assert.equal(matchesSite(page, site), false, `${site} fills on ${page}`);
   // The saved site itself, and sites under a shared suffix, work as before.
@@ -181,6 +236,8 @@ test("a login saved for a shared suffix never fills on someone else's subdomain"
     ["https://www.gov.uk/sign-in", "https://www.gov.uk"], ["https://www.com/", "https://www.com"], ["https://login.shop.co.uk/", "https://www.shop.co.uk"],
     ["https://me.github.io/", "https://me.github.io"], ["https://app.me.github.io/", "https://me.github.io"], ["http://router/", "http://router"], ["http://localhost:3000/", "http://localhost"], ["http://app.localhost:3000/", "http://localhost:3000"],
   ]) assert.equal(matchesSite(page, site), true, `${site} no longer fills on ${page}`);
+  assert.equal(siteDomain("https://www.github.io.."), "github.io");
+  assert.equal(matchesSite("https://github.io../", "https://github.io"), true);
   assert.equal(sharedSuffix("google.com"), false);
   assert.equal(fillScope("gov.uk"), "gov.uk only, not its subdomains");
   assert.equal(fillScope("github.com"), "github.com and its subdomains");

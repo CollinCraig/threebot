@@ -5,7 +5,7 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import net from "node:net";
 import { Agent } from "undici";
-import { embeddedIpv4, subnets } from "./ip-address.mts";
+import { embeddedIpv4, subnets, tunnelledIpv4 } from "./ip-address.mts";
 
 /** Cloud metadata services by name; the addresses they answer on are in NEVER. */
 const METADATA_NAMES = new Set(["metadata.google.internal", "metadata.goog"]);
@@ -38,10 +38,15 @@ const isNever = ranges(
 const isLoopback = ranges([["127.0.0.0", 8]], [["::1", 128]]);
 const isPrivate = ranges([["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16]], [["fc00::", 7]]);
 
-/** An address external memory may connect to at all. Link-local and metadata never; private only when named as such. */
+/**
+ * An address external memory may connect to at all. Link-local and metadata never; private only when named
+ * as such, not through a 6to4, NAT64 or compatible IPv6 address.
+ */
 export function blockedAddress(address: string): boolean {
   const value = address.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/u, "");
-  return METADATA_NAMES.has(value) || isNever(value);
+  if (METADATA_NAMES.has(value) || isNever(value)) return true;
+  const tunnelled = tunnelledIpv4(value);
+  return tunnelled !== null && (isLoopback(tunnelled) || isPrivate(tunnelled));
 }
 
 /** A host name that must resolve to public addresses only. Link-local and metadata never. */
