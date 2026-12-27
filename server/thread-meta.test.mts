@@ -193,6 +193,55 @@ test("a Bot renamed while a batch is read gets its new name with the next reques
   assert.deepEqual(await previews("1"), labelled("Ranger"));
 });
 
+test("a stalled read of an earlier stamp never drops or replaces a newer request's reply and approval", async () => {
+  const reads: string[] = [];
+  let releaseOld = () => {};
+  const held = new Promise<void>((resolve) => { releaseOld = resolve; });
+  let old: Promise<Record<string, unknown>> | null = null;
+  let lookups = 0;
+  const previews = createThreadPreviews({
+    nameFor: async () => {
+      // The newer request's second lookup checks the names it used: the older read lands and answers meanwhile.
+      if (++lookups === 2) { releaseOld(); await old; }
+      return () => "Scout";
+    },
+    projection: async (id) => {
+      reads.push(id);
+      if (id === "sender") return { turnItems: [message(1, "dynamic_tool", { threadId: id, status: "completed", toolName: "t3_thread_send", input: JSON.stringify({ threadId: "peer", message: "Hi" }) })] };
+      const first = reads.filter((read) => read === "bot").length === 1;
+      if (first) await held;
+      return { turnItems: [message(1, "assistant_message", { text: first ? "Old reply" : "New reply" })], runtimeRequests: first ? [] : [{ id: "ask", kind: "command", status: "pending" }] };
+    },
+  });
+  old = previews({ bot: "a" });
+  const newer = await previews({ bot: "b", sender: "1" });
+  assert.equal(newer.bot?.text, "New reply");
+  assert.deepEqual(newer.bot?.pendingRequestIds, ["ask"]);
+  assert.equal(newer.sender?.text, "Messaged Scout: Hi");
+  assert.equal(((await old).bot as { text: string }).text, "Old reply", "the earlier request still gets what it asked for");
+  reads.length = 0;
+  assert.deepEqual(await previews({ bot: "b", sender: "1" }), newer);
+  assert.deepEqual(reads, [], "the newer previews are still cached");
+});
+
+test("a rename is picked up by the next request when checking the names failed", async () => {
+  let name = "Scout", lookups = 0;
+  const previews = namedPreviews(async () => {
+    if (++lookups === 2) throw new Error("busy");
+    const now = name;
+    return () => now;
+  }, async (id) => {
+    if (id !== "c" || name !== "Scout") return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    name = "Ranger";
+  });
+  assert.deepEqual(await previews("1"), labelled("Scout"));
+  assert.deepEqual(await previews("1"), labelled("Ranger"));
+  lookups = 2;
+  await previews("1");
+  assert.equal(lookups, 2, "names that were checked are not read again");
+});
+
 test("reactions toggle per emoji, persist, and reject anything but emoji", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "bot-thread-meta-"));
   try {
