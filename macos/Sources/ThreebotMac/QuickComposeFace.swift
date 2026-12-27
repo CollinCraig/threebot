@@ -179,17 +179,16 @@ struct QuickComposeNightSky: View {
     }
 }
 
-/// How a Bot's avatar is drawn right now: its look, the page's live color and the gateway's image.
+/// How a Bot's avatar is drawn right now: its look and the gateway's image.
 struct QuickComposeAppearance {
     let slug: String
     let look: QuickComposeLook
-    let live: QuickComposeColor?
     let image: NSImage?
 
     /// The gateway's image is what shows, eyes included.
     var showsImage: Bool { look.usesImage && image != nil }
     var shape: QuickComposeShape { look.usesImage && image == nil ? look.standIn : look.shape }
-    func fill(dark: Bool) -> QuickComposeColor { look.fill(live: live, dark: dark, seed: slug) }
+    func fill(dark: Bool) -> QuickComposeColor { look.fill(dark: dark, seed: slug) }
     func eyes(dark: Bool) -> QuickComposeColor { look.eyes(on: fill(dark: dark), dark: dark) }
 
     /// How far a drawn body moves down so its lowest point stands on the bottom of its frame.

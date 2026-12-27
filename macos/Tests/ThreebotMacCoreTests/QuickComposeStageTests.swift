@@ -42,7 +42,7 @@ final class QuickComposeStageTests: XCTestCase {
     func testLookReadsTheBotsShapeAndColor() {
         let star = QuickComposeLook(shape: "star", color: "green")
         XCTAssertEqual(star.form, .drawn(.star))
-        XCTAssertEqual(star.fill(live: nil, dark: true, seed: "oss"), QuickComposeColor(hex: 0x00C972))
+        XCTAssertEqual(star.fill(dark: true, seed: "oss"), QuickComposeColor(hex: 0x00C972))
         XCTAssertFalse(star.usesImage)
         XCTAssertEqual(QuickComposeLook(shape: "sparkle", color: "#3fa7d6").form, .drawn(.spark))
         XCTAssertEqual(QuickComposeLook(shape: "sparkle", color: "#3fa7d6").color, QuickComposeColor(hex: 0x3FA7D6))
@@ -51,7 +51,7 @@ final class QuickComposeStageTests: XCTestCase {
         XCTAssertEqual(QuickComposeLook(shape: "dodecahedron", color: "plaid").form, .drawn(.blob))
         XCTAssertEqual(QuickComposeLook(shape: "dodecahedron", color: "plaid").color, QuickComposeColor.named["teal"])
         XCTAssertEqual(QuickComposeLook().form, .drawn(.blob))
-        XCTAssertEqual(QuickComposeLook().fill(live: nil, dark: true, seed: "oss"), QuickComposeColor.placeholder(seed: "oss"))
+        XCTAssertEqual(QuickComposeLook().fill(dark: true, seed: "oss"), QuickComposeColor.placeholder(seed: "oss"))
     }
 
     func testThreebotPicturesAndObjectsHaveTheirOwnForms() {
@@ -71,9 +71,8 @@ final class QuickComposeStageTests: XCTestCase {
 
     func testBlackFollowsTheAppearanceAndALiveColorWins() {
         let black = QuickComposeLook(shape: "ball", color: "black")
-        XCTAssertEqual(black.fill(live: nil, dark: false, seed: "x"), QuickComposeColor(hex: 0x000000))
-        XCTAssertEqual(black.fill(live: nil, dark: true, seed: "x"), QuickComposeColor(hex: 0xFFFFFF))
-        XCTAssertEqual(black.fill(live: QuickComposeColor(hex: 0x123456), dark: true, seed: "x"), QuickComposeColor(hex: 0x123456))
+        XCTAssertEqual(black.fill(dark: false, seed: "x"), QuickComposeColor(hex: 0x000000))
+        XCTAssertEqual(black.fill(dark: true, seed: "x"), QuickComposeColor(hex: 0xFFFFFF))
     }
 
     func testEyesNeverVanishIntoTheBody() {
@@ -809,7 +808,7 @@ final class QuickComposeStageTests: XCTestCase {
     }
 
     func testABotHopsOnceForANewReply() {
-        func presence(_ states: [String: QuickComposeActivity]) -> [String: QuickComposePresence] { states.mapValues { QuickComposePresence(activity: $0) } }
+        func presence(_ states: [String: QuickComposeActivity]) -> [String: QuickComposeActivity] { states }
         let before = presence(["oss": .working, "bench": .unread, "career": .working])
         let after = presence(["oss": .unread, "bench": .unread, "career": .unread, "new": .unread])
         func hops(_ selected: String?, reduceMotion: Bool = false) -> Set<String> {

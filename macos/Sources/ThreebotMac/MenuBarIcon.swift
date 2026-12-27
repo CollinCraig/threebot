@@ -102,11 +102,8 @@ extension AppDelegate {
 
     private func readPageForMenuBar() {
         guard gatewayReady, !hostingStopped, let page = webView.url, isSameOrigin(page) else { return }
-        let bot = NotificationParity.route(fromURL: page.absoluteString).bot
-        if unread.windowShows(bot), let bot { quickCompose?.seenInWindow(bot) }
+        unread.windowShows(NotificationParity.route(fromURL: page.absoluteString).bot)
         unread.titled(webView.title)
-        if unread.isDoubtful { quickCompose?.confirm(unread.doubtful) }
-        checkMenuBarSession()
         syncMenuBar()
     }
 
@@ -124,13 +121,10 @@ extension AppDelegate {
         syncMenuBar()
     }
 
-    /// Nothing asked or waited for so far matters any more: the account or the server is left, or the app quits.
+    /// Nothing waited for so far matters any more: the account or the server is left, or the app quits.
     func endMenuBarWork() {
-        sessionCheck?.cancel()
-        sessionCheck = nil
         unreadDelay?.cancel()
         unreadDelay = nil
-        quickCompose?.stopConfirming()
     }
 
     /// The main window's page is another document now.
@@ -143,74 +137,34 @@ extension AppDelegate {
         readPageForMenuBar()
     }
 
-    private var pageIsVisible: Bool { window.isVisible && window.occlusionState.contains(.visible) && window.contentView === webView }
+    /// Not while a message stands in the page's place (`show`).
+    private var pageIsVisible: Bool { window.isVisible && window.occlusionState.contains(.visible) && webView.window === window }
 
     @objc private func windowVisibilityChanged(_ notification: Notification) {
         guard pageIsVisible else { return }
         unread.windowSeen()
-        if let bot = unread.windowBot { quickCompose?.seenInWindow(bot) }
         syncMenuBar()
     }
 
-    /// The page posted a notice, with the start of a finished reply as its text.
-    func menuBarNoticed(tag: String, words: String) {
-        let visible = pageIsVisible, inWindow = tag == unread.windowBot
-        let isNew = (visible && inWindow) || quickCompose?.finished(tag, words: words, inWindow: inWindow) ?? true
-        if isNew { unread.noticed(tag: tag, windowVisible: visible) }
-        checkMenuBarSession()
+    /// The page posted a notice.
+    func menuBarNoticed(tag: String) {
+        unread.noticed(tag: tag, windowVisible: pageIsVisible)
         syncMenuBar()
     }
 
-    /// The popover's list came for the page that was there when it was asked for.
-    func menuBarSignedIn(_ ticket: UInt64) {
-        unread.checked(ticket, signedIn: true)
-        syncMenuBar()
-    }
-
-    /// How the Bots read in the popover are is known again.
-    func menuBarSettled(by slugs: Set<String>) {
-        guard unread.isDoubtful else { return }
-        unread.settled(by: slugs)
-        syncMenuBar()
-    }
-
-    /// The Bots whose reply was read in the popover. This may come while SwiftUI lays out the chat, so
-    /// the menu bar changes after it.
-    func menuBarRead(_ slugs: Set<String>) {
-        unread.popoverRead(slugs)
+    /// The Bot's unread reply was read in the popover. This may come while SwiftUI lays out the chat, so the
+    /// menu bar changes after it.
+    func menuBarRead(_ slug: String) {
+        unread.popoverRead(slug)
         DispatchQueue.main.async { [weak self] in self?.syncMenuBar() }
     }
 
-    /// One read of the Bot list when a page first counts something, and when the app comes forward: a page
-    /// that finds its sign-in ended goes on showing its last count.
-    func checkMenuBarSession(again: Bool = false) {
-        guard let ticket = unread.beginCheck(again: again) else { return }
-        sessionCheck?.cancel()
-        sessionCheck = Task { [weak self] in
-            var signedIn: Bool? = true
-            do { _ = try await self?.quickComposeFetchBots() } catch { signedIn = (error as? GatewayClient.Failure) == .signedOut ? false : nil }
-            // A page that was left, or signed out of, is asked about no more.
-            guard let self, !Task.isCancelled, self.unread.ticket == ticket else { return }
-            if signedIn == false {
-                self.menuBarSignedOut()
-                return
-            }
-            self.unread.checked(ticket, signedIn: signedIn)
-            self.syncMenuBar()
-        }
-    }
-
     private func syncMenuBar() {
-        quickCompose?.missed(inWindow: unread.missed)
-        let count = unread.count
-        // What another answer may take back at once waits for it, once: a Bot the window came to show
-        // before the title follows, a count that fell for a Bot not yet known, and longer a reply that ends
-        // in the open chat, until the chat says it was read.
-        if count > shownUnread || (count < shownUnread && unread.isDoubtful) {
+        // A reply that ends in the open chat counts for a moment, until T3 has told the page it was read.
+        if unread.count > shownUnread, quickCompose?.isShown == true {
             guard unreadDelay == nil else { return }
-            let wait: UInt64 = quickCompose?.isShown == true ? 1_200_000_000 : 400_000_000
             unreadDelay = Task { [weak self] in
-                try? await Task.sleep(nanoseconds: wait)
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
                 guard !Task.isCancelled, let self else { return }
                 self.unreadDelay = nil
                 self.showUnread(self.unread.count)
@@ -219,7 +173,7 @@ extension AppDelegate {
         }
         unreadDelay?.cancel()
         unreadDelay = nil
-        showUnread(count)
+        showUnread(unread.count)
     }
 
     func showUnread(_ count: Int) {

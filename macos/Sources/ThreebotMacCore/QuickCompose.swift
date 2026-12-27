@@ -1,7 +1,7 @@
 import Foundation
 
 /// The menu bar quick compose rules with no UI: the global shortcut, which Bot is picked, what a
-/// draft may send, what the page answered, and the state that belongs to one gateway only.
+/// draft may send, what came of it, and the state that belongs to one gateway only.
 
 // MARK: Shortcut
 
@@ -105,12 +105,7 @@ public enum QuickComposeShortcutSetting {
         shortcut?.storageValue ?? off
     }
 
-    /// The popover's one line hint, e.g. `⌃⇧Space opens this from anywhere`.
-    public static func hint(for shortcut: QuickComposeHotKey) -> String {
-        hintText(displayName: shortcut.displayName)
-    }
-
-    /// The same hint for a shortcut already spelled out, as the popover shows it.
+    /// The popover's hint, e.g. `⌃⇧Space opens this from anywhere`.
     public static func hintText(displayName: String) -> String {
         "\(displayName) opens this from anywhere"
     }
@@ -207,13 +202,8 @@ public enum QuickComposeSelection {
 // MARK: Presence
 
 /// A Bot's live state as the page's `botStatus` names it, for the switcher's dots.
-public enum QuickComposeActivity: String, Sendable, CaseIterable {
+public enum QuickComposeActivity: Sendable, CaseIterable {
     case idle, working, waiting, failed, unread, new, done
-
-    /// Anything this build doesn't know reads as idle, so a newer page never paints a false alarm.
-    public init(status: String) {
-        self = QuickComposeActivity(rawValue: status) ?? .idle
-    }
 
     /// Working on a reply: the pulse, and the typing dots under the chat.
     public var isBusy: Bool { self == .working }
@@ -233,7 +223,7 @@ public enum QuickComposeActivity: String, Sendable, CaseIterable {
     }
 }
 
-/// A fill color the page sent as `#rgb` or `#rrggbb`, in 0...1 components.
+/// An avatar's color, which the gateway stores by name or as `#rgb` or `#rrggbb`, in 0...1 components.
 public struct QuickComposeColor: Hashable, Sendable {
     public let red: Double
     public let green: Double
@@ -254,7 +244,7 @@ public struct QuickComposeColor: Hashable, Sendable {
         return QuickComposeColor(red: Double((number >> 16) & 0xFF) / 255, green: Double((number >> 8) & 0xFF) / 255, blue: Double(number & 0xFF) / 255)
     }
 
-    /// The same placeholder color for the same Bot on every launch, when the page sent none.
+    /// The same placeholder color for the same Bot on every launch, when the gateway names none.
     public static func placeholder(seed: String) -> QuickComposeColor {
         let palette: [QuickComposeColor] = [
             QuickComposeColor(red: 0.04, green: 0.52, blue: 1.0), QuickComposeColor(red: 0.69, green: 0.32, blue: 0.87),
@@ -264,16 +254,6 @@ public struct QuickComposeColor: Hashable, Sendable {
         ]
         let hash = seed.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) % 9973 }
         return palette[hash % palette.count]
-    }
-}
-
-public struct QuickComposePresence: Equatable, Sendable {
-    public let activity: QuickComposeActivity
-    public let color: QuickComposeColor?
-
-    public init(activity: QuickComposeActivity, color: QuickComposeColor? = nil) {
-        self.activity = activity
-        self.color = color
     }
 }
 
@@ -300,31 +280,28 @@ public struct QuickComposeChatMessage: Hashable, Sendable, Identifiable {
     }
 }
 
-/// A Bot's recent chat as the page last sent it.
+/// A Bot's recent chat as T3 last sent it.
 public struct QuickComposeHistory: Equatable, Sendable {
-    /// The newest messages kept, the same window the page sends (QUICK_COMPOSE_HISTORY_LIMIT).
+    /// The newest messages kept.
     public static let maxMessages = 40
-    /// The most text one bubble keeps (QUICK_COMPOSE_HISTORY_TEXT); the full chat has the rest.
+    /// The most text one bubble keeps; the full chat has the rest.
     public static let maxText = 4_000
 
     public let slug: String
     public let version: String
-    /// The page has the conversation; false while it is still streaming in.
+    /// The conversation is here; false while it is still streaming in.
     public let loaded: Bool
     public let failed: Bool
     /// Older messages exist than the ones here.
     public let more: Bool
-    /// The page reaches its gateway. Nil when omitted by the sender; false keeps the offline banner.
-    public let online: Bool?
     public let messages: [QuickComposeChatMessage]
 
-    public init(slug: String, version: String, loaded: Bool, failed: Bool = false, more: Bool = false, online: Bool? = true, messages: [QuickComposeChatMessage]) {
+    public init(slug: String, version: String, loaded: Bool, failed: Bool = false, more: Bool = false, messages: [QuickComposeChatMessage]) {
         self.slug = slug
         self.version = version
         self.loaded = loaded
         self.failed = failed
         self.more = more
-        self.online = online
         self.messages = messages
     }
 
@@ -381,26 +358,6 @@ public struct QuickComposeHistory: Equatable, Sendable {
             while String.Index(end, within: text.unicodeScalars) == nil { end = text.utf16.index(before: end) }
         }
         return text[..<end].trimmingCharacters(in: .whitespacesAndNewlines) + "\u{2026}"
-    }
-
-    /// Reads the page's message list: malformed entries and repeated ids are dropped, text is
-    /// clipped, and only the newest `maxMessages` stay (`more` then says older ones exist).
-    public static func parseMessages(_ raw: Any?) -> (messages: [QuickComposeChatMessage], dropped: Bool) {
-        guard let list = raw as? [Any] else { return ([], false) }
-        var seen = Set<String>()
-        var out: [QuickComposeChatMessage] = []
-        for entry in list {
-            guard let body = entry as? [String: Any], let id = body["id"] as? String, !id.isEmpty, id.count <= 200,
-                  let role = (body["role"] as? String).flatMap(QuickComposeChatMessage.Role.init(rawValue:)),
-                  seen.insert(id).inserted else { continue }
-            let text = clip(((body["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
-            let attachments = min(max((body["attachments"] as? NSNumber)?.intValue ?? 0, 0), 99)
-            if text.isEmpty && attachments == 0 { continue }
-            out.append(QuickComposeChatMessage(id: id, role: role, text: text, at: date(body["at"]),
-                                               streaming: role == .bot && (body["streaming"] as? Bool) == true, attachments: attachments))
-        }
-        let dropped = out.count > maxMessages
-        return (dropped ? Array(out.suffix(maxMessages)) : out, dropped)
     }
 }
 
@@ -544,19 +501,16 @@ public struct QuickComposeViewport: Equatable, Sendable {
     }
 }
 
-// MARK: Page answer
+// MARK: Outcome
 
-/// What the web page's quick compose bridge answered.
+/// What came of a send, or why there is no chat to show.
 public enum QuickComposeOutcome: Equatable, Sendable {
     case done
-    /// The page had no connection and queued it in its outbox, under the same id: it goes out when
-    /// Threebot reconnects. Not delivered yet, and not to be sent again.
-    case queued
     /// The page is not signed in (a Threebot password or Cloudflare Access sign-in is due).
     case signedOut
-    /// The page doesn't know that Bot (deleted, or the list is out of date).
+    /// The gateway doesn't list that Bot (deleted, or the popover's list is out of date).
     case unknownBot
-    /// The page has no quick compose bridge: a gateway older than this app.
+    /// The server's T3 is too old to stream chats.
     case unsupported
     /// No Threebot page to ask: still loading, on a sign-in page, or hosting stopped.
     case notReady
@@ -566,34 +520,16 @@ public enum QuickComposeOutcome: Equatable, Sendable {
     /// The message never left, so the draft is all there is of it.
     static let unsent = QuickComposeOutcome.failed("Not sent. Your message is still here.")
 
-    /// Reads `{ ok: true }` or `{ ok: false, reason, message? }`. Anything else counts as a failure.
-    public static func parse(_ reply: Any?) -> QuickComposeOutcome {
-        guard let body = reply as? [String: Any] else { return .failed("Threebot did not answer.") }
-        if body["ok"] as? Bool == true { return body["queued"] as? Bool == true ? .queued : .done }
-        switch body["reason"] as? String {
-        case "signedOut": return .signedOut
-        case "unknownBot": return .unknownBot
-        case "unsupported": return .unsupported
-        case "notReady": return .notReady
-        // The popover closed, or the page was left, before T3 had taken it.
-        case "closed": return unsent
-        default:
-            let message = (body["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return .failed(message.isEmpty ? "Could not send." : String(message.prefix(maxReasonLength)))
-        }
-    }
-
-    /// The page's answer, given whether it was still loading. A page starting up has not set up its
-    /// bridge yet, which says nothing about its version: it is asked again, and nothing else is tried.
-    public func whileLoading(_ loading: Bool) -> QuickComposeOutcome {
-        loading && self == .unsupported ? .notReady : self
+    /// T3 said no, in its own words if it had any.
+    static func refused(_ message: String) -> QuickComposeOutcome {
+        let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .failed(message.isEmpty ? "Could not send." : String(message.prefix(maxReasonLength)))
     }
 
     /// The popover's status line after a send.
     public func sendStatus(botName: String) -> String {
         switch self {
         case .done: return "Sent to \(botName)"
-        case .queued: return "Queued for \(botName). It sends when Threebot reconnects."
         case .signedOut: return "Sign in to send"
         case .unknownBot: return "\(botName) is no longer on this server"
         case .unsupported: return "Update Threebot on this server to send from here"
@@ -605,7 +541,7 @@ public enum QuickComposeOutcome: Equatable, Sendable {
     /// Whether the status line offers to open the main window (to sign in, or finish there).
     public var needsApp: Bool {
         switch self {
-        case .done, .queued, .failed: return false
+        case .done, .failed: return false
         case .signedOut, .unknownBot, .unsupported, .notReady: return true
         }
     }
@@ -618,8 +554,6 @@ public struct QuickComposeNotice: Equatable, Sendable {
     public enum Tone: Equatable, Sendable {
         /// Sent; goes away by itself.
         case success
-        /// Waiting in the page's outbox until Threebot reconnects.
-        case queued
         /// Something to act on, often with a button.
         case problem
     }
@@ -641,18 +575,16 @@ public struct QuickComposeNotice: Equatable, Sendable {
     }
 
     /// What is left of `current` as a message goes out, or once the draft changed: an earlier failure is
-    /// about neither. A message still queued stays so.
+    /// about neither.
     public static func withoutProblem(_ current: QuickComposeNotice?) -> QuickComposeNotice? {
         current?.tone == .problem ? nil : current
     }
 
-    /// The line after a send, whoever carried it (the page's bridge or T3). A delivered message says so in
+    /// The line after a send. A delivered message says so in
     /// the chat; the line does only when `showsInChat` is false.
     public static func after(_ outcome: QuickComposeOutcome, botName: String, showsInChat: Bool, current: QuickComposeNotice?) -> QuickComposeNotice? {
         switch outcome {
         case .done: return showsInChat ? withoutProblem(current) : QuickComposeNotice(text: outcome.sendStatus(botName: botName), tone: .success)
-        // Not delivered yet: the line stays until something else replaces it.
-        case .queued: return QuickComposeNotice(text: outcome.sendStatus(botName: botName), tone: .queued)
         default: return QuickComposeNotice(text: outcome.sendStatus(botName: botName), action: outcome.needsApp ? .openApp : nil)
         }
     }
@@ -709,7 +641,8 @@ public struct QuickComposeState: Equatable, Sendable {
     public private(set) var drafts: [String: String] = [:]
     /// The recent chat of each Bot shown on this gateway, newest answer kept.
     public private(set) var histories: [String: QuickComposeHistory] = [:]
-    public private(set) var presence: [String: QuickComposePresence] = [:]
+    /// Every Bot's status, as far as T3 said it.
+    public private(set) var presence: [String: QuickComposeActivity] = [:]
     /// Whether the selected Bot's chat follows its newest message.
     public private(set) var scroll = QuickComposeScroll()
     /// Where the selected Bot's chat opens when the person had left it scrolled up; nil opens at the
@@ -725,140 +658,31 @@ public struct QuickComposeState: Equatable, Sendable {
 
     /// Whether the chat is open under the Bots, and what came while it was not.
     public private(set) var drawer = QuickComposeDrawer()
-    /// Each Bot's newest reply that was in view in an open chat. The page may go on calling it unread.
-    private var read: [String: String] = [:]
     /// The other Bots' `drawer.unseen`, until the popover opens again.
     private var missed: [String: Int] = [:]
+    /// The newest reply of the chat on screen that was in view.
+    private var read: String?
+    /// The unread replies read here, by Bot, until T3 says so too: QuickComposeStore tells it of each.
+    public private(set) var readHere: [String: String] = [:]
 
-    /// The page says the chosen Bot has a reply nobody has looked at, and it was not read here either.
-    public var selectedUnread: Bool {
-        guard let selected, isUnread(selected) else { return false }
-        return !isRead(selected)
-    }
-
-    /// The Bots whose unread reply was read here. The page goes on calling each of them unread, until its
-    /// status says something else or a newer reply comes.
-    public private(set) var readHere: Set<String> = []
-
-    /// The Bot that finished a reply while it was the one chosen in the window and nobody could see that:
-    /// the page does not call it unread (QuickComposeUnread.missed).
-    public private(set) var missedInWindow: String?
-
-    private func isUnread(_ slug: String) -> Bool {
-        switch presence[slug]?.activity {
-        case .unread: return true
-        case .idle, .done: return slug == missedInWindow
-        default: return false
-        }
-    }
-
-    /// Every Bot's status as the person knows it: `presence`, with nothing new for the Bots read here and
-    /// a new reply for the one missed in the window. A reply just announced to somebody at the end of that
-    /// very chat gets no dot for the moment until it is there.
-    public var statuses: [String: QuickComposePresence] {
+    /// Every Bot's status as the person knows it: `presence`, with nothing new for the Bots read here.
+    public var statuses: [String: QuickComposeActivity] {
         var statuses = presence
-        for slug in readHere.union(announced.keys).union(missedInWindow.map { [$0] } ?? []) where isUnread(slug) {
-            let seen = readHere.contains(slug) || (announced[slug] != nil && !answered.contains(slug) && slug == selected && endInView)
-            statuses[slug] = QuickComposePresence(activity: seen ? .idle : .unread, color: presence[slug]?.color)
-        }
+        for slug in readHere.keys where statuses[slug]?.isUnread == true { statuses[slug] = .idle }
         return statuses
     }
 
-    /// The Bots whose finished reply the page announced and whose chat has not shown it since, each with the
-    /// newest reply from before it, if one was known. Until another reply is the newest, what is in view is
-    /// that old one, also in an answer that came after the notice: the page may answer with the chat it had.
-    /// So nothing of theirs counts as read yet.
-    private var announced: [String: String?] = [:]
-    /// Those of them an answer came for since, though without the announced reply.
-    private var answered: Set<String> = []
-    /// A Bot's last turn seen here, until the page announces its end. That notice may come after the reply
-    /// itself was read, but soon: later on, a notice is about a turn nobody saw here.
-    private struct Turn: Equatable, Sendable {
-        /// The newest whole reply from before it.
-        let before: String?
-        /// When its notice is too late to be its own; nil while it goes on.
-        var until: ContinuousClock.Instant?
-        /// Seen with the popover open. Otherwise only a notice in the reply's own words is taken for it.
-        var isSure: Bool
+    /// The chosen Bot has a reply nobody has looked at.
+    public var selectedUnread: Bool { selected.flatMap { statuses[$0] }?.isUnread == true }
+
+    /// Only the chat on screen is up to date, so only its newest reply says whether it was read. What T3
+    /// calls unread of the others stays read only until T3 has heard of it.
+    private mutating func syncReadHere() {
+        readHere = readHere.filter { presence[$0.key]?.isUnread == true }
+        guard let selected, presence[selected]?.isUnread == true else { return }
+        let newest = histories[selected]?.messages.last { $0.role == .bot }?.id
+        readHere[selected] = newest != nil && newest == read ? newest : nil
     }
-    private var turns: [String: Turn] = [:]
-    /// The Bots whose chat came since the popover opened: a reply new to one of these came just now.
-    private var watched: Set<String> = []
-
-    /// How long after a turn its notice may come: the page reads the reply's preview first.
-    static let noticeGrace = Duration.seconds(3)
-
-    private func isRead(_ slug: String) -> Bool {
-        guard announced[slug] == nil, let newest = newestReply(of: slug) else { return false }
-        return read[slug] == newest
-    }
-
-    private mutating func syncReadHere(_ slug: String) {
-        readHere = readHere.filter { isUnread($0) }
-        guard isUnread(slug), histories[slug]?.loaded == true else { return }
-        if isRead(slug) { readHere.insert(slug) } else { readHere.remove(slug) }
-    }
-
-    /// The page announced that `slug` finished a reply, in the notice's `words`. Returns false when that is
-    /// the reply just read here and the icon does not count it, as `slug` is the Bot chosen in the window
-    /// (`inWindow`) or one of `readHere`: nothing is new then.
-    ///
-    /// Else the reply counts until the chat shows one that is newer than what was there before: before its
-    /// turn if that was seen here, or else before the notice.
-    @discardableResult
-    public mutating func finished(_ slug: String, words: String? = nil, inWindow: Bool = false, now: ContinuousClock.Instant = .now) -> Bool {
-        guard bots.contains(where: { $0.slug == slug }) else { return true }
-        let turn = turns.removeValue(forKey: slug), reply = histories[slug].flatMap(Self.newestWhole)
-        var before = reply?.id
-        if let turn, let reply, reply.id != turn.before, turn.until.map({ now < $0 }) ?? true {
-            switch QuickComposeNoticeWords.are(words, of: reply.text) {
-            case true?:
-                if isRead(slug), inWindow || readHere.contains(slug) { return false }
-                before = turn.before
-            case nil: if turn.isSure { before = turn.before }
-            // The next reply already.
-            case false?: break
-            }
-        }
-        announced[slug] = .some(before)
-        answered.remove(slug)
-        readHere.remove(slug)
-        return true
-    }
-
-    private static func newestWhole(_ history: QuickComposeHistory) -> QuickComposeChatMessage? {
-        history.messages.last { $0.role == .bot && !$0.streaming }
-    }
-
-    /// The announced Bots with a chat here that may have been read before: their chats as they are now tell.
-    public var unconfirmed: Set<String> { Set(announced.keys.filter { histories[$0] != nil }) }
-
-    /// The version to ask for news since. None for a Bot just announced: the page then answers at once.
-    public func version(of slug: String) -> String {
-        announced[slug] != nil && !answered.contains(slug) ? "" : histories[slug]?.version ?? ""
-    }
-
-    /// The window came to show `slug`, where the page marks it as read.
-    public mutating func seenInWindow(_ slug: String) {
-        readHere.remove(slug)
-        announced[slug] = nil
-        turns[slug] = nil
-    }
-
-    /// Of the Bots read here, only these surely have no newer reply by now: the next answer about the chosen
-    /// one tells for it, and the others are what the page calls them.
-    public mutating func keepReadHere(_ known: Set<String>) { readHere.formIntersection(known) }
-
-    /// Takes `slug` as the Bot missed in the window from now on, nil for none.
-    public mutating func missed(inWindow slug: String?) {
-        guard slug != missedInWindow else { return }
-        missedInWindow = slug
-        // A reply newer than the one read here.
-        if let slug { readHere.remove(slug) }
-        readHere = readHere.filter { isUnread($0) }
-    }
-
-    private func newestReply(of slug: String) -> String? { histories[slug]?.messages.last { $0.role == .bot }?.id }
 
     /// Only an open chat at its newest message shows the newest reply: one opened further up, or left
     /// there, keeps it unread until the person comes down to it. One that just came is unread until the
@@ -867,9 +691,9 @@ public struct QuickComposeState: Equatable, Sendable {
         guard endInView, let selected, end?.newest == histories[selected]?.messages.last?.id else { return }
         drawer.caughtUp()
         // One still being written is read once it is whole (`apply`).
-        guard let newest = newestReply(of: selected), read[selected] != newest, histories[selected]?.messages.last(where: { $0.id == newest })?.streaming == false else { return }
-        read[selected] = newest
-        syncReadHere(selected)
+        guard let newest = histories[selected]?.messages.last(where: { $0.role == .bot }), !newest.streaming else { return }
+        read = newest.id
+        syncReadHere()
     }
 
     /// The last word of the chat on screen about its end.
@@ -883,11 +707,7 @@ public struct QuickComposeState: Equatable, Sendable {
     }
 
     /// The popover closed. What comes until it opens again is not read by anyone.
-    public mutating func close(now: ContinuousClock.Instant = .now) {
-        closed = true
-        // The notice of a reply just read may still be on its way. Nobody sees how a turn goes on, though.
-        for (slug, turn) in turns where turn.until == nil { turns[slug] = Turn(before: turn.before, until: now + Self.noticeGrace, isSure: false) }
-    }
+    public mutating func close() { closed = true }
 
     /// The chat on screen drew its end, or it came into view or left it. A closed chat is laid out too:
     /// what it says about its end is kept, but does not end the place its reader left.
@@ -1017,11 +837,8 @@ public struct QuickComposeState: Equatable, Sendable {
         histories = histories.filter { listed.contains($0.key) }
         move(to: QuickComposeSelection.resolve(current: selected, explicit: explicitSelection, bots: bots), leaving: place)
         places = places.filter { listed.contains($0.key) }
-        read = read.filter { listed.contains($0.key) }
-        readHere.formIntersection(listed)
         presence = presence.filter { listed.contains($0.key) }
-        announced = announced.filter { listed.contains($0.key) }
-        turns = turns.filter { listed.contains($0.key) }
+        syncReadHere()
         missed = missed.filter { listed.contains($0.key) }
         arrange(now: now)
         return true
@@ -1036,8 +853,7 @@ public struct QuickComposeState: Equatable, Sendable {
 
     private mutating func arrange(now: ContinuousClock.Instant) {
         if let arrangesUntil, now < arrangesUntil {
-            // As the menu bar counts them.
-            front = Set(statuses.filter { $0.value.activity.isUnread || $0.value.activity.needsYou }.keys)
+            front = Set(statuses.filter { $0.value.isUnread || $0.value.needsYou }.keys)
         }
         bots = QuickComposeBot.ordered(listed, front: crowded ? front : [])
     }
@@ -1047,39 +863,24 @@ public struct QuickComposeState: Equatable, Sendable {
     /// person is in the chat on screen, measured before this answer changes it. A Bot that `presence`
     /// leaves out keeps its last known status: T3 speaks for the Bots on one machine only.
     @discardableResult
-    public mutating func apply(history: QuickComposeHistory, presence fresh: [String: QuickComposePresence]?, epoch ticketEpoch: UInt64,
+    public mutating func apply(history: QuickComposeHistory, presence fresh: [String: QuickComposeActivity]?, epoch ticketEpoch: UInt64,
                                reading: QuickComposePlace? = nil, now: ContinuousClock.Instant = .now) -> QuickComposeHistory.Change? {
         guard ticketEpoch == epoch, bots.contains(where: { $0.slug == history.slug }) else { return nil }
-        let old = histories[history.slug], before = presence
+        let old = histories[history.slug]
         if let fresh { presence.merge(fresh) { $1 } }
         let change = history.change(from: old)
-        let merged = history.online == nil
-            ? QuickComposeHistory(slug: history.slug, version: history.version, loaded: history.loaded, failed: history.failed, more: history.more, online: histories[history.slug]?.online, messages: history.messages)
-            : history
-        histories[history.slug] = merged
-        noteTurns(fresh ?? [:], before: before, of: history.slug, old: old ?? merged, now: now)
-        if !closed { watched.insert(history.slug) }
+        histories[history.slug] = history
         if history.slug == selected, let old, old.loaded {
             // Not a chat still coming in, nor another conversation in its place.
-            let known = Set(old.messages.map(\.id)), fresh = merged.messages.filter { !known.contains($0.id) }
-            if known.isEmpty || fresh.count < merged.messages.count { drawer.arrived(replies: fresh.filter { $0.role == .bot }.count) }
+            let known = Set(old.messages.map(\.id)), fresh = history.messages.filter { !known.contains($0.id) }
+            if known.isEmpty || fresh.count < history.messages.count { drawer.arrived(replies: fresh.filter { $0.role == .bot }.count) }
         }
-        if history.slug == selected, let old { keepPlace(from: old, to: merged, reading: reading) }
+        if history.slug == selected, let old { keepPlace(from: old, to: history, reading: reading) }
         // Nothing is read here: the chat has yet to draw it (`showed`). An emptied chat has nothing new.
-        if history.slug == selected, merged.loaded, merged.messages.isEmpty { drawer.caughtUp() }
+        if history.slug == selected, history.loaded, history.messages.isEmpty { drawer.caughtUp() }
         // Written to its end before the person's eyes.
-        if history.slug == selected, let last = old?.messages.last, last.streaming, merged.messages.last?.id == last.id { noteRead() }
-        if let known = announced[history.slug] {
-            answered.insert(history.slug)
-            // Only the whole chat of a Bot that is known to be done holds the announced reply, and only as a
-            // newer one than there was before it.
-            if merged.loaded, let activity = fresh?[history.slug]?.activity, !Self.isInTurn(activity),
-               let newest = newestReply(of: history.slug), newest != known {
-                announced[history.slug] = nil
-                turns[history.slug] = nil
-            }
-        }
-        syncReadHere(history.slug)
+        if history.slug == selected, let last = old?.messages.last, last.streaming, history.messages.last?.id == last.id { noteRead() }
+        syncReadHere()
         // The first word about everyone since the popover opened, or since its list came.
         if !closed, arrangesUntil != nil, let fresh, !fresh.isEmpty {
             arrange(now: now)
@@ -1088,28 +889,7 @@ public struct QuickComposeState: Equatable, Sendable {
         return change
     }
 
-    private static func isInTurn(_ activity: QuickComposeActivity?) -> Bool { activity == .working || activity == .waiting }
-
-    /// Remembers what was there before a turn that begins, or that came and went between two answers, and
-    /// when one ended.
-    private mutating func noteTurns(_ fresh: [String: QuickComposePresence], before: [String: QuickComposePresence], of slug: String, old: QuickComposeHistory,
-                                    now: ContinuousClock.Instant) {
-        let goesOn = turns[slug].map { $0.until == nil } ?? false
-        for (other, status) in fresh {
-            if Self.isInTurn(status.activity) {
-                guard turns[other] == nil || !Self.isInTurn(before[other]?.activity) else { continue }
-                turns[other] = Turn(before: (other == slug ? old : histories[other]).flatMap(Self.newestWhole)?.id, until: nil, isSure: !closed)
-            } else if let turn = turns[other], turn.until == nil {
-                turns[other]?.until = now + Self.noticeGrace
-            }
-        }
-        let known = Self.newestWhole(old)?.id
-        if old.loaded, announced[slug] == nil, !goesOn, !Self.isInTurn(presence[slug]?.activity), newestReply(of: slug) != known {
-            turns[slug] = Turn(before: known, until: now + Self.noticeGrace, isSure: !closed && watched.contains(slug))
-        }
-    }
-
-    /// The page sends only the newest messages, so a new one pushes the oldest out from above (or
+    /// Only the newest messages are kept, so a new one pushes the oldest out from above (or
     /// from under) a person reading further up. The chat is put back on the message they were at, or
     /// on the next one still here when that one is gone; with none left it follows again.
     private mutating func keepPlace(from old: QuickComposeHistory, to new: QuickComposeHistory, reading: QuickComposePlace?) {
@@ -1152,7 +932,10 @@ public struct QuickComposeState: Equatable, Sendable {
         self = QuickComposeState(origin: origin, epoch: epoch &+ 1)
     }
 
-    /// The selected Bot's history, nil until the page has answered for it.
+    /// The version of the chat kept for `slug`, which the next watch asks to differ from.
+    public func version(of slug: String) -> String { histories[slug]?.version ?? "" }
+
+    /// The selected Bot's history, nil until T3 has answered for it.
     public var selectedHistory: QuickComposeHistory? { selected.flatMap { histories[$0] } }
 
     /// The message id for sending `text` to `slug`: the unconfirmed one when both match it, else a
@@ -1171,11 +954,10 @@ public struct QuickComposeState: Equatable, Sendable {
         pendingSends[pending.slug] = PendingSend(messageId: next, slug: pending.slug, text: pending.text)
     }
 
-    /// The page answered for `messageId`. Only a confirmed (or queued) send retires the id; any other
-    /// answer keeps it, since the message may still have reached the server.
-    public mutating func settleSend(messageId: String, delivered: Bool) {
-        guard delivered, let slug = pendingSends.first(where: { $0.value.messageId == messageId })?.key else { return }
-        pendingSends[slug] = nil
+    /// T3 confirmed `messageId`, which retires it. Any other answer keeps it, since the message may still
+    /// have reached T3.
+    public mutating func confirmSend(messageId: String) {
+        pendingSends = pendingSends.filter { $0.value.messageId != messageId }
     }
 
     /// The person picks a listed Bot: it stays picked for this session on this gateway. `place` is
@@ -1193,6 +975,7 @@ public struct QuickComposeState: Equatable, Sendable {
     /// the new one opens where it was left, or at its newest message.
     private mutating func move(to next: String?, leaving place: QuickComposePlace?) {
         guard next != selected else { return }
+        read = nil
         // A chat left before its rows were measured again is still where it opened.
         if let selected { places[selected] = scroll.following ? nil : (place ?? arrival).map { LeftOff(scroll: scroll, place: $0) } }
         if let selected { missed[selected] = drawer.unseen }
@@ -1251,11 +1034,11 @@ public struct QuickComposeState: Equatable, Sendable {
     /// arranged anew.
     public mutating func opened(now: ContinuousClock.Instant = .now) {
         closed = false
-        watched = []
+        // T3 may not have heard of what was read last time: the first answer tells it again.
+        readHere = [:]
         drawer = QuickComposeDrawer()
         places = [:]
         missed = [:]
-        answered = []
         scrolled(.opened)
         arrangesUntil = now + Self.arrangeGrace
         arrange(now: now)
@@ -1267,21 +1050,23 @@ public struct QuickComposeState: Equatable, Sendable {
     }
 }
 
-/// Whether a notice's words are a reply's. The page puts the start of the reply's preview in it, one line
-/// without Markdown (`previewText` in server/thread-meta.mts, 140 UTF-16 units of it).
-enum QuickComposeNoticeWords {
-    static let length = 140
-
-    /// Nil when the notice does not say: the page had no preview at hand, or the Bot's last step was a
-    /// message to another one. Compares the exact normalized preview (preserving punctuation and symbols)
-    /// against the 140 UTF-16 unit slice sent by the page.
-    static func are(_ words: String?, of reply: String) -> Bool? {
-        guard let words, !words.isEmpty, words != "Finished", !words.hasPrefix("Messaged ") else { return nil }
-        return Array(words.utf16) == Array(preview(reply).utf16.prefix(length))
+/// A message's text as the popover shows it.
+public enum QuickComposePreview {
+    /// Inline Markdown only (bold, italics, code, links), keeping the message's own line breaks. A link the
+    /// main window would not open outside the app (a file, another app's scheme) is only its words.
+    public static func rendered(_ text: String) -> AttributedString {
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        guard var shown = try? AttributedString(markdown: text, options: options) else { return AttributedString(text) }
+        for run in shown.runs {
+            guard let link = run.link, !["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") else { continue }
+            shown[run.range].link = nil
+        }
+        return shown
     }
 
-    /// Mirrors `previewText` in `server/thread-meta.mts` up to its 200 UTF-16 unit slice.
-    static func preview(_ text: String) -> String {
+    /// On one line without its Markdown, as the page's own previews are (`previewText` in
+    /// server/thread-meta.mts).
+    static func line(of text: String) -> String {
         let cleaned = [
             (#"^(?i:Ultrathink):\s*"#, ""),
             (#"^<reply-context(?:\s[^>]*)?>[\s\S]*?</reply-context>\s*"#, ""),
@@ -1298,13 +1083,15 @@ enum QuickComposeNoticeWords {
     }
 }
 
-/// Holds the popover's state and says which Bots were read in it, whichever change did that: the chat
-/// opened over a laid out reply, a scroll, a new answer, another Bot, a sign-out.
+/// Holds the popover's state and says which Bot's unread reply was read in it, and its id, whichever change
+/// did that: the chat opened over a laid out reply, a scroll, a new answer.
 public final class QuickComposeStore {
     public var state = QuickComposeState() {
-        didSet { if state.readHere != oldValue.readHere { onRead?(state.readHere) } }
+        didSet {
+            for (slug, reply) in state.readHere where oldValue.readHere[slug] != reply { onRead?(slug, reply) }
+        }
     }
-    public var onRead: ((Set<String>) -> Void)?
+    public var onRead: ((String, String) -> Void)?
 
     public init() {}
 }
@@ -1389,72 +1176,13 @@ public struct QuickComposeMainLoad: Equatable, Sendable {
     }
 }
 
-// MARK: Page bridge
+// MARK: Page
 
-/// How the app hands a draft to the Threebot page it shows. The page sends it exactly as its own
-/// composer would (main conversation, outbox while offline, backup model), so the app never holds a
-/// session token: it only runs this script in the signed-in page. A page without the listener is
-/// answered for by QuickComposeStockClient.
-public enum QuickComposeBridge {
-    /// The page's listener (web/src/lib/nativeQuickCompose.ts) calls `preventDefault()` and later
-    /// `reply(...)`. A page from before the listener leaves the event alone: `unsupported`.
-    /// `origin` is checked first, so a sign-in or other page that loaded meanwhile never sees the draft.
-    public static let script = """
-    if (location.origin !== origin) return { ok: false, reason: "notReady" };
-    return await new Promise((resolve) => {
-      let settled = false;
-      const reply = (value) => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
-      const timer = setTimeout(() => reply({ ok: false, reason: "failed", message: "Threebot did not confirm. Sending again will not send it twice." }), \(timeoutMilliseconds));
-      const event = new CustomEvent("threebot:quick-compose", { cancelable: true, detail: { action, slug, text, messageId, token, reply } });
-      if (window.dispatchEvent(event)) reply({ ok: false, reason: "unsupported" });
-    });
-    """
-
-    /// How long the script waits for the page. Longer than the page can take: up to 4 s for sign-in
-    /// to settle (QUICK_COMPOSE_BOOT_WAIT_MS), then T3's 30 s dispatch timeout (messageDelivery.ts)
-    /// twice, when T3 refuses the first id outright and the page sends a replacement, so the app
-    /// never gives up on a send the page is still delivering.
-    public static let timeoutMilliseconds = 70_000
-
-    public enum Action: String, Sendable {
-        case send
-        case open
-    }
-
-    /// Asks the page for a Bot's recent chat and every Bot's presence: at once when anything changed
-    /// since `since`, else when something does or the page's wait ends (QUICK_COMPOSE_WATCH_WAIT_MS).
-    /// `token` names this opening of the popover; `unwatch` with it lets the page's subscription go.
-    /// The same origin check runs first, so a sign-in page that loaded meanwhile never answers.
-    public static let watchScript = """
-    if (location.origin !== origin) return { ok: false, reason: "notReady" };
-    return await new Promise((resolve) => {
-      let settled = false;
-      const reply = (value) => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
-      const timer = setTimeout(() => reply({ ok: false, reason: "failed", message: "Threebot did not answer." }), \(watchTimeoutMilliseconds));
-      const event = new CustomEvent("threebot:quick-compose", { cancelable: true, detail: { action, slug, since, token, reply } });
-      if (window.dispatchEvent(event)) reply({ ok: false, reason: "unsupported" });
-    });
-    """
-
-    /// Longer than the page's 4 s sign-in wait plus its 20 s watch, so a quiet chat answers
-    /// `unchanged` before the app gives up on it.
-    public static let watchTimeoutMilliseconds = 30_000
-
-    public enum WatchAction: String, Sendable {
-        case watch
-        case unwatch
-    }
-
-    /// The watch script's arguments. Nil when the gateway has no page origin.
-    public static func watchArguments(action: WatchAction, slug: String, since: String, token: String, gateway: URL) -> [String: String]? {
-        guard let origin = pageOrigin(for: gateway) else { return nil }
-        let watching = action == .watch
-        return ["action": action.rawValue, "slug": watching ? slug : "", "since": watching ? since : "", "token": token, "origin": origin]
-    }
-
+/// The Threebot page in the main window, as quick compose's scripts meet it.
+public enum QuickComposePage {
     /// `location.origin` as a browser spells it for the gateway: lowercase, IPv6 in brackets, and no
     /// port when it is the scheme's default. Nil for anything but http(s) with a host.
-    public static func pageOrigin(for url: URL) -> String? {
+    public static func origin(for url: URL) -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               var host = url.host?.lowercased(), !host.isEmpty else { return nil }
         if host.hasPrefix("[") && host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
@@ -1464,110 +1192,52 @@ public enum QuickComposeBridge {
         return "\(scheme)://\(shown):\(port)"
     }
 
-    /// The script's arguments. Nil when the gateway has no page origin. `messageId` names the
-    /// message for the server's receipt, and `token` the popover's opening, whose `unwatch` also ends a
-    /// send that has not gone out yet; only a send carries them, or the text.
-    public static func arguments(action: Action, slug: String, text: String, messageId: String = "", token: String = "", gateway: URL) -> [String: String]? {
-        guard let origin = pageOrigin(for: gateway) else { return nil }
-        let send = action == .send
-        return ["action": action.rawValue, "slug": slug, "text": send ? text : "", "messageId": send ? messageId : "",
-                "token": send ? token : "", "origin": origin]
-    }
+    /// Opens a link in the page without loading it anew, by the message its service worker sends for a
+    /// clicked notification (web/src/main.tsx). Arguments: `origin` and `url`. True once the page went there;
+    /// a page that cannot, or does not answer, leaves it to a plain load.
+    public static let openScript = """
+    if (location.origin !== origin || !navigator.serviceWorker) return false;
+    return await new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      const done = (opened) => { clearTimeout(timer); port1.close(); resolve(opened === true); };
+      const timer = setTimeout(done, 500);
+      port1.onmessage = (event) => done(event.data);
+      navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { type: "threebot:open-link", url }, ports: [port2] }));
+    });
+    """
 }
 
 // MARK: Watch answer
 
-/// What the page answered to a watch.
+/// What there is to show for a watched chat.
 public enum QuickComposeWatchReply: Equatable, Sendable {
-    /// The chat, and every Bot's status unless the server has not said yet.
-    case snapshot(QuickComposeHistory, presence: [String: QuickComposePresence]?)
+    /// The chat, and the Bots' statuses unless T3 has not said yet.
+    case snapshot(QuickComposeHistory, presence: [String: QuickComposeActivity]?)
     /// Nothing changed since the version asked about.
     case unchanged
     /// The popover closed or moved to another Bot meanwhile, or the page was left: nothing to show.
     case closed
     case refused(QuickComposeOutcome)
-
-    /// Reads the page's answer. A snapshot for another Bot than `slug` counts as closed.
-    public static func parse(_ reply: Any?, slug: String) -> QuickComposeWatchReply {
-        guard let body = reply as? [String: Any] else { return .refused(.failed("Threebot did not answer.")) }
-        guard body["ok"] as? Bool == true else {
-            if body["reason"] as? String == "closed" { return .closed }
-            return .refused(QuickComposeOutcome.parse(body))
-        }
-        if body["unchanged"] as? Bool == true { return .unchanged }
-        guard let version = body["version"] as? String, let answered = body["slug"] as? String else {
-            return .refused(.failed("Threebot did not answer."))
-        }
-        guard answered == slug else { return .closed }
-        let (messages, dropped) = QuickComposeHistory.parseMessages(body["messages"])
-        var presence: [String: QuickComposePresence] = [:]
-        for entry in (body["presence"] as? [Any]) ?? [] {
-            guard let item = entry as? [String: Any], let bot = item["slug"] as? String, !bot.isEmpty else { continue }
-            presence[bot] = QuickComposePresence(activity: QuickComposeActivity(status: item["status"] as? String ?? ""),
-                                                 color: (item["color"] as? String).flatMap(QuickComposeColor.parse))
-        }
-        let history = QuickComposeHistory(slug: slug, version: String(version.prefix(16)), loaded: body["loaded"] as? Bool == true,
-                                          failed: body["failed"] as? Bool == true, more: dropped || body["more"] as? Bool == true,
-                                          online: body["online"] as? Bool, messages: messages)
-        return .snapshot(history, presence: presence)
-    }
 }
 
-/// The popover's watch loop between answers: whom it asks, its token, and how long to wait after failures.
-public struct QuickComposeWatchSession: Equatable, Sendable {
-    /// Who answers for the chat.
-    public enum Source: Equatable, Sendable {
-        /// The page's quick compose bridge: always asked first.
-        case bridge
-        /// T3 through the gateway's own socket (QuickComposeStockClient), for a page without the bridge.
-        case stock
-    }
-
-    public private(set) var source = Source.bridge
-    /// A new one each time the popover opens, so the page never mixes two openings, and after the
-    /// page closed one the popover still needs.
-    public private(set) var token: String
+/// The popover's watch loop between answers: how long it waits after failures, and what it says meanwhile.
+public struct QuickComposeWatchPace: Equatable, Sendable {
     public private(set) var failures = 0
 
-    public init(token: String = QuickComposeWatchTokens.single()) {
-        self.token = token
-    }
+    public init() {}
 
     /// Before the next ask: nothing after an answer, then 0.5 s doubling to 8 s after failures.
     public var delay: TimeInterval {
         failures == 0 ? 0 : min(0.5 * pow(2, Double(failures - 1)), 8)
     }
 
-    /// The page closed this token while the popover is still open (it was left or reloaded): it never
-    /// takes the token again, so the next ask goes under a fresh one, to the bridge first in case the
-    /// page that comes back has one. The wait keeps growing until the page answers.
-    public mutating func renew(token: String) {
-        self.token = token
-        source = .bridge
-    }
-
-    /// The page has finished loading: it is asked at once, the bridge first. The token stays, because
-    /// closing it would also end a send the page is still holding until sign-in settles.
-    public mutating func pageReady() {
-        source = .bridge
-        failures = 0
-    }
-
-    /// The person moved to another Bot: earlier failures were not this one's.
-    public mutating func switchedBot() { failures = 0 }
-
     /// Takes an answer. Returns false when the loop should stop: a sign-out, which drops the Bots the
-    /// loop was watching, a server neither source can read, or a Bot the page does not list, until the
-    /// Bot list is read again. If that still has the Bot, the next loop first waits `delay`, which
-    /// keeps growing. A page without the bridge only moves the loop on to the stock source, at once.
-    /// After `closed` it goes on under a fresh token (`renew`).
+    /// loop was watching, a server whose T3 cannot stream chats, or a Bot the gateway does not list, until
+    /// the Bot list is read again. If that still has the Bot, the next loop first waits `delay`, which
+    /// keeps growing.
     public mutating func record(_ reply: QuickComposeWatchReply) -> Bool {
         switch reply {
         case .snapshot, .unchanged:
-            failures = 0
-            return true
-        case .refused(.unsupported) where source == .bridge:
-            source = .stock
             failures = 0
             return true
         case .refused(.unsupported), .refused(.signedOut):
@@ -1581,44 +1251,14 @@ public struct QuickComposeWatchSession: Equatable, Sendable {
         }
     }
 
-    public static let offlineBanner = "Offline. Sends wait until Threebot reconnects"
-
-    /// The chat area's banner for the last answer, nil when all is well. `last` is the snapshot the
-    /// ask named as `since`: `unchanged` means the page still matches it, offline included, so an
-    /// offline banner stays until a snapshot says the page is online again.
-    public static func banner(for reply: QuickComposeWatchReply, last: QuickComposeHistory? = nil) -> String? {
+    /// The chat area's banner for the last answer, nil when all is well.
+    public static func banner(for reply: QuickComposeWatchReply) -> String? {
         switch reply {
-        case .snapshot(let history, _):
-            if let online = history.online { return online ? nil : offlineBanner }
-            return last?.online == false ? offlineBanner : nil
-        case .unchanged: return last?.online == false ? offlineBanner : nil
+        case .snapshot, .unchanged: return nil
         case .refused(.signedOut): return "Sign in to see this chat"
         case .refused(.unsupported): return "Update Threebot on this server to see chats here"
         case .refused(.unknownBot): return "This Bot is no longer on this server"
-        case .closed, .refused(.notReady), .refused(.failed), .refused(.done), .refused(.queued): return "Reconnecting"
+        case .closed, .refused(.notReady), .refused(.failed), .refused(.done): return "Reconnecting"
         }
-    }
-}
-
-/// The page's names for this app's popover openings: the launch's id and a sequence that only
-/// grows (`<launch>-<sequence>`, the page's TOKEN). Once the page hears one closed it refuses that
-/// opening and every earlier one of the launch, so a watch still on its way never comes back alive.
-public struct QuickComposeWatchTokens: Equatable, Sendable {
-    public let launch: String
-    public private(set) var sequence: UInt64 = 0
-
-    public init(launch: String = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()) {
-        self.launch = launch
-    }
-
-    public mutating func next() -> String {
-        sequence &+= 1
-        return "\(launch)-\(sequence)"
-    }
-
-    /// The first token of a launch of its own, for a session made without the app's sequence.
-    public static func single() -> String {
-        var tokens = QuickComposeWatchTokens()
-        return tokens.next()
     }
 }

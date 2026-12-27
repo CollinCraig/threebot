@@ -302,7 +302,7 @@ public struct QuickComposeDrawer: Equatable, Sendable {
 
     mutating func switched(unseen: Int) { self.unseen = unseen }
 
-    /// The words on the button. `unread` is what the page says about the chosen Bot, for a reply from
+    /// The words on the button. `unread` is what T3 says about the chosen Bot, for a reply from
     /// before the popover opened.
     public func title(unread: Bool) -> String {
         if expanded { return "Hide chat" }

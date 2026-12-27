@@ -128,8 +128,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     var unread = QuickComposeUnread()
     var shownUnread = 0
     var unreadDelay: Task<Void, Never>?
-    /// Asks whether the page is signed in (`checkMenuBarSession`).
-    var sessionCheck: Task<Void, Never>?
     var pageObservations: [NSKeyValueObservation] = []
     let hotKey = GlobalHotKey()
     /// The shortcut macOS accepted, nil when it is off or was refused.
@@ -221,7 +219,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         // The page checks for a new version when it becomes visible, but an app window that stays
         // open behind other apps never does, so it would keep running an old build indefinitely.
         webView.evaluateJavaScript("navigator.serviceWorker?.getRegistration().then((r) => r?.update()).catch(() => {}); 0")
-        checkMenuBarSession(again: true)
         // The user may have changed Threebot's notifications in System Settings.
         guard Bundle.main.bundleIdentifier != nil else { return }
         Task { await refreshNotificationPermission() }
@@ -302,7 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             cancelAvatarLoads(shown.cancelled)
             dropShownNotifications(shown.cancelled)
             replyHandler(nil, nil)
-            menuBarNoticed(tag: tag, words: content.body)
+            menuBarNoticed(tag: tag)
             showNotification(ticket: shown.ticket, identifier: identifier, content: content, avatar: avatar)
         case "close":
             if let id = body["id"] as? String {

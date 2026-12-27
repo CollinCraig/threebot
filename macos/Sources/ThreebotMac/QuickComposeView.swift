@@ -50,7 +50,7 @@ final class QuickComposeModel: ObservableObject {
 
     @Published var chips: [Chip] = []
     @Published var selected: String?
-    @Published var presence: [String: QuickComposePresence] = [:]
+    @Published var presence: [String: QuickComposeActivity] = [:]
     @Published var avatars: [String: NSImage] = [:]
     @Published var history: QuickComposeHistory? {
         didSet { if history != oldValue { newest = QuickComposePeek(of: history) } }
@@ -138,22 +138,22 @@ final class QuickComposeModel: ObservableObject {
     }
 
     func appearance(of chip: Chip) -> QuickComposeAppearance {
-        QuickComposeAppearance(slug: chip.id, look: chip.bot.look, live: presence[chip.id]?.color, image: avatars[chip.id])
+        QuickComposeAppearance(slug: chip.id, look: chip.bot.look, image: avatars[chip.id])
     }
 
     /// The words and dot beside the chat button, which itself says "New reply". While the chat is closed
-    /// its banner (offline, reconnecting) shows here too.
+    /// its banner (reconnecting) shows here too.
     var selectedStatus: (text: String, color: Color)? {
         guard let selected else { return nil }
         if !drawer.expanded, let banner { return (banner, Color(nsColor: .systemGray)) }
-        if let activity = presence[selected]?.activity, !activity.isUnread, let caption = activity.caption {
+        if let activity = presence[selected], !activity.isUnread, let caption = activity.caption {
             switch activity {
             case .working: return (caption, Color(QuickComposeTheme.working))
             case .waiting: return (caption, Color(nsColor: .systemOrange))
             default: return (caption, Color(nsColor: .systemRed))
             }
         }
-        return history?.online == true ? ("Online", Color(QuickComposeTheme.available)) : nil
+        return history?.loaded == true && banner == nil ? ("Online", Color(QuickComposeTheme.available)) : nil
     }
 }
 
@@ -641,7 +641,7 @@ struct QuickComposeBotRow: View {
             chip: chip,
             slot: slot,
             selected: chip.id == model.selected,
-            activity: model.presence[chip.id]?.activity,
+            activity: model.presence[chip.id],
             appearance: model.appearance(of: chip),
             open: model.open,
             hops: model.hops[chip.id] ?? 0,
@@ -683,7 +683,7 @@ struct QuickComposeBotButton: View {
     let chip: QuickComposeModel.Chip
     let slot: QuickComposeStage.Slot
     let selected: Bool
-    /// Nil until the page has said anything about this Bot.
+    /// Nil until T3 has said anything about this Bot.
     let activity: QuickComposeActivity?
     let appearance: QuickComposeAppearance
     let open: Bool
@@ -964,8 +964,6 @@ struct QuickComposeNoticePill: View {
         HStack(spacing: Self.spacing) {
             if notice.tone == .success {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(nsColor: .systemGreen)).frame(width: Self.iconWidth)
-            } else if notice.tone == .queued {
-                Image(systemName: "clock").foregroundStyle(Color(theme.secondary)).frame(width: Self.iconWidth)
             }
             Text(notice.text)
                 .font(.system(size: 11, weight: .medium))
@@ -1291,7 +1289,7 @@ struct QuickComposeMessageRow: View {
     private func content(ink: Color, quiet: Color, alignment: HorizontalAlignment) -> some View {
         VStack(alignment: alignment, spacing: 4) {
             if !message.text.isEmpty {
-                Text(Self.render(message.text))
+                Text(QuickComposePreview.rendered(message.text))
                     .font(.system(size: 14))
                     .lineSpacing(2.5)
                     .foregroundStyle(ink)
@@ -1304,12 +1302,6 @@ struct QuickComposeMessageRow: View {
                     .foregroundStyle(quiet)
             }
         }
-    }
-
-    /// Inline Markdown only (bold, italics, code, links), keeping the message's own line breaks.
-    static func render(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
     }
 }
 

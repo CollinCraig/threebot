@@ -207,17 +207,15 @@ final class QuickComposeGestureTests: XCTestCase {
     /// Such a chat still shows the messages it had (`phase` is ready), but the newest of them may be old news.
     func testAChatThatMayBeOutOfDateShowsNoNewestMessage() {
         let cached = history([(.user, "Earlier", 0), (.bot, "Done.", 0)]).messages
-        func line(loaded: Bool = true, failed: Bool = false, online: Bool? = true) -> String? {
-            let history = QuickComposeHistory(slug: "oss", version: "1", loaded: loaded, failed: failed, online: online, messages: cached)
+        func line(loaded: Bool = true, failed: Bool = false) -> String? {
+            let history = QuickComposeHistory(slug: "oss", version: "1", loaded: loaded, failed: failed, messages: cached)
             XCTAssertEqual(history.phase, .ready)
             return QuickComposePeek(of: history)?.words
         }
         XCTAssertEqual(line(), "Done.")
-        XCTAssertEqual(line(online: nil), "Done.", "T3 does not say")
         XCTAssertNil(line(loaded: false))
         XCTAssertNil(line(failed: true))
-        XCTAssertNil(line(online: false))
-        XCTAssertNil(line(loaded: false, failed: true, online: false))
+        XCTAssertNil(line(loaded: false, failed: true))
     }
 
     func testALongMessageIsCutBeforeItIsLaidOut() throws {
@@ -1026,7 +1024,7 @@ final class QuickComposeGestureTests: XCTestCase {
             var stage = Stage(natural)
             func chat(_ ids: [String]) {
                 stage.state.apply(history: QuickComposeHistory(slug: "oss", version: ids.joined(), loaded: true, messages: ids.map { QuickComposeChatMessage(id: $0, role: .bot, text: $0) }),
-                                  presence: ["oss": QuickComposePresence(activity: .unread)], epoch: stage.state.epoch)
+                                  presence: ["oss": .unread], epoch: stage.state.epoch)
                 stage.state.showed(QuickComposeEnd(slug: "oss", newest: ids.last, inView: true))
             }
             stage.state.draft = "half a thought"
@@ -1036,13 +1034,13 @@ final class QuickComposeGestureTests: XCTestCase {
             XCTAssertEqual(stage.swipe(run(-10, 3)), [.expand])
             XCTAssertEqual(stage.swipe(run(10, 3)), [.collapse])
             XCTAssertTrue(stage.state.selectedUnread)
-            XCTAssertEqual(stage.state.readHere, [])
+            XCTAssertEqual(stage.state.readHere.keys.sorted(), [])
             XCTAssertTrue(stage.state.scroll.following)
             chat(["o1", "o2"])
             XCTAssertEqual(stage.swipe(run(10, 6)), [.dismiss])
             XCTAssertEqual(stage.state.draft, "half a thought")
             XCTAssertTrue(stage.state.selectedUnread)
-            XCTAssertEqual(stage.state.readHere, [])
+            XCTAssertEqual(stage.state.readHere.keys.sorted(), [])
             XCTAssertGreaterThan(stage.state.drawer.unseen, 0)
             // Opened again, all of it is still there.
             stage.state.opened()
@@ -1051,11 +1049,11 @@ final class QuickComposeGestureTests: XCTestCase {
             // A chat that was read stays so.
             stage.state.setDrawer(expanded: true)
             chat(["o1", "o2"])
-            XCTAssertEqual(stage.state.readHere, ["oss"])
+            XCTAssertEqual(stage.state.readHere.keys.sorted(), ["oss"])
             stage.shown = true
             XCTAssertEqual(stage.swipe(run(10, 3)), [.collapse])
             XCTAssertEqual(stage.swipe(run(10, 6)), [.dismiss])
-            XCTAssertEqual(stage.state.readHere, ["oss"])
+            XCTAssertEqual(stage.state.readHere.keys.sorted(), ["oss"])
         }
     }
 
@@ -1099,7 +1097,7 @@ final class QuickComposeGestureTests: XCTestCase {
                 var stage = Stage(true, expanded: true, away: 0, content: content)
                 func chat(_ ids: [String], inView: Bool) {
                     stage.state.apply(history: QuickComposeHistory(slug: "oss", version: ids.joined(), loaded: true, messages: ids.map { QuickComposeChatMessage(id: $0, role: .bot, text: $0) }),
-                                      presence: ["oss": QuickComposePresence(activity: .unread)], epoch: stage.state.epoch)
+                                      presence: ["oss": .unread], epoch: stage.state.epoch)
                     if inView { stage.state.showed(QuickComposeEnd(slug: "oss", newest: ids.last, inView: true)) }
                 }
                 chat(["o1"], inView: true)

@@ -205,10 +205,9 @@ public struct QuickComposeLook: Hashable, Sendable {
         }
     }
 
-    /// The body color now: the page's live one, else the listed one, else a stable placeholder.
-    public func fill(live: QuickComposeColor?, dark: Bool, seed: String) -> QuickComposeColor {
+    /// The body color now: the listed one, else a stable placeholder.
+    public func fill(dark: Bool, seed: String) -> QuickComposeColor {
         if form == .nightSky, let color { return color }
-        if let live { return live }
         if adaptiveBlack { return QuickComposeColor(hex: dark ? 0xFFFFFF : 0x000000) }
         return color ?? QuickComposeColor.placeholder(seed: seed)
     }
@@ -257,7 +256,7 @@ public struct QuickComposeLiving: Equatable, Sendable {
         self.moves = moves
     }
 
-    /// `activity` is nil until the page has said anything about the Bot: awake, no badge.
+    /// `activity` is nil until T3 has said anything about the Bot: awake, no badge.
     public init(activity: QuickComposeActivity?, selected: Bool, hovered: Bool = false, open: Bool = true, reduceMotion: Bool) {
         moves = open && !reduceMotion
         switch activity {
@@ -314,10 +313,10 @@ public struct QuickComposeLiving: Equatable, Sendable {
     /// The Bots that hop once for a new reply: known before, unread only now, and not the one being
     /// read. The presence kept from the last opening counts, so a reply that came while the popover
     /// was closed hops as it opens.
-    public static func hops(from old: [String: QuickComposePresence], to new: [String: QuickComposePresence], selected: String?, reduceMotion: Bool) -> Set<String> {
+    public static func hops(from old: [String: QuickComposeActivity], to new: [String: QuickComposeActivity], selected: String?, reduceMotion: Bool) -> Set<String> {
         guard !reduceMotion else { return [] }
-        return Set(new.compactMap { slug, presence in
-            guard slug != selected, presence.activity.isUnread, let before = old[slug], !before.activity.isUnread else { return nil }
+        return Set(new.compactMap { slug, activity in
+            guard slug != selected, activity.isUnread, let before = old[slug], !before.isUnread else { return nil }
             return slug
         })
     }

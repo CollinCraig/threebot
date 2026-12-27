@@ -131,10 +131,10 @@ public struct QuickComposePeek: Equatable, Sendable {
     }
 
     /// The newest message on one line, without its Markdown. Nil with no message, or one with no words, and
-    /// for a chat that may have a newer one by now: messages from before stay in it while it loads again,
-    /// after it failed to, and while the page is offline.
+    /// for a chat that may have a newer one by now: messages from before stay in it while it loads again and
+    /// after it failed to.
     public init?(of history: QuickComposeHistory?) {
-        guard let history, history.loaded, !history.failed, history.online != false, let message = history.messages.last else { return nil }
+        guard let history, history.loaded, !history.failed, let message = history.messages.last else { return nil }
         var words = Self.plain(message.text)
         if words.isEmpty {
             // Only a picture: its description.
@@ -148,7 +148,7 @@ public struct QuickComposePeek: Equatable, Sendable {
 
     private static func plain(_ text: String) -> String {
         // The page's own preview, then the line breaks it does not know as such.
-        let line = QuickComposeNoticeWords.preview(text).replacingOccurrences(of: #"[\p{Cc}\s]+"#, with: " ", options: .regularExpression)
+        let line = QuickComposePreview.line(of: text).replacingOccurrences(of: #"[\p{Cc}\s]+"#, with: " ", options: .regularExpression)
         return String(line.prefix(length)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

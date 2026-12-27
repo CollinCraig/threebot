@@ -1,10 +1,9 @@
 import Foundation
 
-/// Quick compose on a gateway from before the page's `threebot:quick-compose` bridge (v0.1.63 and
-/// older). Its page never answers the event, so the app asks T3 itself, exactly as that page does:
-/// `GET /api/bots` for each Bot's main conversation, then `orchestration.subscribeShell`,
-/// `orchestration.subscribeThread` and `orchestration.dispatchCommand` over the gateway's own
-/// `/t3/ws` (web/src/lib/t3.ts, web/src/store/threadsSlice.ts, web/src/lib/messageDelivery.ts).
+/// Quick compose's chats and sends, over the same T3 connection the Threebot page uses: `GET /api/bots`
+/// for each Bot's main conversation, then `orchestration.subscribeShell`, `orchestration.subscribeThread`
+/// and `orchestration.dispatchCommand` over the gateway's own `/t3/ws` (web/src/lib/t3.ts,
+/// web/src/store/threadsSlice.ts, web/src/lib/messageDelivery.ts).
 ///
 /// The socket lives in the signed-in page, in a script world of the app's own: the browser attaches
 /// the sign-in, only the gateway's origin ever sees it, and leaving the page ends it. Here is what
@@ -13,7 +12,7 @@ import Foundation
 // MARK: Bots
 
 /// Where a Bot's main conversation is.
-public struct QuickComposeStockBot: Equatable, Sendable {
+public struct QuickComposeT3Bot: Equatable, Sendable {
     public let slug: String
     /// Nil for a Bot whose conversation has not started.
     public let threadId: String?
@@ -46,7 +45,7 @@ public struct QuickComposeStockBot: Equatable, Sendable {
 // MARK: Requests
 
 /// The frames the app sends to T3: Effect RPC as JSON, protocol 2.
-public enum QuickComposeStockRequest {
+public enum QuickComposeT3Request {
     static func frame(_ body: [String: Any]) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes]) else { return "" }
         return String(decoding: data, as: UTF8.self)
@@ -82,6 +81,13 @@ public enum QuickComposeStockRequest {
         ])
     }
 
+    /// Marks a conversation as read, as the page's chat does once its newest reply is on screen.
+    static func visit(id: String, threadId: String, commandId: String = UUID().uuidString.lowercased(), at now: Date = Date()) -> String {
+        request(id: id, tag: "orchestration.dispatchCommand", payload: [
+            "type": "thread.visit", "threadId": threadId, "commandId": commandId, "visitedAt": now.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)),
+        ])
+    }
+
     /// The page marks a message for a conversation on the Ultrathink effort this way (formatOutgoingMessageText).
     static func outgoing(_ text: String, ultrathink: Bool) -> String {
         ultrathink && text.range(of: "^ultrathink:", options: [.regularExpression, .caseInsensitive]) == nil ? "Ultrathink: \(text)" : text
@@ -91,7 +97,7 @@ public enum QuickComposeStockRequest {
 // MARK: Answers
 
 /// One conversation's live status, as far as the Bots' dots need it (`ThreadShell` in web/src/lib/types.ts).
-struct QuickComposeStockShell: Equatable, Sendable {
+struct QuickComposeT3Shell: Equatable, Sendable {
     let id: String
     /// What the thread itself says, before its last run is known to be a routine's quiet one.
     let activity: QuickComposeActivity
@@ -166,9 +172,8 @@ struct QuickComposeStockShell: Equatable, Sendable {
     }
 }
 
-/// One entry of a conversation that is a person's or the Bot's own words (`historyMessages` in
-/// web/src/lib/nativeQuickCompose.ts).
-struct QuickComposeStockItem: Equatable, Sendable {
+/// One entry of a conversation that is a person's or the Bot's own words.
+struct QuickComposeT3Item: Equatable, Sendable {
     let id: String
     let runId: String?
     /// The run this message started, when a routine sent it.
@@ -219,20 +224,20 @@ struct QuickComposeStockItem: Equatable, Sendable {
 }
 
 /// What one frame from T3 says, for the subscription it answers.
-enum QuickComposeStockEvent: Equatable, Sendable {
-    case shells([QuickComposeStockShell])
-    case shell(QuickComposeStockShell)
+enum QuickComposeT3Event: Equatable, Sendable {
+    case shells([QuickComposeT3Shell])
+    case shell(QuickComposeT3Shell)
     case shellRemoved(String)
     /// The conversation from the top: its messages, the runs that were rolled back, whether older ones exist.
-    case thread([QuickComposeStockItem], rolledBack: Set<String>, more: Bool)
-    case item(QuickComposeStockItem)
+    case thread([QuickComposeT3Item], rolledBack: Set<String>, more: Bool)
+    case item(QuickComposeT3Item)
     case run(String, rolledBack: Bool)
     /// The request is over. The problem is nil only for a success.
-    case ended(QuickComposeStockProblem?)
+    case ended(QuickComposeT3Problem?)
 
     struct Answer: Equatable, Sendable {
         let request: String
-        let event: QuickComposeStockEvent
+        let event: QuickComposeT3Event
     }
 
     /// Reads the frames the page's script handed over, a JSON array in the order they came. Frames
@@ -244,7 +249,7 @@ enum QuickComposeStockEvent: Equatable, Sendable {
             guard let frame = raw as? [String: Any], let request = frame["requestId"].flatMap(name) else { return [] }
             switch frame["_tag"] as? String {
             case "Chunk": return ((frame["values"] as? [Any]) ?? []).compactMap(value).map { Answer(request: request, event: $0) }
-            case "Exit": return [Answer(request: request, event: .ended(QuickComposeStockProblem(exit: frame["exit"])))]
+            case "Exit": return [Answer(request: request, event: .ended(QuickComposeT3Problem(exit: frame["exit"])))]
             default: return []
             }
         }
@@ -252,7 +257,7 @@ enum QuickComposeStockEvent: Equatable, Sendable {
 
     private static func name(_ id: Any) -> String? { (id as? String) ?? (id as? NSNumber)?.stringValue }
 
-    private static func value(_ raw: Any) -> QuickComposeStockEvent? {
+    private static func value(_ raw: Any) -> QuickComposeT3Event? {
         guard let body = raw as? [String: Any] else { return nil }
         switch body["kind"] as? String {
         case "snapshot":
@@ -260,13 +265,13 @@ enum QuickComposeStockEvent: Equatable, Sendable {
             guard let threads = (body["snapshot"] as? [String: Any])?["threads"] as? [Any] else { return nil }
             // A later snapshot may bring only projects; its empty list says nothing about the conversations.
             if threads.isEmpty, body["resolvedRepositoryIdentityRoots"] != nil { return nil }
-            return .shells(threads.compactMap(QuickComposeStockShell.init))
-        case "thread.updated": return QuickComposeStockShell(body["thread"]).map(QuickComposeStockEvent.shell)
-        case "thread.removed": return (body["threadId"] as? String).map(QuickComposeStockEvent.shellRemoved)
+            return .shells(threads.compactMap(QuickComposeT3Shell.init))
+        case "thread.updated": return QuickComposeT3Shell(body["thread"]).map(QuickComposeT3Event.shell)
+        case "thread.removed": return (body["threadId"] as? String).map(QuickComposeT3Event.shellRemoved)
         case "event":
             guard let event = body["event"] as? [String: Any] else { return nil }
             switch event["type"] as? String {
-            case "turn-item.updated": return QuickComposeStockItem(event["payload"]).map(QuickComposeStockEvent.item)
+            case "turn-item.updated": return QuickComposeT3Item(event["payload"]).map(QuickComposeT3Event.item)
             case "run.created", "run.updated":
                 guard let run = event["payload"] as? [String: Any], let id = run["id"] as? String else { return nil }
                 return .run(id, rolledBack: run["status"] as? String == "rolled_back")
@@ -276,19 +281,19 @@ enum QuickComposeStockEvent: Equatable, Sendable {
         }
     }
 
-    private static func thread(_ projection: [String: Any], more: Bool) -> QuickComposeStockEvent {
+    private static func thread(_ projection: [String: Any], more: Bool) -> QuickComposeT3Event {
         let visible = ((projection["visibleTurnItems"] as? [Any]) ?? []).map { ($0 as? [String: Any])?["item"] }
         let items = visible.isEmpty ? ((projection["turnItems"] as? [Any]) ?? []).map(Optional.some) : visible
         let rolledBack = ((projection["runs"] as? [Any]) ?? []).compactMap { raw -> String? in
             guard let run = raw as? [String: Any], run["status"] as? String == "rolled_back" else { return nil }
             return run["id"] as? String
         }
-        return .thread(items.compactMap(QuickComposeStockItem.init), rolledBack: Set(rolledBack), more: more)
+        return .thread(items.compactMap(QuickComposeT3Item.init), rolledBack: Set(rolledBack), more: more)
     }
 }
 
 /// Why T3 ended or refused a request.
-struct QuickComposeStockProblem: Equatable, Sendable {
+struct QuickComposeT3Problem: Equatable, Sendable {
     let message: String
     /// T3 already refused a command with this id: it takes that message only under a new one.
     let previouslyRejected: Bool
@@ -330,7 +335,7 @@ struct QuickComposeStockProblem: Equatable, Sendable {
 // MARK: Feed
 
 /// What one socket has said so far: the statuses on its machine, and the one conversation on screen.
-struct QuickComposeStockFeed: Equatable, Sendable {
+struct QuickComposeT3Feed: Equatable, Sendable {
     static let shellRequest = "1"
 
     /// The conversation's subscription; nil for a Bot that has none yet.
@@ -338,13 +343,13 @@ struct QuickComposeStockFeed: Equatable, Sendable {
     private(set) var loaded = false
     private(set) var failed = false
     private(set) var more = false
-    private(set) var items: [String: QuickComposeStockItem] = [:]
+    private(set) var items: [String: QuickComposeT3Item] = [:]
     private(set) var rolledBack: Set<String> = []
     /// Runs a routine sent, as the conversations shown so far said. They stay as the person switches
     /// Bots; a conversation not looked at yet has none, so its "(pass)" counts as any other reply.
     private(set) var routineRuns: Set<String> = []
     /// Nil until T3 has listed them.
-    private(set) var shells: [String: QuickComposeStockShell]?
+    private(set) var shells: [String: QuickComposeT3Shell]?
     /// T3 ended a subscription the popover still needs, or does not know it.
     private(set) var broken: QuickComposeOutcome?
     /// Grows with every change to what is shown.
@@ -362,7 +367,7 @@ struct QuickComposeStockFeed: Equatable, Sendable {
         changes += 1
     }
 
-    mutating func apply(_ answer: QuickComposeStockEvent.Answer) {
+    mutating func apply(_ answer: QuickComposeT3Event.Answer) {
         if answer.request == Self.shellRequest {
             applyShell(answer.event)
         } else if answer.request == threadRequest {
@@ -370,7 +375,7 @@ struct QuickComposeStockFeed: Equatable, Sendable {
         }
     }
 
-    private mutating func applyShell(_ event: QuickComposeStockEvent) {
+    private mutating func applyShell(_ event: QuickComposeT3Event) {
         let before = shells
         switch event {
         case .shells(let list): shells = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
@@ -382,7 +387,7 @@ struct QuickComposeStockFeed: Equatable, Sendable {
         if shells != before { changes += 1 }
     }
 
-    private mutating func applyThread(_ event: QuickComposeStockEvent) {
+    private mutating func applyThread(_ event: QuickComposeT3Event) {
         let before = self
         switch event {
         case .thread(let list, let hidden, let older):
@@ -417,16 +422,16 @@ struct QuickComposeStockFeed: Equatable, Sendable {
 
     func history(slug: String, version: String) -> QuickComposeHistory {
         let (kept, dropped) = messages
-        return QuickComposeHistory(slug: slug, version: version, loaded: loaded, failed: failed, more: dropped || more, online: true, messages: kept)
+        return QuickComposeHistory(slug: slug, version: version, loaded: loaded, failed: failed, more: dropped || more, messages: kept)
     }
 
     /// Each Bot's status on `environment`, the machine this socket reaches. Nothing is said of the
     /// others, whose last known status may be long out of date. Nil until T3 has listed them.
-    func presence(of bots: [QuickComposeStockBot], on environment: String?) -> [String: QuickComposePresence]? {
+    func presence(of bots: [QuickComposeT3Bot], on environment: String?) -> [String: QuickComposeActivity]? {
         guard let shells else { return nil }
         let here = bots.filter { $0.environmentId == environment }
         return Dictionary(here.map { bot in
-            (bot.slug, QuickComposePresence(activity: bot.threadId.flatMap { shells[$0]?.activity(routineRuns: routineRuns) } ?? .new))
+            (bot.slug, bot.threadId.flatMap { shells[$0]?.activity(routineRuns: routineRuns) } ?? .new)
         }, uniquingKeysWith: { first, _ in first })
     }
 }
@@ -435,13 +440,15 @@ struct QuickComposeStockFeed: Equatable, Sendable {
 
 /// The socket's side in the page. It runs in the app's own script world, so the page's code never
 /// sees it, and it holds nothing but open links and the sends on their way.
-public enum QuickComposeStockScript {
+public enum QuickComposeT3Script {
     /// The script world's name (`WKContentWorld.world(name:)`).
     public static let world = "threebot-quick-compose"
 
     public enum Action: String, Sendable {
         /// Opens the link if it is new, sends `frames`, and answers with what came in, waiting for it.
         case read
+        /// Sends `frames` on the open link and waits for nothing. Without that link they go nowhere.
+        case post
         /// Closes the link and every earlier one, for good: a read still on its way opens nothing.
         case close
         /// Closes as `close` does, and every send up to that number too, connecting or waiting for T3.
@@ -489,8 +496,13 @@ public enum QuickComposeStockScript {
     if (location.origin !== origin) return { ok: false, reason: "notReady" };
     // The gateway's own form for a machine's id: nothing else may reach the path.
     if (environment && !/^[a-zA-Z0-9_-]{1,128}$/.test(environment)) return { ok: false, reason: "failed" };
-    links.last = Math.max(links.last, number);
     const outgoing = JSON.parse(frames);
+    if (action === "post") {
+      const socket = links.open.get(number)?.socket;
+      if (socket?.readyState === WebSocket.OPEN) for (const frame of outgoing) socket.send(frame);
+      return { ok: true };
+    }
+    links.last = Math.max(links.last, number);
     const connect = () => new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/t3${environment ? `/environments/${environment}` : ""}/ws`);
 
     if (action === "dispatch") {
@@ -640,7 +652,7 @@ public enum QuickComposeStockScript {
 }
 
 /// What the script answered.
-public struct QuickComposeStockReply: Equatable, Sendable {
+public struct QuickComposeT3Reply: Equatable, Sendable {
     public let ok: Bool
     public let reason: String?
     let frames: String
@@ -658,22 +670,55 @@ public struct QuickComposeStockReply: Equatable, Sendable {
     }
 }
 
-// MARK: Bot list in the page
+// MARK: Bot list
 
-/// `GET /api/bots` asked by the page itself, for a gateway address the app does not ask directly. It
-/// reads an answer as `GatewayClient` does: a redirect from a signed-in route means the session is
-/// gone (Cloudflare Access sends one to its sign-in page), and it is never followed.
-public enum QuickComposeBotsRequest: Equatable, Sendable {
-    case body(String)
+/// One Bot from `GET /api/bots`, with the fields quick compose shows and sends by. The gateway sends
+/// many more (`Bot` in server/main-bot.mts).
+public struct QuickComposeListedBot: Equatable, Sendable {
+    /// How the popover shows it.
+    public let bot: QuickComposeBot
+    public let hidden: Bool
+    /// Where its main conversation is.
+    public let place: QuickComposeT3Bot
+}
+
+extension QuickComposeListedBot: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case slug, name, hidden, pinned, primary, shape, color, avatarImage, avatarPetdex, mainThreadId, environmentId, activeEnvironmentId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        // A field of another type than expected counts as absent, as it does on the iPhone.
+        func text(_ key: CodingKeys) -> String? {
+            ((try? container.decodeIfPresent(String.self, forKey: key)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        func flag(_ key: CodingKeys) -> Bool { ((try? container.decodeIfPresent(Bool.self, forKey: key)) ?? nil) ?? false }
+        let slug = try container.decode(String.self, forKey: .slug)
+        // An upload gets a new address each time, so the address names the picture's version.
+        bot = QuickComposeBot(slug: slug, name: text(.name) ?? slug, pinned: flag(.pinned), primary: flag(.primary),
+                              look: QuickComposeLook(shape: text(.shape), color: text(.color), picture: text(.avatarImage) ?? text(.avatarPetdex)))
+        hidden = flag(.hidden)
+        // A Bot moved to another machine for now runs there.
+        place = QuickComposeT3Bot(slug: slug, threadId: text(.mainThreadId), environmentId: text(.activeEnvironmentId) ?? text(.environmentId))
+    }
+}
+
+/// `GET /api/bots`, asked by the signed-in page itself, so the sign-in's cookies never leave WebKit.
+/// A redirect from a signed-in route means the session is gone (Cloudflare Access sends one to its
+/// sign-in page), and it is never followed.
+public enum QuickComposeBotList: Equatable, Sendable {
+    case bots([QuickComposeListedBot])
+    /// 401, 403 or a redirect to a sign-in page.
     case signedOut
-    case http(Int)
+    case failed
 
-    /// Arguments: `origin` and `limit`. The body leaves the page only when it is this gateway's own answer.
-    /// After `limit` milliseconds the request is given up, its body included, as if it had failed.
+    /// Arguments: `origin`. The body leaves the page only when it is this gateway's own answer. A request
+    /// that takes too long is given up, its body included.
     public static let script = """
-    if (location.origin !== origin) return { redirected: true };
+    if (location.origin !== origin) return null;
     const late = new AbortController();
-    const timer = setTimeout(() => late.abort(), limit);
+    const timer = setTimeout(() => late.abort(), \(limitMilliseconds));
     try {
       const answer = await fetch("/api/bots", { cache: "no-store", redirect: "manual", signal: late.signal });
       const redirected = answer.type === "opaqueredirect" || answer.redirected || (answer.status >= 300 && answer.status < 400) || (answer.url !== "" && new URL(answer.url).origin !== origin);
@@ -685,62 +730,63 @@ public enum QuickComposeBotsRequest: Equatable, Sendable {
 
     static let limitMilliseconds = 6_000
 
-    /// The script's `limit`: never past `deadline`.
-    public static func limit(by deadline: ContinuousClock.Instant?, now: ContinuousClock.Instant = .now) -> Int {
-        guard let deadline else { return limitMilliseconds }
-        return min(limitMilliseconds, max(1, Int((deadline - now) / .milliseconds(1))))
-    }
-
     /// Reads the script's answer; nil or anything unexpected is no answer at all.
     public init(_ raw: Any?) {
         let answer = raw as? [String: Any]
         let status = (answer?["status"] as? NSNumber)?.intValue ?? 0
         if answer?["redirected"] as? Bool == true || (300..<400).contains(status) || status == 401 || status == 403 {
             self = .signedOut
-        } else if status == 200, let body = answer?["body"] as? String {
-            self = .body(body)
+        } else if status == 200, let body = answer?["body"] as? String, let bots = Self.decode(Data(body.utf8)) {
+            self = .bots(bots)
         } else {
-            self = .http(status)
+            self = .failed
         }
     }
+
+    /// Reads `{ "bots": [...] }`. One malformed entry, or one whose slug the app cannot link to, is
+    /// skipped rather than losing the whole list. Nil for a body that is no Bot list.
+    static func decode(_ data: Data) -> [QuickComposeListedBot]? {
+        struct Lenient: Decodable {
+            let bot: QuickComposeListedBot?
+            init(from decoder: Decoder) throws { bot = try? QuickComposeListedBot(from: decoder) }
+        }
+        struct Envelope: Decodable { let bots: [Lenient] }
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else { return nil }
+        var seen = Set<String>()
+        return envelope.bots.compactMap(\.bot).filter { isLinkable($0.bot.slug) && seen.insert($0.bot.slug).inserted }
+    }
+
+    /// A reference to a live Bot, never to an archived one (`archived:<thread>`).
+    public static func isLinkable(_ slug: String) -> Bool { NotificationParity.isBotReference(slug) && !slug.contains(":") }
 }
 
 // MARK: Client
 
 /// What the client needs of the app: the Bot list, and the signed-in page to run its script in.
 @MainActor
-public protocol QuickComposeStockPage: AnyObject {
-    /// Reads `/api/bots` with the page's sign-in, and gives up by `deadline`.
-    func stockBots(by deadline: ContinuousClock.Instant?) async -> QuickComposeStockBots
-    /// Runs `QuickComposeStockScript.source` with `arguments` plus the page's `origin`, only in the
+public protocol QuickComposeT3Page: AnyObject {
+    func quickComposeBots() async -> QuickComposeBotList
+    /// Runs `QuickComposeT3Script.source` with `arguments` plus the page's `origin`, only in the
     /// gateway's own signed-in page: `notReady` when that is not on screen, nil when it was left meanwhile.
-    func runStock(_ arguments: [String: String]) async -> QuickComposeStockReply?
-    /// Closes a link, whatever state the app is in, and waits for nothing.
-    func closeStock(_ arguments: [String: String])
+    func runT3(_ arguments: [String: String]) async -> QuickComposeT3Reply?
+    /// Runs it for an action that waits for no answer. Closing works whatever state the app is in.
+    func tellT3(_ arguments: [String: String])
 }
 
-public enum QuickComposeStockBots: Equatable, Sendable {
-    case bots([QuickComposeStockBot])
-    /// 401, 403 or a redirect to a sign-in page.
-    case signedOut
-    case failed
-}
-
-/// Quick compose's chat and sends on a gateway without the page bridge, answering as the bridge does.
-/// It holds one socket while the popover watches a chat, one more per send until T3 answers, and none
-/// once it is closed.
+/// Quick compose's chat and sends. It holds one socket while the popover watches a chat, one more per
+/// send until T3 answers, and none once it is closed.
 @MainActor
-public final class QuickComposeStockClient {
+public final class QuickComposeT3Client {
     private struct Link: Equatable {
         let id: Int
-        /// The popover's opening it serves.
-        let token: String
         let environmentId: String?
         /// The Bot on screen and the conversation it had when the subscription went out.
-        var bot: QuickComposeStockBot
+        var bot: QuickComposeT3Bot
         /// Frames for the next read to send.
         var outgoing: [String] = []
         var requests = 1
+        /// The newest reply it told T3 was read.
+        var visited: String?
     }
 
     /// What a send belongs to: everything between two calls of `close()`. A send that began in an
@@ -749,21 +795,27 @@ public final class QuickComposeStockClient {
         fileprivate let number: Int
     }
 
-    private weak var page: QuickComposeStockPage?
+    private weak var page: QuickComposeT3Page?
     private var link: Link?
     /// The last number given to a link or a send.
     private var links = 0
     /// The sends whose answer is still out.
     private var sends: Set<Int> = []
     private var sessions = 0
-    private var bots: [QuickComposeStockBot] = []
-    private var feed = QuickComposeStockFeed()
+    private var bots: [QuickComposeT3Bot] = []
+    private var feed = QuickComposeT3Feed()
     /// Added to the feed's count, so a version never comes back with another link's chat.
     private var versions = 0
     /// Bumped by every closed chat and new connection: what was asked before it opens nothing after it.
     private var generation = 0
 
-    public init(page: QuickComposeStockPage) { self.page = page }
+    /// How long a chat may take to come.
+    private let patience: Duration
+
+    public init(page: QuickComposeT3Page, patience: Duration = .milliseconds(2 * QuickComposeT3Script.readMilliseconds)) {
+        self.page = page
+        self.patience = patience
+    }
 
     /// Whether a socket is open or on its way.
     public var isOpen: Bool { link != nil || !sends.isEmpty }
@@ -774,26 +826,20 @@ public final class QuickComposeStockClient {
     /// Answers with the Bot's chat and the statuses once they differ from version `since`, or with
     /// `unchanged` after a quiet while. The first ask of an opening, and the one after a lost
     /// connection, reads the Bot list again, which is also what notices a session that ended.
-    ///
-    /// From `deadline` on it reads no more and lets the socket go, however much T3 still says: the other
-    /// Bots' statuses may keep coming while the chat never does. A read that waits then is its caller's to
-    /// end, with `close` (QuickComposeConfirmation).
-    public func watch(slug: String, since: String, token: String, by deadline: ContinuousClock.Instant? = nil) async -> QuickComposeWatchReply {
-        func isLate() -> Bool { deadline.map { ContinuousClock.now >= $0 } ?? false }
-        if isLate() { return .refused(.failed("Threebot did not answer.")) }
-        if let refusal = await prepare(slug: slug, token: token, by: deadline) { return refusal }
+    public func watch(slug: String, since: String) async -> QuickComposeWatchReply {
+        if let refusal = await prepare(slug: slug) { return refusal }
         guard let id = link?.id else { return .closed }
-        // The conversation's first answer can take longer than one read on a slow connection.
-        var quiet = 0
-        while quiet < 2 {
+        // The conversation's first answer can take longer than one read on a slow connection, while the
+        // statuses keep coming.
+        let giveUp = ContinuousClock.now + patience
+        while ContinuousClock.now < giveUp {
             if let ready = snapshot(slug: slug, since: since) { return ready }
             guard let page, var current = link, current.id == id else { return .closed }
-            if isLate() { break }
             let frames = current.outgoing
             current.outgoing = []
             link = current
             let threads = bots.filter { $0.environmentId == current.environmentId }.compactMap(\.threadId)
-            let answer = await page.runStock(QuickComposeStockScript.arguments(.read, link: id, environment: current.environmentId, frames: frames, threads: threads))
+            let answer = await page.runT3(QuickComposeT3Script.arguments(.read, link: id, environment: current.environmentId, frames: frames, threads: threads))
             // What a read brought is the link's news even when its own ask was cancelled meanwhile.
             guard link?.id == id else { return .closed }
             guard let answer, answer.ok else {
@@ -804,8 +850,7 @@ public final class QuickComposeStockClient {
                 default: return .closed
                 }
             }
-            let events = QuickComposeStockEvent.parse(answer.frames)
-            for event in events { feed.apply(event) }
+            for event in QuickComposeT3Event.parse(answer.frames) { feed.apply(event) }
             if let broken = feed.broken {
                 closeChat()
                 return .refused(broken)
@@ -813,7 +858,6 @@ public final class QuickComposeStockClient {
             guard !Task.isCancelled, link?.bot.slug == slug else { return .closed }
             if let ready = snapshot(slug: slug, since: since) { return ready }
             if feed.loaded || feed.failed { return .unchanged }
-            if events.isEmpty { quiet += 1 }
         }
         closeChat()
         return .refused(.failed("Threebot did not answer."))
@@ -827,18 +871,30 @@ public final class QuickComposeStockClient {
         link = nil
         sends = []
         closeChat()
-        if wasOpen { page?.closeStock(QuickComposeStockScript.arguments(.end, link: links)) }
+        if wasOpen { page?.tellT3(QuickComposeT3Script.arguments(.end, link: links)) }
     }
 
     /// Ends the chat's socket alone: it is lost, or the next one goes elsewhere. A send goes on.
     public func closeChat() {
         generation += 1
         versions += feed.changes + 1
-        feed = QuickComposeStockFeed()
+        feed = QuickComposeT3Feed()
         bots = []
         guard let link else { return }
         self.link = nil
-        page?.closeStock(QuickComposeStockScript.arguments(.close, link: link.id))
+        page?.tellT3(QuickComposeT3Script.arguments(.close, link: link.id))
+    }
+
+    /// Marks the conversation of `slug` as read up to `reply`, so its dot goes here, in the window and on every
+    /// other device. Said once on each link, and only for the conversation it streams; T3's word that it is read
+    /// comes back over that.
+    public func visit(slug: String, reply: String) {
+        guard var current = link, current.bot.slug == slug, current.visited != reply, let threadId = current.bot.threadId,
+              feed.items[reply] != nil else { return }
+        current.requests += 1
+        current.visited = reply
+        link = current
+        page?.tellT3(QuickComposeT3Script.arguments(.post, link: current.id, frames: [QuickComposeT3Request.visit(id: String(current.requests), threadId: threadId)]))
     }
 
     private static let unconfirmed = QuickComposeOutcome.failed("Threebot did not confirm. Sending again will not send it twice.")
@@ -851,23 +907,23 @@ public final class QuickComposeStockClient {
         guard session == self.session else { return .unsent }
         guard let page else { return .notReady }
         let shells = feed.shells
-        let listed = await page.stockBots(by: nil)
+        let listed = await page.quickComposeBots()
         // Closed, signed out or on another server while the list was on its way: that list may be another
         // account's, and the message is not for it.
         guard session == self.session else { return .unsent }
-        let bot: QuickComposeStockBot
+        let bot: QuickComposeT3Bot
         switch listed {
         case .signedOut: return .signedOut
         case .failed: return .failed("Threebot is offline. Your message is still here.")
         case .bots(let list):
-            guard let found = list.first(where: { $0.slug == slug }) else { return .unknownBot }
+            guard let found = list.first(where: { $0.place.slug == slug })?.place else { return .unknownBot }
             bot = found
         }
         // The Bot moved on to a new conversation: the chat on screen follows it.
         if let link, link.bot.slug == slug, link.bot != bot { closeChat() }
         guard bot.isRoutable else { return Self.unroutable }
         guard let threadId = bot.threadId else { return .failed("This Bot has no conversation yet. Open Threebot to start one.") }
-        let words = QuickComposeStockRequest.outgoing(text, ultrathink: shells?[threadId]?.ultrathink == true)
+        let words = QuickComposeT3Request.outgoing(text, ultrathink: shells?[threadId]?.ultrathink == true)
         let first = await dispatch(words, threadId: threadId, environmentId: bot.environmentId, messageId: messageId, session: session)
         guard first.rejected else { return first.outcome }
         guard session == self.session else { return .unsent }
@@ -879,12 +935,12 @@ public final class QuickComposeStockClient {
     private func dispatch(_ text: String, threadId: String, environmentId: String?, messageId: String, session: Session) async -> (outcome: QuickComposeOutcome, rejected: Bool) {
         // Nothing waits between this check and the page being asked.
         guard session == self.session else { return (.unsent, false) }
-        let frame = QuickComposeStockRequest.dispatch(threadId: threadId, text: text, messageId: messageId)
+        let frame = QuickComposeT3Request.dispatch(threadId: threadId, text: text, messageId: messageId)
         links += 1
         let number = links
         sends.insert(number)
         defer { sends.remove(number) }
-        guard let answer = await page?.runStock(QuickComposeStockScript.arguments(.dispatch, link: number, environment: environmentId, frames: [frame])) else {
+        guard let answer = await page?.runT3(QuickComposeT3Script.arguments(.dispatch, link: number, environment: environmentId, frames: [frame])) else {
             return (Self.unconfirmed, false)
         }
         guard answer.ok else {
@@ -895,50 +951,50 @@ public final class QuickComposeStockClient {
             default: return (Self.unconfirmed, false)
             }
         }
-        guard case .ended(let problem)? = QuickComposeStockEvent.parse(answer.frames).first?.event else { return (Self.unconfirmed, false) }
+        guard case .ended(let problem)? = QuickComposeT3Event.parse(answer.frames).first?.event else { return (Self.unconfirmed, false) }
         guard let problem else { return (.done, false) }
         // T3 may or may not have taken it: the same id sent again finds out, and is never delivered twice.
         guard !problem.interrupted else { return (Self.unconfirmed, false) }
-        // The same reading of a refusal as the bridge's own.
-        return (QuickComposeOutcome.parse(["ok": false, "reason": "failed", "message": problem.message]), problem.previouslyRejected)
+        return (.refused(problem.message), problem.previouslyRejected)
     }
 
     /// Has the link stream `slug`'s conversation: the open one when it reaches that machine, else a
     /// new one. Returns why not.
-    private func prepare(slug: String, token: String, by deadline: ContinuousClock.Instant?) async -> QuickComposeWatchReply? {
-        if let link, link.token == token, let bot = bots.first(where: { $0.slug == slug }), bot.environmentId == link.environmentId {
+    private func prepare(slug: String) async -> QuickComposeWatchReply? {
+        if let link, let bot = bots.first(where: { $0.slug == slug }), bot.environmentId == link.environmentId {
             if link.bot != bot { follow(bot) }
             return nil
         }
         closeChat()
         let mine = generation
         guard let page else { return .closed }
-        let fetched = await page.stockBots(by: deadline)
+        let fetched = await page.quickComposeBots()
         // Closed, or asked for another Bot, while the list was on its way.
         guard mine == generation, !Task.isCancelled else { return .closed }
         switch fetched {
         case .signedOut: return .refused(.signedOut)
         case .failed: return .refused(.failed("Threebot did not answer."))
         case .bots(let list):
-            guard let bot = list.first(where: { $0.slug == slug }) else { return .refused(.unknownBot) }
+            let places = list.map(\.place)
+            guard let bot = places.first(where: { $0.slug == slug }) else { return .refused(.unknownBot) }
             guard bot.isRoutable else { return .refused(Self.unroutable) }
-            bots = list
+            bots = places
             links += 1
-            link = Link(id: links, token: token, environmentId: bot.environmentId, bot: bot, outgoing: [QuickComposeStockRequest.shell(id: QuickComposeStockFeed.shellRequest)])
+            link = Link(id: links, environmentId: bot.environmentId, bot: bot, outgoing: [QuickComposeT3Request.shell(id: QuickComposeT3Feed.shellRequest)])
             follow(bot)
             return nil
         }
     }
 
     /// Swaps the conversation on the open link; the statuses keep streaming.
-    private func follow(_ bot: QuickComposeStockBot) {
+    private func follow(_ bot: QuickComposeT3Bot) {
         guard var next = link else { return }
-        if let old = feed.threadRequest { next.outgoing.append(QuickComposeStockRequest.interrupt(id: old)) }
+        if let old = feed.threadRequest { next.outgoing.append(QuickComposeT3Request.interrupt(id: old)) }
         var request: String?
         if let threadId = bot.threadId {
             next.requests += 1
             let id = String(next.requests)
-            next.outgoing.append(QuickComposeStockRequest.thread(id: id, threadId: threadId))
+            next.outgoing.append(QuickComposeT3Request.thread(id: id, threadId: threadId))
             request = id
         }
         next.bot = bot
@@ -952,113 +1008,5 @@ public final class QuickComposeStockClient {
         let version = "s\(versions + feed.changes)"
         guard version != since else { return nil }
         return .snapshot(feed.history(slug: slug, version: version), presence: feed.presence(of: bots, on: link.environmentId))
-    }
-}
-
-// MARK: Confirmation
-
-/// Asks how a few Bots are while the popover is closed: one round, over the page's own connection, or on a
-/// server without the bridge over one socket. Whatever happens it is over within `limit`, with its token,
-/// socket and timer gone. What it did not learn stays unknown.
-@MainActor
-public final class QuickComposeConfirmation {
-    public nonisolated static let limit = Duration.seconds(8)
-
-    /// Asks the page's bridge: slug, version, token.
-    public typealias Ask = (String, String, String) async -> QuickComposeWatchReply
-
-    private let limit: Duration
-    private let stock: QuickComposeStockClient
-    private let ask: Ask
-    private let letGo: (String) -> Void
-    private var pending: Set<String> = []
-    /// The Bots this round learned all about.
-    private var known: Set<String> = []
-    /// The round's own, nil when none runs: what comes for another one is not for this.
-    private var token: String?
-    private var task: Task<Void, Never>?
-    private var timer: Task<Void, Never>?
-
-    /// Takes a Bot's chat and the statuses. Returns whether that says all there is to know about it.
-    public var onSnapshot: ((QuickComposeHistory, [String: QuickComposePresence]?) -> Bool)?
-    public var onSignedOut: (() -> Void)?
-    /// The Bots a round learned all about, as it ends, on time or not. It says nothing of the others.
-    public var onSettled: ((Set<String>) -> Void)?
-
-    public init(stock: QuickComposeStockClient, limit: Duration = QuickComposeConfirmation.limit, ask: @escaping Ask, letGo: @escaping (String) -> Void) {
-        self.stock = stock
-        self.limit = limit
-        self.ask = ask
-        self.letGo = letGo
-    }
-
-    deinit {
-        task?.cancel()
-        timer?.cancel()
-    }
-
-    public var isRunning: Bool { token != nil }
-
-    /// Bots asked for during a round join it, within its time.
-    public func start(_ slugs: Set<String>, token next: () -> String) {
-        pending.formUnion(slugs)
-        guard token == nil, !pending.isEmpty else { return }
-        let token = next(), deadline = ContinuousClock.now + limit
-        self.token = token
-        // Ends a read or a page that never answers, too.
-        timer = Task { [weak self] in
-            try? await Task.sleep(until: deadline, clock: .continuous)
-            guard !Task.isCancelled else { return }
-            self?.finish()
-        }
-        task = Task { [weak self, stock, ask] in
-            while self?.token == token, ContinuousClock.now < deadline, let slug = self?.pending.popFirst() {
-                self?.known.remove(slug)
-                var isKnown = false, since = ""
-                // The first answers may come before the chat, its newest reply or the statuses are there.
-                for _ in 0..<3 where !isKnown {
-                    var reply = await ask(slug, since, token)
-                    // Over meanwhile: no socket opens after that.
-                    guard self?.token == token else { return }
-                    if reply == .refused(.unsupported) {
-                        reply = await stock.watch(slug: slug, since: since, token: token, by: deadline)
-                        guard self?.token == token else { return }
-                    }
-                    if reply == .refused(.signedOut) {
-                        self?.stop()
-                        self?.onSignedOut?()
-                        return
-                    }
-                    guard case .snapshot(let history, let presence) = reply else { break }
-                    isKnown = self?.onSnapshot?(history, presence) ?? false
-                    guard self?.token == token else { return }
-                    since = history.version
-                }
-                if isKnown { self?.known.insert(slug) }
-            }
-            guard self?.token == token else { return }
-            self?.finish()
-        }
-    }
-
-    private func finish() {
-        // One asked for again meanwhile is not known any more.
-        let settled = known.subtracting(pending)
-        stop()
-        if !settled.isEmpty { onSettled?(settled) }
-    }
-
-    /// Ends the round at once: the popover opens, somebody signed out, or its time is up.
-    public func stop() {
-        pending = []
-        known = []
-        guard let token else { return }
-        self.token = nil
-        task?.cancel()
-        task = nil
-        timer?.cancel()
-        timer = nil
-        stock.close()
-        letGo(token)
     }
 }

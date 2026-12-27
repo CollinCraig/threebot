@@ -387,20 +387,14 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
     private var sending = false
     /// Why the Bot list is not showing, until a good load clears it.
     private var botsProblem: QuickComposeModel.ChatState?
-    /// The page's last refusal of a watch, for the chat area when it has nothing to show yet.
+    /// The last refusal of a watch, for the chat area when it has nothing to show yet.
     private var watchRefusal: QuickComposeOutcome?
-    /// Neither the page nor the server's T3 can show chats here. Asked again on every opening and page load.
+    /// The server's T3 is too old to show chats here. Asked again on every opening and page load.
     private var historyUnavailable = false
-    /// Chats and sends on a server whose page has no quick compose bridge yet. Closed with the
-    /// popover, so a closed one holds no socket.
-    private let stock: QuickComposeStockClient
-    private var watchSession: QuickComposeWatchSession?
-    /// One launch id for this controller and a sequence per opening, so the page can refuse every
-    /// opening already closed.
-    private var watchTokens = QuickComposeWatchTokens()
+    /// Chats and sends. Closed with the popover, so a closed one holds no socket.
+    private let t3: QuickComposeT3Client
+    private var pace = QuickComposeWatchPace()
     private var watchTask: Task<Void, Never>?
-    /// Asks a few Bots once how they are, with the popover closed (`confirm`).
-    private lazy var confirmation = makeConfirmation()
     private var noticeTask: Task<Void, Never>?
     /// Watches the person's own wheel and trackpad scrolling over the chat while the popover is open.
     private var scrollMonitor: EventMonitor?
@@ -447,14 +441,17 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
 
     init(app: AppDelegate) {
         self.app = app
-        stock = QuickComposeStockClient(page: app)
+        t3 = QuickComposeT3Client(page: app)
         super.init(nibName: nil, bundle: nil)
         popover.behavior = .transient
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         // The popover takes this controller as content only while shown (see attach and
         // popoverDidClose), so the two never hold each other while it is closed.
         popover.delegate = self
-        store.onRead = { [weak self] slugs in self?.app?.menuBarRead(slugs) }
+        store.onRead = { [weak self] slug, reply in
+            self?.t3.visit(slug: slug, reply: reply)
+            self?.app?.menuBarRead(slug)
+        }
         model.onPress = { [weak self] place in self?.press(place) }
         model.onOpen = { [weak self] in self?.openInApp() }
         model.onMenu = { [weak self] in self?.showMenu() }
@@ -627,14 +624,8 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
         self.anchor = anchor
         _ = view
         gatewayChanged()
-        stopConfirming()
         // The chat is closed and starts at its newest message again; drafts stay.
         state.opened()
-        if let unread = app?.unread {
-            state.keepReadHere(unread.read.subtracting(unread.doubtful))
-            app?.menuBarRead(state.readHere)
-        }
-        state.missed(inWindow: app?.unread.missed)
         historyUnavailable = false
         refreshAll()
         shownEpoch = state.epoch
@@ -860,7 +851,6 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
         // Keeps the draft only for the gateway it was typed on, never during a reset or teardown.
         guard !droppingState, !tornDown, let epoch, state.isCurrent(epoch: epoch) else { return }
         state.draft = textView.string
-        confirm(app?.unread.doubtful ?? [])
     }
 
     /// Closed: the popover lets go of this controller until it shows again.
@@ -955,18 +945,17 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
         loadBots()
     }
 
-    /// The page has finished loading, its chat bridge included: an open popover asks it afresh rather
-    /// than after what is left of a backoff, or not at all once a page starting up had no bridge.
+    /// The page has finished loading: an open popover asks it afresh rather than after what is left of a wait.
     func pageReady() {
         guard !tornDown else { return }
         historyUnavailable = false
         guard popover.isShown else { return }
         if state.bots.isEmpty { loadBots() }
-        // Not stopWatching: this opening goes on, and with it a send the page holds until sign-in settles.
+        // Not stopWatching: this opening goes on, and with it a send on its way.
+        t3.closeChat()
+        pace = QuickComposeWatchPace()
         watchTask?.cancel()
         watchTask = nil
-        stock.closeChat()
-        watchSession?.pageReady()
         refreshChat()
         startWatching()
     }
@@ -1018,18 +1007,13 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
             refreshChat()
             return
         }
-        let ticket = state.beginLoad(), page = app.unread.ticket
+        let ticket = state.beginLoad()
         Task { [weak self] in
-            let result: Result<[BotSummary], Error>
-            do { result = .success(try await app.quickComposeFetchBots()) } catch { result = .failure(error) }
+            let answer = await app.quickComposeBots()
             guard let self, self.state.isCurrent(epoch: ticket.epoch) else { return }
-            switch result {
-            case .success(let fetched):
-                let bots = fetched.filter { !$0.hidden }
-                    .map {
-                        QuickComposeBot(slug: $0.slug, name: $0.name, pinned: $0.pinned, primary: $0.primary,
-                                        look: QuickComposeLook(shape: $0.shape, color: $0.color, picture: $0.picture))
-                    }
+            switch answer {
+            case .bots(let listed):
+                let bots = listed.filter { !$0.hidden }.map(\.bot)
                 let before = self.state.selected
                 let images = self.state.imageVersions
                 let place = self.readingPlace(self.state.selected)
@@ -1041,7 +1025,6 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
                 self.avatarLoads = self.avatarLoads.filter { current[$0.key] == $0.value }
                 self.avatarFailed.removeAll()
                 self.botsProblem = bots.isEmpty ? .noBots : nil
-                if let page { app.menuBarSignedIn(page) }
                 if self.state.selected != before {
                     self.model.travel = 0
                     // Typed before there was a Bot to keep it for: it belongs to the one that opens.
@@ -1052,15 +1035,11 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
                     self.startWatching()
                 }
                 self.refreshAll()
-            case .failure(let error):
-                if error is CancellationError { return }
-                // Signed out wipes the account even when its Bots are already on screen.
-                if (error as? GatewayClient.Failure) == .signedOut {
-                    self.signedOut()
-                    return
-                }
-                // Any other failure leaves a list already shown usable; the chat area says why only
-                // when there is none.
+            // Signed out wipes the account even when its Bots are already on screen.
+            case .signedOut:
+                self.signedOut()
+            case .failed:
+                // A list already shown stays usable; the chat area says why only when there is none.
                 guard self.state.bots.isEmpty else {
                     // A watch that stopped to have the list read again goes on, after its wait.
                     self.startWatching()
@@ -1170,102 +1149,64 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
 
     // MARK: Live chat
 
-    /// Asks the page for the selected Bot's chat over and over while the popover is open. Each ask
-    /// waits in the page until something changes, so an idle chat costs one quiet call per 20 s.
+    /// Asks T3 for the selected Bot's chat over and over while the popover is open. Each ask waits in the
+    /// page until something changes, so an idle chat costs one quiet call per 20 s.
     private func startWatching() {
-        guard showing, watchTask == nil, !historyUnavailable, let slug = state.selected, let app else { return }
-        _ = openingToken()
-        let epoch = state.epoch
-        // Nothing for a new opening or another Bot. After the page refused this Bot and the list still
-        // has it, the loop waits here, so the two never ask each other in circles.
-        let firstWait = watchSession?.delay ?? 0
-        // The loop holds the controller only between awaits, never while the page or a backoff waits.
+        guard showing, watchTask == nil, !historyUnavailable, let slug = state.selected else { return }
+        let epoch = state.epoch, t3 = self.t3
+        // Nothing for a new opening or another Bot. After T3 refused this Bot and the list still has it, the
+        // loop waits here, so the two never ask each other in circles.
+        let firstWait = pace.delay
+        // The loop holds the controller only between awaits, never while the page or a wait goes on.
         watchTask = Task { [weak self] in
             var wait = firstWait
             while !Task.isCancelled {
                 if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
-                guard !Task.isCancelled else { return }
-                guard let ask = self?.nextAsk(slug) else { return }
-                let reply: QuickComposeWatchReply
-                if let stock = ask.stock {
-                    reply = await stock.watch(slug: slug, since: ask.since, token: ask.token)
-                } else {
-                    reply = await app.quickComposeWatch(slug: slug, since: ask.since, token: ask.token)
-                }
-                guard !Task.isCancelled, let delay = self?.watched(reply, slug: slug, token: ask.token, epoch: epoch) else { return }
+                guard !Task.isCancelled, let since = self?.state.version(of: slug) else { return }
+                let reply = await t3.watch(slug: slug, since: since)
+                guard !Task.isCancelled, let delay = self?.watched(reply, slug: slug, epoch: epoch) else { return }
                 wait = delay
             }
         }
     }
 
-    /// `stock` is whom to ask once the page turned out to have no bridge.
-    private func nextAsk(_ slug: String) -> (since: String, token: String, stock: QuickComposeStockClient?)? {
-        watchSession.map { (state.version(of: slug), $0.token, $0.source == .stock ? stock : nil) }
-    }
-
     /// Takes one watch answer. Returns the wait before the next ask, or nil when the loop ends.
-    private func watched(_ reply: QuickComposeWatchReply, slug: String, token: String, epoch: UInt64) -> TimeInterval? {
-        guard state.isCurrent(epoch: epoch), watchSession?.token == token else { return nil }
-        let keepGoing = watchSession?.record(reply) ?? false
-        // A page without the bridge: the same chat comes from the server's T3 instead, starting now.
-        if keepGoing, reply == .refused(.unsupported) { return 0 }
-        if reply == .closed {
-            // Not by this popover, which is still open: the page was left. Whatever comes next gets a
-            // fresh token, and the old one is closed for good.
-            stock.closeChat()
-            app?.quickComposeUnwatch(token: token)
-            watchSession?.renew(token: watchTokens.next())
-        }
+    private func watched(_ reply: QuickComposeWatchReply, slug: String, epoch: UInt64) -> TimeInterval? {
+        guard state.isCurrent(epoch: epoch) else { return nil }
+        // Before `take`, which may start the next loop.
+        let keepGoing = pace.record(reply)
+        if !keepGoing { watchTask = nil }
         take(reply, slug: slug, epoch: epoch)
-        guard keepGoing else {
-            watchTask = nil
-            return nil
-        }
-        return watchSession?.delay ?? 0
+        return keepGoing ? pace.delay : nil
     }
 
-    /// Another Bot: the same token, so the page moves its one subscription rather than adding one.
+    /// Another Bot: the open link moves there, if it reaches that Bot's machine.
     private func restartWatching() {
         watchTask?.cancel()
         watchTask = nil
-        watchSession?.switchedBot()
+        pace = QuickComposeWatchPace()
         startWatching()
-    }
-
-    /// This opening's token, made at the first ask or send.
-    private func openingToken() -> String {
-        let session = watchSession ?? QuickComposeWatchSession(token: watchTokens.next())
-        watchSession = session
-        return session.token
     }
 
     /// Lets the chat go, and a send that has not gone out yet: the draft and its id stay, so sending
     /// again never delivers it twice.
     private func stopWatching() {
-        stopConfirming()
         watchTask?.cancel()
         watchTask = nil
-        stock.close()
-        guard let session = watchSession else { return }
-        watchSession = nil
-        app?.quickComposeUnwatch(token: session.token)
+        pace = QuickComposeWatchPace()
+        t3.close()
     }
 
     private func take(_ reply: QuickComposeWatchReply, slug: String, epoch: UInt64) {
-        // Read before the snapshot is applied: `unchanged` means the page still matches this one.
-        model.banner = QuickComposeWatchSession.banner(for: reply, last: state.histories[slug])
+        model.banner = QuickComposeWatchPace.banner(for: reply)
         switch reply {
         case .snapshot(let history, let presence):
             watchRefusal = nil
             let before = state.statuses
             let reading = readingPlace(slug)
-            if let presence { app?.unread.popoverHeard(presence) }
-            state.missed(inWindow: app?.unread.missed)
             guard let change = state.apply(history: history, presence: presence, epoch: epoch, reading: reading) else { return }
-            if let presence {
-                app?.menuBarRead(state.readHere)
-                app?.menuBarSettled(by: Set(presence.keys))
-            }
+            // Read from an earlier opening's copy before this link was there to say so.
+            if let reply = state.readHere[slug] { t3.visit(slug: slug, reply: reply) }
             // The first answer after the popover opened may put the Bots that wait before the quiet ones.
             if model.chips.map(\.id) != state.bots.map(\.slug) { syncRow() }
             model.presence = state.statuses
@@ -1293,61 +1234,6 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
             }
             refreshChat()
         }
-    }
-
-    /// The page announced a finished reply, in the notice's `words`. The chat here may still be the one from
-    /// before it, so the Bot is unread until its chat, asked for from now on, is in view with that reply.
-    /// Returns false when that very reply was just read here, and nothing is new.
-    func finished(_ slug: String, words: String, inWindow: Bool) -> Bool {
-        guard !tornDown else { return true }
-        guard state.finished(slug, words: words, inWindow: inWindow) else { return false }
-        guard showing else {
-            confirm([])
-            return true
-        }
-        guard slug == state.selected else { return true }
-        // T3 may tell the page before it tells a socket of ours that is already open.
-        stock.closeChat()
-        restartWatching()
-        return true
-    }
-
-    /// The window shows this Bot now.
-    func seenInWindow(_ slug: String) { state.seenInWindow(slug) }
-
-    /// Asks once how `slugs` and the Bots just announced are, while the popover is closed.
-    func confirm(_ slugs: Set<String>) {
-        guard !tornDown, !showing else { return }
-        confirmation.start(slugs.union(state.unconfirmed)) { watchTokens.next() }
-    }
-
-    /// The popover opens, or the sign-in ended: nothing is asked for a closed one any more.
-    func stopConfirming() { confirmation.stop() }
-
-    private func makeConfirmation() -> QuickComposeConfirmation {
-        let confirmation = QuickComposeConfirmation(
-            stock: stock,
-            ask: { [weak app] slug, since, token in await app?.quickComposeWatch(slug: slug, since: since, token: token) ?? .closed },
-            letGo: { [weak app] token in app?.quickComposeUnwatch(token: token) })
-        // Every change of the gateway or the account stops it first (`stopWatching`), so this is about them.
-        confirmation.onSnapshot = { [weak self] history, presence in
-            guard let self else { return false }
-            self.state.apply(history: history, presence: presence, epoch: self.state.epoch)
-            return history.loaded && presence?[history.slug] != nil && !self.state.unconfirmed.contains(history.slug)
-        }
-        confirmation.onSignedOut = { [weak self] in self?.signedOut() }
-        // Without its answer a Bot stays in doubt, and the page's next change asks again.
-        confirmation.onSettled = { [weak self] slugs in self?.app?.menuBarSettled(by: slugs) }
-        return confirmation
-    }
-
-    /// The Bot chosen in the window finished a reply while nobody could see it, or that was seen since.
-    func missed(inWindow slug: String?) {
-        guard !tornDown, slug != state.missedInWindow else { return }
-        state.missed(inWindow: slug)
-        guard isViewLoaded else { return }
-        if model.presence != state.statuses { model.presence = state.statuses }
-        fitPopover()
     }
 
     private func requestScroll(animated: Bool) {
@@ -1535,7 +1421,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
 
     private func beat() {
         let awake = state.bots.filter {
-            QuickComposeLiving(activity: state.statuses[$0.slug]?.activity, selected: $0.slug == state.selected, reduceMotion: false).blinks
+            QuickComposeLiving(activity: state.statuses[$0.slug], selected: $0.slug == state.selected, reduceMotion: false).blinks
         }
         model.faces.blinking = awake.randomElement()?.slug
         model.faces.glance = Double.random(in: -1...1)
@@ -1550,7 +1436,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
     // MARK: Sending
 
     @objc private func send() {
-        guard let app, !sending, let bot = state.selectedBot else { return }
+        guard !sending, let bot = state.selectedBot else { return }
         switch QuickComposeMessage.check(textView.string) {
         case .empty:
             return
@@ -1568,19 +1454,14 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
             // The same draft to the same Bot keeps its id until it is confirmed, so a retry after a
             // lost answer reaches the server as the same message and is not delivered twice.
             let firstId = state.messageId(slug: bot.slug, text: text)
-            let stock = self.stock
+            let t3 = self.t3
             // Now, not once the page has answered: the popover may be closed or the account gone by then.
-            let session = stock.session
-            let token = openingToken()
+            let session = t3.session
             Task { [weak self] in
                 var messageId = firstId
-                var outcome = await app.quickComposeSend(slug: bot.slug, text: text, messageId: messageId, token: token)
-                // No bridge in the page, so nothing was sent: the same message goes to T3 under the same id.
-                if outcome == .unsupported {
-                    outcome = await stock.send(slug: bot.slug, text: text, messageId: messageId, session: session) { next in
-                        if let self, self.state.isCurrent(epoch: epoch) { self.state.replaceSend(messageId: firstId, with: next) }
-                        messageId = next
-                    }
+                let outcome = await t3.send(slug: bot.slug, text: text, messageId: messageId, session: session) { next in
+                    if let self, self.state.isCurrent(epoch: epoch) { self.state.replaceSend(messageId: firstId, with: next) }
+                    messageId = next
                 }
                 guard let self, self.state.isCurrent(epoch: epoch) else { return }
                 self.sending = false
@@ -1588,9 +1469,8 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
                     self.signedOut()
                     return
                 }
-                // Queued in the page's outbox is this message under this id: done here, not resent.
-                self.state.settleSend(messageId: messageId, delivered: outcome == .done || outcome == .queued)
-                if outcome == .done || outcome == .queued {
+                if outcome == .done {
+                    self.state.confirmSend(messageId: messageId)
                     self.state.clearDraft(for: bot.slug)
                     if self.state.selected == bot.slug {
                         self.textView.string = ""
@@ -1749,7 +1629,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
             chat = watchRefusal == .signedOut ? .signedOut : .loading
         }
         if model.chatState != chat { model.chatState = chat }
-        let busy = state.selected.flatMap { state.presence[$0] }?.activity.isBusy == true
+        let busy = state.selected.flatMap { state.presence[$0] }?.isBusy == true
         let streaming = history?.messages.last.map { $0.role == .bot && $0.streaming } ?? false
         let typing = busy && !streaming && chat == .messages
         if model.showsTyping != typing { model.showsTyping = typing }
@@ -1781,7 +1661,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
 
 // MARK: App glue
 
-extension AppDelegate: QuickComposeStockPage {
+extension AppDelegate: QuickComposeT3Page {
     /// The current gateway's origin hash, or nil while none is up (before launch, or after Stop Hosting).
     var quickComposeOriginHash: String? {
         guard gatewayReady, !hostingStopped else { return nil }
@@ -1859,58 +1739,40 @@ extension AppDelegate: QuickComposeStockPage {
         statusItem.menu = nil
     }
 
-    /// Runs quick compose's stock script in its own script world of the signed-in page, under the same
-    /// rules as the bridge's.
-    func runStock(_ arguments: [String: String]) async -> QuickComposeStockReply? {
-        guard gatewayReady, !hostingStopped, !busy, !signingIn, let page = webView.url, isSameOrigin(page),
-              let origin = QuickComposeBridge.pageOrigin(for: gateway) else { return QuickComposeStockReply(ok: false, reason: "notReady") }
-        var values = arguments
-        values["origin"] = origin
+    /// The signed-in page's own origin while quick compose may ask it: never a sign-in page, a stopped host,
+    /// or a server on its way in or out. Its scripts check it again in the page.
+    private var quickComposePageOrigin: String? {
+        guard gatewayReady, !hostingStopped, !busy, !signingIn, let page = webView.url, isSameOrigin(page) else { return nil }
+        return QuickComposePage.origin(for: gateway)
+    }
+
+    /// Kept for as long as the app runs: WebKit drops a script world nobody holds, and with it the open links.
+    private static let quickComposeWorld = WKContentWorld.world(name: QuickComposeT3Script.world)
+
+    func quickComposeBots() async -> QuickComposeBotList {
+        guard !signingIn else { return .signedOut }
+        guard let origin = quickComposePageOrigin else { return .failed }
         return await withCheckedContinuation { continuation in
-            webView.callAsyncJavaScript(QuickComposeStockScript.source, arguments: values, in: nil, in: .world(name: QuickComposeStockScript.world)) { result in
-                continuation.resume(returning: QuickComposeStockReply(try? result.get()))
+            webView.callAsyncJavaScript(QuickComposeBotList.script, arguments: ["origin": origin], in: nil, in: Self.quickComposeWorld) { result in
+                continuation.resume(returning: QuickComposeBotList(try? result.get()))
             }
         }
     }
 
-    /// Closing takes nothing from the page and gives it nothing, so it is tried whatever is on screen
-    /// (Stop Hosting, another server); a page that was left took its sockets with it.
-    func closeStock(_ arguments: [String: String]) {
-        var values = arguments
-        values["origin"] = ""
-        webView.callAsyncJavaScript(QuickComposeStockScript.source, arguments: values, in: nil, in: .world(name: QuickComposeStockScript.world), completionHandler: nil)
-    }
-
-    func stockBots(by deadline: ContinuousClock.Instant?) async -> QuickComposeStockBots {
-        do {
-            return .bots(try await quickComposeFetchBots(by: deadline).map { QuickComposeStockBot(slug: $0.slug, threadId: $0.mainThreadId, environmentId: $0.environmentId) })
-        } catch {
-            return (error as? GatewayClient.Failure) == .signedOut ? .signedOut : .failed
-        }
-    }
-
-    /// `GET /api/bots` with the page's cookies, the same sign-in the page has. A local gateway on a
-    /// plain http address other than loopback has no `GatewayOrigin`; the page asks for it then.
-    func quickComposeFetchBots(by deadline: ContinuousClock.Instant? = nil) async throws -> [BotSummary] {
-        if let origin = remote ?? (try? GatewayOrigin.parse(gateway.absoluteString, allowInsecureLoopback: true)) {
-            let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
-            let header = GatewayCookies.header(for: origin.url.appendingPathComponent("api/bots"), from: cookies)
-            return try await GatewayClient(origin: origin).bots(cookieHeader: header)
-        }
-        guard !signingIn, let page = webView.url, isSameOrigin(page) else { throw GatewayClient.Failure.signedOut }
-        guard let pageOrigin = QuickComposeBridge.pageOrigin(for: gateway) else { throw GatewayClient.Failure.signedOut }
-        let limit = QuickComposeBotsRequest.limit(by: deadline)
-        let answer: QuickComposeBotsRequest = await withCheckedContinuation { reply in
-            webView.callAsyncJavaScript(QuickComposeBotsRequest.script, arguments: ["origin": pageOrigin, "limit": limit], in: nil, in: .defaultClient) { result in
-                reply.resume(returning: QuickComposeBotsRequest(try? result.get()))
+    func runT3(_ arguments: [String: String]) async -> QuickComposeT3Reply? {
+        guard let origin = quickComposePageOrigin else { return QuickComposeT3Reply(ok: false, reason: "notReady") }
+        let values = arguments.merging(["origin": origin]) { $1 }
+        return await withCheckedContinuation { continuation in
+            webView.callAsyncJavaScript(QuickComposeT3Script.source, arguments: values, in: nil, in: Self.quickComposeWorld) { result in
+                continuation.resume(returning: QuickComposeT3Reply(try? result.get()))
             }
         }
-        switch answer {
-        case .signedOut: throw GatewayClient.Failure.signedOut
-        case .http(let status): throw GatewayClient.Failure.http(status)
-        case .body(let body):
-            do { return try BotDirectory.decode(Data(body.utf8)) } catch { throw GatewayClient.Failure.notThreebot }
-        }
+    }
+
+    func tellT3(_ arguments: [String: String]) {
+        // Without an origin the script still closes, and does nothing else.
+        let values = arguments.merging(["origin": quickComposePageOrigin ?? ""]) { $1 }
+        webView.callAsyncJavaScript(QuickComposeT3Script.source, arguments: values, in: nil, in: Self.quickComposeWorld, completionHandler: nil)
     }
 
     /// The Bot's avatar through the notification avatar cache, which is kept per gateway and version.
@@ -1924,65 +1786,16 @@ extension AppDelegate: QuickComposeStockPage {
         return png.flatMap { NSImage(data: $0) }
     }
 
-    /// Asks the signed-in page for a Bot's recent chat and every Bot's status
-    /// (QuickComposeBridge.watchScript), and only that page: a sign-in page, a stopped host or a
-    /// page still loading is never asked. The script checks the origin again in the page.
-    func quickComposeWatch(slug: String, since: String, token: String) async -> QuickComposeWatchReply {
-        guard gatewayReady, !hostingStopped, !busy, !signingIn else { return .refused(signingIn ? .signedOut : .notReady) }
-        guard BotLink.isShareable(slug), let page = webView.url, isSameOrigin(page),
-              let arguments = QuickComposeBridge.watchArguments(action: .watch, slug: slug, since: since, token: token, gateway: gateway) else {
-            return .refused(.notReady)
-        }
-        let wasLoading = webView.isLoading
-        let reply: QuickComposeWatchReply = await withCheckedContinuation { continuation in
-            webView.callAsyncJavaScript(QuickComposeBridge.watchScript, arguments: arguments, in: nil, in: .page) { result in
-                continuation.resume(returning: QuickComposeWatchReply.parse(try? result.get(), slug: slug))
-            }
-        }
-        guard case .refused(let outcome) = reply else { return reply }
-        return .refused(outcome.whileLoading(wasLoading || webView.isLoading))
-    }
-
-    /// Lets the page's chat subscription go as the popover closes. It carries only the token, so it
-    /// is tried even mid switch or sign-in (the script still checks the origin first). Nothing waits
-    /// for the answer; a page that can't be asked lets go when it is left or the lease runs out.
-    func quickComposeUnwatch(token: String) {
-        guard gatewayReady, !hostingStopped, let page = webView.url, isSameOrigin(page),
-              let arguments = QuickComposeBridge.watchArguments(action: .unwatch, slug: "", since: "", token: token, gateway: gateway) else { return }
-        webView.callAsyncJavaScript(QuickComposeBridge.watchScript, arguments: arguments, in: nil, in: .page, completionHandler: nil)
-    }
-
-    func quickComposeSend(slug: String, text: String, messageId: String, token: String) async -> QuickComposeOutcome {
-        await callQuickComposeBridge(.send, slug: slug, text: text, messageId: messageId, token: token)
-    }
-
-    /// Runs the bridge script in the signed-in Threebot page, and only there: never on a sign-in
-    /// page, a stopped host or before launch. The script checks the origin again in the page.
-    private func callQuickComposeBridge(_ action: QuickComposeBridge.Action, slug: String, text: String, messageId: String = "", token: String = "") async -> QuickComposeOutcome {
-        guard gatewayReady, !hostingStopped, !busy, !signingIn, BotLink.isShareable(slug),
-              let page = webView.url, isSameOrigin(page),
-              let arguments = QuickComposeBridge.arguments(action: action, slug: slug, text: text, messageId: messageId, token: token, gateway: gateway) else { return .notReady }
-        // Before and after: a page may finish loading right after it answered without a bridge.
-        let wasLoading = webView.isLoading
-        let outcome: QuickComposeOutcome = await withCheckedContinuation { continuation in
-            webView.callAsyncJavaScript(QuickComposeBridge.script, arguments: arguments, in: nil, in: .page) { result in
-                continuation.resume(returning: QuickComposeOutcome.parse(try? result.get()))
-            }
-        }
-        return outcome.whileLoading(wasLoading || webView.isLoading)
-    }
-
-    /// Brings the window forward on the Bot. The page switches in place; only a page from before
-    /// the bridge, or one that isn't showing Threebot yet, is loaded onto the Bot's link.
+    /// Brings the window forward on the Bot, in place if the page can.
     func quickComposeOpen(slug: String?) {
         openApp()
-        guard let slug, BotLink.isShareable(slug) else { return }
-        let start = gateway
+        guard let slug, QuickComposeBotList.isLinkable(slug), let origin = quickComposePageOrigin,
+              let target = URL(string: "/?bot=\(slug)", relativeTo: gateway)?.absoluteURL else { return }
         Task {
-            let outcome = await callQuickComposeBridge(.open, slug: slug, text: "")
-            guard outcome == .unsupported || outcome == .notReady, gateway == start, gatewayReady,
-                  !hostingStopped, !busy, !signingIn,
-                  let target = URL(string: "/?bot=\(slug)", relativeTo: start)?.absoluteURL, isSameOrigin(target) else { return }
+            // The page's own world: its listener takes no event from another one.
+            let opened = try? await webView.callAsyncJavaScript(QuickComposePage.openScript, arguments: ["origin": origin, "url": target.absoluteString],
+                                                               in: nil, contentWorld: .page)
+            guard opened as? Bool != true, quickComposePageOrigin == origin else { return }
             webView.load(URLRequest(url: target))
         }
     }
