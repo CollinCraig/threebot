@@ -162,6 +162,31 @@ export function siteDomain(website: unknown): string {
   return u.hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
 }
 
+/** Second-level names registries hand out to the public under a country code (co.uk, gov.uk, com.au). */
+const REGISTRY_LABELS = new Set(["ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "mil", "ne", "net", "nom", "or", "org"]);
+/** Well-known domains where anyone can have a subdomain. Not every one there is: the Public Suffix List has thousands. */
+const SHARED_DOMAINS = new Set([
+  "asn.au", "gen.nz", "id.au", "ltd.uk", "me.uk", "nhs.uk", "plc.uk", "police.uk", "sch.uk",
+  "appspot.com", "azurestaticapps.net", "azurewebsites.net", "blogspot.com", "cloudfront.net", "deno.dev", "duckdns.org", "firebaseapp.com",
+  "fly.dev", "gitbook.io", "github.io", "gitlab.io", "glitch.me", "herokuapp.com", "myshopify.com", "netlify.app", "ngrok-free.app",
+  "ngrok.app", "ngrok.io", "onrender.com", "pages.dev", "repl.co", "replit.app", "replit.dev", "run.app", "s3.amazonaws.com", "surge.sh",
+  "trycloudflare.com", "tumblr.com", "up.railway.app", "vercel.app", "web.app", "webflow.io", "wixsite.com", "wordpress.com", "workers.dev",
+]);
+
+/**
+ * Whether a domain's subdomains belong to other people, so a login saved for it fills on that host
+ * alone. Dropping "www." gets there from a real site: www.gov.uk is saved as gov.uk, and www.com as com.
+ */
+export function sharedSuffix(domain: string): boolean {
+  const labels = domain.split(".");
+  // A bare name is a top-level domain, or a machine on this network. `*.localhost` is always this machine.
+  if (labels.length === 1) return domain !== "localhost";
+  return SHARED_DOMAINS.has(domain) || (labels.length === 2 && labels[1]!.length === 2 && REGISTRY_LABELS.has(labels[0]!));
+}
+
+/** Where a login saved for `domain` fills, in words. */
+export const fillScope = (domain: string) => sharedSuffix(domain) ? `${domain} only, not its subdomains` : `${domain} and its subdomains`;
+
 /**
  * Whether a page URL is the login's saved site or one of its subdomains.
  * Lookalikes (google.com.evil.io, accounts-google.com, xn--ggle-…) don't match.
@@ -179,7 +204,8 @@ export function matchesSite(pageUrl: unknown, website: unknown): boolean {
   if (page.protocol !== "https:" && page.protocol !== "http:") return false;
   if (page.protocol === "http:" && !/^http:\/\//i.test(String(website).trim())) return false;
   const host = page.hostname.toLowerCase().replace(/\.$/, "");
-  return host === domain || host.endsWith(`.${domain}`);
+  if (host === domain || host === `www.${domain}`) return true;
+  return !sharedSuffix(domain) && host.endsWith(`.${domain}`);
 }
 
 // ---------- items ----------

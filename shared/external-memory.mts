@@ -78,10 +78,13 @@ export type RetainPayload = {
 };
 
 const CONTROL_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+// An invisible character inside `sk-…` or before it would hide it from the masking. Joiners and variation
+// selectors build emoji and some scripts, so a run of them goes only where it touches no such text.
+const HIDDEN_CHARS = /(?<=^|[\t\n\r -~])[\p{Default_Ignorable_Code_Point}\u2800\ufff9-\ufffb]+(?=[\t\n\r -~]|$)|[\u00ad\u200b\u2060-\u2064\ufeff]/gu;
 
-/** Control and bidirectional formatting characters are dropped, then recognizable secrets are masked. */
+/** Control, invisible and bidirectional formatting characters are dropped, then recognizable secrets are masked. */
 export function sanitizeRetainText(value: string): string {
-  return redactSecrets(value.replace(CONTROL_CHARS, "")).text;
+  return redactSecrets(value.replace(CONTROL_CHARS, "").replace(HIDDEN_CHARS, "")).text;
 }
 
 const clip = (value: string, max: number) => value.length > max ? `${value.slice(0, max - 1)}…` : value;
@@ -163,13 +166,21 @@ export function namespaceConflict(bots: readonly { slug: string; externalMemory?
 }
 
 /** Cloud metadata endpoints and the link-local range they live in are never a memory service. */
-const BLOCKED_HOST = /^(?:metadata\.google\.internal|metadata\.goog|100\.100\.100\.200|169\.254\.170\.2|fd00:ec2::254)$/;
-const LINK_LOCAL = /^(?:169\.254\.|::ffff:169\.254\.|fe80:|ff02::1$)/;
+const BLOCKED_HOST = /^(?:metadata\.google\.internal|metadata\.goog|100\.100\.100\.200|169\.254\.170\.2|fd00:ec2::254|fd20:ce::254)$/;
+const LINK_LOCAL = /^(?:169\.254\.|0(?:\.\d{1,3}){3}$|(?:22[4-9]|2[3-5]\d)(?:\.\d{1,3}){3}$|::$|fe[89a-f][0-9a-f]:|ff[0-9a-f]{2}:|::ffff:0:|64:ff9b:1:|2001:0?:)/;
+/** An IPv4 address inside an IPv6 one, as URL spells it: mapped, compatible, NAT64, or 6to4. */
+const EMBEDDED_V4 = /^(?:(?:::ffff:|64:ff9b::|::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$|2002:([0-9a-f]{1,4}):([0-9a-f]{1,4}):)/;
+const embeddedV4 = (host: string) => {
+  const match = EMBEDDED_V4.exec(host);
+  if (!match) return host;
+  const [high, low] = [parseInt(match[1] ?? match[3]!, 16), parseInt(match[2] ?? match[4]!, 16)];
+  return [high >> 8, high & 255, low >> 8, low & 255].join(".");
+};
 const LOOPBACK = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1)$/;
 /** A namespace in the server's own URL path, for servers that keep one bank per path (e.g. `/mcp/{namespace}/`). */
 export const NAMESPACE_TOKEN = "{namespace}";
 
-const hostOf = (url: URL) => url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+const hostOf = (url: URL) => embeddedV4(url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, ""));
 
 /** Why an endpoint may not be used, or null when it may. `{namespace}` is filled in before checking. */
 export function endpointProblem(value: string): string | null {
