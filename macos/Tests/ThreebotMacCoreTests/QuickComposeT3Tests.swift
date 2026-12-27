@@ -720,6 +720,51 @@ final class QuickComposeT3ClientTests: XCTestCase {
         }
     }
 
+    /// T3 names the final reply, and only that one will do: a progress message without an id of its own is not it.
+    func testAProgressMessageWithoutAnIdDoesNotStandInForTheReplyT3Names() async throws {
+        let at = "2026-12-21T11:00:00.000Z"
+        func shell(_ status: String, last: String, over: Bool) -> String {
+            #"{"_tag":"Chunk","requestId":"1","values":[{"kind":"snapshot","snapshot":{"threads":[{"id":"t-oss","status":"\#(status)","latestRunId":"r1","latestRunCompletedAt":\#(over ? "\"\(at)\"" : "null"),"lastVisitedAt":"2026-12-21T09:00:00.000Z","latestVisibleMessage":{"id":"\#(last)","role":"assistant","text":"x","updatedAt":"\#(at)"}}]}}]}"#
+        }
+        func event(_ type: String, _ payload: String) -> String {
+            #"{"_tag":"Chunk","requestId":"2","values":[{"kind":"event","event":{"type":"\#(type)","payload":\#(payload)}}]}"#
+        }
+        let progress = #"{"id":"item-progress","type":"assistant_message","ordinal":1,"runId":"r1","text":"progress","streaming":false}"#
+        let final = #"{"id":"item-final","messageId":"final","type":"assistant_message","ordinal":2,"runId":"r1","text":"final","streaming":false}"#
+        let page = FakeT3Page(fleet), client = QuickComposeT3Client(page: page), store = QuickComposeStore()
+        store.onRead = { slug, news in client.visit(slug: slug, news: news) }
+        store.state.bind(origin: "a")
+        store.state.apply(bots: [QuickComposeBot(slug: "oss", name: "OSS", primary: true)], ticket: store.state.beginLoad())
+        store.state.opened()
+        func draw() { store.state.showed(QuickComposeEnd(slug: "oss", newest: store.state.selectedHistory?.messages.last?.id, inView: true)) }
+        func take(_ frames: String...) async {
+            page.replies = [news(frames.joined(separator: ","))]
+            guard case .snapshot(let history, let presence, let news) = await client.watch(slug: "oss", since: store.state.version(of: "oss")) else { return XCTFail("nothing new") }
+            store.state.apply(history: history, presence: presence, news: news, epoch: store.state.epoch)
+            draw()
+        }
+        // The progress message is read, and the chat closed.
+        store.state.setDrawer(expanded: true)
+        await take(shell("running", last: "progress", over: false),
+                   #"{"_tag":"Chunk","requestId":"2","values":[{"kind":"snapshot","projection":{"turnItems":[\#(progress)],"runs":[{"id":"r1","status":"running"}]}}]}"#)
+        store.state.setDrawer(expanded: false)
+        await take(shell("completed", last: "final", over: true))
+        await take(event("run.updated", #"{"id":"r1","status":"completed"}"#))
+        // Open again before the final reply is here.
+        store.state.setDrawer(expanded: true)
+        draw()
+        XCTAssertEqual(store.state.selectedHistory?.messages.map(\.text), ["progress"])
+        XCTAssertTrue(store.state.selectedUnread)
+        XCTAssertEqual(page.posted, [], "the final reply is not here yet")
+        // Here at last, before the person's eyes.
+        await take(event("turn-item.updated", final))
+        XCTAssertEqual(store.state.selectedHistory?.messages.map(\.text), ["progress", "final"])
+        XCTAssertFalse(store.state.selectedUnread)
+        XCTAssertEqual(page.posted.count, 1)
+        let post = try XCTUnwrap(page.posted.first)
+        XCTAssertTrue(post.contains("thread.visit") && post.contains(at), post)
+    }
+
     /// Read while the link was down, so T3 has not heard: what comes with the next link is not read by that.
     func testALaterReplyIsNotReadByTheOneBeforeItInTheSameRun() {
         var state = QuickComposeState()

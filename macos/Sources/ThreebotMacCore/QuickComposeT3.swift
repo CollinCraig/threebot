@@ -485,10 +485,11 @@ struct QuickComposeT3Feed: Equatable, Sendable {
         return Set(ended.filter { $0.value != "completed" || (whole.contains($0.key) && hasLastWord(of: $0.key)) }.keys)
     }
 
-    /// Whether the message T3 names as the last one is here. True when it names none, or by an id these do not have.
+    /// Whether the message T3 names as the last one is here, by that very id: one without an id may be any other.
+    /// True when T3 names none.
     private func hasLastWord(of run: String) -> Bool {
         guard let reply = shells?.values.first(where: { $0.run == run })?.reply else { return true }
-        return items.values.contains { $0.messageId == reply || ($0.messageId == nil && $0.runId == run && $0.message?.role == .bot) }
+        return items.values.contains { $0.messageId == reply }
     }
 
     /// The newest messages, oldest first, without the turns the person took back.
