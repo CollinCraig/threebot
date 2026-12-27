@@ -8,7 +8,9 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { promises as fs } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
-import { CONTACT_FIELDS, repeatedValues, matchesSite, siteDomain, type Vault } from "./vault.mts";
+import { isIP, SocketAddress } from "node:net";
+import { fromProxy } from "./auth-limiter.mts";
+import { CONTACT_FIELDS, fillScope, repeatedValues, matchesSite, siteDomain, type Vault } from "./vault.mts";
 
 /** Tool arguments as an MCP client sent them; each tool checks the fields it uses. */
 type ToolArgs = Record<string, any>;
@@ -37,7 +39,8 @@ export interface BotToolsDeps {
   mainThreadOf?: (slug: string) => Promise<string | null>;
   /** The server-browser tabs a thread owns. `via` is the Bot's main thread, which says which machine to ask. */
   listTabs: (threadId: string, via?: string) => Promise<BrowserTab[]>;
-  typeIntoTab: (input: { threadId: string; tabId: string; text: string; via?: string }) => Promise<unknown>;
+  /** `confirmPage` is asked once the tab is under control, right before the text goes in: false types nothing. */
+  typeIntoTab: (input: { threadId: string; tabId: string; text: string; via?: string; confirmPage?: () => Promise<boolean> }) => Promise<unknown>;
   /**
    * A thread's lineage as T3 reports it, or null when T3 doesn't know the thread. Without it, only
    * a Bot's main thread can fill (its delegated threads can't prove they belong to it).
@@ -380,11 +383,16 @@ export function createBotTools({ vault, findBotByThread, mainThreadOf, listTabs,
     if (!websites.some(site => matchesSite(tab.url, site))) {
       log(`vault: refused ${field} fill for login ${login.id} on ${hostOf(tab.url)} (saved for ${domain}), bot ${bot.slug}`);
       return toolError(
-        `Refused: your tab is on ${hostOf(tab.url) || "an unknown page"}, but this login is saved for ${domain} (and its subdomains). ` +
+        `Refused: your tab is on ${hostOf(tab.url) || "an unknown page"}, but this login is saved for ${websites.map(siteDomain).filter(Boolean).map(fillScope).join(", ")}. ` +
           `A lookalike site could take the password. If this really is the same service, ask the user (question tool) to confirm and add this site to the login in Settings › Vault, or to sign in themselves with Take over.`,
       );
     }
-    await typeIntoTab({ threadId: tabThread, tabId: tab.tabId, text: value, via: main });
+    // The page can move on between the check above and the typing, so the tab is looked up again at that point.
+    const confirmPage = async () => {
+      const current = (await listTabs(tabThread, main)).find((t) => t.tabId === tab.tabId);
+      return Boolean(current && websites.some((site) => matchesSite(current.url, site)));
+    };
+    await typeIntoTab({ threadId: tabThread, tabId: tab.tabId, text: value, via: main, confirmPage });
     log(`vault: filled ${field} for login ${login.id} on ${hostOf(tab.url)}, bot ${bot.slug}`);
     return toolJson({ filled: true, field, site: siteDomain(websites.find(site => matchesSite(tab.url, site))), tabId: tab.tabId });
   }
@@ -400,7 +408,7 @@ export function createBotTools({ vault, findBotByThread, mainThreadOf, listTabs,
             .filter((i) => !q || JSON.stringify(i).toLowerCase().includes(q))
             .map((i) =>
               i.type === "login"
-                ? { id: i.id, type: "login", title: i.title, website: i.website, websites: repeatedValues(i, "website"), fillsOn: repeatedValues(i, "website").map(siteDomain).filter(Boolean).map(domain => `${domain} and its subdomains`).join(", ") || null, username: i.username ?? "", hasPassword: i.hasPassword, apiToken: i.botCanRead === true, hints: i.hints ?? "" }
+                ? { id: i.id, type: "login", title: i.title, website: i.website, websites: repeatedValues(i, "website"), fillsOn: repeatedValues(i, "website").map(siteDomain).filter(Boolean).map(fillScope).join(", ") || null, username: i.username ?? "", hasPassword: i.hasPassword, apiToken: i.botCanRead === true, hints: i.hints ?? "" }
                 : (({ createdAt: _c, updatedAt: _u, ...c }) => c)(i),
             );
           return toolJson({ items, note: items.length ? "Passwords are never shown. Fill them with vault_fill_password; read API tokens with vault_secret_file." : "Nothing saved. Use vault_generate_login for an authorized new signup. For user-supplied secrets use request_secret (delivery \"file\"), then vault_save_login." });
@@ -567,26 +575,46 @@ export function bearerMatches(header: unknown, expected: string | null | undefin
 /** JSON-RPC messages one /mcp/bot request may batch; each runs after the one before it. */
 export const MCP_MAX_BATCH = 16;
 
+/** One spelling per address, IPv4-mapped ones as IPv4; "" for anything else, an address with a zone included. */
+function normalizeIp(address: string): string {
+  if (address.includes("%")) return "";
+  switch (isIP(address)) {
+    case 4: return address;
+    case 6: return new SocketAddress({ address, family: "ipv6" }).address.replace(/^::ffff:(?=\d+\.)/, "");
+    default: return "";
+  }
+}
+
+/**
+ * THREEBOT_BOT_MCP_ALLOWED_IPS: exact addresses, besides loopback, that may call /mcp/bot (T3 Code on a
+ * container's host, say). No ranges and no wildcards; `ignored` holds the entries that aren't an address.
+ */
+export function parseMcpAllowedIps(value = ""): { ips: ReadonlySet<string>; ignored: string[] } {
+  const entries = value.split(",").map((entry) => entry.trim()).filter(Boolean);
+  const usable = (entry: string) => !["", "0.0.0.0", "::"].includes(normalizeIp(entry));
+  return { ips: new Set(entries.filter(usable).map(normalizeIp)), ignored: entries.filter((entry) => !usable(entry)) };
+}
+
 /**
  * HTTP handler for /mcp/bot. Only local processes with the bearer may call it; requests that came
- * through the Cloudflare tunnel (which also arrive from 127.0.0.1) carry forwarding headers and are refused.
+ * through a proxy or tunnel (which also arrive from 127.0.0.1) carry forwarding headers and are refused.
+ * An address in `allowedIps` may call it too, but only with a Bot's own token, never the shared one.
  */
 export async function handleMcpHttp(
   req: IncomingMessage,
   res: ServerResponse,
-  { tools, resolveAuth, readBody, requireBot = false }: { tools: Pick<BotTools, "handleRpc">; resolveAuth: (token: string) => Promise<McpAuth | null>; readBody: (req: IncomingMessage, limit: number) => Promise<unknown>; /** Refuse the legacy shared bearer, which names no Bot. */ requireBot?: boolean },
+  { tools, resolveAuth, readBody, requireBot = false, allowedIps }: { tools: Pick<BotTools, "handleRpc">; resolveAuth: (token: string) => Promise<McpAuth | null>; readBody: (req: IncomingMessage, limit: number) => Promise<unknown>; /** Refuse the legacy shared bearer, which names no Bot. */ requireBot?: boolean; allowedIps?: ReadonlySet<string> },
 ) {
   const sendJson = (status: number, body: unknown, headers: Record<string, string> = {}) => {
     res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
     res.end(body === undefined ? "" : JSON.stringify(body));
   };
-  const viaTunnel = req.headers["cf-ray"] || req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || req.headers["cf-access-jwt-assertion"];
   const remote = req.socket.remoteAddress ?? "";
   const local = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
-  if (viaTunnel || !local) return sendJson(403, { error: "The Bot tool server only accepts local requests." });
+  if (fromProxy(req.headers) || (!local && !allowedIps?.has(normalizeIp(remote)))) return sendJson(403, { error: "The Bot tool server only accepts local requests." });
   const raw = /^Bearer\s+(.+)$/iu.exec(String(req.headers.authorization ?? ""))?.[1]?.trim();
   const auth = raw ? await resolveAuth(raw).catch(() => null) : null;
-  if (!auth) return sendJson(401, { error: "unauthorized" }, { "www-authenticate": "Bearer" });
+  if (!auth || (!local && (auth.legacy || !auth.botSlug))) return sendJson(401, { error: "unauthorized" }, { "www-authenticate": "Bearer" });
   if (requireBot && !auth.botSlug) return sendJson(403, { error: "This tool server needs the Bot's own token." });
   if (req.method !== "POST") return sendJson(405, { error: "Method not allowed" }, { allow: "POST" });
 
