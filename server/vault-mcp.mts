@@ -71,15 +71,15 @@ const ownerTag = (slug: string) => slug.toLowerCase().replace(/[^a-z0-9-]+/g, "-
 const MAX_LINEAGE_STEPS = 8;
 const MAX_SECRET_BYTES = 16 * 1024;
 
-const threadIdProp = { type: "string", description: "Your main conversation's T3 thread id (in AGENTS.md, or mainThreadId in .bot/bot.json)." };
-const tabThreadIdProp = { type: "string", description: "Only when the browser tab was opened in a thread your main conversation started (a delegated task or side chat): that thread's id. It must descend from your main thread." };
+const threadIdProp = { type: "string", description: "Your main T3 thread id (in your instructions)." };
+const tabThreadIdProp = { type: "string", description: "Only for a tab opened in a thread your main one started (delegated task, side chat): that thread's id. It must descend from your main thread." };
 
 export const TOOLS = [
   {
     name: "vault_list",
     title: "List Vault items",
     description:
-      "List the user's saved logins (id, title, website, username, hints; never passwords) and contact info (name, email, phone, address). Check this first whenever a site needs signing in or a form needs the user's details.",
+      "The user's saved logins (id, title, website, username, hints; never passwords) and contact info. Check this first when a site needs signing in or a form needs the user's details.",
     inputSchema: { type: "object", properties: { type: { type: "string", enum: ["login", "contact"], description: "Only this kind of item." }, search: { type: "string", description: "Filter by site, title, username or name." } } },
     annotations: { readOnlyHint: true },
   },
@@ -87,7 +87,7 @@ export const TOOLS = [
     name: "vault_fill_password",
     title: "Fill a Vault password",
     description:
-      "Type a saved login's password into the focused field of your browser tab. First open the site's sign-in page and click into the password field with your browser tools. Only works when the tab is on the login's website or one of its subdomains. Returns only whether it was filled; you never see the password. Take a fresh snapshot afterwards.",
+      "Type a saved login's password into the focused field of your browser tab. First open the site's sign-in page and click into the password field. Only works on the login's website or its subdomains. Returns only whether it was filled, never the password. Take a fresh snapshot afterwards.",
     inputSchema: {
       type: "object",
       properties: { loginId: { type: "string", description: "The login's id from vault_list." }, threadId: threadIdProp, tabId: { type: "string", description: "Your browser tab id, if you have more than one open." }, tabThreadId: tabThreadIdProp },
@@ -97,10 +97,10 @@ export const TOOLS = [
   {
     name: "vault_fill_username",
     title: "Fill a Vault username",
-    description: "Type a saved login's username into the focused field of your browser tab (same rules as vault_fill_password). You can also type the username yourself; vault_list shows it.",
+    description: "Type a saved login's username into the focused field (same rules as vault_fill_password), or type it yourself from vault_list.",
     inputSchema: {
       type: "object",
-      properties: { loginId: { type: "string" }, threadId: threadIdProp, tabId: { type: "string" }, tabThreadId: tabThreadIdProp },
+      properties: { loginId: { type: "string" }, threadId: threadIdProp, tabId: { type: "string" }, tabThreadId: { type: "string", description: "As in vault_fill_password." } },
       required: ["loginId", "threadId"],
     },
   },
@@ -119,7 +119,7 @@ export const TOOLS = [
         title: { type: "string", description: "A short account name. Defaults to the site." },
         hints: { type: "string", description: "When to use this login." },
         length: { type: "integer", minimum: 12, maximum: 64, description: "Password length. Defaults to 20." },
-        symbols: { type: "string", maxLength: 32, description: "Allowed ASCII punctuation. Defaults to !@#$%*-_? . Use an empty string for letters and digits only." },
+        symbols: { type: "string", maxLength: 32, description: "Allowed ASCII punctuation. Defaults to !@#$%*-_? . Empty: letters and digits only." },
       },
       required: ["website", "username", "threadId"],
     },
@@ -128,16 +128,16 @@ export const TOOLS = [
     name: "vault_save_login",
     title: "Save a login to the Vault",
     description:
-      "Save a password, API token or key the user gave you to the Vault, so every Bot can use it later. First ask for the secret with T3's request_secret tool, delivery \"file\" (it shows the user a secure card); then pass the file it returns here, without reading it. The file is moved into the Vault and deleted. A login with the same site and username is updated. Returns {saved:true, loginId}.",
+      "Save the user's password, API token or key to the Vault for every Bot. First ask for it with T3's request_secret, delivery \"file\"; then pass the file it returns here, without reading it. The file is moved into the Vault and deleted. A login with the same site and username is updated. Returns {saved:true, loginId}.",
     inputSchema: {
       type: "object",
       properties: {
         website: { type: "string", description: "The site or service address, e.g. https://github.com" },
         secretFile: { type: "string", description: "The file request_secret returned." },
-        username: { type: "string", description: "The username or email, if the site has one (ask in chat; it isn't secret)." },
+        username: { type: "string", description: "The username or email, if any (ask in chat; it isn't secret)." },
         title: { type: "string", description: "A short name, e.g. \"Home Assistant token\". Defaults to the site." },
-        hints: { type: "string", description: "When to use it, e.g. \"Long-lived access token for the REST API\"." },
-        apiToken: { type: "boolean", description: "true for an API token or key you need to read to call an API (vault_secret_file). Leave false for website passwords: those are only ever filled into pages." },
+        hints: { type: "string", description: "When to use it." },
+        apiToken: { type: "boolean", description: "true for an API token or key you read to call an API (vault_secret_file). false for website passwords: those are only filled into pages." },
         threadId: threadIdProp,
       },
       required: ["website", "secretFile", "threadId"],
@@ -147,7 +147,7 @@ export const TOOLS = [
     name: "vault_secret_file",
     title: "Use a Vault API token",
     description:
-      "Write a saved API token or key (a login saved with apiToken) to a private file for an API call, e.g. TOKEN=\"$(cat <file>)\" curl -H \"Authorization: Bearer $TOKEN\" …. Never print it. The file is deleted after an hour; call again whenever you need it. Website passwords can't be read; fill them with vault_fill_password.",
+      "Write a saved API token or key (apiToken) to a private file for an API call, e.g. TOKEN=\"$(cat <file>)\" curl -H \"Authorization: Bearer $TOKEN\" …. Never print it. The file is deleted after an hour; call again when needed. Website passwords can't be read; use vault_fill_password.",
     inputSchema: {
       type: "object",
       properties: { loginId: { type: "string", description: "The login's id from vault_list." }, threadId: threadIdProp },
@@ -157,7 +157,7 @@ export const TOOLS = [
   {
     name: "vault_save_contact",
     title: "Save contact info to the Vault",
-    description: "Save the user's contact info (name, email, phone, address) to the Vault after they give it to you in chat, so every Bot can use it for forms. Check vault_list first so you don't save a duplicate.",
+    description: "Save contact info the user gave you in chat to the Vault, so every Bot can use it for forms. Check vault_list first to avoid a duplicate.",
     inputSchema: {
       type: "object",
       properties: {
