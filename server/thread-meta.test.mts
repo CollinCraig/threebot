@@ -146,21 +146,51 @@ test("previews reload only moved threads and never pass an older stamp off as a 
   await assert.rejects(previews([]), { status: 400 });
 });
 
-test("one request for many previews reads the Bots' names once, and again only after a failure", async () => {
-  let reads = 0, failures = 0;
+/** Four conversations: three whose newest item is a message sent to another Bot, and "plain", which has a reply. All wait on an approval. */
+function namedPreviews(nameFor: () => Promise<() => string>, projected: (id: string) => Promise<unknown> = async () => {}) {
   const previews = createThreadPreviews({
-    concurrency: 1,
-    nameFor: async () => { reads++; if (failures-- > 0) throw new Error("busy"); return () => "Scout"; },
-    projection: async (id) => ({ turnItems: [message(1, "dynamic_tool", { threadId: id, status: "completed", toolName: "t3_thread_send", input: JSON.stringify({ threadId: "peer", message: "Hi" }) })] }),
+    nameFor,
+    projection: async (id) => {
+      await projected(id);
+      return {
+        turnItems: [id === "plain" ? message(1, "assistant_message", { text: "Done" })
+          : message(1, "dynamic_tool", { threadId: id, status: "completed", toolName: "t3_thread_send", input: JSON.stringify({ threadId: "peer", message: "Hi" }) })],
+        runtimeRequests: [{ id: `ask-${id}`, kind: "command", status: "pending" }],
+      };
+    },
   });
-  const stamps = (stamp: string) => Object.fromEntries(["a", "b", "c", "d"].map((id) => [id, stamp]));
-  assert.equal(Object.values(await previews(stamps("1"))).filter((preview) => preview.text === "Messaged Scout: Hi").length, 4);
-  assert.equal(reads, 1);
-  await previews(stamps("2"));
-  assert.equal(reads, 2, "the next request reads them afresh");
-  failures = 1;
-  assert.deepEqual(Object.keys(await previews(stamps("3"))), ["b", "c", "d"], "only the thread that met the failure waits for the next request");
-  assert.equal(reads, 4);
+  return async (stamp: string) => {
+    const answer = await previews(Object.fromEntries(["a", "b", "c", "plain"].map((id) => [id, stamp])));
+    assert.deepEqual(Object.entries(answer).map(([id, preview]) => [id, preview.pendingRequestIds]), ["a", "b", "c", "plain"].map((id) => [id, [`ask-${id}`]]), "every preview arrives with its waiting request");
+    return Object.values(answer).map((preview) => preview.text);
+  };
+}
+const labelled = (name: string) => [...Array(3).fill(`Messaged ${name}: Hi`), "Done"];
+
+test("a failed name lookup never drops the previews read together with it", async () => {
+  let reads = 0, failures = 1;
+  const previews = namedPreviews(async () => { reads++; if (failures-- > 0) throw new Error("busy"); return () => "Scout"; });
+  assert.deepEqual(await previews("1"), labelled("Scout"), "one failure is retried");
+  failures = Infinity;
+  reads = 0;
+  assert.deepEqual(await previews("2"), labelled("another thread"), "without names the previews still arrive");
+  assert.equal(reads, 2, "names that can't be read are tried twice for the request, not for every thread");
+  failures = 0;
+  assert.deepEqual(await previews("2"), labelled("Scout"), "the names are filled in by the next request, with no new stamp");
+  reads = 0;
+  await previews("2");
+  assert.equal(reads, 0);
+});
+
+test("a Bot renamed while a batch is read gets its new name with the next request", async () => {
+  let name = "Scout";
+  const previews = namedPreviews(async () => { const now = name; return () => now; }, async (id) => {
+    if (id !== "c" || name !== "Scout") return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    name = "Ranger";
+  });
+  await previews("1");
+  assert.deepEqual(await previews("1"), labelled("Ranger"));
 });
 
 test("reactions toggle per emoji, persist, and reject anything but emoji", async () => {

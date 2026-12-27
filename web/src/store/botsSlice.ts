@@ -26,7 +26,9 @@ export async function refreshRoutineAlerts(): Promise<void> {
 // Answers can arrive out of order: one asked before the list on screen must not replace it.
 let botsAsked = 0;
 let botsShown = 0;
-export async function refreshBots() {
+// The newest answer dropped under a local edit. Unless the edit showed a newer list, it is read again after it.
+let botsDropped = 0;
+export async function refreshBots(): Promise<void> {
   const asked = ++botsAsked;
   const revision = storeShared.botsRevision;
   const [bots, historical] = await Promise.all([api.bots(deadline(GATEWAY_PATIENCE_MS)).catch(() => null), api.botIdentities(deadline(GATEWAY_PATIENCE_MS)).catch(() => null)]);
@@ -35,8 +37,9 @@ export async function refreshBots() {
     if (session && !session.authenticated) signedOut(session);
     return;
   }
-  if (revision !== storeShared.botsRevision || storeShared.pendingBotMutations) return;
   if (asked < botsShown) return;
+  if (storeShared.pendingBotMutations) { botsDropped = Math.max(botsDropped, asked); return; }
+  if (revision !== storeShared.botsRevision) return refreshBots();
   botsShown = asked;
   set({ bots: Object.fromEntries(bots.map((b) => [b.slug, b])) });
   if (historical) set({ historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
@@ -269,7 +272,10 @@ export async function unarchiveBotProject(bot: Bot) {
 
 // ---------- bot mutations ----------
 let botMutations: Promise<unknown> = Promise.resolve();
+let mutationAsked = 0;
+/** Only within an edit: its list answers every read asked before the edit started. */
 function publishBots(bots: Bot[]) {
+  botsShown = Math.max(botsShown, mutationAsked);
   const next = Object.fromEntries(bots.map((bot) => [bot.slug, bot]));
   const live = new Set(bots.map((bot) => botModelKey(bot)));
   set((s) => {
@@ -281,7 +287,13 @@ function publishBots(bots: Bot[]) {
 function mutateBots<T>(operation: () => Promise<T>): Promise<T> {
   storeShared.botsRevision++;
   storeShared.pendingBotMutations++;
-  const result = botMutations.then(operation).finally(() => { storeShared.pendingBotMutations--; storeShared.botsRevision++; });
+  const result = botMutations.then(() => { mutationAsked = ++botsAsked; return operation(); }).finally(() => {
+    storeShared.pendingBotMutations--;
+    storeShared.botsRevision++;
+    if (storeShared.pendingBotMutations || botsDropped <= botsShown) return;
+    botsDropped = 0;
+    void refreshBots();
+  });
   botMutations = result.catch(() => {});
   return result;
 }

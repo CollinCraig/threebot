@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { createBotEnvironments } from "./bot-environments.mts";
 import { createEnvironmentPool } from "./environment-pool.mts";
 import { createGatewayMonitors } from "./gateway-services.mts";
+import { createMainBotRegistry } from "./main-bot.mts";
 import { createSharedT3Streams } from "./t3-observations.mts";
+import { createThreadPreviews } from "./thread-meta.mts";
 import type { T3Client } from "./t3rpc.mts";
 
 function makeClient(label: string) {
@@ -307,20 +309,65 @@ test("botWorkOn and gateway monitors coalesce concurrent background projections 
   pool.closeAll();
 });
 
-test("previews read together share one roster read; a later one reads it again", async () => {
-  let reads = 0;
-  let machine = "env-a";
+type EnvironmentOptions = Parameters<typeof createBotEnvironments>[0];
+/** Previews over a real Bot registry, with one Bot on env-a and one on env-b. `hold` stalls the next roster read after it took its list. */
+async function previewsOverRegistry(t: TestContext) {
+  const botsRoot = await mkdtemp(path.join(tmpdir(), "preview-moves-"));
+  t.after(() => rm(botsRoot, { recursive: true, force: true }));
+  for (const [slug, activeEnvironmentId] of [["mover", "env-a"], ["other", "env-b"]]) {
+    await mkdir(path.join(botsRoot, slug!, ".bot"), { recursive: true });
+    await writeFile(path.join(botsRoot, slug!, ".bot", "bot.json"), JSON.stringify({ name: slug, createdAt: "2026-01-01T00:00:00Z", mainThreadId: `thread-${slug}`, activeEnvironmentId }));
+  }
+  const registry = createMainBotRegistry({ botsRoot });
+  await registry.list();
+  let gate: Promise<void> | null = null;
   const envs = createBotEnvironments({
-    pool: { observeThreadProjection: async (env: string) => ({ turnItems: [], env }) } as unknown as Parameters<typeof createBotEnvironments>[0]["pool"],
-    listBots: async () => { reads++; return [1, 2, 3].map((n) => ({ slug: `bot-${n}`, mainThreadId: `thread-${n}`, activeEnvironmentId: machine })) as unknown as Awaited<ReturnType<Parameters<typeof createBotEnvironments>[0]["listBots"]>>; },
+    pool: { observeThreadProjection: async (env: string) => ({
+      turnItems: [{ id: "reply", ordinal: 1, type: "assistant_message", text: `Reply from ${env}` }],
+      runtimeRequests: env === "env-b" ? [{ id: "approve-on-b", kind: "command", status: "pending" }] : [],
+    }) } as unknown as EnvironmentOptions["pool"],
+    listBots: async () => {
+      const held = gate;
+      gate = null;
+      const bots = await registry.list();
+      await held;
+      return bots;
+    },
     rooms: { list: async () => [] }, localEnvironmentId: async () => null, remoteOnly: false, settleEnabled: async () => false,
   });
-  const together = await Promise.all(["thread-1", "thread-2", "thread-3"].map((id) => envs.previewProjection(id)));
-  assert.deepEqual(together.map((projection) => projection?.environmentId), ["env-a", "env-a", "env-a"]);
-  assert.equal(reads, 1);
-  machine = "env-b";
-  assert.equal((await envs.previewProjection("thread-1"))?.environmentId, "env-b", "a Bot that moved is read where it is now");
-  assert.equal(reads, 2);
-  await Promise.all([envs.environmentForRoomPayload({ threadId: "thread-1" }), envs.environmentForRoomPayload({ threadId: "thread-2" })]);
-  assert.equal(reads, 4, "sends and room turns never share a read");
+  return {
+    registry,
+    previews: createThreadPreviews({ projection: envs.previewProjection, nameFor: async () => () => null }),
+    hold() {
+      let release!: () => void;
+      gate = new Promise((resolve) => { release = resolve; });
+      return release;
+    },
+  };
+}
+
+test("a Bot moved while a preview is read shows its new machine's reply and approval", async (t) => {
+  const { registry, previews, hold } = await previewsOverRegistry(t);
+  const release = hold();
+  const inFlight = previews({ "thread-mover": "before" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const moved = registry.save("mover", { activeEnvironmentId: "env-b" });
+  const next = previews({ "thread-mover": "after" });
+  await moved;
+  release();
+  await inFlight;
+  for (const answer of [await next, await previews({ "thread-mover": "after" })]) {
+    assert.equal(answer["thread-mover"]?.text, "Reply from env-b");
+    assert.deepEqual(answer["thread-mover"]?.pendingRequestIds, ["approve-on-b"]);
+  }
+});
+
+test("a roster read that stalls doesn't hold up other previews", { timeout: 5_000 }, async (t) => {
+  const { previews, hold } = await previewsOverRegistry(t);
+  const release = hold();
+  const stalled = previews({ "thread-mover": "1" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal((await previews({ "thread-other": "1" }))["thread-other"]?.text, "Reply from env-b");
+  release();
+  assert.equal((await stalled)["thread-mover"]?.text, "Reply from env-a");
 });

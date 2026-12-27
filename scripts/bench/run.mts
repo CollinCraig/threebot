@@ -6,7 +6,7 @@
 // Needs `npm run setup` once. Each round starts a fresh process per version and swaps which goes first,
 // so a machine that slows down or warms up counts against both.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { availableParallelism, loadavg, tmpdir } from "node:os";
 import path from "node:path";
@@ -25,7 +25,10 @@ if (!(rounds >= 1) || !(samples >= 1) || (values.suite && !["web", "server"].inc
   process.exit(2);
 }
 const suites = values.suite ? [values.suite] : ["web", "server"];
-const scratch = mkdtempSync(path.join(tmpdir(), "threebot-bench-src-"));
+// Everything a run writes, the workers' databases included, goes in here and is gone when it ends, however it ends.
+const scratch = mkdtempSync(path.join(tmpdir(), "threebot-bench-"));
+process.on("exit", () => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => process.exit(1));
 
 function checked(command: string, args: string[], options: Parameters<typeof spawnSync>[2] = {}) {
   const result = spawnSync(command, args, { cwd: root, maxBuffer: 1 << 30, ...options });
@@ -66,13 +69,15 @@ const all = new Map<string, Samples>();
 for (let round = 0; round < rounds; round++) {
   for (const { name } of round % 2 ? [...versions].reverse() : versions) {
     for (const suite of suites) {
-      const output = String(checked(process.execPath, ["--expose-gc", "--no-warnings", "--max-old-space-size=3072", path.join(root, "scripts/bench/worker.mts"), suite, targets.get(`${suite}:${name}`)!, String(samples), values.filter]));
+      const output = String(checked(process.execPath, ["--expose-gc", "--no-warnings", "--max-old-space-size=3072", path.join(root, "scripts/bench/worker.mts"), suite, targets.get(`${suite}:${name}`)!, String(samples), values.filter],
+        { env: { ...process.env, TMPDIR: scratch, TEMP: scratch, TMP: scratch } }));
       const measured = JSON.parse(output.slice(output.lastIndexOf("@@RESULT ") + 9));
       for (const [label, { unit, samples: taken }] of Object.entries<{ unit: string; samples: number[] }>(measured)) {
         const row = all.get(label) ?? { unit, versions: {} };
         (row.versions[name] ??= []).push(taken);
         all.set(label, row);
       }
+      await new Promise(setImmediate); // Lets a signal that came during the run stop it here.
     }
   }
   console.error(`round ${round + 1} of ${rounds}`);

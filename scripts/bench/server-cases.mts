@@ -1,5 +1,5 @@
 // The gateway's heavy paths: the roster on disk, conversation previews on several machines, and SQLite.
-import { mkdir, mkdtemp, rename, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -72,5 +72,5 @@ export async function serverCases(root: string): Promise<{ cases: Case[]; close:
   cases.push({ name: "newest audit rows of one Bot", run: () => { db.listAudit({ botSlug: "bot-3", limit: 100 }); } });
   cases.push({ name: "WAL size after writes", unit: "KiB", run: async () => (await stat(`${dbPath}-wal`)).size / 1024 });
   cases.push({ name: "gateway heap in use", unit: "KiB", run: () => { globalThis.gc?.(); return process.memoryUsage().heapUsed / 1024; } });
-  return { cases, close: async () => { db.close(); await rename(home, `${await mkdtemp(path.join(tmpdir(), "threebot-bench-done-"))}/run`); } };
+  return { cases, close: async () => { db.close(); await rm(home, { recursive: true, force: true, maxRetries: 5 }); } };
 }

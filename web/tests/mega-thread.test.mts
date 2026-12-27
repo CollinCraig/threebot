@@ -24,7 +24,7 @@ const bundle = await buildOnce({
     load: (id) => id === "\0mega-thread" ? [
       from("buildEntries", "lib/transcript.ts"), from("pendingThreadEntries", "lib/pendingEntries.ts"), from("supplementSubagents", "lib/threadFamily.ts"),
       from("startsDay", "lib/messageTime.ts"), from("askedHere, cardState", "lib/t3Cards.ts"), from("requestStatus, secretStatus", "lib/runtimeRequests.ts"),
-      from("useApp, boot", "store.ts"), from("subscribeShell", "store/threadsSlice.ts"), from("t3", "lib/t3.ts"), from("api", "lib/api.ts"),
+      from("useApp, boot, updateBot", "store.ts"), from("subscribeShell", "store/threadsSlice.ts"), from("t3", "lib/t3.ts"), from("api", "lib/api.ts"),
     ].join("\n") : undefined,
   }],
   ssr: { noExternal: true }, build: { ssr: "virtual:mega-thread", write: false },
@@ -160,6 +160,35 @@ test("a roster read stuck on a dead link holds the next change back a second, no
   await settle();
   assert.equal(app.useApp.getState().bots.alpha.name, "Fresh", "the late answer doesn't replace the newer one");
   assert.equal(asked, 2);
+});
+
+test("a change read during a local edit that fails shows once the edit is over", async () => {
+  const renamed = [{ ...bot, name: "Renamed elsewhere" }];
+  const name = () => app.useApp.getState().bots.alpha.name;
+  for (const trailingReadEndsFirst of [true, false]) {
+    app.useApp.setState({ bots: { alpha: { ...bot, name: "Before" } } });
+    asked = 0;
+    events.get("bots")!();
+    events.get("bots")!();
+    let fail!: (error: Error) => void;
+    app.api.saveBot = () => new Promise((_, reject) => { fail = reject; });
+    const edit = assert.rejects(app.updateBot("alpha", { label: "Mine" }), /offline/);
+    await settle();
+    answers.shift()!([{ ...bot, name: "Before" }]);
+    await settle();
+    assert.equal(asked, 2, "the second change is read after the first");
+    if (trailingReadEndsFirst) {
+      answers.shift()!(renamed);
+      await settle();
+      assert.equal(name(), "Before", "nothing replaces the roster under an edit");
+    }
+    fail(new Error("offline"));
+    await edit;
+    await settle();
+    while (answers.length) { answers.shift()!(renamed); await settle(); }
+    assert.equal(name(), "Renamed elsewhere");
+    assert.ok(asked <= 4, `${asked} reads`);
+  }
 });
 
 test("a shell snapshot looks the Bots' chats up once, and keeps them", () => {

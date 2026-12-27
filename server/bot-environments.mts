@@ -5,7 +5,6 @@ import type { EnvironmentPool } from "./environment-pool.mts";
 import { remoteThreads, type BotWork } from "./machine-alerts.mts";
 import type { Bot } from "./main-bot.mts";
 import type { RoomsStore } from "./rooms.mts";
-import { singleFlight } from "./single-flight.mts";
 import { isProjectEnrichmentSnapshot, type SharedT3Streams } from "./t3-observations.mts";
 import type { ThreadProjection } from "./thread-meta.mts";
 import { withTimeout } from "./timeout.mts";
@@ -93,12 +92,11 @@ export function createBotEnvironments({ pool, listBots, rooms, localEnvironmentI
     return groups;
   }
 
-  const environmentForRoomPayload = (payload: Record<string, unknown>) => placementOf(payload, listBots);
-  async function placementOf(payload: Record<string, unknown>, readBots: () => Promise<Bot[]>): Promise<string | null> {
+  async function environmentForRoomPayload(payload: Record<string, unknown>): Promise<string | null> {
     const threadId = typeof payload.threadId === "string" ? payload.threadId : null;
     const projectId = typeof payload.projectId === "string" ? payload.projectId : null;
     if (!threadId && !projectId) return null;
-    const bots = await readBots().catch(() => []);
+    const bots = await listBots().catch(() => []);
     if (projectId) {
       const owner = bots.find((b) => b.projectId === projectId);
       if (owner) return owner.activeEnvironmentId ?? owner.environmentId ?? null;
@@ -118,9 +116,6 @@ export function createBotEnvironments({ pool, listBots, rooms, localEnvironmentI
     return null;
   }
 
-  // Previews are read several at a time: those that start together share one read of the roster.
-  const rosterForPreviews = singleFlight(listBots);
-
   // Main and room threads have an explicit placement. Side conversations only appear in the T3 shell.
   // Concurrent shell and projection reads coalesce per machine/client inside `pool`.
   async function previewProjection(threadId: string): Promise<ThreadProjection | null> {
@@ -129,7 +124,7 @@ export function createBotEnvironments({ pool, listBots, rooms, localEnvironmentI
       const read = await pool.observeThreadProjection<ThreadProjection | null>(env, threadId);
       return read ? { ...read, environmentId: env } : read;
     };
-    const known = await placementOf({ threadId }, rosterForPreviews);
+    const known = await environmentForRoomPayload({ threadId });
     if (known) return projection(known);
     if (!remoteOnly) {
       const local = await projection("local").catch(() => null);

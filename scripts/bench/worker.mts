@@ -18,20 +18,21 @@ async function main() {
     ? { cases: await webCases(() => import(target)), close: async () => {} }
     : await serverCases(target);
   const results: Record<string, { unit: string; samples: number[] }> = {};
-  for (const entry of cases) {
-    if (filter && !entry.name.includes(filter)) continue;
-    const taken: number[] = [];
-    // The first few timed runs only warm the compiler up. A count is the same every time, so one is enough.
-    for (let i = entry.unit ? 0 : -3; i < (entry.unit ? 1 : samples); i++) {
-      const input = await entry.prepare?.();
-      const start = performance.now();
-      const value = await entry.run(input);
-      const elapsed = performance.now() - start;
-      if (i >= 0) taken.push(entry.unit ? Number(value) : elapsed);
+  try {
+    for (const entry of cases) {
+      if (filter && !entry.name.includes(filter)) continue;
+      const taken: number[] = [];
+      // The first few timed runs only warm the compiler up. A count is the same every time, so one is enough.
+      for (let i = entry.unit ? 0 : -3; i < (entry.unit ? 1 : samples); i++) {
+        const input = await entry.prepare?.();
+        const start = performance.now();
+        const value = await entry.run(input);
+        const elapsed = performance.now() - start;
+        if (i >= 0) taken.push(entry.unit ? Number(value) : elapsed);
+      }
+      results[entry.name] = { unit: entry.unit ?? "ms", samples: taken };
     }
-    results[entry.name] = { unit: entry.unit ?? "ms", samples: taken };
-  }
-  await close();
+  } finally { await close(); }
   process.stdout.write(`\n@@RESULT ${JSON.stringify(results)}\n`, () => process.exit(0));
 }
 
