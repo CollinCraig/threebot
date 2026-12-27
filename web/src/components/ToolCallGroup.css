@@ -201,19 +201,11 @@
 .tool-row-label {
   min-width: 0;
   flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-weight: 600;
   line-height: 19px;
   color: var(--fg);
-}
-
-.tool-row-trigger[aria-expanded="true"] .tool-row-label {
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  overflow-wrap: anywhere;
 }
 
 .tool-row-media-badge {
