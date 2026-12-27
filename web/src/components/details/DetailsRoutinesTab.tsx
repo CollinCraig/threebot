@@ -30,8 +30,8 @@ export function DetailsSection({ title, children, action, headingRef, headingTab
   return (
     <div className="mb-5">
       <div ref={headingRef} tabIndex={headingTabIndex} className="mb-1.5 flex items-center rounded px-1 text-[12.5px] text-muted outline-none focus-visible:ring-2 focus-visible:ring-fg/40">
-        {title}
-        <span className="ml-auto">{action}</span>
+        {title && <h3 className="font-medium">{title}</h3>}
+        {action && <span className="ml-auto">{action}</span>}
       </div>
       {children}
     </div>
@@ -54,6 +54,7 @@ export function DetailsRoutinesTab({
   const t = useT();
   // One read for every row's handoff badge; nothing is shown until a routine has handed something off.
   const handoffs = useRoutineHandoffs(tasks.length ? { bot: bot.slug } : null, tasks.map((task) => task.lastRunAt ?? "").join("|")).data?.handoffs;
+  const tasksLoaded = useApp((s) => s.tasksLoaded);
   const [starterOpen, setStarterOpen] = useState(false);
   const [completedOpen, setCompletedOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -126,24 +127,26 @@ export function DetailsRoutinesTab({
     <div className={routinesOnly ? "" : "routine-section"}>
       {starterOpen && <StarterRoutineDialog initialBot={bot.slug} title="Start a routine" onClose={() => setStarterOpen(false)} />}
       <DetailsSection
-        title={routinesOnly ? "" : "Routines"}
+        title={routinesOnly ? "" : t("bots.routines.title")}
         action={
           <button
             onClick={onCreate}
             disabled={!bot.projectId}
-            aria-label="New routine"
-            className="flex min-h-9 items-center gap-1 text-fg disabled:opacity-40"
+            aria-label={t("bots.routines.newAria")}
+            className={clsx("flex min-h-9 items-center gap-1 rounded-lg px-1 text-fg enabled:hover:bg-hover disabled:opacity-40 pointer-coarse:min-h-11", !routinesOnly && "-my-1.5")}
           >
-            <Plus size={14} /> New
+            <Plus size={14} aria-hidden="true" /> {t("common.new")}
           </button>
         }
       >
-        {tasks.length === 0 ? (
+        {tasks.length === 0 && !tasksLoaded ? (
+          <div role="status" className="rounded-2xl bg-card px-3.5 py-3 text-[13px] text-muted">{t("common.loading")}</div>
+        ) : tasks.length === 0 ? (
           <div className={clsx("rounded-2xl px-3.5 py-3 leading-relaxed text-muted", routinesOnly ? "flex min-h-[calc(100dvh-322px)] flex-col items-center justify-center gap-4 text-center text-[18px]" : "bg-card text-[13px]")}>
             <span>Routines are recurring tasks this Bot runs on a schedule. Ask it in chat to set one up, or start from a ready-made one.</span>
             {starterReady && (
               <button type="button" data-starter-routines="" onClick={() => setStarterOpen(true)}
-                className={clsx("inline-flex h-8 items-center gap-1.5 rounded-full bg-pill-soft px-3 text-[12.5px] font-medium text-fg hover:bg-active", !routinesOnly && "mt-2")}>
+                className={clsx("inline-flex min-h-9 items-center gap-1.5 rounded-full bg-pill-soft px-3 pointer-coarse:min-h-11 text-[12.5px] font-medium text-fg hover:bg-active", !routinesOnly && "mt-2")}>
                 <Clock size={13} aria-hidden="true" />Pick a starter routine
               </button>
             )}
@@ -163,7 +166,7 @@ export function DetailsRoutinesTab({
                     aria-expanded={completedOpen}
                     aria-controls={completedListId}
                     onClick={() => setCompletedOpen((open) => !open)}
-                    className="flex min-h-8 items-center gap-1.5 text-[12.5px] text-muted hover:text-fg"
+                    className="flex min-h-9 items-center gap-1.5 rounded-md px-1 text-[12.5px] text-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-fg pointer-coarse:min-h-11"
                   >
                     <ChevronRight size={14} aria-hidden="true" className={clsx("shrink-0 transition-transform", completedOpen && "rotate-90")} />
                     <span>{t("bots.routines.completedDisclosure", { count: completedTasks.length })}</span>
@@ -172,7 +175,7 @@ export function DetailsRoutinesTab({
                     type="button"
                     disabled={clearing}
                     onClick={() => { setClearError(""); setConfirmClear((open) => !open); }}
-                    className="ml-auto min-h-8 px-1.5 text-[12px] text-muted hover:text-fg disabled:opacity-40"
+                    className="ml-auto min-h-9 px-1.5 text-[12px] text-muted hover:text-fg disabled:opacity-40 pointer-coarse:min-h-11"
                   >
                     {t("bots.routines.clearCompleted")}
                   </button>
@@ -189,7 +192,7 @@ export function DetailsRoutinesTab({
                 {clearError && <p role="alert" className="mt-1.5 px-1 text-[12px] text-danger">{clearError}</p>}
                 {completedOpen && (
                   <div id={completedListId} className="mt-1.5 overflow-hidden rounded-2xl bg-card">
-                    {completedTasks.map((task) => <RoutineRow key={task.id} task={task} onOpen={() => onOpenRoutine(task.id)} handoffs={handoffs} botSlug={bot.slug} />)}
+                    {completedTasks.map((task) => <RoutineRow key={task.id} task={task} completed onOpen={() => onOpenRoutine(task.id)} handoffs={handoffs} botSlug={bot.slug} />)}
                   </div>
                 )}
               </div>
@@ -201,7 +204,8 @@ export function DetailsRoutinesTab({
   );
 }
 
-export function RoutineRow({ task, onOpen, handoffs, botSlug }: { task: ScheduledTask; onOpen: () => void; handoffs?: readonly RoutineHandoff[]; botSlug?: string }) {
+export function RoutineRow({ task, completed = false, onOpen, handoffs, botSlug }: { task: ScheduledTask; /** Listed as a finished one-shot, which T3 turned off itself: nobody paused it. */ completed?: boolean; onOpen: () => void; handoffs?: readonly RoutineHandoff[]; botSlug?: string }) {
+  const t = useT();
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState("");
@@ -234,14 +238,15 @@ export function RoutineRow({ task, onOpen, handoffs, botSlug }: { task: Schedule
   const showStale = stale && !!knownRun && !active && !dispatchFailed;
   // One line, most specific first: a verified wait on the current run comes first, then stale
   // run evidence when idle, then policy/pause, then live queued/running state, then failures.
-  const stateText = needsAttention ? "Needs attention · "
-    : showStale ? "Run state unavailable · "
-      : task.blockedByPolicy ? "Blocked · "
-        : !task.enabled ? "Paused · "
-          : active ? (queued ? "Queued · " : "Running · ")
-            : streak >= REPEATED_FAILURE_THRESHOLD ? `${streak} observed failures · `
-              : failed ? "Failed · "
-                : "";
+  const stateText = needsAttention ? t("bots.routines.statusNeedsAttention")
+    : showStale ? t("bots.routines.runStateUnavailable")
+      : task.blockedByPolicy ? t("common.blocked")
+        : completed ? t("bots.routines.statusCompleted")
+          : !task.enabled ? t("common.paused")
+            : active ? (queued ? t("chat.outbox.queued") : t("projects.status.running"))
+              : streak >= REPEATED_FAILURE_THRESHOLD ? t("bots.routines.failureStreak", { count: streak })
+                : failed ? t("bots.routines.statusFailed")
+                  : "";
   const showingFailure = !needsAttention && !showStale && !task.blockedByPolicy && task.enabled && !active && (streak >= REPEATED_FAILURE_THRESHOLD || failed);
   const stateTone = needsAttention ? "text-attention" : showingFailure ? "text-danger" : "text-muted";
   const toggle = async (enabled: boolean) => {
@@ -253,8 +258,12 @@ export function RoutineRow({ task, onOpen, handoffs, botSlug }: { task: Schedule
     finally { busy.current = false; setPending(false); }
   };
   return <div className="border-b border-line last:border-0">
-    <div className="flex items-center gap-3 px-3.5 py-2.5">
-      <button onClick={onOpen} className="min-w-0 flex-1 text-left hover:text-muted"><span className="block truncate text-[13.5px]">{task.title}</span><span className={clsx("block text-[12px]", stateTone)}>{stateText}{scheduleText(task, timezone)}</span>{handoffs && botSlug && <RoutineHandoffBadge handoffs={handoffs} routineId={task.id} botSlug={botSlug} />}</button>
+    <div className="details-routine-row flex items-center gap-3 px-3.5 py-2">
+      <button type="button" onClick={onOpen} className="group min-h-11 min-w-0 flex-1 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-fg">
+        <span className="block truncate text-[13.5px] group-hover:underline">{task.title}</span>
+        <span className={clsx("block text-[12px]", stateTone)}>{stateText && `${stateText} · `}{scheduleText(task, timezone)}</span>
+        {handoffs && botSlug && <RoutineHandoffBadge handoffs={handoffs} routineId={task.id} botSlug={botSlug} />}
+      </button>
       <span className={pending ? "opacity-50" : ""}><Switch checked={task.enabled} disabled={pending} busy={pending} onChange={(v) => void toggle(v)} label={`Routine enabled: ${task.title}`} /></span>
     </div>
     {error && <p role="alert" className="px-3.5 pb-2 text-[12px] text-danger">{error}</p>}
