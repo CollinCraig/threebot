@@ -8,7 +8,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { availableParallelism, loadavg, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -60,6 +60,8 @@ for (const { name, dir } of versions) {
   if (suites.includes("web")) targets.set(`web:${name}`, await bundleWeb(name, dir));
 }
 
+const busy = loadavg()[0]! / availableParallelism();
+if (busy > 0.25) console.error(`This machine is busy (load ${loadavg()[0]!.toFixed(1)}): expect noisy p95s.`);
 const all = new Map<string, Samples>();
 for (let round = 0; round < rounds; round++) {
   for (const { name } of round % 2 ? [...versions].reverse() : versions) {
