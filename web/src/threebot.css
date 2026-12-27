@@ -250,3 +250,15 @@
   .question-options[data-checklist] .question-option[aria-pressed="true"] { animation: question-pick .18s ease-out; }
 }
 @keyframes question-pick { 50% { transform: scale(1.02); } }
+
+/* Focus mode: the transcript and the composer share one reading measure. */
+.app-shell[data-focus-mode] .chat-view :is(.chat-messages, .composer-content) { max-width: 720px; }
+.focus-exit {
+  display: inline-flex; min-height: 36px; flex-shrink: 0; align-items: center; gap: 6px; padding-inline: 10px 12px;
+  border: 1px solid var(--border-strong); border-radius: 999px; background: var(--bg-elevated); color: var(--fg);
+  font-size: 13px; font-weight: 500; white-space: nowrap;
+}
+.focus-exit:hover { background: var(--bg-hover); }
+.focus-exit:active { background: var(--bg-active); }
+.focus-exit:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+@media (pointer: coarse) { .focus-exit { min-height: 44px; } }

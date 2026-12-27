@@ -29,6 +29,7 @@ const bundle = await buildOnce({
       export * from ${JSON.stringify(source('lib/workspaceLinks.ts'))};
       export * from ${JSON.stringify(source('lib/library.ts'))};
       export * from ${JSON.stringify(source('components/WorkspaceResource.tsx'))};
+      export { ArtifactHost } from ${JSON.stringify(source('components/ArtifactHost.tsx'))};
       export { Library } from ${JSON.stringify(source('components/Library.tsx'))};
       export { Chat, MessageContent } from ${JSON.stringify(chat)};
       export { useApp } from ${JSON.stringify(source('store.ts'))};
@@ -49,7 +50,7 @@ try {
   await writeFile(file, entry.code);
   loaded = await import(pathToFileURL(file).href);
 } finally { await rm(temporary, { force: true, recursive: true }); }
-const { libraryAge, libraryGroups, workspaceLinkPath, conversationLibrary, workspaceListingEntries, mergeLibraryEntries, filterLibraryEntries, WorkspaceResourceViewer, WorkspaceFileContext, MessageContent, Library, Chat, useApp, t3, createElement: h, createRoot, act } = loaded;
+const { libraryAge, libraryGroups, workspaceLinkPath, conversationLibrary, workspaceListingEntries, mergeLibraryEntries, filterLibraryEntries, WorkspaceResourceViewer, WorkspaceFileContext, MessageContent, Library, Chat, ArtifactHost, useApp, t3, createElement: h, createRoot, act } = loaded;
 const rootPath = '/workspace/bots/example';
 const bot = { slug: 'example', workspaceRoot: rootPath, name: 'Example', mainThreadId: 'main', projectId: 'project', shape: 'blob', color: 'teal' };
 const workspace = { workspaceRoot: rootPath, threadId: 'main' };
@@ -705,3 +706,61 @@ test('Library ages and groups use actual timestamps and leave undated rows unlab
   assert.equal(workspaceListingEntries({entries:[{path:'library/undated.wav',kind:'file'}]}, workspace)[0].at, '');
 });
 function workspaceLibraryFixture(id) { return {kind:'file', id:String(id), title:'sample.txt', detail:'File', resource:{_tag:'workspace-file',threadId:'main',path:'library/sample.txt'}}; }
+
+/** Opens `path` in the sheet, then beside the chat. */
+async function dockFile(path, renderText = undefined) {
+  const viewer = (open) => h(ArtifactHost, { narrow: false, threadId: 'main' }, h('textarea', { defaultValue: 'draft' }),
+    open && h(WorkspaceFileContext.Provider, { value: { ...workspace, openFile: () => {} } },
+      h(WorkspaceResourceViewer, { resource: { _tag: 'workspace-file', threadId: 'main', path }, title: path, renderText, onClose: () => {} })));
+  await mount(viewer(true));
+  await settled(() => document.querySelector('[role=dialog] [aria-label="Open beside chat"]'));
+  await click(document.querySelector('[role=dialog] [aria-label="Open beside chat"]'));
+  await mount(viewer(false));
+  await settled(() => container.querySelector('aside .chat-file-content, aside iframe'));
+  return container.querySelector('aside');
+}
+async function settled(ready) {
+  for (let i = 0; i < 200 && !ready(); i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+  assert.ok(ready());
+}
+const finishRun = async (at) => {
+  await act(async () => { useApp.setState({ threads: { main: { ...useApp.getState().threads.main, id: 'main', latestRunCompletedAt: at } } }); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+};
+
+test('a live file beside the chat follows finished runs, keeps its Markdown, and survives a failed re-read', async () => {
+  rpc = async () => ({ relativeUrl: '/api/assets/note' });
+  fetchResponse = async () => new Response('First');
+  const panel = await dockFile('note.md', (text) => h('strong', null, text));
+  assert.equal(panel.querySelector('.chat-file-content strong')?.textContent, 'First');
+  fetchResponse = async () => new Response('Second');
+  await finishRun('2026-12-01T00:00:00Z');
+  assert.equal(panel.querySelector('strong').textContent, 'Second');
+  fetchResponse = async () => new Response('gone', { status: 404 });
+  await finishRun('2026-12-02T00:00:00Z');
+  assert.equal(panel.querySelector('strong').textContent, 'Second');
+  assert.equal(panel.querySelector('[role=alert]'), null);
+});
+
+test('a changed HTML file beside the chat waits for a click, and an unchanged one offers nothing', async () => {
+  rpc = async () => ({ relativeUrl: '/api/assets/page' });
+  fetchResponse = async () => new Response('<p>One</p>');
+  const panel = await dockFile('page.html');
+  assert.equal(panel.querySelector('iframe').getAttribute('sandbox'), 'allow-scripts');
+  await finishRun('2026-12-03T00:00:00Z');
+  assert.equal(panel.querySelector('.preview-update'), null);
+  fetchResponse = async () => new Response('<p>Two</p>');
+  await finishRun('2026-12-04T00:00:00Z');
+  assert.match(panel.querySelector('iframe').srcdoc, /One/);
+  await click(panel.querySelector('.preview-update'));
+  assert.match(panel.querySelector('iframe').srcdoc, /Two/);
+});
+
+test('a phone keeps the ordinary sheet: nothing offers to open beside the chat', async () => {
+  rpc = async () => ({ relativeUrl: '/api/assets/note' });
+  fetchResponse = async () => new Response('First');
+  await mount(h(ArtifactHost, { narrow: true, threadId: 'main' }, h(WorkspaceFileContext.Provider, { value: { ...workspace, openFile: () => {} } },
+    h(WorkspaceResourceViewer, { resource: { _tag: 'workspace-file', threadId: 'main', path: 'note.txt' }, title: 'note.txt', onClose: () => {} }))));
+  await settled(() => document.querySelector('[role=dialog] .chat-file-content'));
+  assert.equal(document.querySelector('[aria-label="Open beside chat"]'), null);
+});

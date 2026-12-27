@@ -2,6 +2,7 @@ import { Component, lazy, Suspense, useEffect, useRef, useState, type ComponentT
 import { CircleAlert, Info, X } from "lucide-react";
 import { Avatar } from "./components/Avatar";
 import { LazyChat, preloadChat } from "./components/LazyChat";
+import { ArtifactHost } from "./components/ArtifactHost";
 import { ComputerDock } from "./components/ComputerDock";
 import { LazyDetails, preloadDetails } from "./components/LazyDetails";
 import { Sidebar } from "./components/Sidebar";
@@ -11,7 +12,7 @@ import { useAutoUpdateNotice, watchSystem } from "./components/updates";
 import { WorkRows, useWorkOverview } from "./components/useWorkOverview";
 import { ColumnDivider } from "./components/ColumnDivider";
 import { Pill, Spinner } from "./components/ui";
-import { boot, botMainThreadKey, botStatus, invalidatingExchange, leavingThread, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
+import { boot, botMainThreadKey, botStatus, invalidatingExchange, leavingThread, mainThread, machineOf, openApps, openDialog, openImportedBot, openSettingsPane, openWork, refreshBots, saveSettings, select, setDetailsOpen, setSidebarCompact, toggleFocusMode, projectsEnabled, useApp, useExecutorOn, useProjectsOn } from "./store";
 import { localEnvironment, t3 } from "./lib/t3";
 import { appendPrompt } from "./lib/chatDrafts";
 import { firstRunDone, rememberFirstRunDone } from "./lib/firstRun";
@@ -28,6 +29,7 @@ import "./home-avatar.css";
 import { DEFAULT_PALETTE } from "./lib/themes";
 import { resolveThemePreferences, watchThemePreferences } from "./lib/themeEngine";
 import { globalShortcutsActive } from "./lib/shortcuts";
+import { hasOpenOverlay, isStopEscape, stopEscapeOwned } from "./lib/doubleEsc";
 import { readStoredLocale, useLocale, useT } from "./i18n";
 import { whatsNewOnLaunch, writeLastSeenVersion } from "./lib/whatsNew";
 import { optionalView } from "./components/optionalView";
@@ -135,14 +137,36 @@ function useLocaleSync() {
   }, [serverLocale, locale, setLocale]);
 }
 
+/** Escape leaves Focus mode only when nothing else owns it: a field other than the composer, the Computer, an overlay, or a running turn (double-Esc Stop). */
+function escapeLeavesFocus(e: KeyboardEvent) {
+  if (!isStopEscape(e) || stopEscapeOwned() || hasOpenOverlay(document)) return false;
+  if (!(e.target instanceof Element) || e.target.closest(".chat-composer")) return true;
+  return !e.target.closest("input, textarea, select, [contenteditable='true'], .computer-dock, .computer-view");
+}
+
 export function handleGlobalShortcutKeydown(e: KeyboardEvent): boolean {
-  if (e.defaultPrevented || !globalShortcutsActive()) return false;
+  if (e.defaultPrevented) return false;
+  const state = useApp.getState();
+  const inChat = !!state.selected && !state.page && !state.dialog && !state.sideChat && !state.exchangeBotSlug;
+  const wide = !(typeof matchMedia === "function" && matchMedia(MOBILE_LAYOUT_QUERY).matches);
+  // The way out works even with global shortcuts off.
+  if (inChat && wide && state.focusMode && escapeLeavesFocus(e)) {
+    e.preventDefault();
+    toggleFocusMode();
+    return true;
+  }
+  if (!globalShortcutsActive()) return false;
   const mod = e.metaKey || e.ctrlKey;
   if (!mod) return false;
   const key = e.key.toLowerCase();
   if (key === "/" && !e.altKey && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     if (!e.repeat) openDialog("shortcuts");
+    return true;
+  }
+  if (inChat && wide && key === "f" && e.shiftKey && !e.altKey) {
+    e.preventDefault();
+    if (!e.repeat) toggleFocusMode();
     return true;
   }
   if (key === "k" && !e.altKey && !e.shiftKey) {
@@ -322,6 +346,8 @@ function Shell() {
     }
   }, [bot, bots, narrow, page]);
 
+  // A phone already shows one screen at a time, so Focus mode changes nothing there.
+  const focused = useApp((s) => s.focusMode) && !!bot && !page && !narrow;
   const showSetup = (needsT3Setup || setupFlowActive) && !bot && !page;
   const noBots = Object.keys(bots).length === 0;
   const waitingForProviders = providersLoaded && providers.length === 0;
@@ -337,10 +363,10 @@ function Shell() {
     <div className="flex h-full flex-col bg-app">
       <T3HealthBanner suppressed={wizardOpen || showSetup} />
       <StaleUpdateBanner suppressed={wizardOpen} />
-      <div ref={shell} className="app-shell flex min-h-0 flex-1 bg-app">
+      <div ref={shell} data-focus-mode={focused || undefined} className="app-shell flex min-h-0 flex-1 bg-app">
       {/* On a phone the list stays mounted under an open screen, for the back swipe to reveal. */}
-      <div className={narrow && (bot || page || showSetup) ? "edge-underlay" : "contents"}><Sidebar wide={narrow} quiet={wizardOpen} /></div>
-      {!narrow && !sidebarCompact && <ColumnDivider column="sidebar" />}
+      <div className={focused ? "hidden" : narrow && (bot || page || showSetup) ? "edge-underlay" : "contents"}><Sidebar wide={narrow} quiet={wizardOpen} /></div>
+      {!narrow && !focused && !sidebarCompact && <ColumnDivider column="sidebar" />}
       <main className={narrow ? bot || page || showSetup ? "flex min-w-0 flex-1 overflow-hidden" : "hidden" : "app-main flex min-w-0 flex-1 overflow-hidden rounded-tl-[14px] border-t border-l border-line"}>
         <Suspense fallback={<div className="grid flex-1 place-items-center bg-chat text-muted"><Spinner size={18} /></div>}>
           {showSetup ? (
@@ -355,6 +381,7 @@ function Shell() {
             <ErrorBoundary key={`room:${selectedRoom}`}><RoomView roomId={selectedRoom} onBack={narrow ? () => history.back() : undefined} /></ErrorBoundary>
           ) : bot ? (
             <ErrorBoundary key={bot.slug}>
+              <ArtifactHost narrow={narrow} threadId={activeThreadId}>
               {remoteLinked && activeThreadId
                 ? <RemoteThread bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />
                 : <LazyChat bot={bot} threadId={activeThreadId} onBack={narrow ? () => history.back() : undefined} />}
@@ -363,6 +390,7 @@ function Shell() {
                 {!narrow && <ColumnDivider key="divider" column="details" />}
                 <LazyDetails key="details" bot={bot} threadId={remoteLinked ? botMainThreadKey(bot) : activeThreadId} />
               </div>}
+              </ArtifactHost>
             </ErrorBoundary>
           ) : settings ? (
             <Welcome onOpenWizard={() => { setWizardDismissed(false); setWizardOpen(true); }} />

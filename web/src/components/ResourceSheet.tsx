@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { Download, ZoomIn, ZoomOut } from "lucide-react";
+import { Download, RefreshCw, X, ZoomIn, ZoomOut } from "lucide-react";
 import { workspaceAssetUrl } from "../lib/workspaceAssets";
 import { workspaceFileKind, type LibraryResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
@@ -8,6 +8,8 @@ import { buildHtmlLinkBridgeScript, parseHtmlRenderMessage } from "../lib/htmlRe
 import { parseCsv } from "../lib/vaultCsv";
 import { useVisualViewport } from "../lib/useVisualViewport";
 import { useApp } from "../store";
+import { useT } from "../i18n";
+import { ArtifactAction, type Artifact, type PageVersion } from "./ArtifactAction";
 import { IconButton, Modal } from "./ui";
 import { ResourceComposer, WorkspaceFileContext, useCanSign, type ResourceViewerProps } from "./WorkspaceResource";
 import { useHtmlRenderLinks } from "./HtmlRenderLinkPrompt";
@@ -25,10 +27,29 @@ function reportResourceFailure(stage: string, resource: LibraryResource | null, 
   console.error("[workspace-resource]", { stage, resourceType: resource?._tag, fileKind, message });
 }
 
+const sameBytes = (a?: ArrayBuffer, b?: ArrayBuffer) => {
+  if (!a || !b || a.byteLength !== b.byteLength) return a === b;
+  const [x, y] = [new Uint8Array(a), new Uint8Array(b)];
+  return x.every((byte, index) => byte === y[index]);
+};
+
 const PDF_ZOOM_PERCENT = { min: 50, max: 200, step: 25 };
 
-export default function ResourceSheet({ resource, title, fileKind, onClose, renderText, scopeThreadId, loadSnapshot, onAsk }: ResourceViewerProps) {
-  const sidebarWidth = useApp(s => s.sidebarCompact ? 72 : s.sidebarWidth);
+type SheetProps = ResourceViewerProps & {
+  /** An inline page's bytes, instead of reading `resource`. */
+  page?: PageVersion;
+  /** Opened beside the chat, at this width; null while the window has no room and the sheet covers it. */
+  dock?: { width: number | null };
+};
+
+/** Beside the chat, the sheet sits outside the message its file was opened from: `workspace` brings that scope along. */
+export default function ResourceSheet({ workspace, ...props }: SheetProps & Pick<Artifact, "workspace">) {
+  return workspace ? <WorkspaceFileContext value={workspace}><Sheet {...props} /></WorkspaceFileContext> : <Sheet {...props} />;
+}
+
+function Sheet({ resource, title, fileKind, onClose, renderText, scopeThreadId, loadSnapshot, onAsk, page, dock }: SheetProps) {
+  const t = useT();
+  const sidebarWidth = useApp(s => s.focusMode ? 0 : s.sidebarCompact ? 72 : s.sidebarWidth);
   const workspaceContext = useContext(WorkspaceFileContext);
   const ownerThreadId = scopeThreadId ?? workspaceContext?.threadId ?? null;
   const canSign = useCanSign(resource?._tag === "attachment" ? ownerThreadId : resource?.threadId);
@@ -40,6 +61,8 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
   useEffect(() => { const observer = new window.MutationObserver(() => setDark(document.documentElement.classList.contains("dark"))); observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] }); return () => observer.disconnect(); }, []);
   const [state, setState] = useState<ResourceState>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
+  /** A newer version of the page on screen. It waits for a click: the frame may hold input nobody else can see. */
+  const [update, setUpdate] = useState<(ResourceState & { kind: "ready" }) | null>(null);
   const [zoomPercent, setZoomPercent] = useState(100);
   const [rowCount, setRowCount] = useState<{ count: number; truncated: boolean } | null>(null);
   const reportRows = useCallback((count: number, truncated: boolean) => setRowCount({ count, truncated }), []);
@@ -48,6 +71,17 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
   const loadKey = JSON.stringify([resourceKey, resolvedFileKind, attempt, ownerThreadId, Boolean(loadSnapshot)]);
   /** The load on screen, if it succeeded: the machine starting or ceasing to sign leaves an open file as it is. */
   const loaded = useRef<string | null>(null);
+  // Docked, a live file follows the conversation's finished runs. A message's snapshot stays on its own bytes,
+  // and a video or sound isn't restarted under the listener.
+  const follows = dock && !page && !loadSnapshot && resource && resource._tag !== "attachment" && !["video", "audio"].includes(resolvedFileKind) ? resource.threadId : null;
+  const finishedRun = useApp(s => (follows && s.threads[follows]?.latestRunCompletedAt) || null);
+  const loadedRun = useRef(finishedRun);
+  const shown = useRef<ResourceState>(state);
+  shown.current = state;
+  const panel = useRef<HTMLElement>(null);
+  const docked = dock?.width != null;
+  // The docked panel takes focus as it opens, so the keyboard lands in it and Escape closes it.
+  useEffect(() => { if (docked) panel.current?.focus({ preventScroll: true }); }, [docked]);
   // An HTML page's frame is sandboxed without popups, so its links ask this sheet to open them in a new tab.
   // (The page scrolls itself to `#anchors`: its frame fills the sheet, unlike a card sized to its content.)
   const pageFrame = useRef<HTMLIFrameElement>(null);
@@ -67,16 +101,38 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
     return () => window.removeEventListener("message", onMessage);
   }, [resolvedFileKind, openLink]);
   useEffect(() => {
-    if (loaded.current === loadKey) return;
-    loaded.current = null;
+    /** Whether this file is on screen already: a re-read stays quiet, and leaves it there if it fails. */
+    const quiet = loaded.current === loadKey;
+    if (page) {
+      const next = { kind: "ready" as const, url: page.url, content: page.html };
+      if (!quiet) { loaded.current = loadKey; setState(next); setUpdate(null); }
+      else if (shown.current.kind === "ready") setUpdate(shown.current.content === page.html ? null : next);
+      return;
+    }
+    if (quiet && (loadedRun.current === finishedRun || !canSign)) return;
+    if (!quiet) loaded.current = null;
     if (!resource) { setState({ kind: "error" }); return; }
     let live = true;
-    const show = (ready: ResourceState & { kind: "ready" }) => { if (live) { loaded.current = loadKey; setState(ready); } };
+    const show = (ready: ResourceState & { kind: "ready" }) => {
+      if (!live) return;
+      loaded.current = loadKey;
+      loadedRun.current = finishedRun;
+      const before = shown.current;
+      if (quiet && before.kind === "ready") {
+        const same = before.content === ready.content && sameBytes(before.bytes, ready.bytes);
+        if (resolvedFileKind === "html") { setUpdate(same ? null : ready); return; }
+        if (same && resolvedFileKind !== "image") return;
+      }
+      setState(ready);
+    };
     const controller = new AbortController();
     let stage = "sign";
-    setState({ kind: "loading" });
-    setRowCount(null);
-    setZoomPercent(100);
+    if (!quiet) {
+      setState({ kind: "loading" });
+      setUpdate(null);
+      setRowCount(null);
+      setZoomPercent(100);
+    }
     (async () => {
       let url: string | null = null;
       // Opened from a chat message: show the bytes that message linked, not today's file.
@@ -97,7 +153,7 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
         if (resource._tag !== "attachment") workspaceClient(resource.threadId);
         url = await workspaceAssetUrl(resource, ownerThreadId);
         if (!live) return;
-        if (!canSignRef.current) { setState({ kind: "error" }); return; }
+        if (!canSignRef.current) { if (!quiet) setState({ kind: "error" }); return; }
         if (!url.startsWith("/t3/")) throw new Error("Invalid asset response");
       }
       // Media elements report HTTP/decode failures themselves and support
@@ -119,18 +175,19 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
       if (content === null) await response.body?.cancel();
       show({ kind: "ready", url, content });
     })().catch((error: unknown) => {
-      if (!live) return;
+      if (!live || quiet) return;
       reportResourceFailure(stage, resource, resolvedFileKind, error);
       setState({ kind: "error" });
     });
     return () => { live = false; controller.abort(); };
   // Resource identity is stable even when callers construct a fresh object on render.
   // A different message remounts the sheet (its key carries the item id), so only presence matters here.
-  }, [loadKey, canSign]);
+  }, [loadKey, canSign, page, finishedRun]);
   const failed = (error: unknown) => { loaded.current = null; reportResourceFailure("render", resource, resolvedFileKind, error); setState((current) => ({ kind: "error", url: current.kind === "ready" ? current.url : undefined })); };
   const original = state.kind === "ready" ? state.url : state.kind === "error" ? state.url : undefined;
   const rowsLabel = rowCount && (rowCount.truncated ? "1,000+ rows" : `${rowCount.count.toLocaleString("en-US")} ${rowCount.count === 1 ? "row" : "rows"}`);
   const headerActions = <div className="workspace-file-actions">
+    {resource && !dock && <ArtifactAction onOpen={onClose} artifact={{ resource, title, fileKind: resolvedFileKind, scopeThreadId: ownerThreadId, loadSnapshot, renderText, workspace: workspaceContext }} />}
     {resolvedFileKind === "pdf" && state.kind === "ready" && (
       <div role="group" aria-label="Zoom" className="workspace-zoom-pill">
         <IconButton className="size-7" aria-label="Zoom out" disabled={zoomPercent <= PDF_ZOOM_PERCENT.min} onClick={() => setZoomPercent((value) => Math.max(PDF_ZOOM_PERCENT.min, value - PDF_ZOOM_PERCENT.step))}><ZoomOut size={15} /></IconButton>
@@ -140,8 +197,10 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
     )}
     {resolvedFileKind === "sheet" && rowsLabel && <span className="workspace-file-rows">{rowsLabel}</span>}
     {original && resolvedFileKind !== "html" && <a href={original} target="_blank" rel="noreferrer" aria-label="Download original file" title="Download original file" className="grid size-8 shrink-0 place-items-center rounded-full text-muted transition-colors hover:bg-hover hover:text-fg"><Download size={16} /></a>}
+    {dock && !page && !loadSnapshot && resource?._tag !== "attachment" && <IconButton className="preview-button" aria-label={t("common.refresh")} title={t("common.refresh")} onClick={() => setAttempt((value) => value + 1)}><RefreshCw size={16} /></IconButton>}
   </div>;
-  return <Modal backdropClassName="workspace-page-backdrop" backdropStyle={{ left: sidebarWidth, ...(viewport ? { top: viewport.top, bottom: "auto", height: viewport.height } : {}) }} title={<span className="workspace-file-chip" title={title}>{title}</span>} onClose={onClose} headerActions={headerActions} className={`workspace-resource-sheet workspace-page-sheet ${resolvedFileKind === "html" || /\.csv$/i.test(title) ? "workspace-document-sheet" : ""}`}>
+  const body = <>
+    {update && <button type="button" className="preview-update" onClick={() => { setState(update); setUpdate(null); }}>{t("chat.preview.showUpdate")}</button>}
     <div className="relative flex min-h-0 flex-1 flex-col">
       {/* Room under the floating composer, so the end of a file (and a sheet's row note) can scroll clear of it. */}
       <div className="scroll-thin min-h-0 flex-1 overflow-auto">
@@ -149,6 +208,7 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
       {state.kind === "unavailable" && <div role="alert" className="p-6 text-center text-[14px] text-muted"><p>This file's saved snapshot is no longer available.</p></div>}
       {state.kind === "error" && <div role="alert" className="p-6 text-center text-[14px] text-muted"><p>{navigator.onLine === false ? "You're offline. Reload to open this file once you're back online." : "Couldn't open this file. It may be unavailable or access may have expired."}</p>{(canSign || loadSnapshot) && <button className="mt-3 rounded-full bg-active px-4 py-2 text-fg" onClick={() => setAttempt((value) => value + 1)}>Retry</button>}</div>}
       {state.kind === "ready" && <>
+        {resolvedFileKind === "image" && <img src={state.url} alt={title} className="size-full object-contain" onError={failed} />}
         {resolvedFileKind === "audio" && <audio src={state.url} preload="metadata" controls aria-label={title} className="mx-auto my-6 max-w-full" onError={(event) => failed(new Error(`Media error ${event.currentTarget.error?.code ?? "unknown"}`))} />}
         {resolvedFileKind === "video" && <video src={state.url} preload="metadata" controls className="mx-auto max-h-full max-w-full" onError={(event) => failed(new Error(`Media error ${event.currentTarget.error?.code ?? "unknown"}`))} />}
         {resolvedFileKind === "pdf" && state.bytes && <PdfDocument data={state.bytes} title={title} zoomPercent={zoomPercent} onError={failed} />}
@@ -161,7 +221,17 @@ export default function ResourceSheet({ resource, title, fileKind, onClose, rend
       {linkPrompt}
       {onAsk && <ResourceComposer title={title} draftKey={JSON.stringify([ownerThreadId, resource?._tag === "workspace-file" ? resource.path : resourceKey])} onAsk={onAsk} />}
     </div>
-  </Modal>;
+  </>;
+  if (dock && dock.width !== null) return <aside ref={panel} tabIndex={-1} aria-label={t("chat.preview.label")} className="preview-dock" style={{ width: dock.width }}
+    onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); onClose(); } }}>
+    <header className="preview-dock-header">
+      <span className="preview-dock-title" title={title}>{title}</span>
+      {headerActions}
+      <IconButton className="preview-button" aria-label={t("chat.preview.close")} title={t("chat.preview.close")} onClick={onClose}><X size={18} /></IconButton>
+    </header>
+    {body}
+  </aside>;
+  return <Modal backdropClassName="workspace-page-backdrop" backdropStyle={{ left: sidebarWidth, ...(viewport ? { top: viewport.top, bottom: "auto", height: viewport.height } : {}) }} title={<span className="workspace-file-chip" title={title}>{title}</span>} onClose={onClose} headerActions={headerActions} className={`workspace-resource-sheet workspace-page-sheet ${resolvedFileKind === "html" || /\.csv$/i.test(title) ? "workspace-document-sheet" : ""}`}>{body}</Modal>;
 }
 
 function CsvPreview({ text }: { text: string }) {
