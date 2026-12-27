@@ -488,7 +488,7 @@ final class QuickComposeTests: XCTestCase {
         let next = { () -> String in made += 1; return "id-\(made)" }
         let first = state.messageId(slug: "oss", text: "hello", makeID: next)
         state.confirmSend(messageId: "someone-else")
-        XCTAssertEqual(state.pendingSends["oss"]?.messageId, first, "a late answer for another id changes nothing")
+        XCTAssertEqual(state.pendingSends.last { $0.slug == "oss" }?.messageId, first, "a late answer for another id changes nothing")
         state.confirmSend(messageId: first)
         XCTAssertTrue(state.pendingSends.isEmpty)
         // Sending the same words again on purpose is a new message.
@@ -516,7 +516,7 @@ final class QuickComposeTests: XCTestCase {
         state.confirmSend(messageId: toThreebot)
         XCTAssertEqual(state.messageId(slug: "oss", text: "hello", makeID: next), toOSS, "the retry to OSS is still the same message")
         XCTAssertEqual(made, 2)
-        XCTAssertNil(state.pendingSends["threebot"])
+        XCTAssertNil(state.pendingSends.last { $0.slug == "threebot" })
     }
 
     func testDefaultMessageIdIsALowercaseUUID() {

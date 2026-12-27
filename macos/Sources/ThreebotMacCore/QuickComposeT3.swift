@@ -123,6 +123,9 @@ struct QuickComposeT3Shell: Equatable, Sendable {
     let ultrathink: Bool
     /// The finished run nobody has seen, when there is one.
     let news: QuickComposeNews?
+    /// The latest run, and the message that is the conversation's last word when a Bot said it.
+    let run: String?
+    let reply: String?
 
     init?(_ raw: Any?) {
         guard let body = raw as? [String: Any], let id = body["id"] as? String, !id.isEmpty else { return nil }
@@ -132,6 +135,9 @@ struct QuickComposeT3Shell: Equatable, Sendable {
             (body["latestRunId"] as? String).flatMap { $0.isEmpty ? nil : QuickComposeNews(run: $0, at: at) }
         }
         passedRun = Self.passedRun(body)
+        run = body["latestRunId"] as? String
+        let last = body["latestVisibleMessage"] as? [String: Any]
+        reply = last?["role"] as? String == "assistant" ? last?["id"] as? String : nil
         let options = (body["modelSelection"] as? [String: Any])?["options"] as? [Any] ?? []
         ultrathink = options.contains { option in
             guard let option = option as? [String: Any] else { return false }
@@ -202,6 +208,8 @@ struct QuickComposeT3Shell: Equatable, Sendable {
 /// One entry of a conversation that is a person's or the Bot's own words.
 struct QuickComposeT3Item: Equatable, Sendable {
     let id: String
+    /// What a conversation's status calls it.
+    let messageId: String?
     let runId: String?
     /// The run this message started, when a routine sent it.
     let routineRun: String?
@@ -215,6 +223,7 @@ struct QuickComposeT3Item: Equatable, Sendable {
         guard let body = raw as? [String: Any], let id = body["id"] as? String, !id.isEmpty, id.count <= 200,
               let type = body["type"] as? String, type == "user_message" || type == "assistant_message" else { return nil }
         self.id = id
+        messageId = body["messageId"] as? String
         runId = body["runId"] as? String
         ordinal = (body["ordinal"] as? NSNumber)?.doubleValue ?? 0
         let person = type == "user_message"
@@ -282,7 +291,12 @@ enum QuickComposeT3Event: Equatable, Sendable {
         }
     }
 
-    private static func name(_ id: Any) -> String? { (id as? String) ?? (id as? NSNumber)?.stringValue }
+    /// A request's id, a string or a number. JSON's true and false are numbers to Foundation, 1 and 0, but no ids.
+    private static func name(_ id: Any) -> String? {
+        if let text = id as? String { return text }
+        guard let number = id as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return number.stringValue
+    }
 
     private static func value(_ raw: Any) -> QuickComposeT3Event? {
         guard let body = raw as? [String: Any] else { return nil }
@@ -464,11 +478,17 @@ struct QuickComposeT3Feed: Equatable, Sendable {
     }
 
     /// The runs this chat has to their end: one that completed only with its reply, whole. T3's word on a
-    /// conversation's status may come before the reply it is about.
+    /// conversation's status may come before the reply it is about, and what a Bot said along the way is not it.
     var finished: Set<String> {
         let replies = items.values.compactMap(\.message).filter { $0.role == .bot }
         let whole = Set(replies.filter { !$0.streaming }.compactMap(\.run)).subtracting(replies.filter(\.streaming).compactMap(\.run))
-        return Set(ended.filter { $0.value != "completed" || whole.contains($0.key) }.keys)
+        return Set(ended.filter { $0.value != "completed" || (whole.contains($0.key) && hasLastWord(of: $0.key)) }.keys)
+    }
+
+    /// Whether the message T3 names as the last one is here. True when it names none, or by an id these do not have.
+    private func hasLastWord(of run: String) -> Bool {
+        guard let reply = shells?.values.first(where: { $0.run == run })?.reply else { return true }
+        return items.values.contains { $0.messageId == reply || ($0.messageId == nil && $0.runId == run && $0.message?.role == .bot) }
     }
 
     /// The newest messages, oldest first, without the turns the person took back.
@@ -603,7 +623,7 @@ public enum QuickComposeT3Script {
     const pick = (from, keys) => Object.fromEntries(keys.filter((key) => key in from).map((key) => [key, from[key]]));
     const isMessage = (item) => item?.type === "user_message" || item?.type === "assistant_message";
     const message = (item) => ({
-      ...pick(item, ["id", "type", "ordinal", "runId", "text", "streaming", "startedAt", "updatedAt", "createdBy", "creationSource", "senderThreadId", "scheduledTaskId", "idleCompaction"]),
+      ...pick(item, ["id", "type", "ordinal", "runId", "text", "streaming", "startedAt", "updatedAt", "createdBy", "creationSource", "senderThreadId", "scheduledTaskId", "idleCompaction", "messageId"]),
       ...(item.linkedSender ? { linkedSender: true } : {}),
       ...(Array.isArray(item.attachments) ? { attachments: item.attachments.map(() => 0) } : {}),
     });
@@ -611,24 +631,39 @@ public enum QuickComposeT3Script {
     const shell = (thread) => ({
       ...pick(thread, ["id", "status", "activityRunStatus", "latestRunId", "latestRunCompletedAt", "lastVisitedAt", "settledOverride", "settledAt", "lastErrorClass", "modelSelection"]),
       ...(thread.pendingRuntimeRequest ? { pendingRuntimeRequest: {} } : {}),
-      ...(thread.latestVisibleMessage ? { latestVisibleMessage: pick(thread.latestVisibleMessage, ["role", "text", "updatedAt"]) } : {}),
+      ...(thread.latestVisibleMessage ? { latestVisibleMessage: pick(thread.latestVisibleMessage, ["id", "role", "text", "updatedAt"]) } : {}),
     });
+    // What a value must have to be understood; anything else in it is T3's own affair.
+    const need = (value, ...names) => {
+      if (value === null || typeof value !== "object" || Array.isArray(value) || names.some((name) => typeof value[name] !== "string" || !value[name])) throw new Error("Malformed value");
+      return value;
+    };
+    const rows = (list) => {
+      if (!Array.isArray(list)) throw new Error("Malformed list");
+      return list;
+    };
     const slim = (state, value) => {
-      if (value?.kind === "snapshot" && value.projection) {
-        const { visibleTurnItems = [], turnItems = [], runs = [] } = value.projection;
-        const items = visibleTurnItems.length ? visibleTurnItems.map((row) => row.item) : turnItems;
+      need(value, "kind");
+      if (value.kind === "snapshot" && value.projection !== undefined) {
+        const { visibleTurnItems = [], turnItems = [], runs = [] } = need(value.projection);
+        const items = rows(visibleTurnItems).length ? visibleTurnItems.map((row) => need(row).item) : rows(turnItems);
+        for (const item of items) need(item, "id", "type");
+        for (const one of rows(runs)) need(one, "id", "status");
         return { kind: "snapshot", hasMoreHistory: value.hasMoreHistory === true, projection: { turnItems: items.filter(isMessage).map(message), runs: runs.map(run) } };
       }
-      if (value?.kind === "snapshot") {
-        if (!Array.isArray(value.snapshot?.threads) || (value.resolvedRepositoryIdentityRoots !== undefined && !value.snapshot.threads.length)) return null;
-        return { kind: "snapshot", snapshot: { threads: value.snapshot.threads.filter((thread) => state.threads.has(thread.id)).map(shell) } };
+      if (value.kind === "snapshot") {
+        const threads = rows(need(value.snapshot).threads);
+        for (const thread of threads) need(thread, "id");
+        // A later snapshot may bring only projects.
+        if (value.resolvedRepositoryIdentityRoots !== undefined && !threads.length) return null;
+        return { kind: "snapshot", snapshot: { threads: threads.filter((thread) => state.threads.has(thread.id)).map(shell) } };
       }
-      if (value?.kind === "thread.updated") return state.threads.has(value.thread?.id) ? { kind: value.kind, thread: shell(value.thread) } : null;
-      if (value?.kind === "thread.removed") return state.threads.has(value.threadId) ? pick(value, ["kind", "threadId"]) : null;
-      if (value?.kind !== "event") return null;
-      const { type, payload } = value.event ?? {};
-      if (type === "turn-item.updated") return isMessage(payload) ? { kind: "event", event: { type, payload: message(payload) } } : null;
-      return type === "run.created" || type === "run.updated" ? { kind: "event", event: { type, payload: run(payload) } } : null;
+      if (value.kind === "thread.updated") return state.threads.has(need(value.thread, "id").id) ? { kind: value.kind, thread: shell(value.thread) } : null;
+      if (value.kind === "thread.removed") return state.threads.has(need(value, "threadId").threadId) ? pick(value, ["kind", "threadId"]) : null;
+      if (value.kind !== "event") return null;
+      const { type, payload } = need(value.event, "type");
+      if (type === "turn-item.updated") return isMessage(need(payload, "id", "type")) ? { kind: "event", event: { type, payload: message(payload) } } : null;
+      return type === "run.created" || type === "run.updated" ? { kind: "event", event: { type, payload: run(need(payload, "id", "status")) } } : null;
     };
 
     if (number <= links.closedUpTo) return { ok: false, reason: "closed" };

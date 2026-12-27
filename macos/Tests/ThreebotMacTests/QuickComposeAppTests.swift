@@ -56,6 +56,8 @@ private final class Composer {
     private func event(_ action: () -> Void) {
         action()
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+        // In an async test the run loop does not end the event's group by itself.
+        while let edits = text.undoManager, edits.groupingLevel > 0, !edits.isUndoing, !edits.isRedoing { edits.endUndoGrouping() }
     }
 
     func type(_ words: String) { event { text.insertText(words, replacementRange: NSRange(location: NSNotFound, length: 0)) } }
@@ -191,7 +193,7 @@ final class QuickComposeSendTests: XCTestCase {
         await composer.send()
         XCTAssertEqual(composer.text.string, "hello")
         XCTAssertEqual(composer.controller.state.drafts["a"], "hello")
-        XCTAssertNotNil(composer.controller.state.pendingSends["a"])
+        XCTAssertNotNil(composer.controller.state.pendingSends.last { $0.slug == "a" })
     }
 
     func testARetryAsksBeforeItGoesToAnotherMachine() async throws {
@@ -199,7 +201,7 @@ final class QuickComposeSendTests: XCTestCase {
         composer.type("hello")
         composer.page.replies = [QuickComposeT3Reply(ok: false, reason: "unconfirmed")]
         await composer.send()
-        let first = try XCTUnwrap(composer.controller.state.pendingSends["a"]?.messageId)
+        let first = try XCTUnwrap(composer.controller.state.pendingSends.last { $0.slug == "a" }?.messageId)
         composer.page.bots[0] = QuickComposeT3Bot(slug: "a", threadId: "t-far", environmentId: "laptop")
         await composer.send()
         XCTAssertEqual(composer.page.asked.map { $0["environment"] }, [""], "nothing went to the laptop")
@@ -209,6 +211,26 @@ final class QuickComposeSendTests: XCTestCase {
         XCTAssertEqual(composer.page.asked.map { $0["environment"] }, ["", "laptop"])
         XCTAssertFalse(composer.page.asked[1]["frames"]?.contains(first) == true, "a message of its own")
         XCTAssertEqual(composer.text.string, "")
+    }
+
+    func testUndoBackToAnUnconfirmedDraftStillAsksBeforeItGoesToAnotherMachine() async throws {
+        let composer = try Composer()
+        composer.type("first")
+        composer.page.replies = [QuickComposeT3Reply(ok: false, reason: "unconfirmed")]
+        await composer.send()
+        composer.deleteAll()
+        composer.type("second")
+        composer.page.replies = [QuickComposeT3Reply(ok: false, reason: "offline")]
+        await composer.send()
+        composer.undo()
+        XCTAssertEqual(composer.text.string, "first")
+        composer.page.bots[0] = QuickComposeT3Bot(slug: "a", threadId: "t-far", environmentId: "laptop")
+        composer.page.replies = [QuickComposeT3Reply(["ok": true, "frames": #"[{"_tag":"Exit","requestId":"1","exit":{"_tag":"Success"}}]"#])]
+        await composer.send()
+        XCTAssertEqual(composer.page.asked.map { $0["environment"] }, ["", ""], "nothing went to the laptop")
+        XCTAssertEqual(composer.text.string, "first", "the draft waits for them")
+        await composer.send()
+        XCTAssertEqual(composer.page.asked.map { $0["environment"] }, ["", "", "laptop"])
     }
 }
 

@@ -683,10 +683,6 @@ public struct QuickComposeState: Equatable, Sendable {
     public private(set) var drawer = QuickComposeDrawer()
     /// The other Bots' `drawer.unseen`, until the popover opens again.
     private var missed: [String: Int] = [:]
-    /// The newest reply of the chat on screen that was in view.
-    private var read: String?
-    /// The runs that chat had to their end while its own end was in view.
-    private var readRuns: Set<String> = []
     /// The news read here, by Bot, until T3 says so too: QuickComposeStore tells it of each.
     public private(set) var readHere: [String: QuickComposeNews] = [:]
 
@@ -700,31 +696,26 @@ public struct QuickComposeState: Equatable, Sendable {
     /// The chosen Bot has a reply nobody has looked at.
     public var selectedUnread: Bool { selected.flatMap { statuses[$0] }?.isUnread == true }
 
-    /// What was read stays so until T3 has heard of it, or has something newer. Only the chat on screen is
-    /// up to date, so only there can more be read: the very run T3 calls unread, once it is here to its end
-    /// and was seen. T3 may say that a run finished before its reply comes, and the reply seen before that
-    /// is not it.
+    /// What was read stays so until T3 has heard of it, or has something newer. More is read only here and now:
+    /// the run T3 calls unread is over and here to its end, with the end of the open chat before the person.
+    /// What they saw of it before counts for nothing, since a run may say more until it is over.
     private mutating func syncReadHere() {
         readHere = readHere.filter { presence[$0.key]?.isUnread == true && news[$0.key] == $0.value }
-        guard let selected, presence[selected]?.isUnread == true, let latest = news[selected],
-              let history = histories[selected], history.finished.contains(latest.run) else { return }
-        let newest = history.messages.last { $0.role == .bot }
-        // The reply was whole and in view, or everything of that run was, one that failed without a word included.
-        guard readRuns.contains(latest.run) || (newest?.run == latest.run && newest?.id == read) else { return }
+        guard showsNewest, let selected, presence[selected]?.isUnread == true, let latest = news[selected],
+              let history = histories[selected], history.finished.contains(latest.run),
+              // One still being written is read once it is whole (`apply`).
+              history.messages.last(where: { $0.role == .bot })?.streaming != true else { return }
         readHere[selected] = latest
     }
 
     /// Only an open chat at its newest message shows the newest reply: one opened further up, or left
     /// there, keeps it unread until the person comes down to it. One that just came is unread until the
     /// chat has drawn it with its end in view, whatever was in view before.
+    private var showsNewest: Bool { endInView && end?.newest == selectedHistory?.messages.last?.id && selectedHistory != nil }
+
     private mutating func noteRead() {
-        guard endInView, let selected, let history = histories[selected], end?.newest == history.messages.last?.id else { return }
+        guard showsNewest else { return }
         drawer.caughtUp()
-        // One still being written is read once it is whole (`apply`).
-        let newest = history.messages.last { $0.role == .bot }
-        guard newest?.streaming != true else { return }
-        read = newest?.id
-        readRuns = history.finished
         syncReadHere()
     }
 
@@ -771,7 +762,7 @@ public struct QuickComposeState: Equatable, Sendable {
 
     private struct Held: Equatable, Sendable {
         let drafts: [String: String]
-        let pendingSends: [String: PendingSend]
+        let pendingSends: [PendingSend]
         /// The Bot the person had picked themselves.
         let picked: String?
     }
@@ -784,10 +775,12 @@ public struct QuickComposeState: Equatable, Sendable {
             drafts[selected] = newValue.isEmpty ? nil : newValue
         }
     }
-    /// Per Bot, the message id of its last send that did not confirm, with what it carried. Sending
-    /// the same text to the same Bot again reuses it, even after sends to other Bots in between,
-    /// so the server's receipt for that id keeps a retry after a lost answer from delivering twice.
-    public private(set) var pendingSends: [String: PendingSend] = [:]
+    /// The sends that did not confirm, with what each carried. Sending the same text to the same Bot again
+    /// reuses its id, even after other sends that got nowhere in between, so the server's receipt for that id
+    /// keeps a retry after a lost answer from delivering twice. A Bot has one for each text that may have
+    /// arrived, and at most one more that never left. They end once a later send to that Bot is confirmed:
+    /// Undo goes back no further than that, so the same words again are a new message.
+    public private(set) var pendingSends: [PendingSend] = []
 
     public struct PendingSend: Equatable, Sendable {
         public let messageId: String
@@ -917,6 +910,8 @@ public struct QuickComposeState: Equatable, Sendable {
         if history.slug == selected, let old { keepPlace(from: old, to: history, reading: reading) }
         // An emptied chat has nothing new.
         if history.slug == selected, history.loaded, history.messages.isEmpty { drawer.caughtUp() }
+        // Whatever was read, this one is not yet.
+        if let old, old.messages.last(where: { $0.role == .bot })?.id != history.messages.last(where: { $0.role == .bot })?.id { readHere[history.slug] = nil }
         // No new message is read here: the chat has yet to draw it (`showed`). One already in view may have been
         // written to its end, or its run finished, before the person's eyes.
         if history.slug == selected, old != nil { noteRead() }
@@ -981,32 +976,38 @@ public struct QuickComposeState: Equatable, Sendable {
     /// The message id for sending `text` to `slug`: the unconfirmed one when both match it, else a
     /// new one from `makeID`. A changed draft or Bot is a different message and gets a new id.
     public mutating func messageId(slug: String, text: String, makeID: () -> String = { UUID().uuidString.lowercased() }) -> String {
-        if let pending = pendingSends[slug], pending.text == text { return pending.messageId }
+        if let pending = pendingSend(slug: slug, text: text) { return pending.messageId }
+        // One that never left is nothing to remember. One that may have arrived is, whatever is sent next.
+        pendingSends.removeAll { $0.slug == slug && $0.target == nil }
         let next = PendingSend(messageId: makeID(), slug: slug, text: text)
-        pendingSends[slug] = next
+        pendingSends.append(next)
         return next.messageId
     }
+
+    /// The unconfirmed send of `text` to `slug`.
+    public func pendingSend(slug: String, text: String) -> PendingSend? { pendingSends.first { $0.slug == slug && $0.text == text } }
 
     /// The server refused `messageId` for good and takes the same message only as `next`: a retry uses
     /// that one from here on.
     public mutating func replaceSend(messageId: String, with next: String) {
-        guard let pending = pendingSends.values.first(where: { $0.messageId == messageId }) else { return }
-        pendingSends[pending.slug] = PendingSend(messageId: next, slug: pending.slug, text: pending.text)
+        guard let index = pendingSends.firstIndex(where: { $0.messageId == messageId }) else { return }
+        pendingSends[index] = PendingSend(messageId: next, slug: pendingSends[index].slug, text: pendingSends[index].text)
     }
 
     /// `messageId` is about to go to `target`, or is known never to have left (nil).
     public mutating func trackSend(messageId: String, to target: QuickComposeT3Target?) {
-        guard let pending = pendingSends.values.first(where: { $0.messageId == messageId }) else { return }
-        pendingSends[pending.slug]?.target = target
+        guard let index = pendingSends.firstIndex(where: { $0.messageId == messageId }) else { return }
+        pendingSends[index].target = target
     }
 
     /// The person was told that the Bot moved and `messageId` may have arrived before: sending again is a new message.
-    public mutating func abandonSend(messageId: String) { confirmSend(messageId: messageId) }
+    public mutating func abandonSend(messageId: String) { pendingSends.removeAll { $0.messageId == messageId } }
 
-    /// T3 confirmed `messageId`, which retires it. Any other answer keeps it, since the message may still
-    /// have reached T3.
+    /// T3 confirmed `messageId`, which retires it and what that Bot was sent before it. Any other answer keeps
+    /// them, since the message may still have reached T3.
     public mutating func confirmSend(messageId: String) {
-        pendingSends = pendingSends.filter { $0.value.messageId != messageId }
+        guard let slug = pendingSends.first(where: { $0.messageId == messageId })?.slug else { return }
+        pendingSends.removeAll { $0.slug == slug }
     }
 
     /// The person picks a listed Bot: it stays picked for this session on this gateway. `place` is
@@ -1024,8 +1025,6 @@ public struct QuickComposeState: Equatable, Sendable {
     /// the new one opens where it was left, or at its newest message.
     private mutating func move(to next: String?, leaving place: QuickComposePlace?) {
         guard next != selected else { return }
-        read = nil
-        readRuns = []
         // A chat left before its rows were measured again is still where it opened.
         if let selected { places[selected] = scroll.following ? nil : (place ?? arrival).map { LeftOff(scroll: scroll, place: $0) } }
         if let selected { missed[selected] = drawer.unseen }
@@ -1084,7 +1083,7 @@ public struct QuickComposeState: Equatable, Sendable {
     /// arranged anew.
     public mutating func opened(now: ContinuousClock.Instant = .now) {
         closed = false
-        // T3 may not have heard of what was read last time: the first answer tells it again.
+        // What T3 has not heard of by now is new again, until it is seen again.
         readHere = [:]
         drawer = QuickComposeDrawer()
         places = [:]

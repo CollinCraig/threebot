@@ -1232,8 +1232,8 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
             let before = state.statuses
             let reading = readingPlace(slug)
             guard let change = state.apply(history: history, presence: presence, news: news, epoch: epoch, reading: reading) else { return }
-            // Read from an earlier opening's copy before this link was there to say so.
-            if let news = state.readHere[slug] { t3.visit(slug: slug, news: news) }
+            // Read from the copy kept here before this link was there to say so.
+            if state.drawer.expanded, let news = state.readHere[slug] { t3.visit(slug: slug, news: news) }
             // The first answer after the popover opened may put the Bots that wait before the quiet ones.
             if model.chips.map(\.id) != state.bots.map(\.slug) { syncRow() }
             model.presence = state.statuses
@@ -1482,7 +1482,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
             // lost answer reaches the server as the same message and is not delivered twice.
             let firstId = state.messageId(slug: bot.slug, text: text)
             // Where that id may be already. Another machine's T3 would take it for a new message.
-            let target = state.pendingSends[bot.slug]?.target
+            let target = state.pendingSend(slug: bot.slug, text: text)?.target
             let t3 = self.t3
             // Now, not once the page has answered: the popover may be closed or the account gone by then.
             let session = t3.session

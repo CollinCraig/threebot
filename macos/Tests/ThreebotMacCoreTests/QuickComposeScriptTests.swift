@@ -166,6 +166,22 @@ final class QuickComposeScriptTests: XCTestCase {
         }
     }
 
+    /// The status names a conversation's last message by the id its item carries beside its own.
+    func testWhatNamesTheLastMessageLeavesThePage() {
+        let page = ScriptPage()
+        page.run("read", read(1))
+        page.js(#"""
+        sockets[0].open(); sockets[0].hear([
+          { _tag: "Chunk", requestId: "1", values: [{ kind: "thread.updated", thread: { id: "t1", latestVisibleMessage: { id: "m1", role: "assistant", text: "Hi", updatedAt: "1" } } }] },
+          { _tag: "Chunk", requestId: "2", values: [{ kind: "event", event: { type: "turn-item.updated", payload: { id: "i1", messageId: "m1", type: "assistant_message", text: "Hi" } } }] }]); 0
+        """#)
+        page.pass(QuickComposeT3Script.settleMilliseconds)
+        let events = QuickComposeT3Event.parse(page.result("read")?.frames ?? "").map(\.event)
+        guard events.count == 2, case .shell(let shell) = events[0], case .item(let item) = events[1] else { return XCTFail("\(events)") }
+        XCTAssertEqual([shell.reply, item.messageId], ["m1", "m1"])
+        XCTAssertEqual(page.errors, [])
+    }
+
     func testAPostGoesOverTheOpenLinkOrNowhere() {
         let page = ScriptPage()
         let post = QuickComposeT3Script.arguments(.post, link: 1, frames: ["seen"])
@@ -258,6 +274,40 @@ final class QuickComposeScriptTests: XCTestCase {
         page.js(#"sockets[0].onmessage({ data: "<html>" }); 0"#)
         XCTAssertEqual(page.result("read"), QuickComposeT3Reply(ok: false, reason: "failed"))
         XCTAssertEqual(page.errors, [])
+    }
+
+    func testAValueMalformedInsideIsNotAcknowledgedAndOthersAreLeftAlone() {
+        func chunk(_ value: String) -> String { #"[{ _tag: "Chunk", requestId: "2", values: [\#(value)] }]"# }
+        func event(_ type: String, _ payload: String) -> String { #"{ kind: "event", event: { type: "\#(type)", payload: \#(payload) } }"# }
+        func acknowledges(_ value: String) -> (acks: Int, live: Int, errors: [String]) {
+            let page = ScriptPage()
+            page.run("read", read(1))
+            page.js("sockets[0].open(); sockets[0].hear(\(chunk(value))); 0")
+            return (page.sent(0).filter { $0.contains("Ack") }.count, page.live, page.errors)
+        }
+        let item = #"{ id: "a", type: "assistant_message", text: "Hi" }"#
+        let bad = ["null", "7", "{}", "[]", #"{ kind: "event" }"#, #"{ kind: "event", event: null }"#, #"{ kind: "event", event: {} }"#,
+                   event("turn-item.updated", "null"), event("turn-item.updated", "[]"), event("turn-item.updated", #""x""#), event("turn-item.updated", #"{ type: "assistant_message" }"#),
+                   event("turn-item.updated", #"{ id: "a" }"#), #"{ kind: "event", event: { type: "turn-item.updated" } }"#,
+                   event("run.updated", "null"), event("run.updated", #"{ id: "r1" }"#), event("run.created", #"{ status: "running" }"#),
+                   #"{ kind: "thread.updated" }"#, #"{ kind: "thread.updated", thread: null }"#, #"{ kind: "thread.updated", thread: {} }"#, #"{ kind: "thread.removed" }"#,
+                   #"{ kind: "snapshot" }"#, #"{ kind: "snapshot", projection: null }"#, #"{ kind: "snapshot", snapshot: {} }"#, #"{ kind: "snapshot", snapshot: { threads: [null] } }"#,
+                   #"{ kind: "snapshot", projection: { turnItems: [null] } }"#, #"{ kind: "snapshot", projection: { turnItems: null } }"#, #"{ kind: "snapshot", projection: { visibleTurnItems: [{}] } }"#,
+                   #"{ kind: "snapshot", projection: { turnItems: [\#(item)], runs: [null] } }"#, #"{ kind: "snapshot", projection: { runs: {} } }"#]
+        for value in bad {
+            let (acks, live, errors) = acknowledges(value)
+            XCTAssertEqual([acks, live], [0, 0], value)
+            XCTAssertEqual(errors, [], value)
+        }
+        // What the popover has no use for says nothing about the link.
+        let fine = [event("turn-item.updated", item), event("turn-item.updated", #"{ id: "a", type: "command_execution" }"#), event("run.updated", #"{ id: "r1", status: "completed" }"#),
+                    event("plan.updated", "null"), #"{ kind: "synchronized" }"#, #"{ kind: "project.updated", project: null }"#, #"{ kind: "thread.updated", thread: { id: "other" } }"#,
+                    #"{ kind: "thread.removed", threadId: "t1" }"#, #"{ kind: "snapshot", projection: {} }"#, #"{ kind: "snapshot", snapshot: { threads: [] }, resolvedRepositoryIdentityRoots: ["/a"] }"#]
+        for value in fine {
+            let (acks, live, errors) = acknowledges(value)
+            XCTAssertEqual([acks, live], [1, 1], value)
+            XCTAssertEqual(errors, [], value)
+        }
     }
 
     func testTheBotListNeverFollowsARedirect() {

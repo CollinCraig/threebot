@@ -325,7 +325,7 @@ final class QuickComposeT3Tests: XCTestCase {
         state.replaceSend(messageId: "id-1", with: "id-2")
         XCTAssertEqual(state.messageId(slug: "oss", text: "hi") { "id-3" }, "id-2")
         state.replaceSend(messageId: "id-1", with: "id-4")
-        XCTAssertEqual(state.pendingSends["oss"]?.messageId, "id-2", "an id nobody waits for changes nothing")
+        XCTAssertEqual(state.pendingSends.last { $0.slug == "oss" }?.messageId, "id-2", "an id nobody waits for changes nothing")
         state.confirmSend(messageId: "id-2")
         XCTAssertTrue(state.pendingSends.isEmpty)
     }
@@ -671,7 +671,80 @@ final class QuickComposeT3ClientTests: XCTestCase {
         XCTAssertEqual(visits(), [first, second])
     }
 
-    func testAReplyStaysReadWhenItsRunEndsBehindTheClosedChatAndAFailureIsReadOnceSeen() {
+    /// What a Bot says along the way is whole as well, and may be all there is of its run when T3 calls that over.
+    func testAProgressMessageIsNotTheReplyItsRunEndsWith() async throws {
+        let at = "2026-12-21T11:00:00.000Z"
+        func shell(_ status: String, last: String, over: Bool) -> String {
+            #"{"_tag":"Chunk","requestId":"1","values":[{"kind":"snapshot","snapshot":{"threads":[{"id":"t-oss","status":"\#(status)","latestRunId":"r1","latestRunCompletedAt":\#(over ? "\"\(at)\"" : "null"),"lastVisitedAt":"2026-12-21T09:00:00.000Z","latestVisibleMessage":{"id":"\#(last)","role":"assistant","text":"x","updatedAt":"\#(at)"}}]}}]}"#
+        }
+        func event(_ type: String, _ payload: String) -> String {
+            #"{"_tag":"Chunk","requestId":"2","values":[{"kind":"event","event":{"type":"\#(type)","payload":\#(payload)}}]}"#
+        }
+        func says(_ id: String, _ ordinal: Int) -> String {
+            #"{"id":"item-\#(id)","messageId":"\#(id)","type":"assistant_message","ordinal":\#(ordinal),"runId":"r1","text":"\#(id)","streaming":false}"#
+        }
+        let start = #"{"_tag":"Chunk","requestId":"2","values":[{"kind":"snapshot","projection":{"turnItems":[\#(says("progress", 1))],"runs":[{"id":"r1","status":"running"}]}}]}"#
+        let over = event("run.updated", #"{"id":"r1","status":"completed"}"#)
+        // The status names the final reply, or still the message before it. The chat closes before the run is
+        // over, or after that with the reply still on its way.
+        for (named, closesFirst) in [("final", true), ("progress", true), ("final", false)] {
+            let way = "\(named) \(closesFirst)"
+            let page = FakeT3Page(fleet), client = QuickComposeT3Client(page: page), store = QuickComposeStore()
+            store.onRead = { slug, news in client.visit(slug: slug, news: news) }
+            store.state.bind(origin: "a")
+            store.state.apply(bots: [QuickComposeBot(slug: "oss", name: "OSS", primary: true)], ticket: store.state.beginLoad())
+            store.state.opened()
+            func take(_ frames: String...) async {
+                page.replies = [news(frames.joined(separator: ","))]
+                guard case .snapshot(let history, let presence, let news) = await client.watch(slug: "oss", since: store.state.version(of: "oss")) else { return XCTFail("nothing new") }
+                store.state.apply(history: history, presence: presence, news: news, epoch: store.state.epoch)
+                store.state.showed(QuickComposeEnd(slug: "oss", newest: store.state.selectedHistory?.messages.last?.id, inView: true))
+            }
+            store.state.setDrawer(expanded: true)
+            await take(shell("running", last: "progress", over: false), start)
+            XCTAssertEqual(store.state.selectedHistory?.messages.map(\.text), ["progress"], way)
+            if closesFirst { store.state.setDrawer(expanded: false) }
+            await take(shell("completed", last: named, over: true))
+            await take(over)
+            XCTAssertTrue(store.state.selectedUnread, way)
+            XCTAssertEqual(page.posted, [], way)
+            store.state.setDrawer(expanded: false)
+            await take(event("turn-item.updated", says("final", 2)))
+            XCTAssertTrue(store.state.selectedUnread, way)
+            XCTAssertEqual(page.posted, [], "\(way): nobody has seen it")
+            XCTAssertEqual(store.state.drawer.title(unread: store.state.selectedUnread), "1 new reply", way)
+            store.state.setDrawer(expanded: true)
+            XCTAssertFalse(store.state.selectedUnread, way)
+            XCTAssertEqual(page.posted.count, 1, way)
+            XCTAssertTrue(page.posted.first?.contains(at) == true, way)
+        }
+    }
+
+    /// Read while the link was down, so T3 has not heard: what comes with the next link is not read by that.
+    func testALaterReplyIsNotReadByTheOneBeforeItInTheSameRun() {
+        var state = QuickComposeState()
+        state.bind(origin: "a")
+        state.apply(bots: [QuickComposeBot(slug: "oss", name: "OSS")], ticket: state.beginLoad())
+        state.opened()
+        state.setDrawer(expanded: true)
+        let news = QuickComposeNews(run: "r1", at: "1")
+        func take(_ ids: [String]) {
+            state.apply(history: QuickComposeHistory(slug: "oss", version: "\(ids)", loaded: true, messages: ids.map { QuickComposeChatMessage(id: $0, role: .bot, text: $0, run: "r1") }, finished: ["r1"]),
+                        presence: ["oss": .unread], news: ["oss": news], epoch: state.epoch)
+        }
+        func draw() { state.showed(QuickComposeEnd(slug: "oss", newest: state.selectedHistory?.messages.last?.id, inView: true)) }
+        take(["m1"])
+        draw()
+        XCTAssertEqual(state.readHere, ["oss": news])
+        state.setDrawer(expanded: false)
+        take(["m1", "m2"])
+        draw()
+        XCTAssertEqual(state.readHere, [:])
+        state.setDrawer(expanded: true)
+        XCTAssertEqual(state.readHere, ["oss": news])
+    }
+
+    func testAReplyIsReadOnceItsRunIsOverBeforeAnOpenChatAndAFailureOnceSeen() {
         func state() -> QuickComposeState {
             var state = QuickComposeState()
             state.bind(origin: "a")
@@ -687,13 +760,22 @@ final class QuickComposeT3ClientTests: XCTestCase {
             state.apply(history: QuickComposeHistory(slug: "oss", version: UUID().uuidString, loaded: true, messages: messages, finished: finished),
                         presence: ["oss": news == nil ? .working : .unread], news: news.map { ["oss": $0] } ?? [:], epoch: state.epoch)
         }
-        // Its last words were read just before its run was over.
+        // Its last words were in view, but nobody could know they were the last.
         var read = state()
         apply(&read, [reply], [], nil)
         read.showed(QuickComposeEnd(slug: "oss", newest: "m1", inView: true))
         read.setDrawer(expanded: false)
         apply(&read, [reply], ["r1"], end)
+        XCTAssertEqual(read.readHere, [:])
+        read.setDrawer(expanded: true)
         XCTAssertEqual(read.readHere, ["oss": end])
+        read.setDrawer(expanded: false)
+        // With the chat open as its run ends, they are read there and then.
+        var open = state()
+        apply(&open, [reply], [], nil)
+        open.showed(QuickComposeEnd(slug: "oss", newest: "m1", inView: true))
+        apply(&open, [reply], ["r1"], end)
+        XCTAssertEqual(open.readHere, ["oss": end])
         // The next one fails without a word. Closed, nobody knows; open, the end of the chat is all there is.
         apply(&read, [reply, ask], ["r1", "r2"], failure)
         XCTAssertEqual(read.readHere, [:])
@@ -722,12 +804,27 @@ final class QuickComposeT3ClientTests: XCTestCase {
         }
     }
 
-    /// Sends the draft "hi" to OSS as the popover does.
-    private func send(_ state: inout QuickComposeState, _ client: QuickComposeT3Client) async -> QuickComposeOutcome {
-        var id = state.messageId(slug: "oss", text: "hi")
-        let first = id, target = state.pendingSends["oss"]?.target
+    /// JSON's true and false are numbers to Foundation, which reads them as 1 and 0.
+    func testTrueAndFalseAreNoRequestIds() async {
+        func requests(_ id: String) -> [String] { QuickComposeT3Event.parse(#"[{"_tag":"Exit","requestId":\#(id),"exit":{"_tag":"Success"}}]"#).map(\.request) }
+        XCTAssertEqual(requests("true"), [])
+        XCTAssertEqual(requests("false"), [])
+        XCTAssertEqual(requests("null"), [])
+        XCTAssertEqual(requests("1"), ["1"])
+        XCTAssertEqual(requests("0"), ["0"])
+        XCTAssertEqual(requests(#""1""#), ["1"])
+        let page = FakeT3Page(fleet), client = QuickComposeT3Client(page: page)
+        page.replies = [news(#"{"_tag":"Exit","requestId":true,"exit":{"_tag":"Success"}}"#)]
+        let outcome = await client.send(slug: "oss", text: "hi", messageId: "id-1", session: client.session) { _ in XCTFail("the id stays") }
+        XCTAssertEqual(outcome, unsure)
+    }
+
+    /// Sends a draft to OSS as the popover does.
+    private func send(_ state: inout QuickComposeState, _ client: QuickComposeT3Client, _ text: String = "hi") async -> QuickComposeOutcome {
+        var id = state.messageId(slug: "oss", text: text)
+        let first = id, target = state.pendingSend(slug: "oss", text: text)?.target
         var changed = state
-        let outcome = await client.send(slug: "oss", text: "hi", messageId: id, target: target, session: client.session,
+        let outcome = await client.send(slug: "oss", text: text, messageId: id, target: target, session: client.session,
                                         track: { changed.trackSend(messageId: $0, to: $1) }, replace: { changed.replaceSend(messageId: first, with: $0); id = $0 })
         if outcome == .moved { changed.abandonSend(messageId: id) }
         if outcome == .done { changed.confirmSend(messageId: id) }
@@ -746,11 +843,11 @@ final class QuickComposeT3ClientTests: XCTestCase {
             page.replies = [lost, offline]
             let first = await send(&state, client)
             XCTAssertEqual(first, unsure)
-            let id = state.pendingSends["oss"]?.messageId ?? ""
-            XCTAssertEqual(state.pendingSends["oss"]?.target, QuickComposeT3Target(threadId: "t-oss"))
+            let id = state.pendingSends.last { $0.slug == "oss" }?.messageId ?? ""
+            XCTAssertEqual(state.pendingSends.last { $0.slug == "oss" }?.target, QuickComposeT3Target(threadId: "t-oss"))
             // One more try that got nowhere does not undo that the first may have arrived. Nor does a reload.
             _ = await send(&state, client)
-            XCTAssertEqual(state.pendingSends["oss"]?.target, QuickComposeT3Target(threadId: "t-oss"))
+            XCTAssertEqual(state.pendingSends.last { $0.slug == "oss" }?.target, QuickComposeT3Target(threadId: "t-oss"))
             state.pageReloaded()
             state.apply(bots: [QuickComposeBot(slug: "oss", name: "OSS")], ticket: state.beginLoad())
 
@@ -772,6 +869,58 @@ final class QuickComposeT3ClientTests: XCTestCase {
         }
     }
 
+    /// The answer to one message is lost, another gets nowhere, and Undo brings the first one back.
+    func testAnotherDraftThatGetsNowhereDoesNotForgetTheUnconfirmedOne() async {
+        let lost = QuickComposeT3Reply(ok: false, reason: "unconfirmed"), done = exit(#"{"_tag":"Success","value":{}}"#)
+        let laptop = QuickComposeT3Bot(slug: "oss", threadId: "t-far", environmentId: "laptop")
+        for (way, reloads) in [("offline", false), ("offline", true), ("unlisted", false), ("unlisted", true), ("unconfirmed", false), ("unconfirmed", true)] {
+            let page = FakeT3Page(fleet), client = QuickComposeT3Client(page: page)
+            var state = QuickComposeState()
+            state.bind(origin: "a")
+            page.replies = [lost]
+            _ = await send(&state, client, "A")
+            let id = state.pendingSend(slug: "oss", text: "A")?.messageId ?? ""
+            if way == "unlisted" { page.bots = .failed } else { page.replies = [QuickComposeT3Reply(ok: false, reason: way)] }
+            _ = await send(&state, client, "B")
+            XCTAssertEqual(state.pendingSend(slug: "oss", text: "A")?.messageId, id, way)
+            XCTAssertEqual(state.pendingSend(slug: "oss", text: "A")?.target, QuickComposeT3Target(threadId: "t-oss"), way)
+            XCTAssertEqual(state.pendingSend(slug: "oss", text: "B")?.target != nil, way == "unconfirmed", way)
+            if reloads {
+                state.pageReloaded()
+                state.apply(bots: [QuickComposeBot(slug: "oss", name: "OSS")], ticket: state.beginLoad())
+            }
+            let before = page.asked.count
+            var still = state
+            page.bots = FakeT3Page.list([laptop])
+            page.replies = [done, done]
+            let moved = await send(&state, client, "A")
+            XCTAssertEqual(moved, .moved, way)
+            XCTAssertEqual(page.asked.count, before, "\(way): nothing went to the laptop")
+            let again = await send(&state, client, "A")
+            XCTAssertEqual(again, .done, way)
+            XCTAssertEqual(page.asked.last?["environment"], "laptop", way)
+            XCTAssertFalse(page.asked.last?["frames"]?.contains(id) == true, way)
+            XCTAssertTrue(state.pendingSends.isEmpty, "\(way): that was the last word to this Bot")
+            // Where it was, the first one is still the same message to T3.
+            page.bots = FakeT3Page.list(fleet)
+            page.replies = [done]
+            let same = await send(&still, client, "A")
+            XCTAssertEqual(same, .done, way)
+            XCTAssertTrue(page.asked.last?["frames"]?.contains(id) == true, way)
+        }
+    }
+
+    func testDraftsThatNeverLeftDoNotPileUp() async {
+        let page = FakeT3Page(fleet), client = QuickComposeT3Client(page: page)
+        var state = QuickComposeState()
+        state.bind(origin: "a")
+        for n in 1...5 {
+            page.replies = [QuickComposeT3Reply(ok: false, reason: "offline")]
+            _ = await send(&state, client, "draft \(n)")
+        }
+        XCTAssertEqual(state.pendingSends.map(\.text), ["draft 5"])
+    }
+
     func testARetryGoesBackWhereItWentAndOneThatNeverLeftGoesWhereTheBotIs() async {
         let page = FakeT3Page(fleet), client = QuickComposeT3Client(page: page)
         let done = exit(#"{"_tag":"Success","value":{}}"#)
@@ -779,7 +928,7 @@ final class QuickComposeT3ClientTests: XCTestCase {
         state.bind(origin: "a")
         page.replies = [nil, done]
         _ = await send(&state, client)
-        let id = state.pendingSends["oss"]?.messageId ?? ""
+        let id = state.pendingSends.last { $0.slug == "oss" }?.messageId ?? ""
         let retried = await send(&state, client)
         XCTAssertEqual(retried, .done)
         XCTAssertTrue(page.asked[1]["frames"]?.contains(id) == true, "the same message to the same T3")
@@ -787,8 +936,8 @@ final class QuickComposeT3ClientTests: XCTestCase {
             page.bots = FakeT3Page.list(fleet)
             page.replies = [QuickComposeT3Reply(ok: false, reason: reason), done]
             _ = await send(&state, client)
-            XCTAssertNotNil(state.pendingSends["oss"], reason)
-            XCTAssertNil(state.pendingSends["oss"]?.target, reason)
+            XCTAssertNotNil(state.pendingSends.last { $0.slug == "oss" }, reason)
+            XCTAssertNil(state.pendingSends.last { $0.slug == "oss" }?.target, reason)
             page.bots = FakeT3Page.list([QuickComposeT3Bot(slug: "oss", threadId: "t-far", environmentId: "laptop")])
             let sent = await send(&state, client)
             XCTAssertEqual(sent, .done, reason)
