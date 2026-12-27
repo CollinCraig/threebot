@@ -249,10 +249,10 @@ export function createThreadPreviews({ projection, nameFor, localEnvironmentId =
   const cache = new Map<string, { stamp: string; preview: Preview | null; retry?: true }>();
   // This gateway's environment id never changes: a failed probe keeps the last one it confirmed (#555).
   let confirmedLocal: string | null = null;
-  const load = async (threadId: string, stamp: string) => {
+  const load = async (threadId: string, stamp: string, names: () => Promise<NameFor>) => {
     confirmedLocal = (await localEnvironmentId().catch(() => null)) ?? confirmedLocal;
     const seen: { unsure?: boolean } = {};
-    const preview = latestPreview(await projection(threadId), await nameFor(), threadId, confirmedLocal, seen);
+    const preview = latestPreview(await projection(threadId), await names(), threadId, confirmedLocal, seen);
     // Until the gateway has named itself, a send that names a machine may be to this one: recompute it next time.
     cache.set(threadId, { stamp, preview, ...(seen.unsure ? { retry: true as const } : {}) });
   };
@@ -261,12 +261,16 @@ export function createThreadPreviews({ projection, nameFor, localEnvironmentId =
     const entries = Object.entries(stamps);
     if (entries.length > MAX_STAMPS || entries.some(([id, stamp]) => !THREAD_ID.test(id) || typeof stamp !== "string")) throw Object.assign(new Error("invalid stamps"), { status: 400 });
     const stale = entries.filter(([id, stamp]) => cache.get(id)?.stamp !== stamp || cache.get(id)?.retry);
+    // One read of the Bots' names for the whole request: a roster of many Bots read it again for each of them.
+    // One that fails is asked again for the next thread.
+    let reading: Promise<NameFor> | null = null;
+    const names = () => reading ??= nameFor().catch((error) => { reading = null; throw error; });
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(concurrency, stale.length) }, async () => {
       while (next < stale.length) {
         const [id, stamp] = stale[next++];
         // A failed thread keeps its earlier preview and is retried with the next request.
-        await load(id, stamp).catch(() => {});
+        await load(id, stamp, names).catch(() => {});
       }
     }));
     return Object.fromEntries(entries.flatMap(([id, stamp]) => cache.get(id)?.stamp === stamp && cache.get(id)?.preview ? [[id, cache.get(id)!.preview!]] : []));

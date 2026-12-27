@@ -306,3 +306,21 @@ test("botWorkOn and gateway monitors coalesce concurrent background projections 
   monitors.stopTimers();
   pool.closeAll();
 });
+
+test("previews read together share one roster read; a later one reads it again", async () => {
+  let reads = 0;
+  let machine = "env-a";
+  const envs = createBotEnvironments({
+    pool: { observeThreadProjection: async (env: string) => ({ turnItems: [], env }) } as unknown as Parameters<typeof createBotEnvironments>[0]["pool"],
+    listBots: async () => { reads++; return [1, 2, 3].map((n) => ({ slug: `bot-${n}`, mainThreadId: `thread-${n}`, activeEnvironmentId: machine })) as unknown as Awaited<ReturnType<Parameters<typeof createBotEnvironments>[0]["listBots"]>>; },
+    rooms: { list: async () => [] }, localEnvironmentId: async () => null, remoteOnly: false, settleEnabled: async () => false,
+  });
+  const together = await Promise.all(["thread-1", "thread-2", "thread-3"].map((id) => envs.previewProjection(id)));
+  assert.deepEqual(together.map((projection) => projection?.environmentId), ["env-a", "env-a", "env-a"]);
+  assert.equal(reads, 1);
+  machine = "env-b";
+  assert.equal((await envs.previewProjection("thread-1"))?.environmentId, "env-b", "a Bot that moved is read where it is now");
+  assert.equal(reads, 2);
+  await Promise.all([envs.environmentForRoomPayload({ threadId: "thread-1" }), envs.environmentForRoomPayload({ threadId: "thread-2" })]);
+  assert.equal(reads, 4, "sends and room turns never share a read");
+});

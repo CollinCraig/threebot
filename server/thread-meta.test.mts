@@ -146,6 +146,23 @@ test("previews reload only moved threads and never pass an older stamp off as a 
   await assert.rejects(previews([]), { status: 400 });
 });
 
+test("one request for many previews reads the Bots' names once, and again only after a failure", async () => {
+  let reads = 0, failures = 0;
+  const previews = createThreadPreviews({
+    concurrency: 1,
+    nameFor: async () => { reads++; if (failures-- > 0) throw new Error("busy"); return () => "Scout"; },
+    projection: async (id) => ({ turnItems: [message(1, "dynamic_tool", { threadId: id, status: "completed", toolName: "t3_thread_send", input: JSON.stringify({ threadId: "peer", message: "Hi" }) })] }),
+  });
+  const stamps = (stamp: string) => Object.fromEntries(["a", "b", "c", "d"].map((id) => [id, stamp]));
+  assert.equal(Object.values(await previews(stamps("1"))).filter((preview) => preview.text === "Messaged Scout: Hi").length, 4);
+  assert.equal(reads, 1);
+  await previews(stamps("2"));
+  assert.equal(reads, 2, "the next request reads them afresh");
+  failures = 1;
+  assert.deepEqual(Object.keys(await previews(stamps("3"))), ["b", "c", "d"], "only the thread that met the failure waits for the next request");
+  assert.equal(reads, 4);
+});
+
 test("reactions toggle per emoji, persist, and reject anything but emoji", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "bot-thread-meta-"));
   try {

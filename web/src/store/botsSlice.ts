@@ -43,6 +43,30 @@ export async function refreshBots() {
   keepBoot({ botsRoot: get().botsRoot, executorUrl: get().executorUrl, settings: get().settings, bots, historical: historical ?? Object.values(get().historicalBots) });
 }
 
+let eventRead = false;
+let missedEvent = false;
+/**
+ * The gateway said its Bots changed. Changes come in runs (a sync, a reorder), and one read answers all that
+ * came before it: the first event reads at once, and those during that read share one more after it. A read
+ * held up by a slow link holds that next one back a second at most.
+ */
+export function refreshBotsAfterEvent() {
+  if (eventRead) { missedEvent = true; return; }
+  eventRead = true;
+  let done = false;
+  const next = () => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    eventRead = false;
+    if (!missedEvent) return;
+    missedEvent = false;
+    refreshBotsAfterEvent();
+  };
+  const timer = setTimeout(next, 1_000);
+  void refreshBots().then(next, next);
+}
+
 // ---------- roster previews & tasks ----------
 let previewTimer: ReturnType<typeof setTimeout> | undefined;
 export function schedulePreviews() {
