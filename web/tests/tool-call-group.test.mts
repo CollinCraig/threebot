@@ -533,6 +533,8 @@ test("long commands display untruncated and exact in a wrapping code block with 
 
   // Verify CSS wrapping, scroll, and mobile metadata key wrapping rules.
   const css = await readFile(new URL("../src/components/ToolCallGroup.css", import.meta.url), "utf8");
+  assert.match(css, /\.tool-row-label\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/s);
+  assert.doesNotMatch(css, /\.tool-row-label\s*\{[^}]*text-overflow:\s*ellipsis;/s);
   assert.match(css, /\.tool-command-block\s*\{[^}]*white-space:\s*pre-wrap;[^}]*overflow-wrap:\s*anywhere;/s);
   assert.match(css, /\.tool-command-block\s*\{[^}]*overflow-y:\s*auto;/s);
   assert.match(css, /\.tool-shell-output\s*\{[^}]*overflow-x:\s*auto;[^}]*overflow-y:\s*auto;/s);
