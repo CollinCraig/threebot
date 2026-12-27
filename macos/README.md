@@ -14,6 +14,84 @@ the gateway this app started. T3 Code has its own lifecycle. Use **Open at
 Login** to start the app when signing into macOS. **Show Host Log** opens
 the location of `~/.threebot/logs/mac-host.log`.
 
+## Quick compose from the menu bar
+
+Click the menu bar icon, or press Control-Shift-Space anywhere, to message a
+Bot without opening the window. Your Bots stand on one line across the top in
+their own shapes, colors or pictures, in the order of Threebot's sidebar: the
+main Bot first, largest and with a star, then the pinned Bots, then a thin line
+and the rest. Only the chosen Bot has a frame around it. The popover opens on
+the first pinned Bot (else the main Bot). Click another Bot, or press Command-1
+to Command-9, to switch.
+Tab and Shift-Tab go through the Bots in that order and around, and so do the
+left and right arrow keys while the message field is empty. The up and down
+arrow keys then open the chat, and up or Escape closes it again.
+
+The icon says how many Bots wait for you: with a new reply, or a question only
+you can answer, it smiles under a blue badge from 1 to 9, then 9+. That is the
+count in the page's title (`(3) Threebot`), so it is there with the popover and
+the window closed, on every server, and keeps no connection open. Reading a Bot's
+newest reply in the popover takes it off; when the page then says that something
+changed, the app asks once whether that Bot has a newer one, for 8 seconds at
+most. The badge shows only
+after the gateway confirmed the sign-in. The page does not count the Bot chosen
+in its window; when that one answers while the window is hidden, the page's
+notification counts instead, which needs notifications to be on for Threebot and
+that Bot. Signing out, switching servers, stopping hosting or starting the
+connection again clears the badge until a new page is there.
+
+The Bots show what they are doing: a thought bubble and a small bounce while
+working, a dot (and one hop) for a new reply, a mark when one needs you or
+failed, and closed eyes and a slow breath while idle. Eyes follow the pointer
+and your typing inside the popover only. With more Bots than fit (seven or so),
+your main Bot stays on the left and the others scroll beside it: the pinned
+ones, then those with something new for you, then the rest. They keep their
+places until the popover opens again. Reduce Motion keeps the Bots still, and
+Reduce Transparency swaps the popover's glass for solid backgrounds.
+
+Every time it opens, the popover is small: your Bots and the composer. The
+**Recent chat** button under the Bots opens the chosen Bot's chat, and sending
+a message opens it too, so the reply shows as it is written. A click on the
+chosen Bot or on any free room outside the message field opens and closes it as
+well. The popover also moves like a shade hanging from the menu bar, one step per
+swipe (or turn of the wheel), whichever way Natural Scrolling is set: swipe down
+to pull the chat open, up to close it again, and up once more to put the popover
+away, with your draft kept. Over the chat itself a swipe scrolls the messages
+first: up closes it only from where there is nothing more to scroll to that way,
+the newest message with Natural Scrolling on and the top of the chat with it
+off. Rest the pointer on the Bots
+or the line under them to see the newest message there, in its chat bubble; a
+click on it opens the chat. While the chat is closed the button says how many
+replies came in; one you have not scrolled down to stays new. Beside it is how
+the Bot is, and a line above the composer says when a message is queued or did
+not go, or when you need to sign in.
+
+The chat updates live while the popover is open, and a small caret points from
+it to the Bot you are talking to. It follows new messages unless you scroll up
+to read; then **N new** jumps to the newest, and so does sending. Each Bot
+keeps its own draft, and its own reading place until the popover closes. Type
+and press Return (Shift-Return adds a line). Escape closes the popover, but with
+nothing typed it closes an open chat first. The message goes to the Bot's main
+conversation through the signed-in Threebot page, so it works the same with a
+local or a remote server. While Threebot is offline a message waits in its
+outbox and the popover says it is queued.
+
+A server whose page does not know quick compose yet (v0.1.63 and older) works
+too: the popover then reads the chat and each Bot's status, and sends, through
+the same T3 connection that page uses, inside the signed-in page. It opens when
+you open the popover and closes with it, a message still being sent included:
+keep the popover open until the message has left the composer. If it did not go
+through it stays there, and sending it again never delivers it twice. Such a
+server has no outbox for the popover, so the same goes while it is offline.
+Statuses cover the Bots on the chosen Bot's machine. A routine's quiet "(pass)"
+counts as a new reply there until you have looked at that Bot's chat.
+
+The arrow button in the top right corner shows that Bot in the window; attach
+files there. Right-click the icon (or use **...** under the arrow) for the menu.
+Change or turn off the shortcut in **Global Shortcut**. The shortcut needs no
+Accessibility permission. Signing out, switching servers or stopping hosting
+clears the popover's Bots, drafts and chats.
+
 ## Pair an iPhone
 
 1. On the Mac choose **Threebot → Pair iPhone**.
