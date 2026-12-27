@@ -658,8 +658,13 @@ test('HTML previews keep scripts sandboxed with strict CSP, no raw new-tab escap
   assert.equal(document.querySelector('a[aria-label="Download original file"]'), null, 'raw HTML must not expose a direct same-origin download/new-tab link');
   assert.match(frame.srcdoc, /^<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"><style id="bot-workspace-theme">/);
   assert.match(frame.srcdoc, /color-scheme:dark/); assert.match(frame.srcdoc, /window.counter=0/); assert.equal(document.querySelector('pre'), null);
+  // A theme switch reaches the open page as a message: a new srcdoc would reload it and lose what was typed into it.
+  const opened = frame.srcdoc;
+  const posted = [];
+  Object.defineProperty(frame, 'contentWindow', { configurable: true, value: { postMessage: (message) => posted.push(message) } });
   await act(async () => { document.documentElement.classList.remove('dark'); await flush(); });
-  assert.match(frame.srcdoc, /color-scheme:light/);
+  assert.equal(frame.srcdoc, opened);
+  assert.match(posted.at(-1).css, /color-scheme:light/);
 
   // Commented-out <head> must not trap the injected CSP inside an HTML comment.
   fetchResponse = () => new Response('<!-- <head> --><img src="https://evil.example/exfil">', { status: 200 });

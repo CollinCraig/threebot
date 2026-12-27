@@ -144,6 +144,13 @@ function escapeLeavesFocus(e: KeyboardEvent) {
   return !e.target.closest("input, textarea, select, [contenteditable='true'], .computer-dock, .computer-view");
 }
 
+/** A field that takes typing, including one inside a shadow root. Ctrl/Cmd+Shift combinations can mean something to it or its input method. */
+function typingInto(e: KeyboardEvent) {
+  const target = e.composedPath()[0] ?? e.target;
+  if (!(target instanceof Element)) return false;
+  return (target instanceof HTMLElement && target.isContentEditable) || target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") !== null;
+}
+
 export function handleGlobalShortcutKeydown(e: KeyboardEvent): boolean {
   if (e.defaultPrevented) return false;
   const state = useApp.getState();
@@ -164,7 +171,8 @@ export function handleGlobalShortcutKeydown(e: KeyboardEvent): boolean {
     if (!e.repeat) openDialog("shortcuts");
     return true;
   }
-  if (inChat && wide && key === "f" && e.shiftKey && !e.altKey) {
+  if (inChat && wide && key === "f" && e.shiftKey && !e.altKey
+    && !e.isComposing && e.keyCode !== 229 && !typingInto(e) && !hasOpenOverlay(document)) {
     e.preventDefault();
     if (!e.repeat) toggleFocusMode();
     return true;

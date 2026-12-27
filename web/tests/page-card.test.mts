@@ -284,3 +284,62 @@ test('the preview remembers its own width, switches to a sheet, and clears on th
   await show(false, 'b');
   assert.ok(!host.querySelector('aside'));
 });
+
+test('a docked page keeps its frame, and what was typed in it, through a resize and a theme switch', async () => {
+  const entryWithInput = { ...entry, attachmentId: 'form' };
+  response = () => new Response('<input id="name">');
+  const show = (narrow: boolean) => settle(() => root.render(h(ArtifactHost, { narrow, threadId: 'form' }, h(PageCard, { entry: entryWithInput }))));
+  const settleObservers = () => act(async () => new Promise<void>(resolve => setTimeout(resolve, 10)));
+  await show(false);
+  await openDock();
+  await settleObservers();
+  const frame = host.querySelector('aside iframe');
+  const srcdoc = frame.srcdoc;
+  // Nodes are compared as booleans: a failing assert on a happy-dom node takes minutes to print.
+  // A browser reloads a frame that leaves the document, moves in it, or gets a new srcdoc.
+  const reloads = [];
+  const watcher = new window.MutationObserver(records => reloads.push(...records.filter(record =>
+    record.type === 'attributes' ? record.target === frame : [...record.addedNodes, ...record.removedNodes].some(node => node.contains(frame)))));
+  watcher.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'srcdoc', 'sandbox'] });
+  const posted = [];
+  Object.defineProperty(frame, 'contentWindow', { configurable: true, value: { postMessage: (message, origin) => posted.push({ message, origin }) } });
+  try {
+    await show(true);
+    const dialog = document.querySelector('[role=dialog]');
+    assert.equal(dialog.getAttribute('aria-modal'), 'true');
+    assert.ok(dialog.hasAttribute('data-bot-modal'));
+    assert.equal(document.getElementById(dialog.getAttribute('aria-labelledby')).textContent, entry.title);
+    assert.ok(dialog.querySelector('iframe') === frame, 'the sheet shows the same frame');
+
+    await settleObservers();
+    assert.deepEqual(posted, [], 'no load, no message');
+    document.documentElement.classList.add('dark');
+    await settleObservers();
+    assert.equal(posted.length, 1, 'the page is told about the theme instead');
+    assert.equal(posted[0].message.type, 'bot-workspace-theme');
+    assert.match(posted[0].message.css, /color-scheme:dark/);
+
+    await show(false);
+    assert.ok(!document.querySelector('[role=dialog]'));
+    assert.ok(host.querySelector('aside[aria-label="File preview"] iframe') === frame, 'and so does the panel, back beside the chat');
+    await settleObservers();
+    assert.deepEqual(reloads.map(record => record.type), []);
+    assert.equal(frame.srcdoc, srcdoc);
+    assert.equal(frame.getAttribute('sandbox'), 'allow-scripts');
+    assert.match(frame.srcdoc, /^<!doctype html><html><head><meta http-equiv="Content-Security-Policy"/);
+  } finally {
+    watcher.disconnect();
+    document.documentElement.classList.remove('dark');
+  }
+});
+
+test('the sheet a docked page becomes closes on Escape', async () => {
+  const show = (narrow: boolean) => settle(() => root.render(h(ArtifactHost, { narrow, threadId: 'escape' }, h(PageCard, { entry }))));
+  await show(false);
+  await openDock();
+  await show(true);
+  assert.ok(document.querySelector('[role=dialog] iframe'));
+  await settle(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' })));
+  assert.ok(!document.querySelector('[role=dialog]'));
+  assert.ok(!host.querySelector('aside'));
+});
