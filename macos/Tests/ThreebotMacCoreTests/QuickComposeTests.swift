@@ -1722,6 +1722,26 @@ final class QuickComposePageTests: XCTestCase {
 }
 
 /// One of the repository's files, for what only its text can show here.
+extension QuickComposeState {
+    /// An answer from a T3 that is done with every whole reply in it, each in a run named like the reply. What
+    /// it calls unread is each chat's newest reply.
+    @discardableResult
+    mutating func apply(history: QuickComposeHistory, presence: [String: QuickComposeActivity]?, epoch: UInt64, reading: QuickComposePlace? = nil,
+                        now: ContinuousClock.Instant = .now) -> QuickComposeHistory.Change? {
+        let messages = history.messages.map {
+            QuickComposeChatMessage(id: $0.id, role: $0.role, text: $0.text, at: $0.at, streaming: $0.streaming, attachments: $0.attachments, run: $0.role == .bot ? $0.id : nil)
+        }
+        let done = QuickComposeHistory(slug: history.slug, version: history.version, loaded: history.loaded, failed: history.failed, more: history.more,
+                                       messages: messages, finished: Set(messages.filter { !$0.streaming }.compactMap(\.run)))
+        var news: [String: QuickComposeNews] = [:]
+        for (slug, activity) in presence ?? [:] where activity.isUnread {
+            let newest = (slug == history.slug ? done : histories[slug])?.messages.last { $0.role == .bot }?.id
+            news[slug] = QuickComposeNews(run: newest ?? "unknown", at: "2026-12-21T10:00:00.000Z")
+        }
+        return apply(history: done, presence: presence, news: news, epoch: epoch, reading: reading, now: now)
+    }
+}
+
 func repositoryFile(_ path: String) throws -> String {
     let root = (0..<4).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
     let file = root.appendingPathComponent(path)

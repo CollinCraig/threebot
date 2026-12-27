@@ -126,7 +126,7 @@ final class MenuBarUnreadTests: XCTestCase {
         store.state.apply(bots: ["oss", "bench", "career"].map { QuickComposeBot(slug: $0, name: $0, primary: $0 == "oss") }, ticket: store.state.beginLoad())
         store.state.select("oss")
         store.state.opened()
-        store.onRead = { said.list.append("\($0):\($1)") }
+        store.onRead = { said.list.append("\($0):\($1.run)") }
         return (store, said)
     }
 

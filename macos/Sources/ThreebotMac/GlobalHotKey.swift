@@ -7,7 +7,8 @@ private let hotKeySignature: OSType = 0x5442_5143
 /// One system-wide shortcut through Carbon's `RegisterEventHotKey`. macOS delivers only the
 /// registered combination to the app, so it needs no Accessibility access, no input monitoring and
 /// no entitlement. Registration fails when another app holds the combination or macOS refuses it
-/// (macOS 15 refuses Option or Option-Shift alone); `register` then returns false.
+/// (macOS 15 refuses Option or Option-Shift alone); `register` then returns false, and the shortcut
+/// registered before stays.
 @MainActor
 final class GlobalHotKey {
     /// The Carbon handles, in a plain object whose own deinit releases them when this one goes
@@ -30,12 +31,13 @@ final class GlobalHotKey {
     var onPress: (@MainActor () -> Void)?
 
     func register(keyCode: UInt32, modifiers: UInt32) -> Bool {
-        unregister()
         guard installHandler() else { return false }
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: hotKeySignature, id: 1),
                                          GetApplicationEventTarget(), 0, &ref)
         guard status == noErr, let ref else { return false }
+        // Only now: between the two there is always one that works.
+        if let before = handles.hotKey { UnregisterEventHotKey(before) }
         handles.hotKey = ref
         return true
     }

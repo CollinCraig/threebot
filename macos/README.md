@@ -39,7 +39,9 @@ shows the Bot in the window; attach files there.
 
 Keep the popover open until the message has left the composer: closing it, or
 being offline, sends nothing later. A message that did not go through stays in
-the composer, and sending it again never delivers it twice.
+the composer, and sending it again never delivers it twice. If the Bot moved to
+another conversation or computer in between, the popover says so first and sends
+nothing until you press Send again.
 
 The icon's badge counts the Bots with a new reply or a question for you, as the
 page's title does (`(3) Threebot`). A reply you read in the popover is read in

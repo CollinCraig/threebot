@@ -42,6 +42,18 @@ public struct QuickComposeT3Bot: Equatable, Sendable {
     }
 }
 
+/// Where a send went: one conversation on one machine. Each machine's T3 keeps its own receipts.
+public struct QuickComposeT3Target: Equatable, Sendable {
+    public let threadId: String
+    /// Nil for the gateway's own machine.
+    public let environmentId: String?
+
+    public init(threadId: String, environmentId: String? = nil) {
+        self.threadId = threadId
+        self.environmentId = environmentId
+    }
+}
+
 // MARK: Requests
 
 /// The frames the app sends to T3: Effect RPC as JSON, protocol 2.
@@ -71,9 +83,12 @@ public enum QuickComposeT3Request {
         frame(["_tag": "Interrupt", "requestId": id])
     }
 
+    /// A send has a socket of its own, and this is the one request on it.
+    public static let dispatchId = "1"
+
     /// Sends `text` as the page's composer does. `messageId` is the command's id too: T3 keeps a
     /// receipt per command, so the same id sent again is answered from it and never delivered twice.
-    public static func dispatch(id: String = "1", threadId: String, text: String, messageId: String) -> String {
+    public static func dispatch(id: String = dispatchId, threadId: String, text: String, messageId: String) -> String {
         request(id: id, tag: "orchestration.dispatchCommand", payload: [
             "type": "message.dispatch", "threadId": threadId, "messageId": messageId, "commandId": messageId,
             "text": text, "attachments": [Any](), "createdBy": "user", "creationSource": "web",
@@ -81,10 +96,11 @@ public enum QuickComposeT3Request {
         ])
     }
 
-    /// Marks a conversation as read, as the page's chat does once its newest reply is on screen.
-    static func visit(id: String, threadId: String, commandId: String = UUID().uuidString.lowercased(), at now: Date = Date()) -> String {
+    /// Marks a conversation as read up to `time`, which is T3's own for the run that was seen: one that ends
+    /// after it stays unread, whenever this arrives. T3 never moves the mark back.
+    static func visit(id: String, threadId: String, commandId: String = UUID().uuidString.lowercased(), at time: String) -> String {
         request(id: id, tag: "orchestration.dispatchCommand", payload: [
-            "type": "thread.visit", "threadId": threadId, "commandId": commandId, "visitedAt": now.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true)),
+            "type": "thread.visit", "threadId": threadId, "commandId": commandId, "visitedAt": time,
         ])
     }
 
@@ -105,11 +121,16 @@ struct QuickComposeT3Shell: Equatable, Sendable {
     /// run a routine sent, which the thread's status does not say.
     let passedRun: String?
     let ultrathink: Bool
+    /// The finished run nobody has seen, when there is one.
+    let news: QuickComposeNews?
 
     init?(_ raw: Any?) {
         guard let body = raw as? [String: Any], let id = body["id"] as? String, !id.isEmpty else { return nil }
         self.id = id
         activity = Self.activity(body)
+        news = Self.unread(body).flatMap { at in
+            (body["latestRunId"] as? String).flatMap { $0.isEmpty ? nil : QuickComposeNews(run: $0, at: at) }
+        }
         passedRun = Self.passedRun(body)
         let options = (body["modelSelection"] as? [String: Any])?["options"] as? [Any] ?? []
         ultrathink = options.contains { option in
@@ -140,15 +161,21 @@ struct QuickComposeT3Shell: Equatable, Sendable {
         if body["pendingRuntimeRequest"] is [String: Any] { return .waiting }
         let status = text("status")
         if ["preparing", "queued", "starting", "running", "waiting"].contains(text("activityRunStatus") ?? status ?? "") { return .working }
-        let last = body["latestVisibleMessage"] as? [String: Any]
-        let reply = last?["role"] as? String == "assistant" ? last : nil
-        // Absent on an older T3, which only its last message can stand in for; null is no finished run.
-        let news = body["latestRunCompletedAt"] == nil ? reply?["updatedAt"] as? String : text("latestRunCompletedAt")
-        // Both are ISO times in UTC from the same server, which sort as text.
-        if let news, !news.isEmpty, text("lastVisitedAt").map({ news > $0 }) ?? true { return .unread }
+        if unread(body) != nil { return .unread }
         let settled = text("settledOverride") == "settled" || (text("settledOverride") != "active" && text("settledAt") != nil)
         if settled { return status == "failed" ? .failed : .done }
         return status == "failed" || text("lastErrorClass") != nil ? .failed : .idle
+    }
+
+    /// When the latest run finished, if nobody has looked since.
+    private static func unread(_ body: [String: Any]) -> String? {
+        let last = body["latestVisibleMessage"] as? [String: Any]
+        let reply = last?["role"] as? String == "assistant" ? last : nil
+        // Absent on an older T3, which only its last message can stand in for; null is no finished run.
+        guard let news = (body["latestRunCompletedAt"] == nil ? reply?["updatedAt"] : body["latestRunCompletedAt"]) as? String, !news.isEmpty else { return nil }
+        // Both are ISO times in UTC from the same server, which sort as text.
+        guard let visited = body["lastVisitedAt"] as? String, !visited.isEmpty else { return news }
+        return news > visited ? news : nil
     }
 
     private static let wrap = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'*_`"))
@@ -210,7 +237,7 @@ struct QuickComposeT3Item: Equatable, Sendable {
         }
         let started = (body["startedAt"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         message = QuickComposeChatMessage(id: id, role: person ? .user : .bot, text: words, at: QuickComposeHistory.date(started ?? body["updatedAt"]),
-                                          streaming: !person && body["streaming"] as? Bool == true, attachments: attachments)
+                                          streaming: !person && body["streaming"] as? Bool == true, attachments: attachments, run: runId)
     }
 
     private static func isAutomated(_ body: [String: Any]) -> Bool {
@@ -228,10 +255,10 @@ enum QuickComposeT3Event: Equatable, Sendable {
     case shells([QuickComposeT3Shell])
     case shell(QuickComposeT3Shell)
     case shellRemoved(String)
-    /// The conversation from the top: its messages, the runs that were rolled back, whether older ones exist.
-    case thread([QuickComposeT3Item], rolledBack: Set<String>, more: Bool)
+    /// The conversation from the top: its messages, the status of each run, whether older ones exist.
+    case thread([QuickComposeT3Item], runs: [String: String], more: Bool)
     case item(QuickComposeT3Item)
-    case run(String, rolledBack: Bool)
+    case run(String, status: String)
     /// The request is over. The problem is nil only for a success.
     case ended(QuickComposeT3Problem?)
 
@@ -274,7 +301,7 @@ enum QuickComposeT3Event: Equatable, Sendable {
             case "turn-item.updated": return QuickComposeT3Item(event["payload"]).map(QuickComposeT3Event.item)
             case "run.created", "run.updated":
                 guard let run = event["payload"] as? [String: Any], let id = run["id"] as? String else { return nil }
-                return .run(id, rolledBack: run["status"] as? String == "rolled_back")
+                return .run(id, status: run["status"] as? String ?? "")
             default: return nil
             }
         default: return nil
@@ -284,11 +311,11 @@ enum QuickComposeT3Event: Equatable, Sendable {
     private static func thread(_ projection: [String: Any], more: Bool) -> QuickComposeT3Event {
         let visible = ((projection["visibleTurnItems"] as? [Any]) ?? []).map { ($0 as? [String: Any])?["item"] }
         let items = visible.isEmpty ? ((projection["turnItems"] as? [Any]) ?? []).map(Optional.some) : visible
-        let rolledBack = ((projection["runs"] as? [Any]) ?? []).compactMap { raw -> String? in
-            guard let run = raw as? [String: Any], run["status"] as? String == "rolled_back" else { return nil }
-            return run["id"] as? String
+        let runs = ((projection["runs"] as? [Any]) ?? []).compactMap { raw -> (String, String)? in
+            guard let run = raw as? [String: Any], let id = run["id"] as? String else { return nil }
+            return (id, run["status"] as? String ?? "")
         }
-        return .thread(items.compactMap(QuickComposeT3Item.init), rolledBack: Set(rolledBack), more: more)
+        return .thread(items.compactMap(QuickComposeT3Item.init), runs: Dictionary(runs, uniquingKeysWith: { _, last in last }), more: more)
     }
 }
 
@@ -337,14 +364,20 @@ struct QuickComposeT3Problem: Equatable, Sendable {
 /// What one socket has said so far: the statuses on its machine, and the one conversation on screen.
 struct QuickComposeT3Feed: Equatable, Sendable {
     static let shellRequest = "1"
+    /// The most messages held: those shown, and as many again to fill up from when turns are taken back.
+    static let maxItems = 2 * QuickComposeHistory.maxMessages
+    private static let endings: Set<String> = ["completed", "failed", "interrupted", "cancelled", rolledBack]
+    private static let rolledBack = "rolled_back"
 
     /// The conversation's subscription; nil for a Bot that has none yet.
     private(set) var threadRequest: String?
     private(set) var loaded = false
     private(set) var failed = false
     private(set) var more = false
+    /// Only what can be shown, and no more than `maxItems` however long the conversation streams.
     private(set) var items: [String: QuickComposeT3Item] = [:]
-    private(set) var rolledBack: Set<String> = []
+    /// How each run ended. One still going is not here.
+    private(set) var ended: [String: String] = [:]
     /// Runs a routine sent, as the conversations shown so far said. They stay as the person switches
     /// Bots; a conversation not looked at yet has none, so its "(pass)" counts as any other reply.
     private(set) var routineRuns: Set<String> = []
@@ -363,7 +396,7 @@ struct QuickComposeT3Feed: Equatable, Sendable {
         failed = false
         more = false
         items = [:]
-        rolledBack = []
+        ended = [:]
         changes += 1
     }
 
@@ -390,18 +423,21 @@ struct QuickComposeT3Feed: Equatable, Sendable {
     private mutating func applyThread(_ event: QuickComposeT3Event) {
         let before = self
         switch event {
-        case .thread(let list, let hidden, let older):
-            items = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        case .thread(let list, let runs, let older):
+            items = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last }).filter { $0.value.message != nil }
             routineRuns.formUnion(list.compactMap(\.routineRun))
-            rolledBack = hidden
+            ended = runs.filter { Self.endings.contains($0.value) }
             more = older
+            trim()
             loaded = true
             failed = false
         case .item(let item):
-            items[item.id] = item
+            items[item.id] = item.message == nil ? nil : item
             if let run = item.routineRun { routineRuns.insert(run) }
-        case .run(let id, let isRolledBack):
-            if isRolledBack { rolledBack.insert(id) } else { rolledBack.remove(id) }
+            trim()
+        case .run(let id, let status):
+            ended[id] = Self.endings.contains(status) ? status : nil
+            trim(keeping: id)
         case .ended(let problem?) where problem.unknownRequest: broken = .unsupported
         // A conversation T3 cannot show is this chat's trouble; the others still work.
         case .ended(let problem?) where !problem.interrupted: failed = true
@@ -411,9 +447,33 @@ struct QuickComposeT3Feed: Equatable, Sendable {
         if self != before { changes += 1 }
     }
 
+    private func isTakenBack(_ item: QuickComposeT3Item) -> Bool { item.runId.map { ended[$0] == Self.rolledBack } ?? false }
+
+    /// Lets go of what is beyond the bounds: first what was taken back, then the oldest. `run` was just heard of.
+    private mutating func trim(keeping run: String? = nil) {
+        if items.count > Self.maxItems {
+            let newestFirst = items.values.map { (item: $0, shown: isTakenBack($0) ? 0 : 1) }
+                .sorted { ($0.shown, $0.item.ordinal, $0.item.id) > ($1.shown, $1.item.ordinal, $1.item.id) }
+            items = Dictionary(uniqueKeysWithValues: newestFirst.prefix(Self.maxItems).map { ($0.item.id, $0.item) })
+            more = true
+        }
+        if ended.count > Self.maxItems {
+            let here = Set(items.values.compactMap(\.runId))
+            ended = ended.filter { here.contains($0.key) || $0.key == run }
+        }
+    }
+
+    /// The runs this chat has to their end: one that completed only with its reply, whole. T3's word on a
+    /// conversation's status may come before the reply it is about.
+    var finished: Set<String> {
+        let replies = items.values.compactMap(\.message).filter { $0.role == .bot }
+        let whole = Set(replies.filter { !$0.streaming }.compactMap(\.run)).subtracting(replies.filter(\.streaming).compactMap(\.run))
+        return Set(ended.filter { $0.value != "completed" || whole.contains($0.key) }.keys)
+    }
+
     /// The newest messages, oldest first, without the turns the person took back.
     var messages: (kept: [QuickComposeChatMessage], dropped: Bool) {
-        let shown = items.values.filter { item in item.message != nil && item.runId.map { !rolledBack.contains($0) } ?? true }
+        let shown = items.values.filter { !isTakenBack($0) }
             .sorted { ($0.ordinal, $0.id) < ($1.ordinal, $1.id) }
             .compactMap(\.message)
         let dropped = shown.count > QuickComposeHistory.maxMessages
@@ -422,7 +482,7 @@ struct QuickComposeT3Feed: Equatable, Sendable {
 
     func history(slug: String, version: String) -> QuickComposeHistory {
         let (kept, dropped) = messages
-        return QuickComposeHistory(slug: slug, version: version, loaded: loaded, failed: failed, more: dropped || more, messages: kept)
+        return QuickComposeHistory(slug: slug, version: version, loaded: loaded, failed: failed, more: dropped || more, messages: kept, finished: finished)
     }
 
     /// Each Bot's status on `environment`, the machine this socket reaches. Nothing is said of the
@@ -433,6 +493,12 @@ struct QuickComposeT3Feed: Equatable, Sendable {
         return Dictionary(here.map { bot in
             (bot.slug, bot.threadId.flatMap { shells[$0]?.activity(routineRuns: routineRuns) } ?? .new)
         }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// What each unread Bot among them has that nobody has seen.
+    func news(of bots: [QuickComposeT3Bot], on environment: String?) -> [String: QuickComposeNews] {
+        let here = bots.filter { $0.environmentId == environment }
+        return Dictionary(here.compactMap { bot in bot.threadId.flatMap { shells?[$0]?.news }.map { (bot.slug, $0) } }, uniquingKeysWith: { first, _ in first })
     }
 }
 
@@ -503,10 +569,13 @@ public enum QuickComposeT3Script {
       return { ok: true };
     }
     links.last = Math.max(links.last, number);
+    // The request a frame answers, "" for a frame that names none.
+    const asked = (frame) => typeof frame?.requestId === "string" || typeof frame?.requestId === "number" ? String(frame.requestId) : "";
     const connect = () => new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/t3${environment ? `/environments/${environment}` : ""}/ws`);
 
     if (action === "dispatch") {
       if (number <= links.sendsClosedUpTo) return { ok: false, reason: "closed" };
+      const request = String(JSON.parse(outgoing[0]).id);
       return await new Promise((resolve) => {
         const socket = connect();
         let sent = false;
@@ -523,7 +592,8 @@ public enum QuickComposeT3Script {
         socket.onopen = () => { sent = true; for (const frame of outgoing) socket.send(frame); };
         socket.onclose = () => lost("offline");
         socket.onmessage = (event) => {
-          for (const frame of [JSON.parse(event.data)].flat()) if (frame._tag === "Exit") return finish({ ok: true, frames: JSON.stringify([frame]) });
+          // An answer to anything else says nothing about this message.
+          for (const frame of [JSON.parse(event.data)].flat()) if (frame?._tag === "Exit" && asked(frame) === request) return finish({ ok: true, frames: JSON.stringify([frame]) });
         };
       });
     }
@@ -596,17 +666,24 @@ public enum QuickComposeT3Script {
       socket.onclose = () => own.end("failed");
       socket.onmessage = (event) => {
         own.quiet = false;
-        for (const frame of [JSON.parse(event.data)].flat()) {
-          let news = null;
-          if (frame._tag === "Chunk") {
-            socket.send(JSON.stringify({ _tag: "Ack", requestId: frame.requestId }));
-            const values = frame.values.map((value) => slim(own, value)).filter(Boolean);
-            if (values.length) news = { _tag: "Chunk", requestId: frame.requestId, values };
-          } else if (frame._tag === "Exit") news = frame;
-          if (!news) continue;
-          const text = JSON.stringify(news);
-          own.news.push(text);
-          own.size += text.length;
+        try {
+          for (const frame of [JSON.parse(event.data)].flat()) {
+            let news = null;
+            if (frame?._tag === "Chunk") {
+              if (!asked(frame) || !Array.isArray(frame.values)) throw new Error("Malformed chunk");
+              const values = frame.values.map((value) => slim(own, value)).filter(Boolean);
+              // Only once it was understood: T3 does not send again what was acknowledged.
+              socket.send(JSON.stringify({ _tag: "Ack", requestId: frame.requestId }));
+              if (values.length) news = { _tag: "Chunk", requestId: frame.requestId, values };
+            } else if (frame?._tag === "Exit") news = frame;
+            if (!news) continue;
+            const text = JSON.stringify(news);
+            own.news.push(text);
+            own.size += text.length;
+          }
+        } catch {
+          // Something is missing from here on. A new link starts over with all of it.
+          return own.end("failed");
         }
         // Nobody has read for long: start over later rather than hold it all.
         if (own.size > 16000000) { own.news = []; return own.end("failed"); }
@@ -785,8 +862,8 @@ public final class QuickComposeT3Client {
         /// Frames for the next read to send.
         var outgoing: [String] = []
         var requests = 1
-        /// The newest reply it told T3 was read.
-        var visited: String?
+        /// The newest run it told T3 was read.
+        var visited: QuickComposeNews?
     }
 
     /// What a send belongs to: everything between two calls of `close()`. A send that began in an
@@ -885,16 +962,16 @@ public final class QuickComposeT3Client {
         page?.tellT3(QuickComposeT3Script.arguments(.close, link: link.id))
     }
 
-    /// Marks the conversation of `slug` as read up to `reply`, so its dot goes here, in the window and on every
-    /// other device. Said once on each link, and only for the conversation it streams; T3's word that it is read
-    /// comes back over that.
-    public func visit(slug: String, reply: String) {
-        guard var current = link, current.bot.slug == slug, current.visited != reply, let threadId = current.bot.threadId,
-              feed.items[reply] != nil else { return }
+    /// Marks the conversation of `slug` as read up to the end of the run in `news`, so its dot goes here, in the
+    /// window and on every other device. Said once on each link, and only for the conversation it streams, with
+    /// that run here to its end; T3's word that it is read comes back over that.
+    public func visit(slug: String, news: QuickComposeNews) {
+        guard var current = link, current.bot.slug == slug, current.visited != news, let threadId = current.bot.threadId,
+              feed.finished.contains(news.run) else { return }
         current.requests += 1
-        current.visited = reply
+        current.visited = news
         link = current
-        page?.tellT3(QuickComposeT3Script.arguments(.post, link: current.id, frames: [QuickComposeT3Request.visit(id: String(current.requests), threadId: threadId)]))
+        page?.tellT3(QuickComposeT3Script.arguments(.post, link: current.id, frames: [QuickComposeT3Request.visit(id: String(current.requests), threadId: threadId, at: news.at)]))
     }
 
     private static let unconfirmed = QuickComposeOutcome.failed("Threebot did not confirm. Sending again will not send it twice.")
@@ -903,7 +980,12 @@ public final class QuickComposeT3Client {
     /// Sends `text` as the page's composer would, for as long as `session` lasts. The Bot list is read
     /// first: it notices a session that ended, and names the conversation the Bot has now. `replace`
     /// hears a new id, before it is used, when T3 had refused `messageId` for good.
-    public func send(slug: String, text: String, messageId: String, session: Session, replace: (String) -> Void) async -> QuickComposeOutcome {
+    ///
+    /// `target` is where `messageId` may already have arrived. Only the T3 there would know it again, so with
+    /// the Bot elsewhere by now nothing is sent (`moved`). `track` hears where an id goes just before it does,
+    /// and nil once it is certain that it never left.
+    public func send(slug: String, text: String, messageId: String, target: QuickComposeT3Target? = nil, session: Session,
+                     track: (String, QuickComposeT3Target?) -> Void = { _, _ in }, replace: (String) -> Void) async -> QuickComposeOutcome {
         guard session == self.session else { return .unsent }
         guard let page else { return .notReady }
         let shells = feed.shells
@@ -923,27 +1005,33 @@ public final class QuickComposeT3Client {
         if let link, link.bot.slug == slug, link.bot != bot { closeChat() }
         guard bot.isRoutable else { return Self.unroutable }
         guard let threadId = bot.threadId else { return .failed("This Bot has no conversation yet. Open Threebot to start one.") }
+        let here = QuickComposeT3Target(threadId: threadId, environmentId: bot.environmentId)
+        if let target, target != here { return .moved }
         let words = QuickComposeT3Request.outgoing(text, ultrathink: shells?[threadId]?.ultrathink == true)
-        let first = await dispatch(words, threadId: threadId, environmentId: bot.environmentId, messageId: messageId, session: session)
+        let first = await dispatch(words, to: here, messageId: messageId, again: target != nil, session: session, track: track)
         guard first.rejected else { return first.outcome }
         guard session == self.session else { return .unsent }
         let next = UUID().uuidString.lowercased()
         replace(next)
-        return await dispatch(words, threadId: threadId, environmentId: bot.environmentId, messageId: next, session: session).outcome
+        return await dispatch(words, to: here, messageId: next, again: false, session: session, track: track).outcome
     }
 
-    private func dispatch(_ text: String, threadId: String, environmentId: String?, messageId: String, session: Session) async -> (outcome: QuickComposeOutcome, rejected: Bool) {
+    /// `again` is for an id that went there before: whatever comes of this try, that one may have arrived.
+    private func dispatch(_ text: String, to target: QuickComposeT3Target, messageId: String, again: Bool, session: Session,
+                          track: (String, QuickComposeT3Target?) -> Void) async -> (outcome: QuickComposeOutcome, rejected: Bool) {
         // Nothing waits between this check and the page being asked.
         guard session == self.session else { return (.unsent, false) }
-        let frame = QuickComposeT3Request.dispatch(threadId: threadId, text: text, messageId: messageId)
+        let frame = QuickComposeT3Request.dispatch(threadId: target.threadId, text: text, messageId: messageId)
+        track(messageId, target)
         links += 1
         let number = links
         sends.insert(number)
         defer { sends.remove(number) }
-        guard let answer = await page?.runT3(QuickComposeT3Script.arguments(.dispatch, link: number, environment: environmentId, frames: [frame])) else {
+        guard let answer = await page?.runT3(QuickComposeT3Script.arguments(.dispatch, link: number, environment: target.environmentId, frames: [frame])) else {
             return (Self.unconfirmed, false)
         }
         guard answer.ok else {
+            if !again, ["offline", "closed", "notReady"].contains(answer.reason) { track(messageId, nil) }
             switch answer.reason {
             case "offline": return (.failed("Threebot is offline. Your message is still here."), false)
             case "closed": return (.unsent, false)
@@ -951,7 +1039,9 @@ public final class QuickComposeT3Client {
             default: return (Self.unconfirmed, false)
             }
         }
-        guard case .ended(let problem)? = QuickComposeT3Event.parse(answer.frames).first?.event else { return (Self.unconfirmed, false) }
+        // Only the answer to this very request says what became of it.
+        let event = QuickComposeT3Event.parse(answer.frames).first { $0.request == QuickComposeT3Request.dispatchId }?.event
+        guard case .ended(let problem)? = event else { return (Self.unconfirmed, false) }
         guard let problem else { return (.done, false) }
         // T3 may or may not have taken it: the same id sent again finds out, and is never delivered twice.
         guard !problem.interrupted else { return (Self.unconfirmed, false) }
@@ -1007,6 +1097,7 @@ public final class QuickComposeT3Client {
         guard let link, feed.loaded || feed.failed else { return nil }
         let version = "s\(versions + feed.changes)"
         guard version != since else { return nil }
-        return .snapshot(feed.history(slug: slug, version: version), presence: feed.presence(of: bots, on: link.environmentId))
+        return .snapshot(feed.history(slug: slug, version: version), presence: feed.presence(of: bots, on: link.environmentId),
+                         news: feed.news(of: bots, on: link.environmentId))
     }
 }

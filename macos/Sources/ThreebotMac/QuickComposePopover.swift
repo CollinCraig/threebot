@@ -7,7 +7,33 @@ import ThreebotMacCore
 #endif
 
 /// The composer's text view, with a placeholder drawn where the first line goes.
+///
+/// One view shows every Bot's draft in turn, so it has an undo history of its own, not its window's, which
+/// ends with the draft it is about: Undo never brings back another Bot's words, or a signed out account's.
 final class ComposerTextView: NSTextView {
+    private let edits = UndoManager()
+    override var undoManager: UndoManager? { edits }
+
+    // The Edit menu's Undo and Redo reach the window otherwise, which only knows its own history.
+    @objc func undo(_ sender: Any?) { if isEditable, edits.canUndo { edits.undo() } }
+    @objc func redo(_ sender: Any?) { if isEditable, edits.canRedo { edits.redo() } }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(undo(_:)): return isEditable && edits.canUndo
+        case #selector(redo(_:)): return isEditable && edits.canRedo
+        default: return super.validateUserInterfaceItem(item)
+        }
+    }
+
+    /// Puts another draft, or none, in place of what is here. Every change but the person's own goes through it.
+    func show(_ draft: String) {
+        string = draft
+        // Else what is typed next would be added to an edit that is gone.
+        breakUndoCoalescing()
+        edits.removeAllActions()
+    }
+
     var placeholder = "" { didSet { needsDisplay = true } }
     var onFocus: ((Bool) -> Void)?
 
@@ -375,7 +401,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
     private let popover = NSPopover()
     private let model = QuickComposeModel()
     /// Every change of `state` goes through it, so the menu bar hears of each Bot read here.
-    private let store = QuickComposeStore()
+    let store = QuickComposeStore()
     private(set) var state: QuickComposeState {
         get { store.state }
         set { store.state = newValue }
@@ -439,17 +465,18 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
     private var sendButton: NSButton!
     private var plusButton: NSButton!
 
-    init(app: AppDelegate) {
+    /// `page` is where chats and sends go, the app's own page unless a test stands in for it.
+    init(app: AppDelegate, page: QuickComposeT3Page? = nil) {
         self.app = app
-        t3 = QuickComposeT3Client(page: app)
+        t3 = QuickComposeT3Client(page: page ?? app)
         super.init(nibName: nil, bundle: nil)
         popover.behavior = .transient
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         // The popover takes this controller as content only while shown (see attach and
         // popoverDidClose), so the two never hold each other while it is closed.
         popover.delegate = self
-        store.onRead = { [weak self] slug, reply in
-            self?.t3.visit(slug: slug, reply: reply)
+        store.onRead = { [weak self] slug, news in
+            self?.t3.visit(slug: slug, news: news)
             self?.app?.menuBarRead(slug)
         }
         model.onPress = { [weak self] place in self?.press(place) }
@@ -904,7 +931,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
         stopWatching()
         // The editor is emptied before the popover closes, so nothing on the closing path can copy
         // the old gateway's draft into the state that was just reset.
-        if isViewLoaded { textView.string = "" }
+        if isViewLoaded { textView.show("") }
         close()
         dropLocalState()
         guard isViewLoaded else { return }
@@ -932,12 +959,12 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
             stopWatching()
             state.pageReloaded()
         }
-        if isViewLoaded { textView.string = "" }
+        if isViewLoaded { textView.show("") }
         dropLocalState()
         guard isViewLoaded else { return }
         refreshAll()
         if !loose.isEmpty {
-            textView.string = loose
+            textView.show(loose)
             fitComposer()
         }
         guard popover.isShown else { return }
@@ -963,11 +990,11 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
     /// The page signed out: everything of that account goes (Bots and names, avatars, drafts,
     /// chats, presence, unconfirmed send ids), the watch stops, and answers still on their way are
     /// refused. The popover stays open on the sign-in state if it was showing.
-    private func signedOut() {
+    func signedOut() {
         stopWatching()
         state.signOut()
         app?.menuBarSignedOut()
-        if isViewLoaded { textView.string = "" }
+        if isViewLoaded { textView.show("") }
         dropLocalState()
         botsProblem = .signedOut
         // The epoch moved, so a close after this keeps nothing of the old account's draft.
@@ -1029,7 +1056,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
                     self.model.travel = 0
                     // Typed before there was a Bot to keep it for: it belongs to the one that opens.
                     if before == nil { self.state.draft += self.textView.string }
-                    self.textView.string = self.state.draft
+                    self.textView.show(self.state.draft)
                     self.restartWatching()
                 } else {
                     self.startWatching()
@@ -1140,7 +1167,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
         guard state.select(slug, leaving: readingPlace(state.selected)) else { return }
         scrollSteps.endOpening()
         model.travel = travel
-        textView.string = state.draft
+        textView.show(state.draft)
         setNotice(nil)
         watchRefusal = nil
         refreshAll()
@@ -1200,13 +1227,13 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
     private func take(_ reply: QuickComposeWatchReply, slug: String, epoch: UInt64) {
         model.banner = QuickComposeWatchPace.banner(for: reply)
         switch reply {
-        case .snapshot(let history, let presence):
+        case .snapshot(let history, let presence, let news):
             watchRefusal = nil
             let before = state.statuses
             let reading = readingPlace(slug)
-            guard let change = state.apply(history: history, presence: presence, epoch: epoch, reading: reading) else { return }
+            guard let change = state.apply(history: history, presence: presence, news: news, epoch: epoch, reading: reading) else { return }
             // Read from an earlier opening's copy before this link was there to say so.
-            if let reply = state.readHere[slug] { t3.visit(slug: slug, reply: reply) }
+            if let news = state.readHere[slug] { t3.visit(slug: slug, news: news) }
             // The first answer after the popover opened may put the Bots that wait before the quiet ones.
             if model.chips.map(\.id) != state.bots.map(\.slug) { syncRow() }
             model.presence = state.statuses
@@ -1454,26 +1481,32 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
             // The same draft to the same Bot keeps its id until it is confirmed, so a retry after a
             // lost answer reaches the server as the same message and is not delivered twice.
             let firstId = state.messageId(slug: bot.slug, text: text)
+            // Where that id may be already. Another machine's T3 would take it for a new message.
+            let target = state.pendingSends[bot.slug]?.target
             let t3 = self.t3
             // Now, not once the page has answered: the popover may be closed or the account gone by then.
             let session = t3.session
             Task { [weak self] in
                 var messageId = firstId
-                let outcome = await t3.send(slug: bot.slug, text: text, messageId: messageId, session: session) { next in
+                let outcome = await t3.send(slug: bot.slug, text: text, messageId: messageId, target: target, session: session, track: { id, target in
+                    if let self, self.state.isCurrent(epoch: epoch) { self.state.trackSend(messageId: id, to: target) }
+                }, replace: { next in
                     if let self, self.state.isCurrent(epoch: epoch) { self.state.replaceSend(messageId: firstId, with: next) }
                     messageId = next
-                }
+                })
                 guard let self, self.state.isCurrent(epoch: epoch) else { return }
                 self.sending = false
                 if outcome == .signedOut {
                     self.signedOut()
                     return
                 }
+                // The notice says so: Send is theirs to press again, and is a new message then.
+                if outcome == .moved { self.state.abandonSend(messageId: messageId) }
                 if outcome == .done {
                     self.state.confirmSend(messageId: messageId)
                     self.state.clearDraft(for: bot.slug)
                     if self.state.selected == bot.slug {
-                        self.textView.string = ""
+                        self.textView.show("")
                         self.state.draft = ""
                         self.fitComposer()
                         // The bubble arriving in the chat says it was sent; the line says so only without one.
@@ -1520,7 +1553,8 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
             if textView.hasMarkedText() { return false }
             if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
                 textView.insertNewlineIgnoringFieldEditor(nil)
-            } else {
+            } else if NSApp.currentEvent?.type != .keyDown || NSApp.currentEvent?.isARepeat != true {
+                // A key held down answers no question a send came back with.
                 send()
             }
             return true
@@ -1587,7 +1621,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
         let hint = app?.activeShortcut?.displayName
         if model.hint != hint { model.hint = hint }
         textView.placeholder = state.selectedBot.map { "Message \($0.name)" } ?? "Message"
-        if textView.string != state.draft { textView.string = state.draft }
+        if textView.string != state.draft { textView.show(state.draft) }
         for bot in state.bots { loadAvatar(for: bot) }
         refreshChat()
         fitComposer()
@@ -1697,15 +1731,33 @@ extension AppDelegate: QuickComposeT3Page {
             activeShortcut = nil
             return true
         }
-        let registered = hotKey.register(keyCode: wanted.keyCode, modifiers: wanted.modifiers)
-        activeShortcut = registered ? wanted : nil
-        return registered
+        return use(wanted)
+    }
+
+    /// Refused, the shortcut before it goes on working.
+    private func use(_ wanted: QuickComposeHotKey) -> Bool {
+        guard wanted != activeShortcut else { return true }
+        guard hotKey.register(keyCode: wanted.keyCode, modifiers: wanted.modifiers) else { return false }
+        activeShortcut = wanted
+        return true
+    }
+
+    /// Changes to the shortcut stored as `value`, and keeps the choice only once macOS took it. Returns false
+    /// when macOS or another app refused it, with everything as it was.
+    func changeShortcut(to value: String, in defaults: UserDefaults = .standard) -> Bool {
+        if let wanted = QuickComposeShortcutSetting.resolve(stored: value) {
+            guard use(wanted) else { return false }
+        } else {
+            hotKey.unregister()
+            activeShortcut = nil
+        }
+        defaults.set(value, forKey: QuickComposeShortcutSetting.defaultsKey)
+        return true
     }
 
     @objc func chooseShortcut(_ sender: NSMenuItem) {
         guard let value = sender.representedObject as? String else { return }
-        UserDefaults.standard.set(value, forKey: QuickComposeShortcutSetting.defaultsKey)
-        if !applyShortcut() {
+        if !changeShortcut(to: value) {
             let alert = NSAlert()
             alert.messageText = "That shortcut is in use"
             alert.informativeText = "macOS or another app already uses \(QuickComposeHotKey.parse(value)?.displayName ?? "it"). Choose another one."

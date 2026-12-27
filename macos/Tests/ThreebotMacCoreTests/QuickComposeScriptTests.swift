@@ -76,7 +76,7 @@ final class QuickComposeScriptTests: XCTestCase {
     private func read(_ link: Int, environment: String? = nil, frames: [String] = [], threads: [String] = ["t1"]) -> [String: String] {
         QuickComposeT3Script.arguments(.read, link: link, environment: environment, frames: frames, threads: threads)
     }
-    private func dispatch(_ link: Int) -> [String: String] { QuickComposeT3Script.arguments(.dispatch, link: link, frames: ["{}"]) }
+    private func dispatch(_ link: Int) -> [String: String] { QuickComposeT3Script.arguments(.dispatch, link: link, frames: [QuickComposeT3Request.dispatch(threadId: "t1", text: "hi", messageId: "id-1")]) }
     private let reply = #"[{ _tag: "Chunk", requestId: "2", values: [{ kind: "event", event: { type: "turn-item.updated", payload: { id: "a", type: "assistant_message", text: "Hi", secret: "x" } } }] }]"#
 
     /// WebKit forgets a script world nobody holds, and the open links in it: each read would then wait on a
@@ -205,6 +205,58 @@ final class QuickComposeScriptTests: XCTestCase {
         page.run("late", dispatch(5))
         XCTAssertEqual(page.result("late")?.reason, "closed")
         XCTAssertEqual([page.sockets, page.live, page.timers], [5, 0, 0])
+        XCTAssertEqual(page.errors, [])
+    }
+
+    func testOnlyTheAnswerToTheSendItselfConfirmsIt() {
+        for other in [#""3""#, "3", "null", "undefined", "[1]", "true"] {
+            let page = ScriptPage()
+            page.run("sent", dispatch(1))
+            page.js("sockets[0].open()")
+            page.js(#"sockets[0].hear([{ _tag: "Exit", requestId: \#(other), exit: { _tag: "Success" } }, null])"#)
+            XCTAssertNil(page.result("sent"), "\(other): still waiting")
+            XCTAssertEqual(page.live, 1, other)
+            var lost = false
+            if other == "3" {
+                // Nothing else comes: it may have arrived, and says no more than that.
+                page.pass(QuickComposeT3Script.dispatchMilliseconds)
+                lost = true
+            } else {
+                page.js(#"sockets[0].hear([{ _tag: "Exit", requestId: "1", exit: { _tag: "Success" } }])"#)
+            }
+            XCTAssertEqual(page.result("sent")?.ok, !lost, other)
+            if lost { XCTAssertEqual(page.result("sent")?.reason, "unconfirmed") }
+            XCTAssertEqual([page.live, page.timers], [0, 0], other)
+            XCTAssertEqual(page.errors, [], other)
+        }
+    }
+
+    func testAMalformedChunkIsNotAcknowledgedAndEndsTheLink() {
+        let good = #"{ _tag: "Chunk", requestId: "2", values: [{ kind: "event", event: { type: "turn-item.updated", payload: { id: "a", type: "assistant_message", text: "Hi" } } }] }"#
+        for bad in [#"{ _tag: "Chunk", requestId: "2" }"#, #"{ _tag: "Chunk", requestId: "2", values: null }"#, #"{ _tag: "Chunk", requestId: "2", values: {} }"#,
+                    #"{ _tag: "Chunk", values: [] }"#, #"{ _tag: "Chunk", requestId: "2", values: [{ kind: "snapshot", projection: { visibleTurnItems: [null] } }] }"#] {
+            let page = ScriptPage()
+            page.run("read", read(1))
+            page.js("sockets[0].open()")
+            page.js("sockets[0].hear([\(good), \(bad), \(good)])")
+            page.pass(0)
+            XCTAssertEqual(page.sent(0).filter { $0.contains("Ack") }.count, 1, "\(bad): only the good one before it")
+            XCTAssertEqual(page.errors, [], bad)
+            XCTAssertEqual(page.live, 0, bad)
+            // What came before it is not lost; then the app hears that the link is, and starts over.
+            XCTAssertTrue(page.result("read")?.frames.contains("Hi") == true, bad)
+            page.run("next", read(1))
+            XCTAssertEqual(page.result("next"), QuickComposeT3Reply(ok: false, reason: "failed"), bad)
+            page.pass(100_000)
+            XCTAssertEqual(page.timers, 0, bad)
+        }
+        // A frame that is no JSON, or nothing at all, throws nothing at the page either.
+        let page = ScriptPage()
+        page.run("read", read(1))
+        page.js("sockets[0].open(); sockets[0].hear([null, 7]); 0")
+        XCTAssertEqual(page.live, 1)
+        page.js(#"sockets[0].onmessage({ data: "<html>" }); 0"#)
+        XCTAssertEqual(page.result("read"), QuickComposeT3Reply(ok: false, reason: "failed"))
         XCTAssertEqual(page.errors, [])
     }
 
