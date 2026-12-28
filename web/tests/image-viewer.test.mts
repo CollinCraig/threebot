@@ -200,6 +200,26 @@ test("Open original and Download sign a fresh URL each time", async () => {
   assert.equal(downloads.at(-1).filename, "photo.png");
 });
 
+test("in the iPhone Home Screen app, Download opens the share sheet with the signed original", async (t) => {
+  const shared = [];
+  let late = true;
+  const share = async ({ files }) => { shared.push(files[0]); if (late) { late = false; throw Object.assign(new Error("late"), { name: "NotAllowedError" }); } };
+  const properties = { standalone: true, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15", canShare: () => true, share };
+  for (const [key, value] of Object.entries(properties)) Object.defineProperty(navigator, key, { configurable: true, value });
+  t.after(() => { for (const key of Object.keys(properties)) Reflect.deleteProperty(navigator, key); });
+  await render(message());
+  await click("Open image: Weekly chart");
+  const fetched = [];
+  mock.method(globalThis, "fetch", async (url) => { fetched.push(url); return new Response("png", { headers: { "content-type": "image/png" } }); });
+  await click("Download");
+  assert.deepEqual(downloads, [], "a download link would replace the only window");
+  assert.deepEqual(fetched, [`/t3/assets/signed-${calls.length}`]);
+  assert.match(shown().caption, /file is ready. Tap Save/);
+  await act(async () => { [...viewer().querySelectorAll("button")].find((element) => element.textContent === "Save").click(); await flush(); });
+  assert.deepEqual(shared.map((file) => [file.name, file.type]), Array(2).fill(["weekly.png", "image/png"]));
+  assert.equal(shown().caption, "Weekly chart");
+});
+
 test("a failed signing shows a retry and closing still works", async () => {
   await render(message());
   t3.call = async () => { throw new Error("expired"); };

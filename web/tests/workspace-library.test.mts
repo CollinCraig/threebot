@@ -391,6 +391,108 @@ test('a file sheet signs nothing while its machine cannot, then loads once it ca
   assert.equal(signings(), 0);
 });
 
+/** The installed iPhone app: its one window has no way back, so files go to the share sheet. `share` answers each call. */
+async function homeScreenApp(share, run) {
+  const shared = [];
+  const properties = {
+    standalone: true, onLine: true, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+    canShare: () => true, share: async ({ files }) => { shared.push(files[0]); await share(shared.length); },
+  };
+  for (const [key, value] of Object.entries(properties)) Object.defineProperty(navigator, key, { configurable: true, writable: true, value });
+  try { await run(shared); } finally { for (const key of Object.keys(properties)) delete navigator[key]; }
+}
+const download = () => document.querySelector('[aria-label="Download original file"]');
+const fileSheet = (path, extra = {}) => mount(h(WorkspaceResourceViewer, { key: path, resource: { _tag: 'workspace-file', threadId: 'main', path }, title: 'A title', onClose() {}, ...extra }));
+const named = (name) => Object.assign(new Error(name), { name });
+
+test('the iPhone Home Screen app saves a file with the share sheet, freshly signed, instead of leaving the app', async () => {
+  fetchResponse = () => new Response('# Notes', { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
+  await homeScreenApp(async () => {}, async (shared) => {
+    await fileSheet('library/Meeting notes.md');
+    assert.equal(Boolean(document.querySelector('a[target="_blank"]')), false, 'no link that would replace the only window');
+    const signed = calls.length;
+    await click(download());
+    await act(flush);
+    assert.equal(calls.length, signed + 1, 'the URL on screen may have expired');
+    assert.deepEqual(shared.map((file) => [file.name, file.type]), [['Meeting notes.md', 'text/markdown']]);
+    assert.equal(await shared[0].text(), '# Notes');
+    assert.equal(Boolean(document.querySelector('[role="alert"]')), false);
+    await fileSheet('library/page.html');
+    assert.equal(Boolean(download()), false, 'a page still has no download');
+  });
+});
+
+test('outside the iPhone Home Screen app the download stays an ordinary link', async () => {
+  for (const changed of [{ standalone: false }, { standalone: undefined }, { userAgent: 'Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 Chrome/143.0.0.0 Mobile Safari/537.36' }]) {
+    await homeScreenApp(async () => {}, async (shared) => {
+      Object.assign(navigator, changed);
+      await fileSheet('library/notes.md');
+      assert.equal(download().tagName, 'A');
+      assert.equal(download().getAttribute('target'), '_blank');
+      assert.deepEqual(shared, []);
+    });
+    await mount(null);
+  }
+});
+
+test('a download that outlives the tap asks for a second one, and closing the share sheet is not an error', async () => {
+  await homeScreenApp(async (attempt) => { throw named(attempt === 1 ? 'NotAllowedError' : 'AbortError'); }, async (shared) => {
+    await fileSheet('library/notes.txt');
+    await click(download());
+    await act(flush);
+    assert.match(document.querySelector('[role="status"]').textContent, /file is ready. Tap Save/);
+    const fetched = fetches.length;
+    await click(button('Save'));
+    assert.equal(fetches.length, fetched, 'the second tap uses the file it already has');
+    assert.equal(shared.length, 2);
+    assert.equal(shared[0], shared[1]);
+    assert.equal(Boolean(document.querySelector('[role="alert"], [role="status"]')), false);
+    assert.ok(download());
+  });
+});
+
+test('a file that cannot be saved says why and leaves the viewer open', async () => {
+  await homeScreenApp(async () => {}, async (shared) => {
+    const refusals: [string, RegExp, () => void][] = [
+      ['expired', /Couldn't save the file/, () => { fetchResponse = () => new Response('Expired', { status: 403 }); }],
+      ['offline', /Couldn't save the file/, () => { Object.assign(navigator, { onLine: false }); }],
+      ['too big', /can't be saved from the Home Screen app/, () => { Object.assign(navigator, { onLine: true }); fetchResponse = () => new Response('x', { headers: { 'content-length': String(200 * 1024 * 1024) } }); }],
+      ['not shareable', /can't be saved from the Home Screen app/, () => { fetchResponse = () => new Response('x'); navigator.canShare = () => false; }],
+    ];
+    await fileSheet('library/notes.txt');
+    for (const [name, message, arrange] of refusals) {
+      arrange();
+      await click(download());
+      await act(flush);
+      assert.match(document.querySelector('[role="alert"]').textContent, message, name);
+      assert.ok(document.querySelector('pre'), `${name}: the file stays on screen`);
+    }
+    navigator.canShare = () => true;
+    await click(download());
+    await act(flush);
+    assert.equal(shared.length, 1, 'trying again works');
+    assert.equal(Boolean(document.querySelector('[role="alert"]')), false);
+  });
+});
+
+test('a double tap saves once, and closing the viewer drops the save', async () => {
+  await homeScreenApp(async () => {}, async (shared) => {
+    for (const close of [false, true]) {
+      await fileSheet('library/notes.txt');
+      let release;
+      fetchResponse = () => new Promise((resolve) => { release = () => resolve(new Response('late')); });
+      const fetched = fetches.length;
+      await click(download());
+      await click(download());
+      assert.equal(fetches.length, fetched + 1);
+      assert.equal(download().getAttribute('aria-busy'), 'true');
+      if (close) await mount(null);
+      await act(async () => { release(); await flush(); await flush(); });
+      assert.equal(shared.length, 1, close ? 'nothing opens over the chat' : 'one share sheet');
+    }
+  });
+});
+
 test('a file sheet signs nothing when its machine stops signing during a lookup, on load or Retry', async () => {
   mock.method(console, 'error', () => {});
   const signings = () => calls.filter((call) => call.tag === 'assets.createUrl').length;
