@@ -58,9 +58,12 @@ export function useSaveFile(key: string, version?: unknown) {
     running.current = ready.current = null;
     setState("idle");
   }, [key, version]);
-  /** `path` ends in the file's name. `sign` answers with a URL signed now: the one on screen may have expired. */
+  /**
+   * `path` ends in the file's name. `sign` answers with a URL signed now: the one on screen may have expired. Answers
+   * whether this call finished: not when one was already running, or when it was dropped.
+   */
   const save = useCallback(async (path: string, sign: (signal: AbortSignal) => Promise<string>, kind: string = workspaceFileKind(path)) => {
-    if (running.current) return;
+    if (running.current) return false;
     const controller = running.current = new AbortController();
     const { signal } = controller;
     const kept = ready.current;
@@ -70,7 +73,7 @@ export function useSaveFile(key: string, version?: unknown) {
     try {
       if (!navigator.canShare) throw new UnsavableFileError();
       const file = kept ?? await fetchFile(await promptly(() => sign(signal)), path.split(/[\\/]/).pop() || "file", kind, signal);
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
       ready.current = file;
       sharing = true;
       await navigator.share({ files: [file] });
@@ -80,12 +83,13 @@ export function useSaveFile(key: string, version?: unknown) {
       if (sharing && reason === "NotAllowedError" && !kept) next = "ready";
       else if (!sharing || reason !== "AbortError") next = error instanceof UnsavableFileError ? "unsupported" : "failed";
     }
-    if (signal.aborted) return;
+    if (signal.aborted) return false;
     // Stops whatever a failure left running: a stalled or oversized transfer, or a late signature.
     controller.abort();
     if (next !== "ready") ready.current = null;
     running.current = null;
     setState(next);
+    return true;
   }, []);
   return { state, save };
 }

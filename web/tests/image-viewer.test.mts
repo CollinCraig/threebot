@@ -277,6 +277,24 @@ test("in the iPhone Home Screen app, an earlier Open original that fails late do
   assert.match(shown().caption, /can't be saved from the Home Screen app/);
 });
 
+test("in the iPhone Home Screen app, a save dropped by leaving its image doesn't clear a newer message there", async (t) => {
+  homeScreenApp(t, async () => {});
+  await render(message());
+  await click("Open image: Weekly chart");
+  const sign = t3.call;
+  let fail;
+  t3.call = () => new Promise((_, reject) => { fail = () => act(async () => { reject(new Error("late")); await flush(); }); });
+  await click("Download");
+  t3.call = sign;
+  await click("Next image");
+  await click("Previous image");
+  t3.call = async () => { throw new Error("expired"); };
+  await click("Open original");
+  assert.match(shown().caption, /Couldn't get the original/);
+  await fail();
+  assert.match(shown().caption, /Couldn't get the original/);
+});
+
 test("a failed signing shows a retry and closing still works", async () => {
   await render(message());
   t3.call = async () => { throw new Error("expired"); };

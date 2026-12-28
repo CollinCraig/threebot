@@ -315,12 +315,12 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
     const name = image.name ?? image.alt ?? "image";
     if (mode === "download" && savesByShare()) {
       let gone = false;
-      await saving.save(name, (signal) => resourceUrl(image, target, scopeThreadId, () => !signal.aborted && canSignRef.current).catch((error) => {
+      const finished = await saving.save(name, (signal) => resourceUrl(image, target, scopeThreadId, () => !signal.aborted && canSignRef.current).catch((error) => {
         gone = !signal.aborted && error instanceof SnapshotUnavailableError;
         throw error;
       }));
       // The save's own outcome replaces the failure of an Open original that was still running.
-      if (indexRef.current === index) setActionError(gone ? "unavailable" : null);
+      if (finished) setActionError(gone ? "unavailable" : null);
       return;
     }
     // Open the tab inside the click so pop-up blockers allow it, then point it at the fresh URL.
