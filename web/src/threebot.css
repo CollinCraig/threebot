@@ -20,6 +20,15 @@
   --dot-unread: #f2f0fb;
   --dot-unread-text: #f2f0fb;
 }
+[data-palette="warm-parchment"], [data-palette="studio-slate"], [data-palette="midnight-glass"] {
+  --dot-needs-you: var(--attention);
+  --dot-needs-you-text: var(--attention);
+  --dot-failed: var(--danger);
+  --dot-failed-seen: var(--fg-muted);
+  --dot-failed-text: var(--danger);
+  --dot-unread: var(--accent);
+  --dot-unread-text: var(--accent);
+}
 /* Graphite is its own dark face; state it explicitly so a future palette change cannot drift. */
 .dark[data-palette="graphite"] {
   --dot-needs-you: #f0a030;
@@ -242,3 +251,14 @@
 }
 @keyframes question-pick { 50% { transform: scale(1.02); } }
 
+/* Focus mode: the transcript and the composer share one reading measure. */
+.app-shell[data-focus-mode] .chat-view :is(.chat-messages, .composer-content) { max-width: 720px; }
+.focus-exit {
+  display: inline-flex; min-height: 36px; flex-shrink: 0; align-items: center; gap: 6px; padding-inline: 10px 12px;
+  border: 1px solid var(--border-strong); border-radius: 999px; background: var(--bg-elevated); color: var(--fg);
+  font-size: 13px; font-weight: 500; white-space: nowrap;
+}
+.focus-exit:hover { background: var(--bg-hover); }
+.focus-exit:active { background: var(--bg-active); }
+.focus-exit:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+@media (pointer: coarse) { .focus-exit { min-height: 44px; } }

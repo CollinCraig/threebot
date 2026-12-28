@@ -8,6 +8,7 @@ import { workspaceFileSnapshot } from "../lib/fileSnapshots";
 import type { LibraryResource } from "../lib/workspaceLinks";
 import { workspaceClient } from "../lib/workspaceTransport";
 import type { ViewerImage } from "./ImageViewer";
+import { ArtifactAction } from "./ArtifactAction";
 import { useCanSign } from "./WorkspaceResource";
 import "./ImageViewer.css";
 
@@ -353,6 +354,7 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
     }
   };
 
+  const { resource, snapshot } = image;
   const label = image.alt || image.name || "Image";
   return createPortal(
     <div ref={panel} data-bot-modal role="dialog" aria-modal="true" aria-label={`Image viewer: ${label}`} tabIndex={-1} className="image-viewer">
@@ -366,6 +368,11 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
         <button type="button" className="image-viewer-button" onClick={() => void copyShown()} aria-label="Copy image" title="Copy image" disabled={state.kind !== "ready" || copyState === "copying"}><Copy size={18} aria-hidden="true" /></button>
         <button type="button" className="image-viewer-button" onClick={() => void act("open")} aria-label="Open original" title="Open original"><ExternalLink size={18} aria-hidden="true" /></button>
         {image.resource && <button type="button" className="image-viewer-button" onClick={() => void act("download")} aria-label="Download" title="Download"><Download size={18} aria-hidden="true" /></button>}
+        {image.resource && <ArtifactAction className="image-viewer-button" size={18} onOpen={requestClose} artifact={{
+          title: image.name || label, resource: image.resource, scopeThreadId, fileKind: "image",
+          loadSnapshot: snapshot && resource?._tag === "workspace-file" && !resource.threadId.startsWith("environment:")
+            ? () => workspaceFileSnapshot(snapshot.workspaceRoot, snapshot.threadId, snapshot.itemId, resource.path) : undefined,
+        }} />}
         <button type="button" data-viewer-close className="image-viewer-button" onClick={requestClose} aria-label="Close" title="Close"><X size={20} aria-hidden="true" /></button>
       </div>
       {(copyState !== "idle" || copyError) && <p className="image-viewer-status" data-copy={copyState} role={copyState === "error" ? "alert" : "status"}>

@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent } from "react";
+import { ArtifactAction, ArtifactContext } from "./ArtifactAction";
 import { flushSync } from "react-dom";
 import clsx from "clsx";
 import { Check, Clock, ExternalLink, Eye, EyeOff, KeyRound, Lock, Monitor, ShieldAlert, X } from "lucide-react";
@@ -599,6 +600,10 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
   const viewport = useVisualViewport(full);
   const opener = useRef<HTMLButtonElement>(null);
   const title = entry.title.trim() || t("chat.page.untitled");
+  const dock = useContext(ArtifactContext);
+  useEffect(() => {
+    if (load.kind === "ready") dock?.update({ id: entry.id, html: load.html, url: load.url });
+  }, [dock, load, entry.id]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -675,6 +680,10 @@ function PagePreview({ entry, threadId, onAsk }: { entry: PageEntry; threadId?: 
           )}
         </div>
       )}
+      {load.kind === "ready" && <ArtifactAction className="page-card-expand page-card-dock" artifact={{
+        title, resource: { _tag: "attachment", attachmentId: entry.attachmentId }, scopeThreadId: threadId, fileKind: "html",
+        page: { id: entry.id, html: load.html, url: load.url },
+      }} />}
       <span role="status" className="page-card-update">{updated ? t("chat.page.updated") : null}</span>
       {updateError && (
         <div role="alert" className="page-card-update-error">

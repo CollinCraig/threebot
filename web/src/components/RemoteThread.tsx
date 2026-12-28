@@ -17,6 +17,7 @@ import { UserMessageText } from "./UserMessageText";
 import { WorkspaceMessageImage } from "./WorkspaceResource";
 import { MessageImages } from "./ImageViewer";
 import { MachineBadge } from "./MachineBadge";
+import { FocusExit } from "./FocusExit";
 import { IconButton, Pill, Spinner } from "./ui";
 import { loadMachines, machineOf, openDialog, backToThread, selectThread, toast, useApp } from "../store";
 
@@ -45,6 +46,7 @@ function RemoteMessageLink({ href, children }: ComponentPropsWithoutRef<"a">) {
 const REMOTE_COMPONENTS = { a: RemoteMessageLink, img: WorkspaceMessageImage };
 
 export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: string; onBack?: () => void }) {
+  const focusMode = useApp((s) => s.focusMode);
   const target = threadTarget(threadId);
   const environmentId = target.environmentId!;
   const machine = useApp((s) => machineOf(threadId, s.machines));
@@ -352,6 +354,7 @@ export function RemoteThread({ bot, threadId, onBack }: { bot: Bot; threadId: st
         <IconButton onClick={back} className="chat-back absolute left-2" aria-label="Back"><ChevronLeft size={24} /></IconButton>
         <span className="min-w-0 truncate text-[13.5px] font-medium">{thread?.title ?? "Thread"}</span>
         <MachineBadge environmentId={environmentId} />
+        {focusMode && !onBack && <FocusExit className="absolute right-2" />}
       </header>
       <div ref={scroller} className="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <div className="mx-auto flex max-w-[760px] flex-col">

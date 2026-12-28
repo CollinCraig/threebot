@@ -57,6 +57,9 @@ copy in `--danger-text`, not `--danger`, which is too light for small text.
   space and dividers. Avoid nested boxes around each section.
 - **Menus and popovers** use `--bg-elevated` at full opacity. Open over dense
   text to check that nothing underneath shows through.
+- **File previews** open in a sheet, or beside the chat when there is room.
+  Only one of preview, Details and Computer sits beside the chat at a time.
+  A changed page waits for a click before it replaces the one on screen.
 - **Unavailable media and files** reserve space on first paint. Show a dashed
   placeholder with the filename or media type and an unavailable label.
 - **Computer** shows who can act. **Watching** is passive. **You're in control**
