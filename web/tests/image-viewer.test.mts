@@ -200,13 +200,17 @@ test("Open original and Download sign a fresh URL each time", async () => {
   assert.equal(downloads.at(-1).filename, "photo.png");
 });
 
+function homeScreenApp(t, share) {
+  const properties = { standalone: true, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15", canShare: () => true, share };
+  for (const [key, value] of Object.entries(properties)) Object.defineProperty(navigator, key, { configurable: true, value });
+  t.after(() => { for (const key of Object.keys(properties)) Reflect.deleteProperty(navigator, key); });
+}
+
 test("in the iPhone Home Screen app, Download opens the share sheet with the signed original", async (t) => {
   const shared = [];
   let late = true;
   const share = async ({ files }) => { shared.push(files[0]); if (late) { late = false; throw Object.assign(new Error("late"), { name: "NotAllowedError" }); } };
-  const properties = { standalone: true, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15", canShare: () => true, share };
-  for (const [key, value] of Object.entries(properties)) Object.defineProperty(navigator, key, { configurable: true, value });
-  t.after(() => { for (const key of Object.keys(properties)) Reflect.deleteProperty(navigator, key); });
+  homeScreenApp(t, share);
   await render(message());
   await click("Open image: Weekly chart");
   const fetched = [];
@@ -218,6 +222,30 @@ test("in the iPhone Home Screen app, Download opens the share sheet with the sig
   await act(async () => { [...viewer().querySelectorAll("button")].find((element) => element.textContent === "Save").click(); await flush(); });
   assert.deepEqual(shared.map((file) => [file.name, file.type]), Array(2).fill(["weekly.png", "image/png"]));
   assert.equal(shown().caption, "Weekly chart");
+});
+
+test("in the iPhone Home Screen app, the newest failure of an image is the one shown", async (t) => {
+  const shared = [];
+  homeScreenApp(t, async ({ files }) => { shared.push(files[0]); });
+  let snapshot = 503, original;
+  mock.method(globalThis, "fetch", (url) => url === "/api/file-snapshots" ? Promise.resolve(Response.json({ error: "gone" }, { status: snapshot })) : original());
+  const resource = { _tag: "workspace-file", threadId: "main", path: "library/photos/pic.png" };
+  await render(h(ImageViewer, { images: [{ key: "pic", alt: "Pic", name: "library/photos/pic.png", resource, snapshot: { workspaceRoot: "/w", threadId: "main", itemId: "item" } }], initialIndex: 0, onClose() {} }));
+  let release;
+  original = () => new Promise((resolve) => { release = () => resolve(new Response("png")); });
+  await click("Download");
+  assert.ok(button("Download").querySelector(".motion-safe\\:animate-spin"), "the fetch shows progress");
+  await act(async () => { release(); await flush(); });
+  assert.equal(shared[0].name, "pic.png");
+  original = async () => new Response("Expired", { status: 403 });
+  await click("Download");
+  assert.match(shown().caption, /Couldn't save the file/);
+  t3.call = async () => { throw new Error("expired"); };
+  await click("Open original");
+  assert.match(shown().caption, /Couldn't get the original/);
+  snapshot = 410;
+  await click("Download");
+  assert.match(shown().caption, /saved snapshot is no longer available/);
 });
 
 test("a failed signing shows a retry and closing still works", async () => {

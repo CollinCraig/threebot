@@ -114,7 +114,7 @@ function Attachment({ attachment, onOpen, owner, threadId }: { threadId?: string
     return url;
   };
   const download = async () => {
-    if (savesByShare()) { await saving.save(attachment.name, signOriginal); return; }
+    if (savesByShare()) { await saving.save(attachment.name, signOriginal, attachment.fileKind); return; }
     if (operation.current) return;
     const token = Symbol(); operation.current = token; setDownloadState("preparing");
     try {
@@ -138,7 +138,8 @@ function Attachment({ attachment, onOpen, owner, threadId }: { threadId?: string
   const downloadButton = (
     <button type="button" onClick={download} disabled={preparing} aria-label={saving.state === "ready" ? `${t("common.save")} ${name}` : `Download ${name}`} title={`Download ${name}`}
       className={clsx(
-        "grid size-9 shrink-0 place-items-center rounded-full text-muted hover:text-fg hover:inset-ring hover:inset-ring-fg/60 focus-visible:outline-2 focus-visible:outline-fg disabled:opacity-50 pointer-coarse:size-11",
+        "grid shrink-0 place-items-center rounded-full text-muted hover:text-fg hover:inset-ring hover:inset-ring-fg/60 focus-visible:outline-2 focus-visible:outline-fg disabled:opacity-50",
+        saving.state === "ready" ? "h-9 min-w-9 px-3 pointer-coarse:h-11 pointer-coarse:min-w-11" : "size-9 pointer-coarse:size-11",
         image ? "absolute right-1 bottom-1 border border-line bg-elevated hover:bg-chat focus-visible:-outline-offset-4"
           : "hover:bg-hover focus-visible:outline-offset-2",
       )}>

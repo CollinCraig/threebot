@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, Minus, Plus, RotateCcw, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, Download, ExternalLink, LoaderCircle, Minus, Plus, RotateCcw, X } from "lucide-react";
 import { isPermanentAssetError, workspaceAssetUrl } from "../lib/workspaceAssets";
 import { assetKey, localAssetUrl, promptly } from "../lib/assetCopies";
 import { copyImage, CopyImageError } from "../lib/copyImage";
@@ -314,7 +314,10 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
     const target = mode === "download" ? image.download ?? image.resource : image.resource;
     const name = image.name ?? image.alt ?? "image";
     if (mode === "download" && savesByShare()) {
-      await saving.save(name, () => resourceUrl(image, target, scopeThreadId, () => mounted.current && canSignRef.current));
+      await saving.save(name, (signal) => resourceUrl(image, target, scopeThreadId, () => !signal.aborted && canSignRef.current).catch((error) => {
+        if (!signal.aborted && error instanceof SnapshotUnavailableError) setActionError("unavailable");
+        throw error;
+      }));
       return;
     }
     // Open the tab inside the click so pop-up blockers allow it, then point it at the fresh URL.
@@ -378,7 +381,7 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
         </div>
         <button type="button" className="image-viewer-button" onClick={() => void copyShown()} aria-label="Copy image" title="Copy image" disabled={state.kind !== "ready" || copyState === "copying"}><Copy size={18} aria-hidden="true" /></button>
         <button type="button" className="image-viewer-button" onClick={() => void act("open")} aria-label="Open original" title="Open original"><ExternalLink size={18} aria-hidden="true" /></button>
-        {image.resource && <button type="button" className="image-viewer-button" onClick={() => void act("download")} aria-label={saving.state === "ready" ? undefined : "Download"} aria-busy={saving.state === "saving"} title="Download">{saving.state === "ready" ? t("common.save") : <Download size={18} aria-hidden="true" />}</button>}
+        {image.resource && <button type="button" className="image-viewer-button" onClick={() => void act("download")} aria-label={saving.state === "ready" ? undefined : "Download"} aria-busy={saving.state === "saving"} data-ready={saving.state === "ready" || undefined} title="Download">{saving.state === "ready" ? t("common.save") : saving.state === "saving" ? <LoaderCircle size={18} aria-hidden="true" className="motion-safe:animate-spin" /> : <Download size={18} aria-hidden="true" />}</button>}
         {image.resource && <ArtifactAction className="image-viewer-button" size={18} onOpen={requestClose} artifact={{
           title: image.name || label, resource: image.resource, scopeThreadId, fileKind: "image",
           loadSnapshot: snapshot && resource?._tag === "workspace-file" && !resource.threadId.startsWith("environment:")
@@ -409,7 +412,7 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
           <button type="button" className="image-viewer-button image-viewer-nav" data-side="next" onClick={() => go(1)} aria-label="Next image" title="Next image"><ChevronRight size={22} aria-hidden="true" /></button>
         </>}
       </div>
-      {(image.alt || actionError || saveNote) && <p role={saveNote ? saving.state === "ready" ? "status" : "alert" : undefined} className="image-viewer-caption">{saveNote ? t(saveNote) : actionError === "unavailable" ? "This file's saved snapshot is no longer available." : actionError ? "Couldn't get the original. Try again." : image.alt}</p>}
+      {(image.alt || actionError || saveNote) && <p role={saveNote ? saving.state === "ready" ? "status" : "alert" : undefined} className="image-viewer-caption">{actionError === "unavailable" ? "This file's saved snapshot is no longer available." : actionError ? "Couldn't get the original. Try again." : saveNote ? t(saveNote) : image.alt}</p>}
     </div>, document.body,
   );
 }

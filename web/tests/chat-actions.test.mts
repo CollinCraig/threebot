@@ -246,6 +246,13 @@ test("in the iPhone Home Screen app, Download opens the share sheet and reports 
   assert.deepEqual(calls.map((call) => call.payload.resource.disposition), ["attachment", "attachment"]);
   assert.deepEqual(shared.map((entry) => [entry.name, entry.type]), [["report.pdf", "application/pdf"]]);
   assert.equal(Boolean(document.querySelector('[role="alert"]')), false);
+  fetchResponse = () => new Response("<p>Page</p>", { headers: { "content-type": "text/html" } });
+  await click(button("Download report.pdf"));
+  assert.match(document.querySelector('[role="alert"]')?.textContent ?? "no message", /Couldn't save the file/, "a sign-in page is not the file");
+  for (const page of [{ ...file, id: "page", name: "page.html" }, { ...file, id: "export", name: "export", mimeType: "text/html" }]) {
+    await renderAttachments([page]); await click(button(`Download ${page.name}`));
+    assert.equal(shared.at(-1).name, page.name, "a real HTML file still saves");
+  }
 });
 
 for (const kind of ["user", "bot"]) for (const threadId of ["main", "child"]) test(`${kind} message marks its actual ${threadId} conversation unread with pending and success feedback`, async () => {

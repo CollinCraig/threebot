@@ -196,9 +196,10 @@ function Sheet({ resource, title, fileKind, onClose, renderText, scopeThreadId, 
   }, [loadKey, canSign, page, finishedRun]);
   const failed = (error: unknown) => { loaded.current = null; reportResourceFailure("render", resource, resolvedFileKind, error); setState((current) => ({ kind: "error", url: current.kind === "ready" ? current.url : undefined })); };
   const original = state.kind === "ready" ? state.url : state.kind === "error" ? state.url : undefined;
-  const saving = useSaveFile(loadKey);
-  const saveOriginal = () => saving.save(resource && "path" in resource ? resource.path.split(/[\\/]/).pop() || title : title, async () => {
+  const saving = useSaveFile(loadKey, state);
+  const saveOriginal = () => saving.save(resource && "path" in resource ? resource.path : title, async (signal) => {
     const kept = await loadSnapshot?.();
+    signal.throwIfAborted();
     if (kept?.kind === "ready") return kept.snapshot.url;
     if (kept && kept.kind !== "unsupported") throw new Error("Snapshot unavailable");
     // The machine stopped signing: the URL on screen still answers until it expires.
@@ -221,7 +222,7 @@ function Sheet({ resource, title, fileKind, onClose, renderText, scopeThreadId, 
     {resolvedFileKind === "sheet" && rowsLabel && <span className="workspace-file-rows">{rowsLabel}</span>}
     {original && resolvedFileKind !== "html" && (!savesByShare() ? <a href={original} target="_blank" rel="noreferrer" aria-label="Download original file" title="Download original file" className="grid size-8 shrink-0 place-items-center rounded-full text-muted transition-colors hover:bg-hover hover:text-fg"><Download size={16} /></a>
       : <button type="button" onClick={saveOriginal} aria-busy={saving.state === "saving"} aria-label={saving.state === "ready" ? `${t("common.save")} ${title}` : "Download original file"} title="Download original file"
-        className={clsx("grid h-8 shrink-0 place-items-center rounded-full transition-colors", saving.state === "ready" ? "bg-pill px-3.5 text-[13px] font-medium text-pill-fg" : "w-8 text-muted hover:bg-hover hover:text-fg")}>
+        className={clsx("grid h-8 min-w-8 shrink-0 place-items-center rounded-full transition-colors pointer-coarse:h-11 pointer-coarse:min-w-11", saving.state === "ready" ? "bg-pill px-3.5 text-[13px] font-medium text-pill-fg" : "text-muted hover:bg-hover hover:text-fg")}>
         {saving.state === "ready" ? t("common.save") : saving.state === "saving" ? <LoaderCircle size={16} aria-hidden="true" className="motion-safe:animate-spin" /> : <Download size={16} aria-hidden="true" />}
       </button>)}
     {dock && !page && !loadSnapshot && resource?._tag !== "attachment" && <IconButton className="preview-button" aria-label={t("common.refresh")} title={t("common.refresh")} onClick={() => setAttempt((value) => value + 1)}><RefreshCw size={16} /></IconButton>}

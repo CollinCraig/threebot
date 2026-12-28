@@ -455,18 +455,30 @@ test('a file that cannot be saved says why and leaves the viewer open', async ()
   await homeScreenApp(async () => {}, async (shared) => {
     const refusals: [string, RegExp, () => void][] = [
       ['expired', /Couldn't save the file/, () => { fetchResponse = () => new Response('Expired', { status: 403 }); }],
+      ['a sign-in page', /Couldn't save the file/, () => { fetchResponse = () => new Response('<title>Sign in</title>', { headers: { 'content-type': 'text/html; charset=utf-8' } }); }],
+      ['part of the file', /Couldn't save the file/, () => { fetchResponse = () => new Response('par', { status: 206 }); }],
+      ['a dropped request', /Couldn't save the file/, () => { fetchResponse = () => Promise.reject(named('AbortError')); }],
       ['offline', /Couldn't save the file/, () => { Object.assign(navigator, { onLine: false }); }],
       ['too big', /can't be saved from the Home Screen app/, () => { Object.assign(navigator, { onLine: true }); fetchResponse = () => new Response('x', { headers: { 'content-length': String(200 * 1024 * 1024) } }); }],
+      ['too big under a malformed size', /can't be saved from the Home Screen app/, () => {
+        const chunk = new Uint8Array(1024 * 1024);
+        let sent = 0;
+        fetchResponse = () => new Response(new ReadableStream({ pull(stream) { if (sent++ < 101) stream.enqueue(chunk); else stream.close(); } }), { headers: { 'content-length': '5, 5' } });
+      }],
       ['not shareable', /can't be saved from the Home Screen app/, () => { fetchResponse = () => new Response('x'); navigator.canShare = () => false; }],
     ];
     await fileSheet('library/notes.txt');
     for (const [name, message, arrange] of refusals) {
       arrange();
       await click(download());
-      await act(flush);
-      assert.match(document.querySelector('[role="alert"]').textContent, message, name);
+      await settled(() => download().getAttribute('aria-busy') === 'false');
+      assert.match(document.querySelector('[role="alert"]')?.textContent ?? 'no message', message, name);
       assert.ok(document.querySelector('pre'), `${name}: the file stays on screen`);
     }
+    Object.assign(navigator, { canShare: undefined });
+    const fetched = fetches.length;
+    await click(download());
+    assert.equal(fetches.length, fetched, 'nothing is fetched for a browser that cannot share it');
     navigator.canShare = () => true;
     await click(download());
     await act(flush);
@@ -490,6 +502,44 @@ test('a double tap saves once, and closing the viewer drops the save', async () 
       await act(async () => { release(); await flush(); await flush(); });
       assert.equal(shared.length, 1, close ? 'nothing opens over the chat' : 'one share sheet');
     }
+  });
+});
+
+test('a stalled download gives up, but an open share sheet can stay open', async (t) => {
+  await homeScreenApp(() => new Promise(() => {}), async (shared) => {
+    await fileSheet('library/notes.txt');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const wait = (ms) => act(async () => { t.mock.timers.tick(ms); await flush(); });
+    let stream;
+    fetchResponse = () => new Response(new ReadableStream({ start(controller) { stream = controller; } }));
+    await click(download());
+    for (const part of ['a', 'b']) { await wait(20_000); await act(async () => { stream.enqueue(new TextEncoder().encode(part)); await flush(); }); }
+    assert.equal(download().getAttribute('aria-busy'), 'true', 'a slow download that keeps moving goes on');
+    await wait(31_000);
+    assert.match(document.querySelector('[role="alert"]')?.textContent ?? 'no message', /Couldn't save the file/);
+    fetchResponse = () => new Response('whole');
+    await click(download());
+    await act(flush);
+    assert.equal(shared.length, 1);
+    await wait(300_000);
+    assert.equal(Boolean(document.querySelector('[role="alert"]')), false);
+  });
+});
+
+test('closing the viewer during a snapshot lookup signs nothing for its download', async () => {
+  await homeScreenApp(async () => {}, async () => {
+    let answer: () => Response | Promise<Response> = () => new Response('Older gateway', { status: 501 });
+    fetchResponse = () => fetches.at(-1) === '/api/file-snapshots' ? answer() : new Response('Words');
+    await mount(h(WorkspaceFileContext, { value: { ...workspace, openFile() {} } },
+      h(WorkspaceResourceViewer, { resource: { _tag: 'workspace-file', threadId: 'main', path: 'library/notes.txt' }, title: 'notes.txt', itemId: 'closed', onClose() {} })));
+    const [signed, looked] = [calls.length, fetches.length];
+    let release;
+    answer = () => new Promise<Response>((resolve) => { release = () => resolve(new Response('Older gateway', { status: 501 })); });
+    await click(download());
+    assert.deepEqual(fetches.slice(looked), ['/api/file-snapshots']);
+    await mount(null);
+    await act(async () => { release(); await flush(); });
+    assert.equal(calls.length, signed);
   });
 });
 
@@ -847,6 +897,23 @@ test('a live file beside the chat follows finished runs, keeps its Markdown, and
   await finishRun('2026-12-02T00:00:00Z');
   assert.equal(panel.querySelector('strong').textContent, 'Second');
   assert.equal(panel.querySelector('[role=alert]'), null);
+});
+
+test('a file ready to save is dropped when a newer version replaces it on screen', async () => {
+  rpc = async () => ({ relativeUrl: '/api/assets/note' });
+  fetchResponse = async () => new Response('First');
+  await homeScreenApp(async (attempt) => { if (attempt === 1) throw named('NotAllowedError'); }, async (shared) => {
+    const panel = await dockFile('note.md', (text) => h('strong', null, text));
+    await click(download());
+    await act(flush);
+    assert.ok(button('Save'));
+    fetchResponse = async () => new Response('Second');
+    await finishRun('2026-12-05T00:00:00Z');
+    assert.equal(panel.querySelector('strong').textContent, 'Second');
+    await click(button('Save') ?? download());
+    await act(flush);
+    assert.equal(await shared.at(-1).text(), 'Second');
+  });
 });
 
 test('a changed HTML file beside the chat waits for a click, and an unchanged one offers nothing', async () => {
