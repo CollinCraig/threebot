@@ -9,7 +9,7 @@ import { Window } from 'happy-dom';
 import { fileURLToPath } from "node:url";
 
 const window = domWindow(new Window({ url: 'https://bot.example/', settings: { navigation: { disableChildFrameNavigation: true }, enableImageFileLoading: false } }));
-for (const key of ['window', 'document', 'localStorage', 'location', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'IntersectionObserver', 'ResizeObserver']) globalThis[key] = key === 'window' ? window : window[key];
+for (const key of ['window', 'history', 'document', 'localStorage', 'location', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'IntersectionObserver', 'ResizeObserver']) globalThis[key] = key === 'window' ? window : window[key];
 globalThis.requestAnimationFrame = window.requestAnimationFrame.bind(window);
 globalThis.cancelAnimationFrame = window.cancelAnimationFrame.bind(window);
 const channels = [];
@@ -913,6 +913,32 @@ test('a file ready to save is dropped when a newer version replaces it on screen
     await click(button('Save') ?? download());
     await act(flush);
     assert.equal(await shared.at(-1).text(), 'Second');
+  });
+});
+
+test('a picture ready to save stays ready when a finished run leaves it as it was', async () => {
+  rpc = async () => ({ relativeUrl: '/assets/pic' });
+  fetchResponse = async () => new Response('png', { headers: { 'content-type': 'image/png' } });
+  await homeScreenApp(async () => { throw named('NotAllowedError'); }, async () => {
+    const viewer = (open) => h(ArtifactHost, { narrow: false, threadId: 'main' },
+      open && h(WorkspaceResourceViewer, { resource: { _tag: 'workspace-file', threadId: 'main', path: 'pic.png' }, title: 'pic.png', onClose() {} }));
+    await mount(viewer(true));
+    await settled(() => document.querySelector('[aria-label="Open beside chat"]'));
+    await click(document.querySelector('[aria-label="Open beside chat"]'));
+    await mount(viewer(false));
+    await act(flush);
+    const panel = container.querySelector('aside');
+    await click(download());
+    await act(flush);
+    assert.ok(button('Save'));
+    const url = panel.querySelector('img').src;
+    await finishRun('2026-12-06T00:00:00Z');
+    assert.equal(panel.querySelector('img').src, url);
+    assert.ok(button('Save'), 'the same picture is on screen');
+    rpc = async () => ({ relativeUrl: '/assets/pic-2' });
+    await finishRun('2026-12-07T00:00:00Z');
+    assert.notEqual(panel.querySelector('img').src, url);
+    assert.equal(Boolean(button('Save')), false, 'a new picture is not the prepared one');
   });
 });
 

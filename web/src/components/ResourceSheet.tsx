@@ -132,7 +132,7 @@ function Sheet({ resource, title, fileKind, onClose, renderText, scopeThreadId, 
       if (quiet && before.kind === "ready") {
         const same = before.content === ready.content && sameBytes(before.bytes, ready.bytes);
         if (resolvedFileKind === "html") { setUpdate(same ? null : ready); return; }
-        if (same && resolvedFileKind !== "image") return;
+        if (same && (resolvedFileKind !== "image" || before.url === ready.url)) return;
       }
       setState(ready);
     };

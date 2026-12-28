@@ -314,10 +314,13 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
     const target = mode === "download" ? image.download ?? image.resource : image.resource;
     const name = image.name ?? image.alt ?? "image";
     if (mode === "download" && savesByShare()) {
+      let gone = false;
       await saving.save(name, (signal) => resourceUrl(image, target, scopeThreadId, () => !signal.aborted && canSignRef.current).catch((error) => {
-        if (!signal.aborted && error instanceof SnapshotUnavailableError) setActionError("unavailable");
+        gone = !signal.aborted && error instanceof SnapshotUnavailableError;
         throw error;
       }));
+      // The save's own outcome replaces the failure of an Open original that was still running.
+      if (indexRef.current === index) setActionError(gone ? "unavailable" : null);
       return;
     }
     // Open the tab inside the click so pop-up blockers allow it, then point it at the fresh URL.
@@ -412,7 +415,7 @@ export function ImageViewerModal({ images, initialIndex, onClose, scopeThreadId:
           <button type="button" className="image-viewer-button image-viewer-nav" data-side="next" onClick={() => go(1)} aria-label="Next image" title="Next image"><ChevronRight size={22} aria-hidden="true" /></button>
         </>}
       </div>
-      {(image.alt || actionError || saveNote) && <p role={saveNote ? saving.state === "ready" ? "status" : "alert" : undefined} className="image-viewer-caption">{actionError === "unavailable" ? "This file's saved snapshot is no longer available." : actionError ? "Couldn't get the original. Try again." : saveNote ? t(saveNote) : image.alt}</p>}
+      {(image.alt || actionError || saveNote) && <p role={saveNote ? saving.state === "ready" ? "status" : "alert" : undefined} className="image-viewer-caption">{saveNote && saving.state === "ready" ? t(saveNote) : actionError === "unavailable" ? "This file's saved snapshot is no longer available." : actionError ? "Couldn't get the original. Try again." : saveNote ? t(saveNote) : image.alt}</p>}
     </div>, document.body,
   );
 }

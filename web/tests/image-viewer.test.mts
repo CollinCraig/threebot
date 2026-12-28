@@ -248,6 +248,35 @@ test("in the iPhone Home Screen app, the newest failure of an image is the one s
   assert.match(shown().caption, /saved snapshot is no longer available/);
 });
 
+test("in the iPhone Home Screen app, an earlier Open original that fails late doesn't cover the save's own message", async (t) => {
+  homeScreenApp(t, async () => { throw Object.assign(new Error("late"), { name: "NotAllowedError" }); });
+  await render(message());
+  const sign = t3.call;
+  const openOriginal = async () => {
+    let fail;
+    t3.call = () => new Promise((_, reject) => { fail = () => act(async () => { reject(new Error("expired")); await flush(); }); });
+    await click("Open original");
+    t3.call = sign;
+    return () => fail();
+  };
+  let respond;
+  mock.method(globalThis, "fetch", () => new Promise((resolve) => { respond = (response) => act(async () => { resolve(response); await flush(); }); }));
+  await click("Open image: Weekly chart");
+  let failOpen = await openOriginal();
+  await click("Download");
+  await respond(new Response("png"));
+  assert.match(shown().caption, /file is ready. Tap Save/);
+  await failOpen();
+  assert.match(shown().caption, /file is ready. Tap Save/);
+  await click("Next image");
+  await click("Previous image");
+  failOpen = await openOriginal();
+  await click("Download");
+  await failOpen();
+  await respond(new Response("x", { headers: { "content-length": String(200 * 1024 * 1024) } }));
+  assert.match(shown().caption, /can't be saved from the Home Screen app/);
+});
+
 test("a failed signing shows a retry and closing still works", async () => {
   await render(message());
   t3.call = async () => { throw new Error("expired"); };
