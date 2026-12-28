@@ -1859,3 +1859,87 @@ test('DetailsRoutinesTab collapses completed one-shots, keeps actionable items v
   assert.deepEqual(deleted, ['once-done-a', 'once-done-b']);
   assert.deepEqual(useApp.getState().tasks.map((task: any) => task.id), ['rec-paused', 'once-failed', 'once-attn']);
 });
+
+test('isFrequentContinueRoutine enforces the 6h boundary, legacy fallback threadMode, and schedule/mode exclusions', () => {
+  const SIX_H = 6 * 60 * 60 * 1000;
+  // Included: continue (explicit or omitted on a bound thread) with 0 < everyMs <= 6h.
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'interval', everyMs: 30_000 } }), true);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'interval', everyMs: SIX_H } }), true);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', schedule: { type: 'interval', everyMs: 3_600_000 } }), true);
+  // Excluded: > 6h, non-positive/non-finite, unbound omitted threadMode (resolves to new_thread), fresh_session, new_thread, non-interval.
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'interval', everyMs: SIX_H + 1 } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'interval', everyMs: 0 } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'interval', everyMs: -1000 } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'interval', everyMs: Number.NaN } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: null, schedule: { type: 'interval', everyMs: 3_600_000 } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'new_thread', schedule: { type: 'interval', everyMs: 3_600_000 } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'fresh_session', schedule: { type: 'interval', everyMs: 3_600_000 } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'fixed_time', timeOfDay: '09:00' } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'once', runAt: '2026-12-30T09:00:00Z' } }), false);
+  assert.equal(r.isFrequentContinueRoutine({ threadId: 't1', threadMode: 'continue', schedule: { type: 'webhook', signature: null } }), false);
+});
+
+test('frequent interval routines in continue mode show a calm guardrail under Start fresh each run', async () => {
+  const SIX_H = 6 * 60 * 60 * 1000;
+  const activeChatAtBoundary = {
+    ...original,
+    id: 'routine-chat-6h',
+    enabled: true,
+    threadId: bot.mainThreadId,
+    // Omit threadMode to exercise legacy continue fallback on bound tasks.
+    schedule: { type: 'interval' as const, everyMs: SIX_H },
+  };
+  useApp.setState({
+    tasks: [structuredClone(activeChatAtBoundary)],
+    threads: { [bot.mainThreadId]: { id: bot.mainThreadId, projectId: 'project', title: 'Main', latestRunId: 'run-1' } as any },
+    runtimeFeatures: { ...useApp.getState().runtimeFeatures, scheduledTaskThreadModes: true },
+  });
+  transport = async (_tag, payload) => {
+    const next = { ...useApp.getState().tasks[0], ...payload };
+    useApp.setState({ tasks: [next] });
+    return { task: next };
+  };
+
+  await render(h(LiveRoutine, { bot, task: activeChatAtBoundary }));
+  const note = host.querySelector('#routine-fresh-note');
+  const toggle = host.querySelector('[role="switch"][aria-labelledby="routine-fresh-label"]');
+  assert.ok(note && toggle);
+  assert.equal(toggle.getAttribute('aria-describedby'), 'routine-fresh-note');
+  assert.equal(note.getAttribute('role'), null);
+  assert.equal(note.getAttribute('aria-live'), null);
+  assert.match(note.className, /border-accent/);
+  assert.match(note.className, /text-fg/);
+  assert.equal(note.textContent, 'Each run re-reads the conversation. Frequent runs can use more tokens over time. Start fresh each run to limit this.');
+
+  // Paused routine in its own conversation also shows the guardrail (Test still runs paused routines).
+  await act(async () => {
+    useApp.setState({ tasks: [{ ...activeChatAtBoundary, enabled: false, threadId: 'own-thread', threadMode: 'continue', schedule: { type: 'interval', everyMs: 60 * 60 * 1000 } }] });
+  });
+  assert.equal(host.querySelector('#routine-fresh-note')?.textContent, 'Each run re-reads the conversation. Frequent runs can use more tokens over time. Start fresh each run to limit this.');
+
+  // Toggling Start fresh each run ON clears the guardrail and visual emphasis immediately.
+  await click(host.querySelector('[role="switch"][aria-labelledby="routine-fresh-label"]'));
+  const freshEl = host.querySelector('#routine-fresh-note');
+  assert.match(freshEl?.textContent ?? '', /starts a fresh session/);
+  assert.doesNotMatch(freshEl?.className ?? '', /border-accent/);
+
+  // Toggling back to continue restores the guardrail; widening interval to 6h + 1ms clears it to neutral copy.
+  await click(host.querySelector('[role="switch"][aria-labelledby="routine-fresh-label"]'));
+  assert.match(host.querySelector('#routine-fresh-note')?.textContent ?? '', /Frequent runs can use more tokens/);
+  await act(async () => {
+    useApp.setState({ tasks: [{ ...useApp.getState().tasks[0], schedule: { type: 'interval', everyMs: SIX_H + 1 } }] });
+  });
+  assert.equal(host.querySelector('#routine-fresh-note')?.textContent, 'Each run continues the conversation, re-reading the earlier runs.');
+
+  // Non-interval schedules (fixed_time, once, webhook) never trigger the guardrail.
+  for (const schedule of [
+    { type: 'fixed_time', timeOfDay: '09:00', weekdays: [0, 1, 2, 3, 4, 5, 6] },
+    { type: 'once', runAt: '2026-12-30T09:00:00Z' },
+    { type: 'webhook', signature: null },
+  ]) {
+    await act(async () => {
+      useApp.setState({ tasks: [{ ...activeChatAtBoundary, schedule }] });
+    });
+    assert.doesNotMatch(host.querySelector('#routine-fresh-note')?.textContent ?? '', /Frequent runs can use more tokens/);
+  }
+});
