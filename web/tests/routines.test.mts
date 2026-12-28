@@ -1747,6 +1747,65 @@ test('chat reports and RoutineRow never misclassify lagging post-completion or p
   globalThis.fetch = async () => new Response('{}', { status: 404 });
 });
 
+test('Details folds only finished one-shots and keeps their routine pages reachable', async () => {
+  const once = { ...original, schedule: { type: 'once', runAt: original.lastRunAt }, runCount: 1 };
+  const tasks = [
+    { ...once, id: 'finished', title: 'Sent reminder' },
+    { ...original, id: 'paused', title: 'Paused weekdays' },
+    { ...once, id: 'pending', title: 'Future reminder', enabled: true },
+    { ...once, id: 'blocked', title: 'Policy check', blockedByPolicy: 'Policy' },
+    { ...once, id: 'unused', title: 'Never fired', runCount: 0, lastRunAt: null, lastRunStatus: null },
+    { ...once, id: 'failed', title: 'Dispatch failed', lastRunStatus: 'failed' },
+    { ...once, id: 'running', title: 'In progress', lastRunInProgress: true },
+    { ...once, id: 'queued', title: 'In queue', lastRunQueued: true },
+    { ...once, id: 'second', title: 'Second reminder', lastRunStatus: 'completed' },
+  ];
+  useApp.setState({ tasks, routineRuns: {}, routineRunsStale: {} });
+  await render(h(Details, { bot: { ...bot, shape: 'blob', color: 'blue' }, threadId: null }));
+  const names = () => [...host.querySelectorAll('[role="switch"][aria-label^="Routine enabled: "]')]
+    .map(el => el.getAttribute('aria-label').slice('Routine enabled: '.length));
+  const visible = ['Paused weekdays', 'Future reminder', 'Policy check', 'Never fired', 'Dispatch failed', 'In progress', 'In queue'];
+  assert.deepEqual(names(), visible);
+  const toggle = button('Completed (2)');
+  assert.equal(toggle?.getAttribute('aria-expanded'), 'false');
+  await click(toggle);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.deepEqual(names(), [...visible, 'Sent reminder', 'Second reminder']);
+  // T3 turned these off after they ran; nobody paused them.
+  assert.match(host.querySelector('[data-completed-routines]').textContent, /Completed · Once/);
+  assert.doesNotMatch(host.querySelector('[data-completed-routines]').textContent, /Paused/);
+  await click(toggle);
+  assert.deepEqual(names(), visible);
+  await click(toggle);
+  await click([...host.querySelectorAll('button')].find(el => el.textContent.startsWith('Sent reminder')));
+  assert.ok(button('Edit in chat'));
+});
+
+test('Details waits for the task stream before offering an empty routine list', async () => {
+  useApp.setState({ tasks: [], tasksLoaded: false });
+  await render(h(Details, { bot: { ...bot, shape: 'blob', color: 'blue' }, threadId: null }));
+  assert.match(host.querySelector('.routine-section [role="status"]')?.textContent ?? '', /Loading/);
+  assert.doesNotMatch(host.textContent, /Routines are recurring/);
+  await act(async () => useApp.setState({ tasksLoaded: true }));
+  assert.match(host.textContent, /Routines are recurring/);
+  assert.equal(button('Completed (0)'), undefined);
+});
+
+test('the phone Routines page folds quiet passes and brings re-enabled reminders back', async () => {
+  const task = { ...original, id: 'quiet-once', schedule: { type: 'once', runAt: original.lastRunAt } };
+  const run = { threadId: 'quiet-thread', runId: 'quiet-run', at: task.lastRunAt, status: 'passed' };
+  globalThis.fetch = async url => String(url).startsWith('/api/routine-history/latest')
+    ? Response.json({ tasks: { [task.id]: run } }) : new Response('{}', { status: 404 });
+  useApp.setState({ tasks: [task], routineRuns: {}, routineRunsStale: {} });
+  await render(h(Details, { bot: { ...bot, shape: 'blob', color: 'blue' }, threadId: null }));
+  await click(host.querySelector('.profile-actions button'));
+  assert.equal(button('Completed (1)')?.getAttribute('aria-expanded'), 'false');
+  assert.doesNotMatch(host.textContent, /Check example/);
+  await act(async () => useApp.setState({ tasks: [{ ...task, enabled: true }] }));
+  assert.match(host.textContent, /Check example/);
+  assert.equal(button('Completed (1)'), undefined);
+});
+
 test('isCompletedOneShotRoutine separates completed one-shots from recurring, pending, and actionable tasks', () => {
   const baseOnce = {
     ...original,

@@ -21,6 +21,8 @@
   --accent: #1b1830;
   --attention: #d6368c;
   --danger: #e5484d;
+  /* Error copy. The raw tint is too light for text on most palettes. */
+  --danger-text: color-mix(in srgb, var(--danger) 45%, var(--fg));
   --success: #3fa45b;
   --merged: #8250df;
   --pill: #1b1830;
@@ -99,6 +101,7 @@
   --color-accent: var(--accent);
   --color-attention: var(--attention);
   --color-danger: var(--danger);
+  --color-danger-text: var(--danger-text);
   --color-success: var(--success);
   --color-merged: var(--merged);
   --color-pill: var(--pill);

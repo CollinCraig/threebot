@@ -70,6 +70,8 @@ export function UsageStatsPane({ title }: { title?: string }) {
   </>;
 }
 
+const reminderAction = "grow rounded-lg px-1 text-[12px] font-medium text-fg hover:bg-hover active:bg-active aria-expanded:bg-active";
+
 /**
  * The one quiet stats question, asked once a Bot has answered: a small card at the foot of the Bot list,
  * never a modal on launch and never during setup. Share, No thanks and × all answer it for good;
@@ -87,29 +89,29 @@ export function StatsReminder({ large = false, onDone }: { large?: boolean; onDo
   };
   return <>
     <div
-      className={clsx("stats-reminder mb-2 flex min-w-0 shrink-0 flex-col gap-1.5 rounded-xl border border-line bg-elevated/60 p-2.5", large ? "mx-4" : "mx-2")}
+      className={clsx("stats-reminder mb-2 flex min-w-0 shrink-0 flex-col gap-1 rounded-xl border border-line bg-elevated/60 p-1", large ? "mx-4" : "mx-2")}
       role="note"
       aria-label={t("settings.usageStats.shareTitle")}
     >
-      <div className="flex items-center gap-1">
-        <p className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-fg">{t("statsReminder.title")}</p>
+      <div className="ps-1.5">
         <button
           type="button"
           onClick={() => answer(false)}
           aria-label={t("statsReminder.noThanks")}
           title={t("statsReminder.noThanks")}
-          className="grid size-6 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg"
+          className="float-end ms-1 grid place-items-center rounded-full text-muted hover:bg-hover hover:text-fg active:bg-active"
         >
-          <X size={13} aria-hidden="true" />
+          <X size={15} aria-hidden="true" />
         </button>
+        <p className="pt-1 text-[12.5px] font-medium leading-4 text-fg">{t("statsReminder.title")}</p>
+        <p className="mt-0.5 pe-1.5 text-[11.5px] leading-4 text-muted">{t("statsReminder.trustLine")}</p>
       </div>
-      <p className="text-[11.5px] leading-4 text-muted">{t("statsReminder.trustLine")}</p>
-      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+      <div className="flex flex-wrap gap-1 border-t border-line pt-1">
         <button
           type="button"
           data-stats-share
           onClick={() => answer(true)}
-          className="inline-flex h-7 shrink-0 items-center rounded-full bg-pill-soft px-2.5 text-[12px] font-medium text-fg hover:bg-active"
+          className={reminderAction}
         >
           {t("statsReminder.share")}
         </button>
@@ -118,14 +120,14 @@ export function StatsReminder({ large = false, onDone }: { large?: boolean; onDo
           data-stats-preview-toggle
           aria-expanded={showPreview}
           onClick={() => setShowPreview((open) => !open)}
-          className="inline-flex h-7 shrink-0 items-center rounded-full px-2 text-[12px] text-muted underline underline-offset-2 hover:bg-hover hover:text-fg"
+          className={reminderAction}
         >
           {showPreview ? t("statsReminder.hidePayload") : t("statsReminder.previewPayload")}
         </button>
         <button
           type="button"
           onClick={() => setDetails(true)}
-          className="inline-flex h-7 shrink-0 items-center rounded-full px-2 text-[12px] text-muted hover:bg-hover hover:text-fg"
+          className={reminderAction}
         >
           {t("common.details")}
         </button>
