@@ -313,9 +313,8 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(openSettings): return gatewayReady && !busy
         case #selector(showLog): return FileManager.default.fileExists(atPath: host.log.path)
         case #selector(chooseShortcut(_:)):
-            let stored = QuickComposeShortcutSetting.storedValue(
-                for: QuickComposeShortcutSetting.resolve(stored: UserDefaults.standard.string(forKey: QuickComposeShortcutSetting.defaultsKey)))
-            item.state = item.representedObject as? String == stored ? .on : .off
+            let active = QuickComposeShortcutSetting.storedValue(for: activeShortcut)
+            item.state = item.representedObject as? String == active ? .on : .off
         default: break
         }
         return true

@@ -573,6 +573,22 @@ final class QuickComposeT3ClientTests: XCTestCase {
         XCTAssertEqual(unknown, .refused(.unknownBot))
     }
 
+    func testFailedChatSubscriptionAfterLoadingReconnectsWithBackoff() async {
+        let page = FakeT3Page(fleet), client = QuickComposeT3Client(page: page)
+        let failure = #"{"_tag":"Exit","requestId":"2","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"message":"Unavailable"}}]}}"#
+        page.replies = [news(shell, thread("2", ["old"])), news(failure), news(shell, thread("2", ["new"]))]
+        let first = await client.watch(slug: "oss", since: "")
+        let lost = await client.watch(slug: "oss", since: version(first))
+        XCTAssertEqual(lost, .refused(.failed("Reconnecting")))
+        XCTAssertFalse(client.isOpen)
+        var pace = QuickComposeWatchPace()
+        XCTAssertTrue(pace.record(lost))
+        XCTAssertEqual(pace.delay, 0.5)
+        let back = await client.watch(slug: "oss", since: version(first))
+        XCTAssertEqual(texts(back), ["new"])
+        XCTAssertEqual(page.listed, 2)
+    }
+
     func testAChatT3CannotShowFailsAloneAndAnOlderT3IsUnsupported() async {
         let page = FakeT3Page(fleet), client = QuickComposeT3Client(page: page)
         page.replies = [news(shell, #"{"_tag":"Exit","requestId":"2","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"message":"Unknown thread"}}]}}"#)]
@@ -885,6 +901,7 @@ final class QuickComposeT3ClientTests: XCTestCase {
             let page = FakeT3Page(fleet), client = QuickComposeT3Client(page: page)
             var state = QuickComposeState()
             state.bind(origin: "a")
+            state.apply(bots: [QuickComposeBot(slug: "oss", name: "OSS")], ticket: state.beginLoad(), sessionKey: Data([1]))
             page.replies = [lost, offline]
             let first = await send(&state, client)
             XCTAssertEqual(first, unsure)
@@ -894,7 +911,7 @@ final class QuickComposeT3ClientTests: XCTestCase {
             _ = await send(&state, client)
             XCTAssertEqual(state.pendingSends.last { $0.slug == "oss" }?.target, QuickComposeT3Target(threadId: "t-oss"))
             state.pageReloaded()
-            state.apply(bots: [QuickComposeBot(slug: "oss", name: "OSS")], ticket: state.beginLoad())
+            state.apply(bots: [QuickComposeBot(slug: "oss", name: "OSS")], ticket: state.beginLoad(), sessionKey: Data([1]))
 
             page.bots = FakeT3Page.list([elsewhere])
             // Should it go out after all, that is a wrong count, not a test that hangs.
@@ -922,6 +939,7 @@ final class QuickComposeT3ClientTests: XCTestCase {
             let page = FakeT3Page(fleet), client = QuickComposeT3Client(page: page)
             var state = QuickComposeState()
             state.bind(origin: "a")
+            state.apply(bots: [QuickComposeBot(slug: "oss", name: "OSS")], ticket: state.beginLoad(), sessionKey: Data([1]))
             page.replies = [lost]
             _ = await send(&state, client, "A")
             let id = state.pendingSend(slug: "oss", text: "A")?.messageId ?? ""
@@ -932,7 +950,7 @@ final class QuickComposeT3ClientTests: XCTestCase {
             XCTAssertEqual(state.pendingSend(slug: "oss", text: "B")?.target != nil, way == "unconfirmed", way)
             if reloads {
                 state.pageReloaded()
-                state.apply(bots: [QuickComposeBot(slug: "oss", name: "OSS")], ticket: state.beginLoad())
+                state.apply(bots: [QuickComposeBot(slug: "oss", name: "OSS")], ticket: state.beginLoad(), sessionKey: Data([1]))
             }
             let before = page.asked.count
             var still = state

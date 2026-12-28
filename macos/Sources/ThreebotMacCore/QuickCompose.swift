@@ -759,8 +759,17 @@ public struct QuickComposeState: Equatable, Sendable {
     /// What was typed and picked before the page reloaded, out of sight until the gateway answers for
     /// this sign-in again.
     private var held: Held?
+    // In-memory proof of the sign-in that supplied the list. Never a cookie.
+    private var sessionKey: Data?
+    private enum Recovery: Sendable { case idle, checking, awaitingChat }
+    private var recovery = Recovery.idle
+    public var checkingSession: Bool { recovery == .checking }
+
+    /// An unidentifiable remote session is usable only for this list, never across refreshes.
+    public var hasUnverifiedList: Bool { sessionKey == nil && !bots.isEmpty }
 
     private struct Held: Equatable, Sendable {
+        let sessionKey: Data
         let drafts: [String: String]
         let pendingSends: [PendingSend]
         /// The Bot the person had picked themselves.
@@ -822,6 +831,8 @@ public struct QuickComposeState: Equatable, Sendable {
         return Ticket(epoch: epoch, load: loads)
     }
 
+    public func isCurrent(_ ticket: Ticket) -> Bool { ticket.epoch == epoch && ticket.load == loads }
+
     /// A send or avatar started under `ticket` still belongs to this gateway.
     public func isCurrent(epoch ticketEpoch: UInt64) -> Bool { ticketEpoch == epoch }
 
@@ -837,14 +848,22 @@ public struct QuickComposeState: Equatable, Sendable {
         Dictionary(bots.compactMap { bot in bot.look.imageVersion.map { (bot.slug, $0) } }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// A successful refresh must never relabel another session's drafts.
+    public func acceptsSession(_ key: Data?) -> Bool {
+        if let held { return held.sessionKey == key }
+        return bots.isEmpty || sessionKey == key
+    }
+
     /// Takes a fetched list if it is the newest load on this gateway. Returns false for a stale one.
     /// The list is put in the strip's order, and drafts, histories and reading places of Bots no
     /// longer listed go. `place` is where the chat on screen is, kept if the selection moves. A list
     /// that arrives means the gateway knows the page's sign-in, so what a reload held comes back.
     @discardableResult
-    public mutating func apply(bots fetched: [QuickComposeBot], ticket: Ticket, leaving place: QuickComposePlace? = nil,
+    public mutating func apply(bots fetched: [QuickComposeBot], ticket: Ticket, leaving place: QuickComposePlace? = nil, sessionKey: Data? = nil,
                                now: ContinuousClock.Instant = .now) -> Bool {
-        guard ticket.epoch == epoch, ticket.load == loads else { return false }
+        guard isCurrent(ticket), acceptsSession(sessionKey) else { return false }
+        self.sessionKey = sessionKey
+        if checkingSession { recovery = .awaitingChat }
         if bots.isEmpty { arrangesUntil = now + Self.arrangeGrace }
         self.listed = fetched
         // Which Bot opens does not depend on who waits.
@@ -857,8 +876,8 @@ public struct QuickComposeState: Equatable, Sendable {
                 selected = picked
                 explicitSelection = true
             }
-            self.held = nil
         }
+        self.held = nil
         if let selected, !listed.contains(selected) { explicitSelection = false }
         drafts = drafts.filter { listed.contains($0.key) }
         histories = histories.filter { listed.contains($0.key) }
@@ -895,6 +914,8 @@ public struct QuickComposeState: Equatable, Sendable {
     public mutating func apply(history: QuickComposeHistory, presence fresh: [String: QuickComposeActivity]?, news latest: [String: QuickComposeNews], epoch ticketEpoch: UInt64,
                                reading: QuickComposePlace? = nil, now: ContinuousClock.Instant = .now) -> QuickComposeHistory.Change? {
         guard ticketEpoch == epoch, bots.contains(where: { $0.slug == history.slug }) else { return nil }
+        // A successful list alone cannot restart the retry budget if every chat request is refused.
+        if history.slug == selected { recovery = .idle }
         let old = histories[history.slug]
         if let fresh {
             presence.merge(fresh) { $1 }
@@ -955,9 +976,21 @@ public struct QuickComposeState: Equatable, Sendable {
     /// sign-in, so nothing is shown and answers in flight are refused. Unsent drafts, the ids of
     /// unconfirmed sends and the person's pick wait for the next list; a sign-out drops them too.
     public mutating func pageReloaded() {
-        let held = self.held ?? Held(drafts: drafts, pendingSends: pendingSends, picked: explicitSelection ? selected : nil)
+        let held = self.held ?? sessionKey.map {
+            Held(sessionKey: $0, drafts: drafts, pendingSends: pendingSends, picked: explicitSelection ? selected : nil)
+        }
+        let previous = recovery
         self = QuickComposeState(origin: origin, epoch: epoch &+ 1)
         self.held = held
+        recovery = previous
+    }
+
+    /// Hide drafts on the first refusal. A second refusal or an unknown sign-in cannot restore them.
+    public mutating func beginSessionCheck() -> Bool {
+        guard recovery == .idle, origin != nil, sessionKey != nil || held != nil else { return false }
+        pageReloaded()
+        recovery = .checking
+        return true
     }
 
     /// The page signed out: nothing of that account stays (Bots, drafts, chats, presence, unconfirmed

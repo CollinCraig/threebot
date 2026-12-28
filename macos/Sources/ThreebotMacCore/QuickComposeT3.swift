@@ -453,8 +453,8 @@ struct QuickComposeT3Feed: Equatable, Sendable {
             ended[id] = Self.endings.contains(status) ? status : nil
             trim(keeping: id)
         case .ended(let problem?) where problem.unknownRequest: broken = .unsupported
-        // A conversation T3 cannot show is this chat's trouble; the others still work.
-        case .ended(let problem?) where !problem.interrupted: failed = true
+        // An initial refusal affects only this chat. Losing a live subscription needs a fresh link.
+        case .ended(let problem?) where !loaded && !problem.interrupted: failed = true
         case .ended: broken = .failed("Reconnecting")
         case .shells, .shell, .shellRemoved: break
         }

@@ -244,6 +244,18 @@ final class QuickComposeShortcutTests: XCTestCase {
     /// Whether the combination is taken in this process, by trying to take it.
     private func isTaken(_ shortcut: QuickComposeHotKey) -> Bool { !GlobalHotKey().register(keyCode: shortcut.keyCode, modifiers: shortcut.modifiers) }
 
+    func testShortcutMenuReflectsRegistration() {
+        _ = NSApplication.shared
+        let app = AppDelegate()
+        let item = NSMenuItem(title: "", action: #selector(AppDelegate.chooseShortcut(_:)), keyEquivalent: "")
+        item.representedObject = QuickComposeHotKey.standard.storageValue
+        XCTAssertTrue(app.validateMenuItem(item))
+        XCTAssertEqual(item.state, .off)
+        item.representedObject = QuickComposeShortcutSetting.off
+        XCTAssertTrue(app.validateMenuItem(item))
+        XCTAssertEqual(item.state, .on)
+    }
+
     func testARefusedShortcutIsNotKeptAndTheOneBeforeStays() throws {
         _ = NSApplication.shared
         let suite = "quick-compose-shortcut-tests", defaults = try XCTUnwrap(UserDefaults(suiteName: suite)), key = QuickComposeShortcutSetting.defaultsKey

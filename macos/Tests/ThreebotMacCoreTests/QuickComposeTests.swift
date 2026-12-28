@@ -194,11 +194,11 @@ final class QuickComposeTests: XCTestCase {
 
     private let bots = [QuickComposeBot(slug: "threebot", name: "Threebot", primary: true), QuickComposeBot(slug: "oss", name: "OSS", pinned: true)]
 
-    private func loaded(origin: String = "aaaaaaaaaaaaaaaa") -> QuickComposeState {
+    private func loaded(origin: String = "aaaaaaaaaaaaaaaa", key: Data? = nil) -> QuickComposeState {
         var state = QuickComposeState()
         state.bind(origin: origin)
         let ticket = state.beginLoad()
-        XCTAssertTrue(state.apply(bots: bots, ticket: ticket))
+        XCTAssertTrue(state.apply(bots: bots, ticket: ticket, sessionKey: key))
         state.draft = "half written"
         return state
     }
@@ -587,7 +587,7 @@ final class QuickComposeTests: XCTestCase {
     }
 
     func testLaunchingTheSameServerAgainKeepsDrafts() {
-        var state = loaded(), page = QuickComposeMainLoad()
+        var state = loaded(key: Data([1])), page = QuickComposeMainLoad()
         state.select("threebot")
         state.draft = "unsent"
         XCTAssertFalse(state.leaves(for: state.origin))
@@ -599,13 +599,13 @@ final class QuickComposeTests: XCTestCase {
         take(page.load(of: homeAsked, sameOrigin: true), &state)
         XCTAssertTrue(state.bots.isEmpty, "out of sight until the gateway answers for this sign-in")
         XCTAssertEqual(state.draft, "")
-        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad()))
+        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: Data([1])))
         XCTAssertEqual(state.selected, "threebot")
         XCTAssertEqual(state.draft, "unsent")
         // The next bare load is a sign-out again.
         page.asked(for: homeAsked, again: false, unprompted: true)
         take(page.load(of: homeAsked, sameOrigin: true), &state)
-        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad()))
+        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: Data([1])))
         XCTAssertEqual(state.drafts, [:])
     }
 
@@ -672,8 +672,75 @@ final class QuickComposeTests: XCTestCase {
         XCTAssertNil(link.failed())
     }
 
+    func testFirstListAndRefusalDuringReload() {
+        var state = QuickComposeState()
+        state.bind(origin: "aaaaaaaaaaaaaaaa")
+        state.pageReloaded()
+        let key = Data([1])
+        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: key))
+        state.draft = "waiting"
+        state.pageReloaded()
+        let stale = state.beginLoad()
+        _ = state.beginLoad()
+        XCTAssertTrue(state.isCurrent(epoch: stale.epoch))
+        XCTAssertFalse(state.isCurrent(stale))
+        XCTAssertTrue(state.beginSessionCheck())
+        XCTAssertFalse(state.isCurrent(epoch: stale.epoch))
+        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: key))
+        XCTAssertEqual(state.draft, "waiting")
+        state.signOut()
+        state.pageReloaded()
+        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: Data([2])))
+        XCTAssertTrue(state.drafts.isEmpty)
+        var unknown = loaded()
+        XCTAssertTrue(unknown.hasUnverifiedList)
+        unknown.pageReloaded()
+        XCTAssertTrue(unknown.apply(bots: bots, ticket: unknown.beginLoad()))
+        XCTAssertTrue(unknown.drafts.isEmpty)
+    }
+
+    func testOneRefusalHidesBothDraftsUntilTheSameSessionAnswers() {
+        var state = QuickComposeState()
+        state.bind(origin: "aaaaaaaaaaaaaaaa")
+        let key = Data([1])
+        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: key))
+        state.draft = "first"
+        state.select("threebot")
+        state.draft = "second"
+        let id = state.messageId(slug: "threebot", text: "second")
+        let stale = state.beginLoad()
+        XCTAssertTrue(state.beginSessionCheck())
+        XCTAssertTrue(state.bots.isEmpty && state.drafts.isEmpty && state.pendingSends.isEmpty)
+        XCTAssertFalse(state.apply(bots: bots, ticket: stale, sessionKey: key))
+        XCTAssertFalse(state.beginSessionCheck(), "a second refusal ends the check")
+        for changed in [nil, Data([2])] {
+            var other = state
+            other.pageReloaded()
+            XCTAssertFalse(other.apply(bots: bots, ticket: other.beginLoad(), sessionKey: changed))
+            other.signOut()
+            XCTAssertTrue(other.apply(bots: bots, ticket: other.beginLoad(), sessionKey: changed))
+            XCTAssertTrue(other.drafts.isEmpty && other.pendingSends.isEmpty)
+        }
+        var moved = state
+        moved.bind(origin: "bbbbbbbbbbbbbbbb")
+        XCTAssertTrue(moved.apply(bots: bots, ticket: moved.beginLoad(), sessionKey: key))
+        XCTAssertTrue(moved.drafts.isEmpty && moved.pendingSends.isEmpty)
+        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: key))
+        XCTAssertFalse(state.checkingSession)
+        XCTAssertEqual(state.drafts, ["oss": "first", "threebot": "second"])
+        XCTAssertEqual(state.draft, "second")
+        XCTAssertEqual(state.messageId(slug: "threebot", text: "second"), id)
+        XCTAssertFalse(state.acceptsSession(Data([2])))
+        XCTAssertFalse(state.hasUnverifiedList)
+        XCTAssertFalse(state.beginSessionCheck(), "a list alone cannot trigger a watch retry loop")
+        state.apply(history: history("threebot", threeMessages), presence: nil, epoch: state.epoch)
+        XCTAssertTrue(state.beginSessionCheck(), "a working chat ends recovery")
+        var unknown = loaded()
+        XCTAssertFalse(unknown.beginSessionCheck())
+    }
+
     func testAReloadWhileOpenHidesTheChatUntilTheListConfirms() {
-        var state = chatting()
+        var state = chatting(key: Data([1]))
         state.setDrawer(expanded: true)
         let epoch = state.epoch
         // As the controller does it: what is in the composer first.
@@ -686,7 +753,7 @@ final class QuickComposeTests: XCTestCase {
         XCTAssertEqual(state.draft, "")
         XCTAssertNil(state.apply(history: history("oss", threeMessages), presence: unreadOSS, epoch: epoch), "a late answer brings nothing back")
         var other = state
-        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad()))
+        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: Data([1])))
         XCTAssertEqual(state.selected, "oss")
         XCTAssertEqual(state.draft, "typed so far")
         XCTAssertNil(state.selectedHistory, "asked for afresh")
@@ -697,7 +764,7 @@ final class QuickComposeTests: XCTestCase {
     }
 
     func testAReloadShowsNothingUntilTheGatewayAnswersThenBringsDraftsBack() {
-        var state = loaded()
+        var state = loaded(key: Data([1]))
         state.apply(history: history("oss", [message("u1", .user)]), presence: ["oss": .working], epoch: state.epoch)
         state.select("threebot")
         state.draft = "for threebot"
@@ -716,7 +783,7 @@ final class QuickComposeTests: XCTestCase {
         XCTAssertFalse(state.apply(bots: bots, ticket: inFlight), "a list asked for before the reload is refused")
         // Reloading twice before an answer loses nothing.
         state.pageReloaded()
-        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad()))
+        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: Data([1])))
         XCTAssertEqual(state.selected, "threebot", "the person's own pick")
         XCTAssertTrue(state.explicitSelection)
         XCTAssertEqual(state.draft, "for threebot")
@@ -730,13 +797,13 @@ final class QuickComposeTests: XCTestCase {
             ("sign out", { $0.signOut() }), ("another gateway", { _ = $0.bind(origin: "bbbbbbbbbbbbbbbb") }), ("stop hosting", { $0.reset() }),
         ]
         for (name, wipe) in wipes {
-            var state = loaded()
+            var state = loaded(key: Data([1]))
             state.select("threebot")
             state.draft = "secret"
             _ = state.messageId(slug: "threebot", text: "secret", makeID: { "id-1" })
             state.pageReloaded()
             wipe(&state)
-            XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad()), name)
+            XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: Data([1])), name)
             XCTAssertTrue(state.drafts.isEmpty, name)
             XCTAssertTrue(state.pendingSends.isEmpty, name)
             XCTAssertEqual(state.selected, "oss", name)
@@ -745,9 +812,9 @@ final class QuickComposeTests: XCTestCase {
     }
 
     func testAReloadDropsDraftsOfBotsThatLeftMeanwhile() {
-        var state = loaded()
+        var state = loaded(key: Data([1]))
         state.pageReloaded()
-        XCTAssertTrue(state.apply(bots: [bots[0]], ticket: state.beginLoad()))
+        XCTAssertTrue(state.apply(bots: [bots[0]], ticket: state.beginLoad(), sessionKey: Data([1])))
         XCTAssertTrue(state.drafts.isEmpty)
         XCTAssertEqual(state.selected, "threebot")
     }
@@ -1021,8 +1088,8 @@ final class QuickComposeTests: XCTestCase {
     // MARK: Chat drawer
 
     /// OSS selected, with a chat of one question and one reply.
-    private func chatting() -> QuickComposeState {
-        var state = loaded()
+    private func chatting(key: Data? = nil) -> QuickComposeState {
+        var state = loaded(key: key)
         state.apply(history: history("oss", [message("o1", .user), message("o2", .bot)]), presence: ["oss": .idle], epoch: state.epoch)
         draw(&state)
         return state

@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 import WebKit
 #if SWIFT_PACKAGE
@@ -651,6 +652,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
         self.anchor = anchor
         _ = view
         gatewayChanged()
+        discardUnverifiedList()
         // The chat is closed and starts at its newest message again; drafts stay.
         state.opened()
         historyUnavailable = false
@@ -987,6 +989,17 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
         startWatching()
     }
 
+    /// Re-read only the list. A message that was refused still needs another press of Send.
+    private func checkSignIn() {
+        guard state.beginSessionCheck() else { signedOut(); return }
+        stopWatching()
+        if isViewLoaded { textView.show("") }
+        dropLocalState()
+        if popover.isShown { shownEpoch = state.epoch }
+        refreshAll()
+        loadBots()
+    }
+
     /// The page signed out: everything of that account goes (Bots and names, avatars, drafts,
     /// chats, presence, unconfirmed send ids), the watch stops, and answers still on their way are
     /// refused. The popover stays open on the sign-in state if it was showing.
@@ -1028,23 +1041,42 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
 
     // MARK: Bots
 
+    private func discardUnverifiedList() {
+        guard state.hasUnverifiedList else { return }
+        stopWatching()
+        state.signOut()
+        if isViewLoaded { textView.show("") }
+        dropLocalState()
+        if popover.isShown { shownEpoch = state.epoch }
+        refreshAll()
+    }
+
     private func loadBots() {
         guard let app else { return }
         guard state.origin != nil else {
             refreshChat()
             return
         }
+        discardUnverifiedList()
         let ticket = state.beginLoad()
         Task { [weak self] in
+            let beforeRequest = await app.quickComposeSessionKey()
+            guard self?.state.isCurrent(ticket) == true else { return }
             let answer = await app.quickComposeBots()
             guard let self, self.state.isCurrent(epoch: ticket.epoch) else { return }
             switch answer {
             case .bots(let listed):
+                let afterRequest = await app.quickComposeSessionKey()
+                guard self.state.isCurrent(ticket) else { return }
+                guard beforeRequest == afterRequest, self.state.acceptsSession(afterRequest) else {
+                    self.signedOut()
+                    return
+                }
                 let bots = listed.filter { !$0.hidden }.map(\.bot)
                 let before = self.state.selected
                 let images = self.state.imageVersions
                 let place = self.readingPlace(self.state.selected)
-                guard self.state.apply(bots: bots, ticket: ticket, leaving: place) else { return }
+                guard self.state.apply(bots: bots, ticket: ticket, leaving: place, sessionKey: afterRequest) else { return }
                 // Avatars of Bots no longer listed go, so the cache never outgrows the list, and so do
                 // replaced pictures.
                 let current = self.state.imageVersions
@@ -1062,10 +1094,11 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
                     self.startWatching()
                 }
                 self.refreshAll()
-            // Signed out wipes the account even when its Bots are already on screen.
             case .signedOut:
-                self.signedOut()
+                self.checkSignIn()
             case .failed:
+                guard self.state.isCurrent(ticket) else { return }
+                if self.state.checkingSession { self.signedOut(); return }
                 // A list already shown stays usable; the chat area says why only when there is none.
                 guard self.state.bots.isEmpty else {
                     // A watch that stopped to have the list read again goes on, after its wait.
@@ -1251,7 +1284,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
         case .refused(let outcome):
             watchRefusal = outcome
             if outcome == .signedOut {
-                signedOut()
+                checkSignIn()
                 return
             } else if outcome == .unsupported {
                 historyUnavailable = true
@@ -1497,7 +1530,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
                 guard let self, self.state.isCurrent(epoch: epoch) else { return }
                 self.sending = false
                 if outcome == .signedOut {
-                    self.signedOut()
+                    self.checkSignIn()
                     return
                 }
                 // The notice says so: Send is theirs to press again, and is a new message then.
@@ -1677,7 +1710,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
         if case .ready = QuickComposeMessage.check(textView.string) { ready = true } else { ready = false }
         let canSend = ready && !sending && state.selectedBot != nil
         sendButton.isEnabled = canSend
-        textView.isEditable = !sending
+        textView.isEditable = !sending && !state.checkingSession
         plusButton.isEnabled = state.selectedBot != nil
         guard canSend != sendReady else { return }
         sendReady = canSend
@@ -1800,6 +1833,19 @@ extension AppDelegate: QuickComposeT3Page {
 
     /// Kept for as long as the app runs: WebKit drops a script world nobody holds, and with it the open links.
     private static let quickComposeWorld = WKContentWorld.world(name: QuickComposeT3Script.world)
+
+    /// Only the app's own loopback host has a known identity without a sign-in cookie.
+    /// On other servers a missing session cannot establish continuity after a refusal.
+    fileprivate func quickComposeSessionKey() async -> Data? {
+        guard let origin = quickComposePageOrigin, let url = URL(string: origin + "/api/bots") else { return nil }
+        let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
+        guard quickComposePageOrigin == origin else { return nil }
+        let signIn = cookies.filter { $0.name == "bot_session" || $0.name == "CF_Authorization" }
+        let header = GatewayCookies.header(for: url, from: signIn)
+        let local = remote == nil && host.running && ["localhost", "127.0.0.1", "[::1]"].contains(url.host ?? "")
+        guard header != nil || local else { return nil }
+        return Data(SHA256.hash(data: Data((origin + "\n" + (header ?? "local")).utf8)))
+    }
 
     func quickComposeBots() async -> QuickComposeBotList {
         guard !signingIn else { return .signedOut }

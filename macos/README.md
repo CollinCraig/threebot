@@ -35,7 +35,9 @@ main conversation, and its chat opens below so you see the reply as it is
 written. **Recent chat**, a click on the chosen Bot, the down arrow or a swipe
 down opens the chat as well; the up arrow, a swipe up or Escape closes it. Then
 Escape or another swipe up closes the popover. Each Bot keeps its own draft. The arrow button in the top right corner
-shows the Bot in the window; attach files there.
+shows the Bot in the window. Use the window to attach files or to switch to
+a backup model automatically when the current model runs out of usage.
+Quick Compose sends with the current model.
 
 Keep the popover open until the message has left the composer: closing it, or
 being offline, sends nothing later. A message that did not go through stays in
@@ -49,12 +51,15 @@ the window and on your other devices too. The page does not count the Bot open i
 its own window; while the window is hidden, that Bot's notification counts
 instead, so it needs notifications to be on.
 
-The popover talks to the server only from inside the signed-in Threebot page,
-over the same T3 connection the page uses, so it works the same with a local or
-a remote server and the app never handles your sign-in for it. The connection
-opens and closes with the popover. Statuses cover the Bots on the chosen Bot's
-computer. Signing out, switching servers or stopping hosting clears the
-popover's Bots, drafts and chats.
+The popover uses the signed-in Threebot page for Bot lists, chats and sends.
+Its connection opens and closes with the popover. Statuses cover the Bots on
+the chosen Bot's computer. The app reads the page's cookies to load avatars
+and check whether the sign-in has changed. If a request is refused, Quick
+Compose hides your drafts and checks the Bot list once more when it can
+verify the same session. Press Send again to retry. On remote servers without
+a recognizable sign-in cookie, drafts last only until the next Bot list
+refresh or reopening. Signing out, switching servers or stopping hosting
+clears the popover's Bots, drafts and chats.
 
 ## Pair an iPhone
 
