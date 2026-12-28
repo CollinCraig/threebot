@@ -652,7 +652,11 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
         self.anchor = anchor
         _ = view
         gatewayChanged()
-        discardUnverifiedList()
+        if !state.bots.isEmpty {
+            state.holdDrafts()
+            textView.show("")
+            dropLocalState()
+        }
         // The chat is closed and starts at its newest message again; drafts stay.
         state.opened()
         historyUnavailable = false
@@ -1004,16 +1008,9 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
     /// chats, presence, unconfirmed send ids), the watch stops, and answers still on their way are
     /// refused. The popover stays open on the sign-in state if it was showing.
     func signedOut() {
-        stopWatching()
-        state.signOut()
-        app?.menuBarSignedOut()
-        if isViewLoaded { textView.show("") }
-        dropLocalState()
+        leavePreviousSession()
         botsProblem = .signedOut
-        // The epoch moved, so a close after this keeps nothing of the old account's draft.
-        if popover.isShown { shownEpoch = state.epoch }
-        guard isViewLoaded else { return }
-        refreshAll()
+        if isViewLoaded { refreshChat() }
     }
 
     /// What the controller holds beside `state` for one gateway and account.
@@ -1041,42 +1038,49 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
 
     // MARK: Bots
 
-    private func discardUnverifiedList() {
-        guard state.hasUnverifiedList else { return }
+    /// The roster belongs to another sign-in. Clear everything from its predecessor before
+    /// applying the new list, without telling the person to sign in again.
+    private func leavePreviousSession() {
         stopWatching()
         state.signOut()
+        app?.menuBarSignedOut()
         if isViewLoaded { textView.show("") }
         dropLocalState()
         if popover.isShown { shownEpoch = state.epoch }
         refreshAll()
     }
 
-    private func loadBots() {
+    private func loadBots(retryChange: Bool = true) {
         guard let app else { return }
         guard state.origin != nil else {
             refreshChat()
             return
         }
-        discardUnverifiedList()
         let ticket = state.beginLoad()
         Task { [weak self] in
             let beforeRequest = await app.quickComposeSessionKey()
             guard self?.state.isCurrent(ticket) == true else { return }
             let answer = await app.quickComposeBots()
-            guard let self, self.state.isCurrent(epoch: ticket.epoch) else { return }
-            switch answer {
-            case .bots(let listed):
-                let afterRequest = await app.quickComposeSessionKey()
-                guard self.state.isCurrent(ticket) else { return }
-                guard beforeRequest == afterRequest, self.state.acceptsSession(afterRequest) else {
-                    self.signedOut()
-                    return
-                }
+            let afterRequest: Data?
+            if case .signedOut = answer { afterRequest = nil }
+            else { afterRequest = await app.quickComposeSessionKey() }
+            guard let self else { return }
+            let action = self.state.listAction(for: answer, ticket: ticket, before: beforeRequest, after: afterRequest)
+            switch action {
+            case .ignore: return
+            case .retry:
+                self.leavePreviousSession()
+                if retryChange { self.loadBots(retryChange: false) }
+                else { self.botsProblem = .botsFailed; self.refreshChat() }
+            case .replace, .update:
+                guard case .bots(let listed) = answer else { return }
+                if action == .replace { self.leavePreviousSession() }
+                let currentTicket = action == .replace ? self.state.beginLoad() : ticket
                 let bots = listed.filter { !$0.hidden }.map(\.bot)
                 let before = self.state.selected
                 let images = self.state.imageVersions
                 let place = self.readingPlace(self.state.selected)
-                guard self.state.apply(bots: bots, ticket: ticket, leaving: place, sessionKey: afterRequest) else { return }
+                guard self.state.apply(bots: bots, ticket: currentTicket, leaving: place, sessionKey: afterRequest) else { return }
                 // Avatars of Bots no longer listed go, so the cache never outgrows the list, and so do
                 // replaced pictures.
                 let current = self.state.imageVersions
@@ -1094,11 +1098,9 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
                     self.startWatching()
                 }
                 self.refreshAll()
-            case .signedOut:
+            case .checkSignIn:
                 self.checkSignIn()
-            case .failed:
-                guard self.state.isCurrent(ticket) else { return }
-                if self.state.checkingSession { self.signedOut(); return }
+            case .unavailable:
                 // A list already shown stays usable; the chat area says why only when there is none.
                 guard self.state.bots.isEmpty else {
                     // A watch that stopped to have the list read again goes on, after its wait.
@@ -1710,7 +1712,7 @@ final class QuickComposeController: NSViewController, NSTextViewDelegate, NSPopo
         if case .ready = QuickComposeMessage.check(textView.string) { ready = true } else { ready = false }
         let canSend = ready && !sending && state.selectedBot != nil
         sendButton.isEnabled = canSend
-        textView.isEditable = !sending && !state.checkingSession
+        textView.isEditable = !sending && !state.awaitingDrafts
         plusButton.isEnabled = state.selectedBot != nil
         guard canSend != sendReady else { return }
         sendReady = canSend

@@ -761,15 +761,16 @@ public struct QuickComposeState: Equatable, Sendable {
     private var held: Held?
     // In-memory proof of the sign-in that supplied the list. Never a cookie.
     private var sessionKey: Data?
+    private var hasRoster = false
     private enum Recovery: Sendable { case idle, checking, awaitingChat }
     private var recovery = Recovery.idle
     public var checkingSession: Bool { recovery == .checking }
 
-    /// An unidentifiable remote session is usable only for this list, never across refreshes.
-    public var hasUnverifiedList: Bool { sessionKey == nil && !bots.isEmpty }
+    /// An empty composer can take keystrokes while the list loads on a normal opening.
+    public var awaitingDrafts: Bool { checkingSession || held?.drafts.isEmpty == false }
 
     private struct Held: Equatable, Sendable {
-        let sessionKey: Data
+        let sessionKey: Data?
         let drafts: [String: String]
         let pendingSends: [PendingSend]
         /// The Bot the person had picked themselves.
@@ -851,7 +852,30 @@ public struct QuickComposeState: Equatable, Sendable {
     /// A successful refresh must never relabel another session's drafts.
     public func acceptsSession(_ key: Data?) -> Bool {
         if let held { return held.sessionKey == key }
-        return bots.isEmpty || sessionKey == key
+        // Even an empty list may still own the IDs of unconfirmed sends.
+        return !hasRoster || sessionKey == key
+    }
+
+    public enum ListAction: Equatable, Sendable {
+        case ignore, unavailable, checkSignIn, retry, replace, update
+    }
+
+    /// A transport error says nothing about who signed in. Only the newest load can refuse
+    /// a session or change the list. A cookie change during the read makes that list ambiguous.
+    public func listAction(for answer: QuickComposeBotList, ticket: Ticket, before: Data?, after: Data?) -> ListAction {
+        guard isCurrent(ticket) else { return .ignore }
+        switch answer {
+        case .failed:
+            // A known change still invalidates the previous session when the new list is offline.
+            // A missing cookie during a failed check alone cannot confirm a change.
+            if let before, !acceptsSession(before) { return .retry }
+            if let after, !acceptsSession(after) { return .retry }
+            return .unavailable
+        case .signedOut: return .checkSignIn
+        case .bots:
+            guard before == after else { return .retry }
+            return acceptsSession(after) ? .update : .replace
+        }
     }
 
     /// Takes a fetched list if it is the newest load on this gateway. Returns false for a stale one.
@@ -863,6 +887,7 @@ public struct QuickComposeState: Equatable, Sendable {
                                now: ContinuousClock.Instant = .now) -> Bool {
         guard isCurrent(ticket), acceptsSession(sessionKey) else { return false }
         self.sessionKey = sessionKey
+        hasRoster = true
         if checkingSession { recovery = .awaitingChat }
         if bots.isEmpty { arrangesUntil = now + Self.arrangeGrace }
         self.listed = fetched
@@ -972,13 +997,17 @@ public struct QuickComposeState: Equatable, Sendable {
         drafts[slug] = nil
     }
 
-    /// The page loaded again, on the same address: nobody has said yet that it is still the same
-    /// sign-in, so nothing is shown and answers in flight are refused. Unsent drafts, the ids of
-    /// unconfirmed sends and the person's pick wait for the next list; a sign-out drops them too.
+    /// A passwordless list can be refreshed within the same page. Its drafts must not cross a
+    /// document change or a refusal, since neither can confirm the previous sign-in.
     public mutating func pageReloaded() {
-        let held = self.held ?? sessionKey.map {
-            Held(sessionKey: $0, drafts: drafts, pendingSends: pendingSends, picked: explicitSelection ? selected : nil)
-        }
+        guard sessionKey != nil || held?.sessionKey != nil else { signOut(); return }
+        holdDrafts()
+    }
+
+    /// Keep the composer and chat empty on reopening until the list confirms the session.
+    public mutating func holdDrafts() {
+        let held = self.held ?? Held(sessionKey: sessionKey, drafts: drafts, pendingSends: pendingSends,
+                                     picked: explicitSelection ? selected : nil)
         let previous = recovery
         self = QuickComposeState(origin: origin, epoch: epoch &+ 1)
         self.held = held
@@ -987,7 +1016,7 @@ public struct QuickComposeState: Equatable, Sendable {
 
     /// Hide drafts on the first refusal. A second refusal or an unknown sign-in cannot restore them.
     public mutating func beginSessionCheck() -> Bool {
-        guard recovery == .idle, origin != nil, sessionKey != nil || held != nil else { return false }
+        guard recovery == .idle, origin != nil, sessionKey != nil || held?.sessionKey != nil else { return false }
         pageReloaded()
         recovery = .checking
         return true

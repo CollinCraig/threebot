@@ -693,10 +693,93 @@ final class QuickComposeTests: XCTestCase {
         XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: Data([2])))
         XCTAssertTrue(state.drafts.isEmpty)
         var unknown = loaded()
-        XCTAssertTrue(unknown.hasUnverifiedList)
         unknown.pageReloaded()
         XCTAssertTrue(unknown.apply(bots: bots, ticket: unknown.beginLoad()))
         XCTAssertTrue(unknown.drafts.isEmpty)
+    }
+
+    func testPasswordlessReopenKeepsDraftsOnlyWithinAnUninterruptedPage() {
+        var state = loaded()
+        var empty = state
+        empty.draft = ""
+        empty.holdDrafts()
+        XCTAssertFalse(empty.awaitingDrafts)
+        state.select("threebot")
+        state.draft = "second"
+        state.close()
+        state.holdDrafts()
+        state.opened()
+        XCTAssertTrue(state.drafts.isEmpty)
+        let ticket = state.beginLoad()
+        XCTAssertEqual(state.listAction(for: .bots([]), ticket: ticket, before: nil, after: nil), .update)
+        var refused = state
+        XCTAssertFalse(refused.beginSessionCheck(), "a refusal without a known session signs out")
+        refused.signOut()
+        XCTAssertTrue(refused.apply(bots: bots, ticket: refused.beginLoad()))
+        XCTAssertTrue(refused.drafts.isEmpty)
+        var reloaded = state
+        reloaded.pageReloaded()
+        XCTAssertTrue(reloaded.apply(bots: bots, ticket: reloaded.beginLoad()))
+        XCTAssertTrue(reloaded.drafts.isEmpty)
+        XCTAssertTrue(state.apply(bots: bots, ticket: ticket))
+        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad()))
+        XCTAssertEqual(state.drafts, ["oss": "half written", "threebot": "second"])
+    }
+
+    func testChangedSessionUsesTheNewListWithoutRestoringOldDrafts() {
+        let old = Data([1]), new = Data([2])
+        var state = loaded(key: old)
+        _ = state.messageId(slug: "oss", text: state.draft)
+        state.holdDrafts()
+        let ticket = state.beginLoad()
+        XCTAssertEqual(state.listAction(for: .bots([]), ticket: ticket, before: old, after: new), .retry)
+        XCTAssertEqual(state.listAction(for: .bots([]), ticket: ticket, before: new, after: new), .replace)
+        state.signOut()
+        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: new))
+        XCTAssertEqual(state.selected, "oss")
+        XCTAssertTrue(state.drafts.isEmpty && state.pendingSends.isEmpty)
+        XCTAssertFalse(state.isCurrent(ticket))
+    }
+
+    func testEmptyListAndOfflineRefreshCannotChangeTheOwnerOfPendingSends() {
+        let old = Data([1]), new = Data([2])
+        var state = loaded(key: old)
+        let id = state.messageId(slug: "oss", text: state.draft)
+        let refresh = state.beginLoad()
+        XCTAssertEqual(state.listAction(for: .failed, ticket: refresh, before: new, after: nil), .retry)
+        XCTAssertEqual(state.listAction(for: .failed, ticket: refresh, before: old, after: new), .retry)
+        XCTAssertTrue(state.apply(bots: [], ticket: refresh, sessionKey: old))
+        XCTAssertEqual(state.pendingSends.first?.messageId, id)
+        let next = state.beginLoad()
+        XCTAssertEqual(state.listAction(for: .bots([]), ticket: next, before: new, after: new), .replace)
+        XCTAssertFalse(state.apply(bots: bots, ticket: next, sessionKey: new))
+        state.signOut()
+        XCTAssertTrue(state.apply(bots: bots, ticket: state.beginLoad(), sessionKey: new))
+        XCTAssertTrue(state.pendingSends.isEmpty)
+    }
+
+    func testOfflineRecheckKeepsDraftsHiddenAndIgnoresSupersededRefusals() {
+        let key = Data([1])
+        var state = loaded(key: key)
+        let id = state.messageId(slug: "oss", text: state.draft)
+        let first = state.beginLoad()
+        XCTAssertEqual(state.listAction(for: .signedOut, ticket: first, before: key, after: nil), .checkSignIn)
+        XCTAssertTrue(state.beginSessionCheck())
+        let check = state.beginLoad()
+        XCTAssertEqual(state.listAction(for: .failed, ticket: check, before: key, after: nil), .unavailable)
+        XCTAssertTrue(state.awaitingDrafts && state.drafts.isEmpty && state.bots.isEmpty)
+        state.close()
+        state.opened()
+        let newest = state.beginLoad()
+        for late in [QuickComposeBotList.signedOut, .failed, .bots([])] {
+            XCTAssertEqual(state.listAction(for: late, ticket: check, before: key, after: key), .ignore)
+        }
+        XCTAssertFalse(state.beginSessionCheck(), "a second refusal still signs out")
+        XCTAssertEqual(state.listAction(for: .bots([]), ticket: newest, before: key, after: key), .update)
+        XCTAssertTrue(state.apply(bots: bots, ticket: newest, sessionKey: key))
+        XCTAssertEqual(state.draft, "half written")
+        XCTAssertEqual(state.messageId(slug: "oss", text: state.draft), id)
+        XCTAssertFalse(state.awaitingDrafts)
     }
 
     func testOneRefusalHidesBothDraftsUntilTheSameSessionAnswers() {
@@ -731,7 +814,6 @@ final class QuickComposeTests: XCTestCase {
         XCTAssertEqual(state.draft, "second")
         XCTAssertEqual(state.messageId(slug: "threebot", text: "second"), id)
         XCTAssertFalse(state.acceptsSession(Data([2])))
-        XCTAssertFalse(state.hasUnverifiedList)
         XCTAssertFalse(state.beginSessionCheck(), "a list alone cannot trigger a watch retry loop")
         state.apply(history: history("threebot", threeMessages), presence: nil, epoch: state.epoch)
         XCTAssertTrue(state.beginSessionCheck(), "a working chat ends recovery")

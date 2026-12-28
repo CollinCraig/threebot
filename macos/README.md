@@ -56,10 +56,11 @@ Its connection opens and closes with the popover. Statuses cover the Bots on
 the chosen Bot's computer. The app reads the page's cookies to load avatars
 and check whether the sign-in has changed. If a request is refused, Quick
 Compose hides your drafts and checks the Bot list once more when it can
-verify the same session. Press Send again to retry. On remote servers without
-a recognizable sign-in cookie, drafts last only until the next Bot list
-refresh or reopening. Signing out, switching servers or stopping hosting
-clears the popover's Bots, drafts and chats.
+verify the same session. If the check fails because the server is offline,
+reopen the popover to try again. Press Send again to retry the message.
+Without a recognizable session, drafts survive normal popover openings
+within the same page, but a page reload or sign-in refusal clears them.
+Signing out, switching servers or stopping hosting clears the popover's Bots, drafts and chats.
 
 ## Pair an iPhone
 
