@@ -193,6 +193,31 @@ test("a Bot renamed while a batch is read gets its new name with the next reques
   assert.deepEqual(await previews("1"), labelled("Ranger"));
 });
 
+test("a queued projection can see a newer reply and approval at the same stamp", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let reads = 0;
+  const previews = createThreadPreviews({
+    nameFor: async () => () => null,
+    projection: async (id) => {
+      if (id !== "bot") { await held; return null; }
+      const moved = ++reads > 1;
+      return {
+        turnItems: [message(1, "assistant_message", { text: moved ? "New" : "Old" })],
+        runtimeRequests: moved ? [{ id: "ask", kind: "command", status: "pending" }] : [],
+      };
+    },
+  });
+  const queued = previews({ a: "1", b: "1", c: "1", d: "1", bot: "1" });
+  assert.equal((await previews({ bot: "1" })).bot?.text, "Old");
+  release();
+  const result = await queued;
+  assert.equal(result.bot?.text, "New");
+  assert.deepEqual(result.bot?.pendingRequestIds, ["ask"]);
+  assert.deepEqual((await previews({ bot: "1" })).bot, result.bot);
+  assert.equal(reads, 2);
+});
+
 test("a stalled read of an earlier stamp never drops or replaces a newer request's reply and approval", async () => {
   const reads: string[] = [];
   let releaseOld = () => {};

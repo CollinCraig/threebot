@@ -40,7 +40,7 @@ function checked(command: string, args: string[], options: Parameters<typeof spa
 function baseline(ref: string) {
   const dir = path.join(scratch, "base");
   mkdirSync(dir);
-  checked("tar", ["-x", "-C", dir], { input: checked("git", ["archive", ref, "web/src", "web/package.json", "server", "shared", "package.json"]) });
+  checked("tar", ["-x"], { cwd: dir, input: checked("git", ["archive", ref, "web/src", "web/package.json", "server", "shared", "package.json"]) });
   for (const part of ["web", "server"]) symlinkSync(path.join(root, part, "node_modules"), path.join(dir, part, "node_modules"), "junction");
   return dir;
 }

@@ -144,6 +144,25 @@ test("a run of Bot changes reads the roster at once, then once more for the rest
   await settle();
 });
 
+test("a shared roster read retries a transient failure once", async () => {
+  const original = app.api.bots;
+  try {
+    for (const recover of [true, false]) {
+      let reads = 0;
+      app.api.bots = async () => {
+        reads++;
+        if (reads === 1) return [bot];
+        if (reads === 2 || !recover) throw new Error("503");
+        return [{ ...bot, name: "Recovered" }];
+      };
+      for (let i = 0; i < 5; i++) events.get("bots")!();
+      await settle();
+      assert.equal(reads, 3);
+      assert.equal(app.useApp.getState().bots.alpha.name, recover ? "Recovered" : bot.name);
+    }
+  } finally { app.api.bots = original; }
+});
+
 test("a roster read stuck on a dead link holds the next change back a second, not until it times out", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   asked = 0;

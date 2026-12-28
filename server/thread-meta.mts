@@ -246,16 +246,17 @@ export function latestPreview(projection: ThreadProjection | null | undefined, n
 
 /** Previews are recomputed only for threads whose `updatedAt` stamp moved. */
 export function createThreadPreviews({ projection, nameFor, localEnvironmentId = async () => null, concurrency = 4 }: { projection: (threadId: string) => Promise<ThreadProjection | null | undefined>; nameFor: () => Promise<NameFor>; localEnvironmentId?: () => Promise<string | null>; concurrency?: number }): (stamps: unknown) => Promise<Record<string, Preview>> {
-  /** `request` numbers the newest request that read or used the entry. */
-  type Entry = { stamp: string; preview: Preview | null; request: number; retry?: true };
+  // Requests order different stamps. For the same stamp, a queued read may start much later.
+  type Entry = { stamp: string; preview: Preview | null; request: number; readOrder: number; retry?: true };
   const cache = new Map<string, Entry>();
-  let requests = 0;
+  let requests = 0, reads = 0;
   // This gateway's environment id never changes: a failed probe keeps the last one it confirmed (#555).
   let confirmedLocal: string | null = null;
   type Named = { threadId: string; name: string | null; lookup: Parameters<NameFor> };
   const load = async (threadId: string, stamp: string, request: number, names: () => Promise<NameFor | null>, named: Named[]): Promise<Entry> => {
     confirmedLocal = (await localEnvironmentId().catch(() => null)) ?? confirmedLocal;
     const seen: { unsure?: boolean } = {};
+    const readOrder = ++reads;
     const read = await projection(threadId);
     const nameFor = await names();
     const preview = latestPreview(read, (...lookup) => {
@@ -266,9 +267,12 @@ export function createThreadPreviews({ projection, nameFor, localEnvironmentId =
     }, threadId, confirmedLocal, seen);
     // Until the gateway has named itself, a send that names a machine may be to this one, and names that
     // couldn't be read leave a send unnamed: recompute those next time.
-    const entry: Entry = { stamp, preview, request, ...(seen.unsure ? { retry: true as const } : {}) };
-    // A read that outlasted a newer request's never replaces what that one found.
-    if ((cache.get(threadId)?.request ?? 0) <= request) cache.set(threadId, entry);
+    const entry: Entry = { stamp, preview, request, readOrder, ...(seen.unsure ? { retry: true as const } : {}) };
+    const cached = cache.get(threadId);
+    if (!cached || (cached.stamp === stamp ? cached.readOrder < readOrder : cached.request < request)) {
+      entry.request = Math.max(request, cached?.request ?? 0);
+      cache.set(threadId, entry);
+    }
     return entry;
   };
   return async (stamps: unknown) => {

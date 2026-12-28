@@ -28,18 +28,23 @@ let botsAsked = 0;
 let botsShown = 0;
 // The newest answer dropped under a local edit. Unless the edit showed a newer list, it is read again after it.
 let botsDropped = 0;
-export async function refreshBots(): Promise<void> {
+export function refreshBots(): Promise<void> {
+  return readBots(false);
+}
+async function readBots(retry: boolean): Promise<void> {
   const asked = ++botsAsked;
   const revision = storeShared.botsRevision;
   const [bots, historical] = await Promise.all([api.bots(deadline(GATEWAY_PATIENCE_MS)).catch(() => null), api.botIdentities(deadline(GATEWAY_PATIENCE_MS)).catch(() => null)]);
   if (!bots) {
     const session = await api.session().catch(() => null);
     if (session && !session.authenticated) signedOut(session);
+    // A single failed read can hide a whole burst. A newer read or edit already supersedes it.
+    else if (retry && asked === botsAsked && !missedEvent) return readBots(false);
     return;
   }
   if (asked < botsShown) return;
   if (storeShared.pendingBotMutations) { botsDropped = Math.max(botsDropped, asked); return; }
-  if (revision !== storeShared.botsRevision) return refreshBots();
+  if (revision !== storeShared.botsRevision) return readBots(retry);
   botsShown = asked;
   set({ bots: Object.fromEntries(bots.map((b) => [b.slug, b])) });
   if (historical) set({ historicalBots: Object.fromEntries(historical.map((b) => [`archived:${b.mainThreadId}`, b])) });
@@ -67,7 +72,7 @@ export function refreshBotsAfterEvent() {
     refreshBotsAfterEvent();
   };
   const timer = setTimeout(next, 1_000);
-  void refreshBots().then(next, next);
+  void readBots(true).then(next, next);
 }
 
 // ---------- roster previews & tasks ----------
